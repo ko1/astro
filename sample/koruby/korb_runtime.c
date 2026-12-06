@@ -6106,7 +6106,11 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-                first = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* nil: the arg, which the send may have moved */
+                if (UNLIKELY(sr.value == KORB_NIL)) {   /* rb_str_to_str: to_str gave nil */
+                    const char *const tn = korb_coerce_name(c, slots[0]);
+                    return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives nil)", tn, tn);
+                }
+                first = sr.value;
             }
         }
         if (KORB_STRING_P(first)) {
@@ -14790,10 +14794,16 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
             if (UNLIKELY(!KORB_INTEGER_P(ir.value)))
                 return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Integer (%s#to_int gives %s)",
                                   korb_coerce_name(c, slots[1]), korb_coerce_name(c, slots[1]), korb_coerce_name(c, ir.value));
-            if (UNLIKELY(!FIXNUM_P(ir.value))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
-            rhs = ir.value;                              /* now a Fixnum → fall into the repeat path */
+            rhs = ir.value;                              /* a Fixnum → the repeat path; a Bignum → its range / too-big checks below */
         }
         l = KORB_REF_GET(lhs);                          /* re-read: the probes and the dispatch may have moved the array */
+    }
+    if (UNLIKELY(KORB_ARRAY_P(l) && KORB_RATIONAL_P(rhs))) {   /* Numeric#to_int (truncation) is the repeat count */
+        slots[1] = rhs;
+        const RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_i", 4), 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (KORB_INTEGER_P(ir.value)) rhs = ir.value;
+        l = KORB_REF_GET(lhs);
     }
     if (KORB_ARRAY_P(l) && KORB_BIGNUM_P(rhs)) {         /* a count past a Fixnum (2**62) that still fits a long, as for String * above */
         if (!korb_mp_fits_slong_p(VAL2BIG(rhs)->z)) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");

@@ -301,12 +301,10 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
         if (!KORB_STRING_P(slots[1])) {                  /* coerce via #to_str; non-convertible → false */
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
             if (KORB_OBJECT_P(slots[1]) && korb_responds_to_coerce(c, slots + 2, slots[1], to_str)) {
-                const char *onm = korb_type_name(slots[1]);
                 RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                 if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
-                if (!KORB_STRING_P(sr.value))
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", onm, onm, korb_coerce_name(c, sr.value));
+                if (!KORB_STRING_P(sr.value)) return RESULT_OK(KORB_FALSE);   /* to_str gives nil: not a String (CRuby false) */
                 slots[1] = sr.value;
             } else return RESULT_OK(KORB_FALSE);
         }
@@ -948,6 +946,10 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         /* endless String/etc. range with a block: drive by #succ, re-reading the
          * current value from a rooted slot each round (succ allocates). */
         slots[0] = SELF_RANGE->rbegin;
+        if (UNLIKELY(KORB_FLOAT_P(slots[0]))) {                     /* error path only: Float has no #succ */
+            char nm[192];
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, slots[0], nm, sizeof nm));
+        }
         for (;;) {
             slots[1] = slots[0];
             RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
@@ -1038,7 +1040,7 @@ static RESULT korb_range_each_to_a(CTX *c, korb_value *slots, korb_ref self) {
 
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    if (SELF_RANGE->rend == KORB_NIL && SELF_RANGE->rbegin != KORB_NIL)   /* endless range → can't materialize */
+    if (SELF_RANGE->rend == KORB_NIL)   /* endless range (also nil..nil) → can't materialize */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot convert endless range to an array");
     if (UNLIKELY(!korb_range_each_booted(c->vm))) return korb_range_each_to_a(c, slots, self);
     if (KORB_OBJECT_P(SELF_RANGE->rbegin) || KORB_OBJECT_P(SELF_RANGE->rend)) {

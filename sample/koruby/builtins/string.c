@@ -2174,6 +2174,8 @@ static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, boo
     if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_int)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
     RESULT r = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);   /* receiver at slots[0] */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (raise_mismatch && UNLIKELY(KORB_FLOAT_P(r.value)))   /* #to_int answered a Float: rb_to_integer wants an Integer */
+        return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Integer", "to_int");
     if (!korb_to_index(r.value, &tmp)) {
         if (raise_mismatch && !KORB_BIGNUM_P(r.value))   /* an out-of-range Integer answer is not a type mismatch */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Integer", "to_int");
