@@ -44,28 +44,32 @@
  * NotImplementedError when called without a block (eager Enumerator gap). */
 /* no block → return an Enumerator (to_enum(:method); the method name is the tail
  * of `what` after '#').  self must be the receiver korb_ref in scope. */
+/* CORUBY-TODO(m3): macro: left */
 #define REQUIRE_BLOCK(what) \
     do { if (UNLIKELY(block == NULL)) { \
         const char *_wn__ = strrchr(what, '#'); _wn__ = _wn__ ? _wn__ + 1 : (what); \
-        korb_value _wa__[1] = { ID2SYM(korb_intern(c->vm, _wn__, (uint32_t)strlen(_wn__))) }; \
-        return korb_send(c, self, korb_intern(c->vm, "__to_enum_sized", 15), 0, 1, _wa__); \
+        slots[0] = KORB_REF_GET(self); \
+        slots[1] = ID2SYM(korb_intern(c->vm, _wn__, (uint32_t)strlen(_wn__))); \
+        return korb_send(c, slots + 2, korb_intern(c->vm, "__to_enum_sized", 15), 0, 1); \
     } } while (0)
 #define ARY_REQUIRE_BLOCK(what) REQUIRE_BLOCK(what)
 
 /* ---- Set → Array delegation --------------------------------------------- *
  * Define a Set method that forwards to the Array method over the backing
  * elements array (Set is array-backed). */
+/* CORUBY-TODO(m3): macro: left */
 #define KORB_SET_DELEG_BLK(name, target) \
-    static RESULT name(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
-        const korb_value el_ = SELF_SET->elems; \
+    static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
+        slots[0] = SELF_SET->elems; \
         const bool up_ = block != NULL && SELF_SET->iter_lev != UINT8_MAX;   /* only what was raised is lowered */ \
         if (up_) SELF_SET->iter_lev++;   /* an add in the block raises, as in #each (CRuby) */ \
-        const RESULT dr_ = target(c, el_, a, block, def_env, cself); \
+        const RESULT dr_ = target(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself); \
         if (up_) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */ \
         return dr_; }
+/* CORUBY-TODO(m3): macro: left */
 #define KORB_SET_DELEG(name, target) \
-    static RESULT name(CTX *c, korb_value self, korb_slice a) { \
-        return target(c, SELF_SET->elems, a); }
+    static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
+        slots[0] = SELF_SET->elems; return target(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
 
 /* ---- small cross-class numeric helpers ----------------------------------- */
 

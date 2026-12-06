@@ -418,7 +418,9 @@ static RESULT korb_m_hash_assoc(CTX *c, korb_value self, korb_slice a) {
         const KorbHash *h = VAL2HASH(self);
         const korb_value k = korb_hash_pairs(h)[2 * i];
         bool match;
-        if (korb_eq_send_p_(eqr, k, slots[0])) {  /* user == → dispatch (key == needle) */
+        if (k == slots[0]) {                      /* rb_equal: identity first (NaN key) */
+            match = true;
+        } else if (korb_eq_send_p_(eqr, k, slots[0])) {  /* user == → dispatch (key == needle) */
             slots[1] = k; slots[2] = slots[0];
             RESULT r = korb_send_impl_sp(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -823,7 +825,7 @@ static RESULT korb_m_hash_update(CTX *c, korb_value self, korb_slice a, NODE *bl
     }
     return RESULT_OK(self);
 }
-static RESULT korb_hash_make_pair(CTX *c, korb_value *kslot, korb_value *vslot, korb_value *out);
+static RESULT korb_hash_make_pair(CTX *c, korb_value *cursor, korb_value *kslot, korb_value *vslot, korb_value *out);
 static RESULT korb_m_hash_key(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[4];
     sv[0] = KORB_SLICE_GET(a, 0);                    /* needle (root across value == dispatch) */

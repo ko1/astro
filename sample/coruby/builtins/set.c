@@ -384,7 +384,7 @@ static RESULT korb_set_binop(CTX *c, korb_value self, korb_slice a, int op) {
     }
     /* &: walk the smaller Set (the argument on a tie), or the argument's own order */
     const bool walk_self = op != 1 || (other_is_set && VAL2ARY(SELF_SET->elems)->len < VAL2ARY(VAL2SET(KORB_REF_GET(oref))->elems)->len);
-    korb_ref probe = walk_self ? oref : KORB_REF_AT(&self);   /* coruby: self is a C local; nothing moves */
+    korb_ref probe = walk_self ? oref : self;
     slots[2] = walk_self ? SELF_SET->elems : VAL2SET(KORB_REF_GET(oref))->elems;
     for (uint32_t i = 0; i < VAL2ARY(slots[2])->len; i++) {
         slots[3] = korb_ary_ptr(VAL2ARY(slots[2]))[i];
@@ -484,6 +484,7 @@ static RESULT korb_m_set_psuperset(CTX *c, korb_value self, korb_slice a){ retur
 static RESULT korb_m_set_eq(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[2];
     const korb_value o = KORB_SLICE_GET(a, 0);
+    if (o == self) return RESULT_OK(KORB_TRUE);   /* CRuby's set_i_eq: a set that holds itself is not found by its new hash */
     if (!KORB_SET_P(o)) return RESULT_OK(KORB_FALSE);
     if (SELF_SET->by_identity != VAL2SET(o)->by_identity) return RESULT_OK(KORB_FALSE);   /* compare_by_identity differs */
     if (VAL2ARY(SELF_SET->elems)->len != VAL2ARY(VAL2SET(o)->elems)->len) return RESULT_OK(KORB_FALSE);
@@ -590,8 +591,10 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value self, korb_slice a) {
         korb_fprint_to_s_s(c, slots, ms, v);            /* containers dispatch element #inspect (may GC) */
     }
     fclose(ms);
+    const bool numeric_ascii = KORB_RATIONAL_P(self) || KORB_COMPLEX_P(self);   /* before the alloc: a moving GC */
     RESULT r = (KORB_PUBLISH(c, slots), korb_str_new(c, buf ? buf : "", (uint32_t)sz));
     free(buf);
+    if (LIKELY(r.state == KORB_NORMAL) && numeric_ascii) KORB_STR_ENC_SET(r.value, KORB_ENC_USASCII);   /* CRuby: US-ASCII */
     return r;
 }
 /* Kernel#to_s / #inspect reached for a core value whose class has its own (String#inspect …): only bind_call,
@@ -642,12 +645,14 @@ static bool korb_sym_shows_raw(const struct korb_vm *vm, const char *nm, uint32_
 static bool korb_sym_label_bare_enc(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static uint32_t korb_inspect_resenc(const struct korb_vm *vm);   /* fwd */
 static bool korb_sym_label_bare(const char *nm);                                                         /* fwd */
+static bool korb_sym_inspect_bare(const char *nm);                                                       /* fwd */
 /* CRuby gives a container's #inspect its FIRST element's result encoding (rb_enc_copy):
  * 1 = a String's (text), 0 = US-ASCII, -1 = not known here. */
 static int korb_inspect_first_text(const struct korb_vm *const vm, korb_value v, const int depth) {
     for (int d = depth; d < 32; d++) {
         if (KORB_STRING_P(v)) return 1;
-        if (FIXNUM_P(v) || SYMBOL_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) ||
+        if (SYMBOL_P(v)) return korb_sym_inspect_bare(korb_sym_name(vm, SYM2ID(v))) ? 0 : 1;   /* :"a b" is UTF-8, :a US-ASCII */
+        if (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) ||
             v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE) return 0;
         if (!AROH_IS_GC_OBJECT(v) || (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS)) return -1;
         if (KORB_ARRAY_P(v)) {
@@ -1268,17 +1273,33 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value self, korb_slice a) {
  * visibility, so these are no-ops returning the arg (for `private :foo` /
  * `private def foo`) or nil (bare `private`). */
 /* Module#deprecate_constant(*names) — mark each so a read warns. */
+/* NameError "constant #<Module:0x…>::Foo not defined" with #name / #receiver (CRuby);
+ * a singleton class is shown by its #to_s ("#<Class:#<Class:0x…>>"). */
+static RESULT korb_const_not_defined_err(CTX *c, const korb_value owner, const uint32_t sym) {
+    korb_value sv[1];
+    sv[0] = owner;
+    char qn[256];
+    if (KORB_CLASS_P(owner) && UNLIKELY(VAL2CLASS(owner)->is_singleton)) {
+        const korb_value s = UNWRAP(korb_send(c, sv[0], korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL));
+        if (KORB_STRING_P(s)) {
+            const uint32_t n = VAL2STR(s)->len < sizeof qn - 1 ? VAL2STR(s)->len : (uint32_t)sizeof qn - 1;
+            memcpy(qn, korb_str_ptr(VAL2STR(s)), n); qn[n] = '\0';
+        }
+        else korb_class_desc_into(c, sv[0], qn, sizeof qn);
+    }
+    else korb_class_desc_into(c, owner, qn, sizeof qn);
+    const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
+    return korb_name_err_with(c, ne, ID2SYM(sym), sv[0]);
+}
 static RESULT korb_m_deprecate_constant(CTX *c, korb_value self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, self);
+    KORB_CHECK_FROZEN(c, self);   /* even with no names (rb_class_modify_check first) */
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         uint32_t sym;
         { RESULT nr = korb_alias_argsym(c, KORB_SLICE_GET(a, i), &sym); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
         const korb_value owner = self;      /* after the name's #to_str (it may GC) */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&      /* the module's own constant, not an inherited one */
-                     !korb_autoload_registered_p(c, owner, sym))) {
-            char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
-            return korb_raise(c, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
-        }
+                     !korb_autoload_registered_p(c, owner, sym)))
+            return korb_const_not_defined_err(c, owner, sym);
         korb_const_set_deprecated(c, owner, sym);
     }
     return RESULT_OK(self);
@@ -1538,8 +1559,12 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value self, korb_slice a, u
               continue;
           }
           if (nm && strcmp(nm, "allocate") == 0) continue; }   /* no equivalent body to install */
+        char cnm[256];   /* the singleton: "#<Class:V3>" (CRuby) */
+        { const korb_value att = korb_singleton_attached_vm(c->vm, sv[0]);
+          if (KORB_CLASS_P(att)) { char an[200]; korb_class_desc_into(c, att, an, sizeof an); snprintf(cnm, sizeof cnm, "#<Class:%s>", an); }
+          else korb_class_desc_into(c, sv[0], cnm, sizeof cnm); }
         return korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
-                          korb_sym_name(c->vm, mid), korb_type_name(self));
+                          korb_sym_name(c->vm, mid), cnm);
     }
     korb_caches_flush(c->vm);                                /* invalidate call caches */
     return RESULT_OK(self);
@@ -1634,12 +1659,12 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value self, korb_slice a, uint32_
     uint32_t def_fs = 0, def_ln = 0;                       /* #source_location: the attr_* call (read before any Ruby runs) */
     if (!korb_caller_pos(c, a.p + KORB_FLINK_OFF, &def_fs, &def_ln)) def_fs = 0;
     /* CORUBY-TODO(m3): macro: left */
-#define KORB_ATTR_DEF(id, w) do { const uint8_t sv_ = VAL2CLASS(sv[0])->cur_visibility; \
-        struct korb_redef_msg rm_; korb_warn_method_redef_caller(c, &rm_, sv[0], (id), a.p + KORB_FLINK_OFF, 0); \
-        VAL2CLASS(sv[0])->cur_visibility = scope_vis; struct korb_method *const dm_ = korb_class_def_attr(c, sv[0], (id), ivar, (w)); \
-        VAL2CLASS(sv[0])->cur_visibility = sv_; \
+#define KORB_ATTR_DEF(id, w) do { const uint8_t sv_ = VAL2CLASS(slots[0])->cur_visibility; \
+        struct korb_redef_msg rm_; korb_warn_method_redef_caller(c, &rm_, slots[0], (id), a.p + KORB_FLINK_OFF, 0); \
+        VAL2CLASS(slots[0])->cur_visibility = scope_vis; struct korb_method *const dm_ = korb_class_def_attr(c, slots[0], (id), ivar, (w)); \
+        VAL2CLASS(slots[0])->cur_visibility = sv_; \
         if (def_fs != 0) { dm_->def_file = korb_sym_name(vm, def_fs); dm_->def_line = def_ln; } \
-        CHECK(korb_redef_send(c, &rm_)); } while (0)
+        CHECK(korb_redef_send(c, slots + 2, &rm_)); } while (0)
     sv[1] = UNWRAP(korb_ary_new(c, n * 2));    /* defined method names → return value */
     korb_value res = sv[1];
     for (uint32_t i = 0; i < n; i++) {
@@ -1717,7 +1742,9 @@ static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     if (LIKELY(k->alloc_plain != 0)) return k->alloc_plain == 1;
     struct korb_vm *const vm = c->vm;
     const korb_value st = korb_const_get(vm, vm->name_struct), dt = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
+    const korb_value encc = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));   /* no allocator: Class#allocate raises below */
     const bool plain = !k->is_singleton && !k->is_module && korb_builtin_base_class(vm, cls) == KORB_C_OBJECT &&
+        !(KORB_CLASS_P(encc) && korb_class_le(cls, encc)) &&
         korb_class_exc_etype(vm, cls) < 0 && !korb_class_le(cls, korb_const_get(vm, vm->name_module)) &&
         !(KORB_CLASS_P(st) && korb_class_le(cls, st)) && !(KORB_CLASS_P(dt) && korb_class_le(cls, dt));
     k->alloc_plain = plain ? 1 : 2;
@@ -1749,8 +1776,8 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value self, korb_slice a) {
             static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL };
             bool noalloc = false;
             for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
-            for (int i = 0; i < 2 && !noalloc; i++) {
-                const korb_value mc = i ? korb_const_get(c->vm, korb_intern_lit(c->vm, "UnboundMethod", 13)) : korb_const_get(c->vm, korb_intern_lit(c->vm, "Method", 6));
+            for (int i = 0; i < 3 && !noalloc; i++) {
+                const korb_value mc = i == 2 ? korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8)) : i ? korb_const_get(c->vm, korb_intern_lit(c->vm, "UnboundMethod", 13)) : korb_const_get(c->vm, korb_intern_lit(c->vm, "Method", 6));
                 noalloc = KORB_CLASS_P(mc) && korb_class_le(cv, mc);
             }
             if (noalloc) {
@@ -2085,6 +2112,8 @@ static bool korb_const_ancestor_p(korb_value klass, korb_value owner, korb_value
 
 static RESULT korb_m_mod_constants(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[2];
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
+        return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", (unsigned)KORB_SLICE_LEN(a));
     const bool inherit = KORB_SLICE_LEN(a) < 1 || KORB_TRUTHY(KORB_SLICE_GET(a, 0));   /* default: include ancestors */
     struct korb_vm *const vm = c->vm;
     sv[0] = korb_builtin_class_obj(vm, KORB_C_OBJECT);           /* rooted: the allocs below move it */
@@ -2754,7 +2783,7 @@ static RESULT korb_cvar_name_check(CTX *c, uint32_t id, korb_value self, korb_va
 static korb_value korb_cvar_front(CTX *c, const korb_value cls) {
     if (!KORB_CLASS_P(cls) || !VAL2CLASS(cls)->is_singleton) return cls;
     const korb_value att = korb_singleton_attached_vm(c->vm, cls);
-    return KORB_CLASS_P(att) ? att : cls;
+    return (KORB_CLASS_P(att) && !VAL2CLASS(att)->is_singleton) ? att : cls;   /* a singleton of a singleton has no front (CRuby: []) */
 }/* CORUBY-LEGACY(m3): left: = SVPH[0], slots++, } */
 
 /* Module#class_variable_get(name) — name is :@@x / "@@x" (koruby keys cvars by
@@ -2768,7 +2797,7 @@ static RESULT korb_m_class_cvar_get(CTX *c, korb_value self, korb_slice a) {
         const int32_t oi = korb_cvar_own_index(self, ID2SYM(id));
         if (oi >= 0) return RESULT_OK(korb_hash_pairs(VAL2HASH(VAL2CLASS(self)->cvars))[2 * oi + 1]);
         const korb_value fr = korb_cvar_front(c, self);
-        if (UNLIKELY(fr != self)) { slots[0] = fr; self = slots[0]; slots++; }
+        if (UNLIKELY(fr != self)) { slots[0] = fr; self = KORB_REF_AT(&slots[0]); slots++; }
     }
     { RESULT r = (KORB_PUBLISH(c, slots), korb_cvar_name_check(c, id, self, KORB_SLICE_GET(a, 0))); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = self;
@@ -2819,8 +2848,18 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(!KORB_CLASS_P(cls))) return korb_raise(c, KORB_E_TYPE, 0, "not a class/module");
     const korb_value cvars = VAL2CLASS(cls)->cvars;
     if (!KORB_HASH_P(cvars) || korb_hash_find(VAL2HASH(cvars), ID2SYM(id)) < 0) {
-        const char *cname = VAL2CLASS(cls)->name_sym ? korb_sym_name(c->vm, VAL2CLASS(cls)->name_sym) : korb_type_name(cls);
-        return korb_raise(c, KORB_E_NAME, 0, "class variable %s not defined for %s", korb_sym_name(c->vm, id), cname);
+        const korb_value fr = korb_cvar_front(c, cls);   /* a singleton also sees the attached one's */
+        char cname[256];
+        if (fr != cls) {   /* a class's singleton: "#<Class:Foo>" */
+            char an[240]; korb_class_desc_into(c, fr, an, sizeof an);
+            snprintf(cname, sizeof cname, "#<Class:%s>", an);
+        } else {
+            korb_class_desc_into(c, cls, cname, sizeof cname);
+        }
+        int32_t idx = -1;
+        const bool inherited = korb_cvar_own_index(fr, ID2SYM(id)) >= 0 || korb_cvar_owner(fr, ID2SYM(id), &idx) != KORB_NIL;
+        return korb_raise(c, KORB_E_NAME, 0, inherited ? "cannot remove %s for %s" : "class variable %s not defined for %s",
+                          korb_sym_name(c->vm, id), cname);
     }
     sv[0] = cvars;
     sv[1] = ID2SYM(id);
@@ -2837,7 +2876,7 @@ static RESULT korb_m_class_cvar_defined(CTX *c, korb_value self, korb_slice a) {
     {   /* a Class/Module's singleton reads its own, then the attached one's class variables */
         if (korb_cvar_own_index(self, ID2SYM(id)) >= 0) return RESULT_OK(KORB_TRUE);
         const korb_value fr = korb_cvar_front(c, self);
-        if (UNLIKELY(fr != self)) { slots[0] = fr; self = slots[0]; slots++; }
+        if (UNLIKELY(fr != self)) { slots[0] = fr; self = KORB_REF_AT(&slots[0]); slots++; }
     }
     { RESULT r = (KORB_PUBLISH(c, slots), korb_cvar_name_check(c, id, self, KORB_SLICE_GET(a, 0))); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     const korb_value cls = self;
@@ -3129,9 +3168,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value self, korb_sli
         sv[0] = name;
         const RESULT r = korb_send(c, sv[0], to_str, 0, 0, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, sv[0], r.value, "String", "to_str");
-        if (UNLIKELY(!KORB_STRING_P(r.value)))            /* #to_str that is not a String */
-            return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sv[0]));
+        if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, sv[0], r.value, "String", "to_str");   /* nil too */
         name = r.value;
     }
     const char *nm; uint32_t nlen;
@@ -3152,11 +3189,17 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value self, korb_sli
             if (UNLIKELY(!korb_valid_const_name(vm, nm, sep, nenc)))
                 return korb_raise_wrong_const_name(c, self, nm, sep);
             const uint32_t ssym = korb_intern_enc(vm, nm, sep, nenc);
-            uint32_t six = KORB_CLASS_P(scope) ? korb_const_index_owned(vm, ssym, scope) : UINT32_MAX;
-            if (six == UINT32_MAX && KORB_CLASS_P(scope)) six = korb_const_in_ancestry(vm, scope, ssym);
-            if (six == UINT32_MAX) six = korb_const_index_owned(vm, ssym, KORB_NIL);
-            if (six == UINT32_MAX) return RESULT_OK(KORB_NIL);
-            scope = vm->const_vals[six];
+            /* a leading segment resolves as rb_const_get(_at) does: autoload, const_missing,
+             * NameError "uninitialized constant X::Inner" (CRuby) */
+            const uint32_t off = (uint32_t)(nm - korb_str_ptr(VAL2STR(name)));
+            sv[0] = name;                               /* rooted: const_get may run Ruby and move it */
+            sv[1] = KORB_CLASS_P(scope) ? scope : korb_builtin_class_obj(vm, KORB_C_OBJECT);
+            sv[2] = ID2SYM(ssym); sv[3] = inherit ? KORB_TRUE : KORB_FALSE;
+            const RESULT gr = korb_send(c, sv[1], korb_intern_lit(vm, "const_get", 9), 0, 2, &sv[2]);
+            if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
+            scope = gr.value;
+            name = sv[0];
+            nm = korb_str_ptr(VAL2STR(name)) + off;
             nm += sep + 2; nlen -= sep + 2;
             if (UNLIKELY(!KORB_CLASS_P(scope))) {         /* `Math::PI::Foo` (CRuby) */
                 const char *const whole = SYMBOL_P(name) ? korb_sym_name(vm, SYM2ID(name)) : korb_str_ptr(VAL2STR(name));
@@ -3303,7 +3346,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value self, korb_slice a) {
         RESULT sr = korb_send(c, sv[0], korb_intern_lit(vm, "to_str", 6), 0, 0, NULL);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
-            return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+            return korb_raise_conv_mismatch(c, sv[0], sr.value, "String", "to_str");
         name = sr.value;
     }
     if (KORB_STRING_P(name) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(name), KORB_STR_ENC(name)))) return korb_raise_sym_enc(c, name);
@@ -3335,8 +3378,10 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value self, korb_slice a) {
         if (is_sym) q = end;                                             /* atomic: whole Symbol is one component */
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
-        if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
+        if (UNLIKELY((q < end && q + 2 >= end) || clen == 0 || p[0] == ':'))   /* `String::` / `A::::Y` / `Inner:::Foo`: the whole name */
             return korb_raise_wrong_const_name(c, self, buf, len);   /* len: a NUL stays in the name */
+        if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc)))   /* CRuby names the bad segment: "Inner::foo" → "foo" */
+            return korb_raise_wrong_const_name(c, self, p, clen);
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? sid : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
@@ -3426,6 +3471,11 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value self, korb_slice a) {
     uint32_t id;
     { RESULT nr = korb_alias_argsym(c, KORB_SLICE_GET(a, 0), &id);   /* Symbol / String / #to_str */
       if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    if (UNLIKELY(!korb_valid_const_name(c->vm, korb_sym_name(c->vm, id), c->vm->sym_lens[id], c->vm->sym_encs[id]))) {   /* id_for_var: before the frozen check (CRuby) */
+        sv[0] = self;
+        const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "'%s' is not allowed as a constant variable name", korb_sym_name(c->vm, id));
+        return korb_name_err_with(c, ne, ID2SYM(id), sv[0]);
+    }
     { RESULT fr = korb_check_def_frozen(c, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
     struct korb_vm *const vm = c->vm;
     /* only a constant defined DIRECTLY in this module can be removed; the
@@ -3455,7 +3505,7 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value self, korb_slice a) {
     { const RESULT dr = korb_autoload_unregister(c, self, id);   /* no value yet: drop the registration */
       if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
       if (dr.value != KORB_NIL) { vm->const_serial++; return RESULT_OK(KORB_NIL); } }
-    return korb_raise(c, KORB_E_NAME, 0, "constant %s not defined", korb_sym_name(vm, id));
+    return korb_const_not_defined_err(c, self, id);
 }
 /* Module#const_defined?(sym|str) — flat table membership. */
 /* Module#private_constant(*names) / #public_constant(*names). */
@@ -3466,22 +3516,20 @@ static RESULT korb_mod_const_vis(CTX *c, korb_value self, korb_slice a, bool pri
         const korb_value owner = self;      /* after the name's #to_str (it may GC) */
         /* the constant must be defined in self — an inherited one is a NameError */
         if (UNLIKELY(korb_const_index_owned(c->vm, sym, owner) == UINT32_MAX &&
-                     !korb_autoload_registered_p(c, owner, sym))) {
-            char qn[256]; korb_class_desc_into(c, owner, qn, sizeof qn);
-            return korb_raise(c, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
-        }
+                     !korb_autoload_registered_p(c, owner, sym)))
+            return korb_const_not_defined_err(c, owner, sym);
         korb_const_set_private(c, owner, sym, private_p);
     }
     return RESULT_OK(self);
 }
 static RESULT korb_m_mod_private_constant(CTX *c, korb_value self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, self);   /* a frozen class's constants keep their visibility */
-    else if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
+    KORB_CHECK_FROZEN(c, self);   /* a frozen class's constants keep their visibility (even with no names) */
+    if (KORB_SLICE_LEN(a) == 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_TRUE)   /* rb_warning: -w only */
         CHECK(korb_warn_caller_r(c, a.p + KORB_FLINK_OFF, "private_constant with no argument is just ignored"));
     return korb_mod_const_vis(c, self, a, true);
 }
 static RESULT korb_m_mod_public_constant(CTX *c, korb_value self, korb_slice a) {
-    if (KORB_SLICE_LEN(a) > 0) KORB_CHECK_FROZEN(c, self);
+    KORB_CHECK_FROZEN(c, self);
     return korb_mod_const_vis(c, self, a, false);
 }
 /* Is `id` a constant of `owner` — its own table, then (with inherit) the whole
@@ -3553,10 +3601,11 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value self, korb_slice a) 
         const uint32_t whole_len = s->len;                /* "", "A::", "::" name the whole string in the error */
         /* scoped name "A::B::C" / leading "::Top": each segment is resolved in
          * the namespace the previous one named, exactly like `A::B::C` would. */
-        if (len >= 2 && p[0] == ':' && p[1] == ':') { p += 2; len -= 2; }
+        bool top = false;
+        if (len >= 2 && p[0] == ':' && p[1] == ':') { p += 2; len -= 2; top = true; }
         if (len == 0 || (len >= 2 && p[len - 2] == ':' && p[len - 1] == ':'))   /* checked before any lookup (CRuby) */
             return korb_raise_wrong_const_name(c, self, nbuf, whole_len);
-        sv[0] = self;                   /* the current namespace (rooted) */
+        sv[0] = top ? korb_builtin_class_obj(vm, KORB_C_OBJECT) : self;   /* the current namespace (rooted); a leading :: starts at Object */
         uint32_t seg = 0;
         for (uint32_t i = 0; i <= len; i++) {
             if (i != len && !(i + 1 < len && p[i] == ':' && p[i + 1] == ':')) continue;
@@ -3730,13 +3779,13 @@ static RESULT korb_exec_symproc(CTX *c, const uint32_t mid, const uint32_t argc,
 static RESULT korb_obj_exec_impl(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool singleton_definee) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    if (UNLIKELY(block == NULL)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_LOCALJUMP, 0, "no block given (yield)"));
+    if (UNLIKELY(block == NULL)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_LOCALJUMP, 0, "no block given"));
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (block == KORB_BLK_CPROC) {                       /* forwarded Symbol/Method#to_proc: fixed binding, self-rebind is moot */
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);
         const uint32_t smid = argc >= 1 ? korb_cproc_symproc_mid(block, cself) : 0;
         if (smid != 0) return (KORB_PUBLISH(c, slots), korb_exec_symproc(c, smid, argc, self));
-        return (KORB_PUBLISH(c, slots + argc), korb_block_yield_c(c, block, def_env, slots, argc, cself));
+        return korb_block_yield_c(c, slots + argc, block, def_env, slots, argc, cself);
     }
     if (block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0 && argc >= 1) {
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);   /* the receiver calls: protected reachable */
@@ -3750,7 +3799,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
     korb_value definee = slots[0];
     if (definee == KORB_NIL) definee = korb_bi_class(c->vm, KORB_C_NIL);   /* nil's singleton is NilClass (a nil definee means none) */
     if (singleton_definee && KORB_CLASS_P(slots[0])) {
-        const RESULT sr = (KORB_PUBLISH(c, slots + 1 + argc), korb_obj_singleton_for_eval(c, slots[0]));
+        const RESULT sr = korb_obj_singleton_for_eval(c, slots + 1 + argc, slots[0]);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;   /* nothing pushed yet */
         definee = sr.value;
     }
@@ -3772,12 +3821,12 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
     if (def_env == KORB_BLK_FWD) {                        /* forwarded Proc: keep ITS closure env, rebind self only */
         slots[1 + argc] = VAL2PROC(*cself)->env;          /* proc's captured env (used as def_env below, not FWD) */
         if (UNLIKELY(VAL2PROC(*cself)->is_lambda))        /* a lambda keeps its arity check (CRuby) */
-            r = (KORB_PUBLISH(c, slots + 2 + argc), korb_block_yield_full(c, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc,
-                                      &slots[0], NULL, NULL, NULL, 1));
+            r = korb_block_yield_full(c, slots + 2 + argc, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc,
+                                      &slots[0], NULL, NULL, NULL, 1);
         else
-            r = (KORB_PUBLISH(c, slots + 2 + argc), korb_block_yield_c(c, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc, &slots[0]));
+            r = korb_block_yield_c(c, slots + 2 + argc, block, (korb_value *)(uintptr_t)slots[1 + argc], &slots[1], argc, &slots[0]);
     } else {
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_c(c, block, def_env, &slots[1], argc, &slots[0]));
+        r = korb_block_yield_c(c, slots + 1 + argc, block, def_env, &slots[1], argc, &slots[0]);
     }
     if (UNLIKELY(refined)) korb_refine_pop(c);
     korb_vis_leave(slots[0], saved_vis);
@@ -3830,8 +3879,8 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
         }
         /* optional 2nd/3rd args: the filename and first line the source is
          * reported as (CRuby uses them for __FILE__ / __LINE__ / backtraces) */
-        char fbuf[256]; const char *fname = "(eval)"; int32_t line = 1;
-        if (KORB_SLICE_LEN(a) >= 2) {
+        const char *fname = "(eval)"; int32_t line = 1;
+        if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {   /* nil → the default name (CRuby) */
             slots[0] = KORB_SLICE_GET(a, 1);
             if (!KORB_STRING_P(slots[0])) {
                 const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -3847,9 +3896,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
                 slots[0] = fr.value;
             }
             const KorbString *const fs = VAL2STR(slots[0]);
-            const uint32_t n = fs->len < sizeof fbuf - 1 ? fs->len : (uint32_t)(sizeof fbuf - 1);
-            memcpy(fbuf, korb_str_ptr(fs), n); fbuf[n] = '\0';
-            fname = korb_sym_name(c->vm, korb_intern(c->vm, fbuf, n));   /* interned → outlives this frame, like the AST */
+            fname = korb_sym_name(c->vm, korb_intern(c->vm, korb_str_ptr(fs), fs->len));   /* interned → outlives this frame, like the AST */
         }
         if (KORB_SLICE_LEN(a) >= 3) {
             slots[0] = KORB_SLICE_GET(a, 2);
@@ -3862,6 +3909,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
                 if (had_to_int)
                     return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
                                       lnm, lnm, korb_coerce_name(c, slots[0])));
+                if (KORB_BIGNUM_P(slots[0])) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
                 return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", lnm));
             }
             line = (int32_t)l;
@@ -3888,6 +3936,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
         if (singleton_definee && bind_ptr)
             c->cvar_cref = korb_cvar_self_class_pub(c, VAL2BIND(*bind_ptr)->self);
         RESULT er;
+        c->vm->parse_inst_eval = singleton_definee;      /* taken by the parse; cleared below if it never got there */
         if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = a.p + KORB_FLINK_OFF;
         if (bind_ptr) {                                    /* caller binding → its locals are visible + written back */
             slots[0] = src;
@@ -3898,6 +3947,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
             if (singleton_definee) c->eval_outer_cref = korb_caller_method_cref(c, a.p - 3);
             er = (KORB_PUBLISH(c, slots), korb_eval_str_self(c, src, self, fname, line, cref));
         }
+        c->vm->parse_inst_eval = false;
         korb_cref_pop(c);
         korb_refine_pop(c);
         korb_vis_leave(self, saved_vis);
@@ -3959,10 +4009,11 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value self, korb_slice a, NODE *bl
 
 /* instance_eval / class_eval(src, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (__FILE__ keeps it, CRuby) */
 static RESULT korb_obj_eval_fenc(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool inst) {
-    if (LIKELY(block != NULL || KORB_SLICE_LEN(a) < 2 || !KORB_STRING_P(KORB_SLICE_GET(a, 1)) || KORB_STR_ENC(KORB_SLICE_GET(a, 1)) == KORB_ENC_UTF8))
+    const bool enc_name = KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1)) && KORB_STR_ENC(KORB_SLICE_GET(a, 1)) != KORB_ENC_UTF8;
+    if (LIKELY(block != NULL || (!enc_name && c->vm->load_fname_enc == 0)))
         return korb_obj_eval_impl(c, self, a, block, def_env, cself, inst);
-    const uint32_t saved = c->vm->load_fname_enc;
-    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(a, 1)) + 1;
+    const uint32_t saved = c->vm->load_fname_enc;   /* a nested eval must not inherit the outer name's encoding */
+    c->vm->load_fname_enc = enc_name ? (KORB_STR_ENC(KORB_SLICE_GET(a, 1)) + 1) | KORB_FNAME_ENC_EVAL : 0;
     const RESULT r = korb_obj_eval_impl(c, self, a, block, def_env, cself, inst);
     c->vm->load_fname_enc = saved;
     return r;
@@ -4014,11 +4065,12 @@ static RESULT korb_m_exc_name(CTX *c, korb_value self, korb_slice a) {
  * targeted.  Raises ArgumentError (like CRuby) when no receiver was recorded. */
 /* Tag a NameError with the missing name and the module it was looked up in. */
 void korb_name_error_where(CTX *c, korb_value *excp, uint32_t name, korb_value recv) {
-    korb_value sv[1];
-    sv[0] = recv;                                  /* root: the ivar sets allocate */
-    korb_exc_ivar_set(c, *excp, ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(name));
-    korb_exc_ivar_set(c, *excp, ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), sv[0]);
-    korb_exc_ivar_set(c, *excp, ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE);
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    slots[0] = recv;                                  /* root: the ivar sets allocate */
+    (KORB_PUBLISH(c, slots + 1), korb_exc_ivar_set(c, *(excp), ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(name)));
+    (KORB_PUBLISH(c, slots + 1), korb_exc_ivar_set(c, *(excp), ID2SYM(korb_intern_lit(c->vm, "@__receiver", 11)), slots[0]));
+    (KORB_PUBLISH(c, slots + 1), korb_exc_ivar_set(c, *(excp), ID2SYM(korb_intern_lit(c->vm, "@__has_recv", 11)), KORB_TRUE));
 }
 static RESULT korb_m_exc_receiver(CTX *c, korb_value self, korb_slice a) {
     (void)a;
@@ -4323,14 +4375,14 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value self, korb_slice a,
     vm->refinements_active = true;
     korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */
     RESULT r;
-    sv[2] = rref;                   /* the block's argument */
+    sv[2] = rref;                   /* (unused: CRuby passes no block argument) */
     if (block == KORB_BLK_CPROC)
-        r = korb_block_yield(c, block, def_env, &sv[2], 1, cself);
+        r = korb_block_yield(c, block, def_env, &sv[2], 0, cself);
     else if (def_env == KORB_BLK_FWD) {
         sv[3] = VAL2PROC(*cself)->env;
-        r = korb_block_yield(c, block, (korb_value *)(uintptr_t)sv[3], &sv[2], 1, &sv[0]);
+        r = korb_block_yield(c, block, (korb_value *)(uintptr_t)sv[3], &sv[2], 0, &sv[0]);
     } else
-        r = korb_block_yield(c, block, def_env, &sv[2], 1, &sv[0]);
+        r = korb_block_yield(c, block, def_env, &sv[2], 0, &sv[0]);
     korb_cref_pop(c);
     korb_refine_pop(c);
     if (UNLIKELY(r.state != KORB_NORMAL && r.state != KORB_BREAK)) return r;
@@ -4354,7 +4406,7 @@ static RESULT korb_m_mod_using(CTX *c, korb_value self, korb_slice a)
     const korb_value mod = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_CLASS_P(mod) || !VAL2CLASS(mod)->is_module))
         return korb_raise(c, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)",
-                          korb_type_name(mod));
+                          korb_coerce_name(c, mod));
     {   /* only main and a module have #using: Kernel has none (CRuby) */
         const korb_value sv = self;
         if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && KORB_OBJ_MAIN_P(sv))))
@@ -4377,8 +4429,8 @@ static RESULT korb_m_mod_using(CTX *c, korb_value self, korb_slice a)
             return korb_raise(c, KORB_E_RUNTIME, 0, "Module#using is not called on self");   /* Module.new.send(:using, M) in another body */
         if (caller != NULL && !KORB_CLASS_P(self) && (korb_id_get(caller) & 7u) == KORB_FID_BLOCK) {
             const NODE *const e = (const NODE *)(uintptr_t)(korb_id_get(caller) & ~(korb_value)7u);
-            if (korb_bt_known_ptr(c->vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && e->u.node_entry.body_label != 0)
-                return korb_raise(c, KORB_E_RUNTIME, 0, "main.using is permitted only at toplevel");   /* a class / module body */
+            if (korb_bt_known_ptr(c->vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && (e->u.node_entry.body_label != 0 || e->u.node_entry.blk_label != 0))
+                return korb_raise(c, KORB_E_RUNTIME, 0, "main.using is permitted only at toplevel");   /* a class / module body, or a block in one */
         }
     }
     korb_value mref = mod;

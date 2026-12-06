@@ -98,9 +98,11 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value self, korb_slice a) {
     const bool vcall = nid != 0 && nid == c->mm_vcall_mid;
     const bool vis = nid != 0 && nid == c->mm_vis_mid;
     const bool fcall = nid != 0 && nid == c->mm_fcall_mid;
-    c->mm_vcall_mid = 0; c->mm_fcall_mid = 0; c->mm_vis_mid = 0;
+    const bool sup = nid != 0 && nid == c->mm_super_mid;
+    c->mm_vcall_mid = 0; c->mm_fcall_mid = 0; c->mm_vis_mid = 0; c->mm_super_mid = 0;
     RESULT r = vcall ? korb_raise(c, KORB_E_NAME, 0, "undefined local variable or method '%s' for %s", nm, tn)
              : vis   ? korb_raise(c, KORB_E_NOMETHOD, 0, "%s method '%s' called for %s", c->mm_vis == 1 ? "private" : "protected", nm, tn)
+             : sup   ? korb_raise(c, KORB_E_NOMETHOD, 0, "super: no superclass method '%s' for %s", nm, tn)
                      : korb_raise(c, KORB_E_NOMETHOD, 0, "undefined method '%s' for %s", nm, tn);
     if (LIKELY(KORB_EXC_P(r.value))) {                    /* attach #name / #receiver metadata */
         sv[0] = r.value;
@@ -437,6 +439,22 @@ static RESULT korb_obj_rtm(CTX *c, const korb_value self, const uint32_t mid) {
     return korb_send_impl(c, sv[0], c->vm->mid_respond_to_missing, 0, 2, &sv[1], NULL, NULL, NULL);
 }
 /* Object#method(:sym) → bound Method. */
+/* The class a #method NameError names: a class receiver's metaclass is "#<Class:Integer>"; a module
+ * that never got a singleton class (CRuby makes one only for singleton methods) names Module. */
+static void korb_meth_err_owner(CTX *c, const korb_value recv, char *const out, const size_t outsz) {
+    const korb_value dc = korb_dispatch_class(c, recv);
+    if (!KORB_CLASS_P(recv)) { korb_class_desc_into(c, dc, out, outsz); return; }
+    if (VAL2CLASS(recv)->is_module && !(KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton && VAL2CLASS(dc)->method_cnt > 0)) {
+        snprintf(out, outsz, "Module"); return;
+    }
+    char *buf = NULL; size_t sz = 0;
+    FILE *const ms = open_memstream(&buf, &sz);
+    if (!ms) { korb_class_desc_into(c, dc, out, outsz); return; }
+    fputs("#<Class:", ms); korb_fprint_class_tostr(c, ms, recv); fputc('>', ms);
+    fclose(ms);
+    snprintf(out, outsz, "%s", buf ? buf : "");
+    free(buf);
+}
 static RESULT korb_m_obj_method(CTX *c, korb_value self, korb_slice a) {
     uint32_t mid;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_arg_to_mid(c, KORB_SLICE_GET(a, 0), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
@@ -449,7 +467,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value self, korb_slice a) {
     if (!defined && !KORB_TRUTHY(UNWRAP(korb_obj_rtm(c, self, mid)))) {
         /* the probe above can run #respond_to_missing?: name the class from the
          * rooted self cell, not from a C local read before it */
-        char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, self), cnm, sizeof cnm);
+        char cnm[192]; korb_meth_err_owner(c, self, cnm, sizeof cnm);
         const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
                                      korb_sym_name(c->vm, mid), cnm);
         return korb_name_err_with(c, ne, ID2SYM(mid), korb_dispatch_class(c, self));
@@ -482,7 +500,7 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (!KORB_TRUTHY(rr.value)) {
             /* the probe ran Ruby: name the class from the rooted self cell */
-            char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, self), cnm, sizeof cnm);
+            char cnm[192]; korb_meth_err_owner(c, self, cnm, sizeof cnm);
             const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
                                          korb_sym_name(c->vm, mid), cnm);
             return korb_name_err_with(c, ne, ID2SYM(mid), korb_dispatch_class(c, self));
@@ -651,7 +669,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
         if (p->meth != 0) {                              /* Method#to_proc: Method#call on the captured definition */
             slots[0] = p->meth;
             for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-            return (KORB_PUBLISH(c, slots + 1 + argc), korb_m_meth_call(c, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself));
+            return korb_m_meth_call(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
         }
         if (p->self != KORB_NIL) {                       /* bound receiver: recv.mid(args...) */
             slots[0] = p->self;
@@ -698,19 +716,19 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     RESULT r;
     if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
     else if (is_lam) {   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
         /* korb_block_yield marks a simple-shaped block for its fast path at its first yield; a lambda only ever called gets
          * its mark here, so the next `.call` runs it in place (korb_proc_call_inl) */
         if (UNLIKELY(!entry->head.flags.yield_simple) && entry != KORB_BLK_CPROC && !refined &&
             !(c->vm->refine_cross_cnt != 0 && korb_refine_cross_p(c->vm, entry)) && korb_block_shape_simple(entry))
             entry->head.flags.yield_simple = true;
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     }
     else if (UNLIKELY(argc >= 2 && korb_kwargs_hash_p(slots[argc]) && VAL2HASH(slots[argc])->len == 0))   /* `**{}`: no autosplat (CRuby) */
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0);
     else
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_c(c, entry, denv, &slots[1], argc, &slots[0]));
+        r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's
@@ -1154,7 +1172,7 @@ static RESULT korb_bi_cfunc_sigs(CTX *c, korb_slice a) {
 static void korb_cfunc_sig_mark(const korb_value mod, const uint32_t mid, const int arity) {
     korb_value def = KORB_NIL;
     struct korb_method *const km = korb_class_find_method(mod, mid, &def);
-    if (km != NULL && def == mod && (km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM)) {   /* the table lists prelude methods only */
+    if (km != NULL && def == mod && ((km->kind == KORB_METHOD_ISEQ && km->core) || km->kind == KORB_METHOD_DM)) {   /* prelude methods only: not a user redefinition */
         km->c_like = 1;
         km->c_arity = (int8_t)arity;
     }
@@ -1210,6 +1228,10 @@ static RESULT korb_m_meth_original_name(CTX *c, korb_value self, korb_slice a) {
     const struct korb_method *const km = korb_meth_resolve(c, m);
     return RESULT_OK(ID2SYM(km && km->orig_mid ? km->orig_mid : m->mid));
 }
+static RESULT korb_m_ary_index(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd */
+static RESULT korb_m_ary_find_index(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd */
+/* CRuby's Array#index is an alias of #find_index; ours is a second cfunc (so the Enumerator can name itself), identified here */
+static korb_method_blk_fn korb_rbfn_canon(const korb_method_blk_fn f) { return f == korb_m_ary_index ? korb_m_ary_find_index : f; }
 /* Method#== / UnboundMethod#==: same kind (bound vs unbound), same receiver/owner,
  * and the SAME underlying definition — so aliases (to_int↔to_i) compare equal. */
 static RESULT korb_m_meth_eq(CTX *c, korb_value self, korb_slice a) {
@@ -1242,7 +1264,7 @@ static RESULT korb_m_meth_eq(CTX *c, korb_value self, korb_slice a) {
     bool same;
     switch (e1->kind) {
       case KORB_METHOD_ISEQ:    same = e1->body == e2->body; break;
-      case KORB_METHOD_CFUNC:   same = e1->rfn == e2->rfn && e1->rbfn == e2->rbfn; break;
+      case KORB_METHOD_CFUNC:   same = e1->rfn == e2->rfn && korb_rbfn_canon(e1->rbfn) == korb_rbfn_canon(e2->rbfn); break;
       case KORB_METHOD_BUILTIN: same = e1->bfn == e2->bfn; break;
       case KORB_METHOD_ATTR_R:
       case KORB_METHOD_ATTR_W:  same = e1->attr_ivar == e2->attr_ivar; break;
@@ -1471,6 +1493,10 @@ static RESULT korb_param_push2(CTX *c, korb_value res, const char *kind, uint32_
     CHECK(korb_ary_push_val(c, sub, ID2SYM(name)));
     return korb_ary_push_val(c, res, sub);
 }
+static bool korb_ary_first_last_p(struct korb_vm *const vm, const struct korb_method *const km) {
+    if (km->owner != korb_builtin_class_obj(vm, KORB_C_ARRAY)) return false;
+    return km->mid == korb_intern_lit(vm, "first", 5) || km->mid == korb_intern_lit(vm, "last", 4);
+}
 /* Method/UnboundMethod#parameters — C methods are nameless: variadic → [[:rest]],
  * fixed-arity → [[:req]]×n; ISEQ → positional kinds (names not retained). */
 /* Push `km`'s parameter descriptors into `res` — shared by Method#parameters and
@@ -1492,7 +1518,10 @@ static RESULT korb_push_method_params(CTX *c, korb_value res, const struct korb_
     }
     if (km->kind == KORB_METHOD_ATTR_R) return RESULT_OK(res);
     if (km->kind == KORB_METHOD_BUILTIN || km->kind == KORB_METHOD_CFUNC) {
-        if (km->params_cnt < 0) { CHECK(korb_param_push(c, res, "rest")); }
+        if (km->params_cnt < 0 && korb_ary_first_last_p(c->vm, km)) {   /* array.rb in CRuby: first(n = unspecified) */
+            CHECK(korb_param_push2(c, res, "opt", korb_intern_lit(c->vm, "n", 1)));
+        }
+        else if (km->params_cnt < 0) { CHECK(korb_param_push(c, res, "rest")); }
         else for (int32_t i = 0; i < km->params_cnt; i++) CHECK(korb_param_push(c, res, "req"));
         return RESULT_OK(res);
     }
@@ -1626,7 +1655,7 @@ static RESULT korb_m_meth_hash(CTX *c, korb_value self, korb_slice a) {
     uintptr_t def_id = (uintptr_t)e;
     if (e != NULL) switch (e->kind) {
         case KORB_METHOD_ISEQ:    def_id = (uintptr_t)e->body; break;
-        case KORB_METHOD_CFUNC:   def_id = (uintptr_t)e->rfn ^ (uintptr_t)e->rbfn; break;
+        case KORB_METHOD_CFUNC:   def_id = (uintptr_t)e->rfn ^ (uintptr_t)korb_rbfn_canon(e->rbfn); break;
         case KORB_METHOD_BUILTIN: def_id = (uintptr_t)e->bfn; break;
         case KORB_METHOD_ATTR_R:
         case KORB_METHOD_ATTR_W:  def_id = (uintptr_t)e->attr_ivar; break;

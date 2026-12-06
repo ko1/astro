@@ -302,7 +302,6 @@ RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value par
 RESULT korb_ary_new(CTX *c, uint32_t capa);
 RESULT korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n);   /* a new Array of the n values staged at slots[-n..-1] */
 RESULT korb_capture_backtrace(CTX *c, const korb_value *fbase);   /* position list into the exc at slots[0]; fbase = the rescuing frame's base (NULL: unwound frames only) */
-RESULT korb_capture_backtrace_exc(CTX *c, korb_value exc, const korb_value *fbase);   /* the same for a plain-C caller holding exc in a local */
 RESULT korb_capture_backtrace_thread(CTX *c, korb_value *slots);   /* the same for a thread's uncaught raise (no '<main>' closer) */
 RESULT korb_ary_push_val(CTX *c, korb_value aref, korb_value elem);
 void   korb_ary_store_at(CTX *c, korb_value ary, uint32_t i, korb_value val);   /* in-range ary[i]=val (WB) */
@@ -407,6 +406,7 @@ uint32_t korb_gvar_resolve_slow(const struct korb_vm *vm, uint32_t id);
 static inline uint32_t korb_gvar_resolve(const struct korb_vm *vm, uint32_t id) { return __builtin_expect(vm->gvar_alias_cnt == 0, 1) ? id : korb_gvar_resolve_slow(vm, id); }
 void korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old);
 bool korb_gvar_readonly_p(const char *name);
+bool korb_gvar_builtin_p(const char *name);
 RESULT korb_gvar_assign(CTX *c, uint32_t name_sym, korb_value val);
 uint32_t korb_const_index(const struct korb_vm *vm, uint32_t name_sym);  /* UINT32_MAX if absent */
 uint32_t korb_const_index_owned(const struct korb_vm *vm, uint32_t name_sym, korb_value owner);   /* (name, owner) — owner-aware scoped read */
@@ -418,9 +418,7 @@ uint32_t korb_const_in_ancestry_scoped(const struct korb_vm *vm, korb_value recv
 RESULT korb_obj_singleton(CTX *c, korb_value obj);
 /* koruby's own pure-Ruby stdlib.  Under a lib/ruby/ path as CRuby's is: tools match it (rspec's backtrace filter
  * drops `/lib\d*\/ruby\/`, a file of koruby's own lib/ showed up in every failure's backtrace). */
-#ifndef KORUBY_LIB_DIR   /* coruby: lib is a symlink into koruby; the Makefile passes its real path (files are compared after realpath) */
 #define KORUBY_LIB_DIR KORUBY_SRC_DIR "/lib/ruby"
-#endif
 bool korb_gen_break_passing(const CTX *c);   /* builtins/enumerator.c */
 bool korb_break_blk_prelude_p(CTX *c);   /* the pending break is a prelude block's: CRuby's "unexpected break" */
 RESULT korb_cfunc_sigs_apply(CTX *c);   /* prelude/cfunc_sigs.rb, once */
@@ -428,8 +426,8 @@ void korb_lit_note(struct korb_vm *vm, const char *bytes, uint32_t len);        
 bool korb_lit_maybe(const struct korb_vm *vm, const char *bytes, uint32_t len);   /* some literal may have these bytes */
 void korb_fstr_adopt(struct korb_vm *vm, korb_value v);                            /* v becomes the pool entry */
 korb_value *korb_blk_receiver(const CTX *c, korb_value *base, const korb_value *denv);    /* node_blkparam's break target */
-#define KORB_CFUNC_SIGS_ENSURE(c_) do { \
-    if (UNLIKELY(!(c_)->vm->cfunc_sigs_done) && (c_)->vm->boot_done) CHECK(korb_cfunc_sigs_apply((c_))); } while (0)
+#define KORB_CFUNC_SIGS_ENSURE(c_, slots_) do { \
+    if (UNLIKELY(!(c_)->vm->cfunc_sigs_done) && (c_)->vm->boot_done) CHECK(korb_cfunc_sigs_apply((c_), (slots_))); } while (0)
 RESULT korb_definee_class(CTX *c);   /* c->def_definee, an instance_eval receiver's singleton made on first use */
 /* `uses_block` operand of node_def/node_singleton_def: a small flags word. */
 #define KORB_DEFF_USES_BLOCK   1u
@@ -475,19 +473,19 @@ enum {   /* TracePoint events: bit = the index in prelude TracePoint::EVENTS */
 /* the kinds CRuby calls C methods: a C function and attr_reader / attr_writer */
 #define KORB_TRACE_C_KIND_P(m) ((m)->kind == KORB_METHOD_CFUNC || (m)->kind == KORB_METHOD_ATTR_R || (m)->kind == KORB_METHOD_ATTR_W || \
                                 (m)->kind == KORB_METHOD_BUILTIN || (m)->c_like)
-RESULT korb_trace_cfunc(CTX *c, uint32_t ev, const struct korb_method *m, const korb_value *link,
+RESULT korb_trace_cfunc(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
                         korb_value self, korb_value val);   /* builtins/tracepoint.c */
 bool korb_trace_rb_core_p(CTX *c, const struct korb_method *m);
 void korb_trace_force_ops(struct korb_vm *vm, bool on);   /* korb_runtime.c */
-RESULT korb_trace_class_new(CTX *c, uint32_t ev, const korb_value *link, korb_value self, korb_value val);   /* builtins/tracepoint.c */
-RESULT korb_trace_bmethod(CTX *c, uint32_t ev, const struct korb_method *m, const korb_value *link,
+RESULT korb_trace_class_new(CTX *c, korb_value *sc, uint32_t ev, const korb_value *link, korb_value self, korb_value val);   /* builtins/tracepoint.c */
+RESULT korb_trace_bmethod(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
                           korb_value self, korb_value val, uint32_t file, uint32_t line);   /* builtins/tracepoint.c */   /* CRuby writes it in Ruby: :call / :return */
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
-RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
+RESULT korb_trace_dispatch(CTX *c, struct Node *n);
 void korb_trace_new_code(CTX *c, struct Node *root);   /* code parsed while tracing joins in */
 RESULT korb_trace_event(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val);   /* raise / rescue / thread / script events */
-RESULT korb_trace_event_at(CTX *c, uint32_t ev, korb_value *base, korb_value self, korb_value val, uint32_t line);   /* … at a known line */
+RESULT korb_trace_event_at(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val, uint32_t line);   /* … at a known line */
 void korb_ub_mid_used_note(struct korb_vm *vm, uint32_t mid);   /* a def by this name uses its block */
 void korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line, uint32_t argc, uint32_t shape, bool passed, korb_value *keep);
 void   korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *entry,
@@ -495,6 +493,7 @@ void   korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body,
                              uint32_t uses_block, struct Node **opt_defaults, void *kw_info, void *param_info, void *locals_info);
 /* attr_reader/writer/accessor: define a getter/setter on the class. */
 struct korb_method *korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, int is_writer);
+void korb_perf_warn_predef(CTX *c, const korb_value *base, korb_value definee, uint32_t mid, const struct Node *body);
 RESULT korb_fire_method_added(CTX *c, korb_value definee, uint32_t mid);
 korb_value korb_object_class(const struct korb_vm *vm);
 RESULT korb_fire_def_hook(CTX *c, korb_value mod, uint32_t mid, const char *hook, uint32_t hook_len);
@@ -573,6 +572,8 @@ bool   korb_value_eq(korb_value a, korb_value b);
 enum korb_class korb_class_of(korb_value v);
 bool korb_autoload_in_ancestry_p(CTX *c, korb_value cls, uint32_t sym);   /* defined?(A) of a superclass's autoload */
 bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
+RESULT korb_eval_nesting_head(CTX *c, korb_value recv);   /* instance_eval(String)'s innermost Module.nesting level */
+korb_value korb_cref_step_out(const struct korb_vm *vm, korb_value o, uint32_t e);   /* o's lexical outer class when e names o */
 korb_value korb_class_obj_of(CTX *c, korb_value self);   /* the class object of a value (NilClass for nil, etc.) */
 const char *korb_class_name(enum korb_class cls);
 void   korb_def_cmethod(CTX *c, enum korb_class cls, const char *name,
@@ -582,31 +583,6 @@ void   korb_def_cmethod_blk(CTX *c, enum korb_class cls, const char *name,
 /* Dispatch `recv.mid(args)`: recv at slots[-argc-1], args at slots[-argc..]. */
 RESULT korb_send_sp(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc);
 RESULT korb_send_vis_sp(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value caller_self);
-/* coruby: the same sends from C that has no cursor.  recv and argv[0..argc) are staged at c->slots_top. */
-static inline korb_value *
-korb_stage_send(CTX *c, korb_value recv, uint32_t argc, const korb_value *argv)
-{
-    korb_value *const sp = c->slots_top;
-    sp[0] = recv;
-    for (uint32_t i = 0; i < argc; i++) sp[1 + i] = argv[i];
-    return sp + 1 + argc;
-}
-static inline RESULT
-korb_send(CTX *c, korb_value recv, uint32_t mid, uint32_t line, uint32_t argc, const korb_value *argv)
-{
-    korb_value *const top = c->slots_top;
-    const RESULT r = korb_send_sp(c, korb_stage_send(c, recv, argc, argv), mid, line, argc);
-    c->slots_top = top;   /* the callee published above it: back, or a loop of sends climbs the stack */
-    return r;
-}
-static inline RESULT
-korb_send_vis(CTX *c, korb_value recv, uint32_t mid, uint32_t line, uint32_t argc, const korb_value *argv, korb_value caller_self)
-{
-    korb_value *const top = c->slots_top;
-    const RESULT r = korb_send_vis_sp(c, korb_stage_send(c, recv, argc, argv), mid, line, argc, caller_self);
-    c->slots_top = top;
-    return r;
-}
 RESULT korb_str_shl_str(CTX *c, korb_value self, korb_value arg);   /* node_opt_ltlt: String#<< String */
 bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out);   /* node_caseeq */
 RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
@@ -784,6 +760,8 @@ korb_value *korb_outer_frame_base_at(korb_value *ep_cell, korb_value prev_handle
 korb_value *korb_return_lambda_stop(korb_value *frame_base, korb_value prev_handle, uint32_t depth);
 #define KORB_RETURN_LAMBDA_GONE ((korb_value *)(uintptr_t)8)   /* korb_return_lambda_stop: the lambda already returned */
 #define KORB_RET_NO_HOME 0x80000000u   /* node_return_outer depth bit: written in a class body (no method home) */
+#define KORB_RET_EVAL_HOME 0x40000000u   /* …: the home is an eval'd string's top (the target is the binding's method) */
+RESULT korb_return_eval_home(CTX *c, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v);
 RESULT korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, korb_value *self_cell, uint32_t line);   /* node_for: slots[0].each { blk }; KORB_UNDEF = ran to the end, else a break's value */
 bool korb_block_takes_kw_p(const struct Node *block);   /* korb_runtime.c */
 bool korb_block_kwempty_matters_p(const struct Node *block);   /* korb_runtime.c */
@@ -827,7 +805,7 @@ NODE    *korb_entry_body(NODE *entry);
  * pushes that frame, the same one the post-call unwind pushes. */
 RESULT korb_raise_arity(CTX *c, const struct korb_method *m, uint32_t mid,
                         uint32_t line, const char *fmt, ...)
-                        __attribute__((format(printf, 5, 6)));
+                        __attribute__((format(printf, 6, 7)));
 /* An operator node (node_opt_plus / node_opt_div / node_opt_lt …) whose cold path answered
  * with a raise having dispatched nothing: a frame is pushed only at a dispatch
  * site, so the method CRuby shows ("Integer#/") would be missing.  No-op unless
@@ -835,8 +813,9 @@ RESULT korb_raise_arity(CTX *c, const struct korb_method *m, uint32_t mid,
  * that operator — `nil + 1` raises at the call site in CRuby too. */
 void korb_op_bt(CTX *c, RESULT r, korb_value recv, const char *op, uint32_t oplen, uint32_t line);
 RESULT korb_raise_op_nomethod(CTX *c, uint32_t line, const char *op, korb_value recv, korb_value arg);   /* arg KORB_UNDEF: unary */
+RESULT korb_raise_as(CTX *c, korb_value *slots, korb_value cls, uint32_t line, const char *fmt, ...) __attribute__((format(printf, 5, 6)));   /* cls not a class: RuntimeError */
 RESULT korb_raise(CTX *c, unsigned int etype, uint32_t line,
-                  const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+                  const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 void   korb_report_uncaught(CTX *c, korb_value exc);
 bool   korb_report_main_syntax(CTX *c, const char *fname);   /* via a redefined SyntaxError#detailed_message */
 void   korb_report_uncaught_detailed(CTX *c, korb_value exc);
@@ -995,6 +974,7 @@ RESULT korb_rescue_splat_list(CTX *c, korb_value *listslot);
 bool korb_defined_call_p(CTX *c, uint32_t mid, int32_t self_off);
 korb_value korb_cvar_cref(korb_value self, korb_value entry_cell);
 korb_value korb_cvar_self_class_pub(CTX *c, korb_value self);   /* @@var fallback scope for a rebound self */
+korb_value korb_eval_miss_ns(const CTX *c);   /* the class a NameError names for a constant missed in an eval(String) */
 korb_value korb_eval_body_ns(const CTX *c, korb_value self);   /* instance_eval(String) on a module: its singleton, not self */
 korb_value korb_const_cref(const struct korb_vm *vm, korb_value self, korb_value entry_cell);
 korb_value korb_def_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* `def`'s: a class_exec'd block's self */
@@ -1111,6 +1091,9 @@ static inline uint32_t korb_body_line(struct korb_vm *const vm, const struct Nod
     uint32_t f = 0, l = 0;
     return korb_get_srcloc(vm, body, &f, &l) ? l : 0;
 }
+extern const struct NodeKind kind_node_lit;
+/* node_def's entry operand: a nil node_lit stands for "none" */
+static inline struct Node *korb_def_entry(struct Node *const e) { return e->head.kind == &kind_node_lit ? NULL : e; }
 /* the def's line from its body, or its entry (an empty body `def m; end` has none of its own) */
 static inline uint32_t korb_def_line(struct korb_vm *const vm, const struct Node *const body, const struct Node *const entry) {
     const uint32_t l = korb_body_line(vm, body);
@@ -1159,11 +1142,12 @@ const char *korb_sym_name(const struct korb_vm *vm, uint32_t id);
 /* printing (no GC allocation — writes directly to fp) */
 void korb_fprint_to_s(CTX *c, FILE *fp, korb_value v);
 void korb_fprint_inspect(CTX *c, FILE *fp, korb_value v);
+void korb_fprint_rb_inspect(CTX *c, FILE *fp, korb_value v);
 void korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz);
 RESULT korb_raise_not_sym(CTX *c, korb_value v);
 RESULT korb_raise_sym_enc(CTX *c, korb_value str);   /* EncodingError: a malformed name String */
 RESULT korb_raise_no_int(CTX *c, korb_value v);
-RESULT korb_struct_kw_rekey(CTX *c, korb_value *hslot, korb_value obj, uint32_t line);
+RESULT korb_struct_kw_rekey(CTX *c, korb_value *s, korb_value *hslot, korb_value obj, uint32_t line);
 /* Loop preemption: cheap probe + the actual yield (builtins/thread.c). */
 bool   korb_loop_wants_yield(const CTX *c);
 RESULT korb_loop_yield(CTX *c);
@@ -1384,6 +1368,8 @@ static inline const korb_value *korb_flink_base(const korb_flink flink, const ko
 
 static inline void korb_flink_stage(CTX *c, const korb_flink flink, const korb_value *const slots)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     c->carry_base = korb_flink_base(flink, slots);
     c->carry_line_bits = korb_flink_line_bits_of(flink);
 }
@@ -1481,7 +1467,7 @@ RESULT korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT
 RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid);
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
-RESULT korb_entry_exit(CTX *c, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
+RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_dm_entry_slow(CTX *c, NODE *n, korb_value *slots);   /* EXPERIMENT DMSD: node_dm_entry's rare entry (korb_send.c) */
 RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm_saved, RESULT r);   /* ... and its slow exit */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
@@ -1568,6 +1554,8 @@ static inline korb_value *korb_lastline_cell(CTX *c) {
 }
 /* bref_base tag bit 2: the entry parked a `$_` too (bref_ll holds it; bit 1 is node_bref_block's marker) */
 #define KORB_BREF_LL 2u
+/* bref_base tag bit 4 (a marker): its home is a C-like method; bref_ll holds (raw) the entry index whose value the cell carries */
+#define KORB_BREF_ALIAS 4u
 /* ll: the scope touches `$_` too: park the caller's and start at nil */
 static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const base, const bool ll) {
     if (UNLIKELY(c->bref_n == c->bref_cap)) korb_bref_grow(c);
@@ -1587,15 +1575,19 @@ uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags);
  * its own).  From the top: the lowest method entry above the home holds it; a
  * marker node_bref_block left for the same home (tag bit 1) means the cell does. */
 static inline uint32_t korb_bref_home_index(const CTX *const c, const korb_value *const hb) {
-    uint32_t k = UINT32_MAX;
+    uint32_t k = UINT32_MAX, al = UINT32_MAX;
     if (hb == NULL || hb < c->slots || hb >= c->slots_limit) return k;   /* not the stack the entries are on */
     for (uint32_t i = c->bref_n; i-- > 0; ) {
         const uintptr_t eb = (uintptr_t)c->bref_base[i];
-        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)3u) == hb) break; continue; }
+        if (eb & 1u) {
+            if ((const korb_value *)(eb & ~(uintptr_t)7u) == hb) break;
+            if (eb & KORB_BREF_ALIAS) al = (uint32_t)c->bref_ll[i];
+            continue;
+        }
         if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
         k = i;
     }
-    return k;
+    return k == al ? UINT32_MAX : k;   /* a marker above already put that entry's value on the cell */
 }
 /* korb_bref_home_index for `$_`: the lowest entry above the home that parked a `$_` (UINT32_MAX: the cell is the home's) */
 static inline uint32_t korb_bref_home_index_ll(const CTX *const c, const korb_value *const hb) {
@@ -1603,7 +1595,7 @@ static inline uint32_t korb_bref_home_index_ll(const CTX *const c, const korb_va
     if (hb == NULL || hb < c->slots || hb >= c->slots_limit) return k;
     for (uint32_t i = c->bref_n; i-- > 0; ) {
         const uintptr_t eb = (uintptr_t)c->bref_base[i];
-        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)3u) == hb) break; continue; }
+        if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)7u) == hb) break; continue; }
         if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
         if (eb & KORB_BREF_LL) k = i;
     }
@@ -1615,6 +1607,8 @@ static inline korb_value korb_bref_pop(CTX *c) {
     if (UNLIKELY((uintptr_t)c->bref_base[c->bref_n] & KORB_BREF_LL)) *korb_lastline_cell(c) = c->bref_ll[c->bref_n];
     return c->bref_saved[c->bref_n];
 }
+const korb_value *korb_bref_returned_home_loc(const CTX *c, const korb_value *base);   /* korb_runtime.c */
+uint32_t korb_bref_entry_from(const CTX *c, const korb_value *g);   /* korb_runtime.c */
 RESULT korb_bref_block_isolated(CTX *c, const korb_value *base, NODE *body);   /* korb_runtime.c */
 const korb_value *korb_bref_isolated_outer(CTX *c, const korb_value *base);   /* korb_runtime.c */
 bool korb_bref_home_method_returned(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */

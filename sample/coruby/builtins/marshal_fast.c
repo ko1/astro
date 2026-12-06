@@ -103,7 +103,7 @@ static bool korb_mload_symbol(CTX *c, struct korb_mload *const st, uint32_t *con
 static RESULT korb_mload_entry(CTX *c, korb_value *const links, const korb_value v) {
     korb_value sv[1];
     sv[0] = v;
-    CHECK(korb_ary_push_val(c, *(links), sv[0]));
+    CHECK(korb_ary_push_val(c, KORB_REF_AT(links), sv[0]));
     return RESULT_OK(sv[0]);
 }
 
@@ -195,7 +195,8 @@ korb_mload_obj(CTX *c, korb_value *const links, struct korb_mload *const st, con
             if (!korb_mload_bytes(st, &ep, &en) || en == 0 || en >= 64) return KORB_MLOAD_NO();
             char ename[64];
             memcpy(ename, ep, en); ename[en] = '\0';
-            enc = korb_enc_index_pub(c->vm, ename);
+            enc = korb_enc_index_known(c->vm, ename);
+            if (enc == UINT32_MAX) return KORB_MLOAD_NO();   /* unregistered / unknown name: the Ruby loader decides (CRuby ignores an unknown one) */
             /* the name String is numbered in the `@` table too (a repeat is a link) */
             const korb_value nm = UNWRAP(korb_str_new(c, ename, en));
             UNWRAP(korb_mload_entry(c, links, nm));

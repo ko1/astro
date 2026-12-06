@@ -326,8 +326,9 @@ static RESULT korb_m_int_pow(CTX *c, korb_value self, korb_slice a) {
         if (VAL2RAT(ev)->den == LONG2FIX(1)) {         /* integer-valued exponent → Rational result (CRuby) */
             const RESULT ip = korb_int_pow(c, selfv, VAL2RAT(ev)->num, 0);
             if (UNLIKELY(ip.state != KORB_NORMAL)) return ip;
-            if (FIXNUM_P(ip.value)) return korb_rat_new(c, FIX2LONG(ip.value), 1);   /* n → (n/1) */
-            return ip;                                 /* already Rational (neg exp) or Bignum */
+            sv[0] = ip.value;                       /* root across the allocation; ev is stale after a GC, re-read it */
+            if (KORB_INTEGER_P(sv[0])) return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), korb_rat_new_v(c, sv[0], LONG2FIX(1)));   /* n → (n/1) */
+            return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), ip);   /* already Rational (neg exp) */
         }
         if (selfv == LONG2FIX(0) || selfv == LONG2FIX(1)) {   /* CRuby nurat_expt: 0 / 1 stay exact */
             if (selfv == LONG2FIX(0) && korb_int_cmp(VAL2RAT(ev)->num, LONG2FIX(0)) < 0)
@@ -406,6 +407,11 @@ static RESULT korb_m_int_pow(CTX *c, korb_value self, korb_slice a) {
     }
     return RESULT_OK(LONG2FIX(r));
 }
+/* Integer#pow takes 1..2; ** (arity 1) skips this check */
+static RESULT korb_m_int_pow_m(CTX *c, korb_value self, korb_slice a) {
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, 2);
+    return korb_m_int_pow(c, self, a);
+}
 
 /* floored float modulo (sign follows divisor) — for Integer op Float. */
 static RESULT korb_m_int_divmod(CTX *c, korb_value self, korb_slice a) {
@@ -427,7 +433,7 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value self, korb_slice a) {
     }
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, self, bv, 2);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.divmod(b) */
-        if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, self, &bv, "divmod", 0, &h); if (h) return cr; }
+        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, self, &bv, "divmod", 0, &h); if (h) return cr; }
         return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(self) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
@@ -443,6 +449,7 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value self, korb_slice a) {
 }
 
 static RESULT korb_m_int_div(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[2];
     korb_value bv = KORB_SLICE_GET(a, 0);
     if (KORB_FLOAT_P(bv)) {                            /* Integer#div(Float) → floor(self/f) Integer */
         double f = korb_float_val(bv), s; korb_num_to_d(self, &s);
@@ -451,6 +458,10 @@ static RESULT korb_m_int_div(CTX *c, korb_value self, korb_slice a) {
     }
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, self, bv, 0);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.div(b) */
+        if (KORB_COMPLEX_P(bv)) {                         /* CRuby coerces, then calls Complex#div (undefined): NoMethodError */
+            sv[0] = bv; sv[1] = self;
+            return korb_send(c, sv[0], korb_intern_lit(c->vm, "div", 3), 0, 1, &sv[1]);
+        }
         if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, self, &bv, "div", 0, &h); if (h) return cr; }
         return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }

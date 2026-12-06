@@ -179,6 +179,8 @@ korb_time_zone_arg(CTX *c, korb_value zv, korb_value recv, double base, bool to_
     slots[0] = KORB_NIL;                                   /* timezone object */
     slots[1] = KORB_NIL;                                   /* exact offset     */
     *utcish = false;
+    if (KORB_STRING_P(zv) && memchr(korb_str_ptr(VAL2STR(zv)), '\0', VAL2STR(zv)->len))   /* StringValueCStr comes first (CRuby) */
+        return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
     if (KORB_STRING_P(zv) && !korb_str_ascii_compat(c->vm, zv))
         return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_ARGUMENT, 0, "string should have ASCII compatible encoding"));
     if (KORB_FLOAT_P(zv) && korb_float_val(zv) != trunc(korb_float_val(zv))) {   /* 7245.5: exact, as its Rational (CRuby) */
@@ -424,7 +426,7 @@ static bool korb_exact_ns(korb_value v, int64_t mul, __int128 *tot, int64_t *rn,
     if (FIXNUM_P(v)) { *tot = (__int128)FIX2LONG(v) * mul; return true; }
     if (KORB_BIGNUM_P(v)) {                                  /* Time.at(1, 2**70, :nsec): the double fallback overflowed int64 */
         __int128 x;
-        if (!korb_int_to_i128(v, &x) || x > ((__int128)1 << 80) || x < -((__int128)1 << 80)) return false;
+        if (!korb_int_to_i128(v, &x) || x > ((__int128)1 << 118) / mul || x < -((__int128)1 << 118) / mul) return false;
         *tot = x * mul; return true;
     }
     __int128 num, den;
@@ -729,17 +731,19 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
         korb_time_subns_parts(c, v, &rn, &rd);
         src_utc = korb_time_is_utc(c, v);
     } else if (!korb_epoch_parts_w(v, &sec, &nsec, &rn, &rd)) {               /* try #to_r, then #to_int, else TypeError */
-        bool got = false;
+        bool got = false, asked_to_r = false;
         /* CRuby only takes #to_r from a Numeric (a bare object with #to_r is a
-         * TypeError), so check the class before asking. */
-        if (korb_obj_is_numeric(c, v) && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, korb_intern_lit(c->vm, "to_r", 4)))) {
+         * TypeError), so check the class before asking.  A Complex is one too
+         * (its #to_r names the RangeError). */
+        if ((korb_obj_is_numeric(c, v) || KORB_COMPLEX_P(v)) && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, korb_intern_lit(c->vm, "to_r", 4)))) {
             slots[0] = v;
             RESULT rr = korb_send_impl_sp(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             v = slots[0];                                  /* the send may have moved it */
             got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
+            asked_to_r = true;                             /* a #to_r that answers wrongly is the end: no #to_int fallback */
         }
-        if (!got && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, korb_intern_lit(c->vm, "to_int", 6)))) {
+        if (!got && !asked_to_r && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, korb_intern_lit(c->vm, "to_int", 6)))) {
             slots[0] = v;
             RESULT ir = korb_send_impl_sp(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
@@ -789,6 +793,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
                 RESULT cr = korb_send_impl_sp(c, slots + 1, korb_intern(c->vm, conv[k].nm, conv[k].len), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (korb_num_to_d(cr.value, &subv)) { sv2 = cr.value; ok = true; }
+                else if (k == 0) break;                          /* a #to_r that answers wrongly: no #to_int fallback */
             }
             if (!ok)                                             /* nil / String / non-Numeric → TypeError */
                 return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number",
@@ -816,12 +821,17 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
             else return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "unexpected unit: %s", un));
         }
         __int128 t2; int64_t n2, d2;
-        if (korb_exact_ns(sv2, per_ns_i, &t2, &n2, &d2) && t2 > -((__int128)1 << 100) && t2 < ((__int128)1 << 100)) {
+        if (korb_exact_ns(sv2, per_ns_i, &t2, &n2, &d2) && t2 > -((__int128)1 << 120) && t2 < ((__int128)1 << 120)) {
             const int carry = korb_subns_add(rn, rd, n2, d2, &rn, &rd);   /* the ns floor; the rest stays exact */
             __int128 tot = (__int128)sec * 1000000000 + nsec + t2 + carry;
             __int128 q = tot / 1000000000, r = tot % 1000000000;
             if (r < 0) { q -= 1; r += 1000000000; }
             sec = q; nsec = (long)r;
+        } else if (KORB_BIGNUM_P(sv2) && korb_int_to_i128(sv2, &t2) && t2 < ((__int128)1 << 120) && t2 > -((__int128)1 << 120)) {
+            const int64_t per = 1000000000 / per_ns_i;           /* a huge subsec: split it in its own unit, no ns overflow */
+            __int128 q = t2 / per, r = t2 % per;
+            if (r < 0) { q -= 1; r += per; }
+            sec += q; nsec += (long)(r * per_ns_i);
         } else nsec += (long)(subv * per_ns);
     }
     sec += nsec / 1000000000; nsec %= 1000000000;                /* carry overflow into seconds */
@@ -939,7 +949,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
             continue;
         }
         if (cv == KORB_NIL) {                                /* nil year is a TypeError; later nils keep the default */
-            if (i == 0) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion from nil to integer"));
+            if (i == 0) return (KORB_PUBLISH(c, slots + 1), korb_raise_no_int(c, cv));
             continue;
         }
         if (FIXNUM_P(cv)) { comp[i] = FIX2LONG(cv); continue; }
@@ -955,7 +965,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
                 RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
-                if (KORB_FLOAT_P(r.value)) { comp[i] = (korb_sword_t)korb_float_val(r.value); continue; }
+                if (KORB_FLOAT_P(r.value)) return (KORB_PUBLISH(c, slots + 2), korb_raise_conv_mismatch(c, slots[1], r.value, "Integer", "to_int"));
                 if (i == 0 && KORB_BIGNUM_P(r.value)) {
                     if (!korb_int_to_i128(r.value, &year)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "year too big"));
                     year_wide = true; continue;
@@ -1154,6 +1164,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value self, korb_slice a) {
         if (ix >= 0 || px >= 0) n--;
     }
     const bool has_in = (in_zv != KORB_NIL);
+    if (UNLIKELY(n > 7)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..7)", (unsigned)n));
     if (n == 0 && !has_in) {
         double sec; long ns; korb_time_now_parts(&sec, &ns);
         return (KORB_PUBLISH(c, slots), korb_time_make_ns(c, self, sec, ns, false));
@@ -1187,6 +1198,8 @@ static RESULT korb_m_time_new(CTX *c, korb_value self, korb_slice a) {
         korb_sword_t comp[6]; long nsec; uint32_t zs, zl; char emsg[256];
         {
             const KorbString *const str = VAL2STR(slots[4]);
+            if (UNLIKELY(memchr(korb_str_ptr(str), '\0', str->len) != NULL))   /* StringValueCStr */
+                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
             const int pr = korb_time_iso_parse(korb_str_ptr(str), str->len, comp, &nsec,
                                                &zs, &zl, prec, emsg, sizeof emsg);
             if (pr == 1) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "no time information"));
@@ -1448,7 +1461,7 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (have_arg ? (had && cur == off && was_utc == utcish)
                  : (!had && !was_utc)) return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = KORB_REF_AT(&self);   /* coruby: self is a C local; nothing moves */
+    const korb_ref t = self;
     CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
     if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */
@@ -1735,7 +1748,7 @@ static size_t korb_strftime_y(char *out, size_t sz, const char *fmt, const struc
 static RESULT korb_m_time_strftime(CTX *c, korb_value self, korb_slice a) {
     korb_value sv_[3];
     if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)))))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "format should have ASCII compatible encoding");
     struct tm tm; __int128 cyc; korb_time_tmx(c, self, &tm, &cyc);
@@ -1764,10 +1777,24 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value self, korb_slice a) {
         }
         if (KORB_STRING_P(sv_[0]) && !korb_str_ascii_only_p(c->vm, sv_[0]) &&
             KORB_STR_ENC(sv_[0]) != KORB_STR_ENC(KORB_SLICE_GET(a, 0))) {
-            /* rb_strftime: an ASCII-only format takes a non-ASCII zone name's encoding, any other format gets the
-             * name transcoded into its own */
-            if (korb_str_ascii_only_p(c->vm, KORB_SLICE_GET(a, 0))) res_enc = KORB_STR_ENC(sv_[0]);
-            else {
+            /* CRuby (observed): only a %Z that is reached matters.  If the output before it is ASCII, the result
+             * takes the zone name's encoding (later format bytes are copied raw); otherwise the name is
+             * transcoded into the format's encoding. */
+            const char *const fp = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)));
+            const uint32_t fl0 = VAL2STR(KORB_SLICE_GET(a, 0))->len;
+            bool zseen = false, ascii_before = true;
+            for (uint32_t k = 0; k < fl0 && !zseen; k++) {
+                if ((unsigned char)fp[k] >= 0x80) ascii_before = false;
+                if (fp[k] != '%') continue;
+                uint32_t m = k + 1;
+                while (m < fl0 && strchr("-_0123456789^#", fp[m])) m++;
+                if (m < fl0 && fp[m] == 'Z') zseen = true;
+                else k = m < fl0 ? m : k;   /* skip the directive (%% included) */
+            }
+            /* rb_enc_compatible only adopts an ASCII-compatible zone encoding (not UTF-16); a binary format takes the bytes raw */
+            const uint32_t fenc = KORB_STR_ENC(KORB_SLICE_GET(a, 0));
+            if (zseen && ascii_before && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv_[0]))) res_enc = KORB_STR_ENC(sv_[0]);
+            else if (zseen && fenc != KORB_ENC_BINARY) {
                 const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
                 sv_[1] = sv_[0];
                 sv_[2] = UNWRAP(korb_str_new(c, en, (uint32_t)strlen(en)));
@@ -1881,7 +1908,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value self, korb_slice a) {
         const bool eo_bad = (spec == 'E' && !(i + 1 < fl && strchr("cCxXyY", fmt[i + 1]))) ||
                             (spec == 'O' && !(i + 1 < fl && strchr("deHkIlmMSuUVwWy", fmt[i + 1])));
         if ((width >= 0 && strchr("-_0^#", spec)) || spec == ':' || eo_bad ||
-            !strchr("aAbBcCdDeEFgGhHIjklLmMnNOpPrRsStTuUvVwWxXyYzZ+%", spec)) {
+            !strchr("aAbBcCdDeEFgGhHIjklLmMnNOpPrRsStTuUvVwWxXyYzZ%", spec)) {   /* %+ is not a Time directive (copied verbatim) */
             /* a flag after the width, a colon not before z: copied verbatim, the rest read afresh (CRuby) */
             for (uint32_t k = start; k <= i && o + 2 < ecap; k++) { if (fmt[k] == '%') efmt[o++] = '%'; efmt[o++] = fmt[k]; }
             continue;
@@ -2166,6 +2193,7 @@ static RESULT korb_m_time_utc_offset(CTX *c, korb_value self, korb_slice a) {
 static RESULT korb_m_time_round(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[1];
     korb_sword_t ndl = 0;
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 1)) return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %ld, expected 0..1)", (long)KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) CHECK(korb_num2long(c, KORB_SLICE_GET(a, 0), &ndl));   /* ndigits_denominator: NUM2LONG */
     if (UNLIKELY(ndl < 0)) return korb_raise(c, KORB_E_ARGUMENT, 0, "negative ndigits given");
     if (UNLIKELY(ndl > (1L << 32))) return korb_raise(c, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**ndl past rb_big_pow's BIGLEN_LIMIT (from the source; boundary not run) */

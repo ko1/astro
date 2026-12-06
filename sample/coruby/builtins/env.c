@@ -18,11 +18,11 @@ static bool korb_env_coerce_at(CTX *c, const uint32_t park, korb_value v, RESULT
             slots[park] = v;
             const RESULT r = korb_send_sp(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
-            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise_conv_mismatch(c, slots[park], r.value, "String", "to_str")); return false; }
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
             v = r.value;
         }
         if (UNLIKELY(!KORB_STRING_P(v))) {
-            *err = (KORB_PUBLISH(c, slots + park), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v)));
+            *err = korb_raise(c, slots + park, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
             return false;
         }
     }
@@ -36,12 +36,12 @@ ARO_BORROW static const char *korb_env_check_at(CTX *c, const uint32_t park, RES
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     const korb_value v = slots[park];
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v)))) {   /* UTF-16 / ISO-2022-JP: not an OS string */
-        *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise(c, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
-                          park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v))));
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
+                          park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v)));
         return NULL;
     }
     if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(v)), '\0', VAL2STR(v)->len) != NULL)) {   /* park 1 is the value of ENV[]= */
-        *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise(c, KORB_E_ARGUMENT, 0, "bad environment variable %s: contains null byte", park == 1 ? "value" : "name"));
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: contains null byte", park == 1 ? "value" : "name");
         return NULL;
     }
     err->state = KORB_NORMAL;
@@ -56,15 +56,24 @@ ARO_BORROW static const char *korb_env_name_at(CTX *c, const uint32_t park, cons
 }
 ARO_BORROW static const char *korb_env_name(CTX *c, korb_value v, RESULT *err) {
     return korb_env_name_at(c, 0, v, err);
-}
+}/* CORUBY-LEGACY(m3): cursor-io */
 
+
+/* ENV.key / ENV.rassoc: a value with a NUL byte matches nothing (CRuby nil, not ArgumentError) */
+ARO_BORROW static const char *korb_env_value_arg(CTX *c, korb_value v, RESULT *err) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    if (!(KORB_PUBLISH(c, slots), korb_env_coerce_at(c, 0, v, err))) return NULL;
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL)) { *err = RESULT_OK(KORB_NIL); return NULL; }
+    return (KORB_PUBLISH(c, slots), korb_env_check_at(c, 0, err));
+}
 /* Every name and value here crossed the OS boundary: CRuby tags them with the
  * locale encoding and converts them to Encoding.default_internal when set.
  * The bytes are copied before any of that runs, so the caller's environ /
  * getenv pointer is not held across it.  sp[0..] is scratch and holds the
  * result. */
-static RESULT korb_env_str_new(CTX *c, const char *p, uint32_t len) {
-    const RESULT r = korb_ext_str_new(c, p, len, c->vm->enc_locale);
+static RESULT korb_env_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len) {
+    const RESULT r = korb_ext_str_new(c, sp, p, len, c->vm->enc_locale);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* CRuby: every ENV name / value is frozen */
     return r;
@@ -282,6 +291,8 @@ static RESULT korb_m_env_class(CTX *c, korb_value self, korb_slice a) {
 /* Define the top-level ARGV array (the script's command-line arguments) and $0.
  * Called from main once the args are known. */
 void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     korb_value *slots = c->slots;
     slots[0] = (KORB_PUBLISH(c, slots), korb_ary_new(c, (uint32_t)(n > 0 ? n : 1))).value;
     korb_ref arr = KORB_REF_AT(&slots[0]);
@@ -414,17 +425,20 @@ static RESULT korb_m_env_each_kv(CTX *c, korb_value self, korb_slice a, NODE *bl
     return RESULT_OK(self);
 }
 static RESULT korb_m_env_each_key(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)   { return korb_m_env_each_kv(c, self, a, block, def_env, cself, true); }
-static RESULT korb_m_env_each_value(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_m_env_each_kv(c, self, a, block, def_env, cself, false); }
+static RESULT korb_m_env_each_value(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_m_env_each_kv(c, self, a, block, def_env, cself, false); }/* CORUBY-LEGACY(m3): cursor-io */
+
 /* ENV.key(value) → the first key whose value == value, or nil. */
 static RESULT korb_m_env_key(CTX *c, korb_value self, korb_slice a) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     (void)self;
-    RESULT err; const char *want = korb_env_name(c, KORB_SLICE_GET(a, 0), &err);   /* #to_str coercion; parks in slots[0] */
+    RESULT err; const char *want = (KORB_PUBLISH(c, slots), korb_env_value_arg(c, KORB_SLICE_GET(a, 0), &err));   /* #to_str coercion; parks in slots[0] */
     if (!want) return err;
     const size_t wl = strlen(want);
     for (char **e = environ; *e; e++) {
         uint32_t klen; const char *val; const char *key = korb_env_split(*e, &klen, &val);
         if (strlen(val) == wl && memcmp(val, want, wl) == 0)
-            return korb_env_str_new(c, key, klen);
+            return (KORB_PUBLISH(c, slots + 1), korb_env_str_new(c, key, klen));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -443,26 +457,28 @@ static RESULT korb_m_env_assoc(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_ary_push_val(c, sv[2], sv[0]));
     CHECK(korb_ary_push_val(c, sv[2], sv[1]));
     return RESULT_OK(sv[2]);
-}
+}/* CORUBY-LEGACY(m3): cursor-io */
+
 /* ENV.rassoc(value) → [key, value] of the first entry with that value, or nil. */
 static RESULT korb_m_env_rassoc(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[4];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     (void)self;
     const korb_value want = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(want) && !(AROH_IS_GC_OBJECT(want) && korb_responds_to(c, want, korb_intern_lit(c->vm, "to_str", 6))))
         return RESULT_OK(KORB_NIL);                       /* not String-like → nil, never TypeError (CRuby) */
-    RESULT err; const char *ws = korb_env_name(c, want, &err);   /* #to_str coercion; parks in slots[0] */
+    RESULT err; const char *ws = (KORB_PUBLISH(c, slots), korb_env_value_arg(c, want, &err));   /* #to_str coercion; parks in slots[0] */
     if (!ws) return err;
     const size_t wl = strlen(ws);
     for (char **e = environ; *e; e++) {
         uint32_t klen; const char *val; const char *key = korb_env_split(*e, &klen, &val);
         if (strlen(val) == wl && memcmp(val, ws, wl) == 0) {
-            sv[1] = UNWRAP(korb_env_str_new(c, key, klen));
-            sv[2] = UNWRAP(korb_env_str_new(c, val, (uint32_t)strlen(val)));
-            sv[3] = UNWRAP(korb_ary_new(c, 2));
-            CHECK(korb_ary_push_val(c, sv[3], sv[1]));
-            CHECK(korb_ary_push_val(c, sv[3], sv[2]));
-            return RESULT_OK(sv[3]);
+            slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 1), korb_env_str_new(c, key, klen)));
+            slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_env_str_new(c, val, (uint32_t)strlen(val))));
+            slots[3] = UNWRAP((KORB_PUBLISH(c, slots + 3), korb_ary_new(c, 2)));
+            CHECK((KORB_PUBLISH(c, slots + 4), korb_ary_push_val(c, slots[3], slots[1])));
+            CHECK((KORB_PUBLISH(c, slots + 4), korb_ary_push_val(c, slots[3], slots[2])));
+            return RESULT_OK(slots[3]);
         }
     }
     return RESULT_OK(KORB_NIL);

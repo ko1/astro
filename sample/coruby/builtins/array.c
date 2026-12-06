@@ -36,8 +36,7 @@ static RESULT korb_m_ary_initialize(CTX *c, korb_value self, korb_slice a, NODE 
     korb_sword_t n;
     if (UNLIKELY(!korb_to_index(slots[0], &n))) {        /* size form */
         if (KORB_BIGNUM_P(slots[0])) {                   /* a real Integer, just too large for an array size */
-            if (korb_mp_sgn(VAL2BIG(slots[0])->z) < 0) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "negative array size"));
-            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "array size too big"));
+            return (KORB_PUBLISH(c, slots), korb_raise_no_int(c, slots[0]));   /* CRuby: NUM2LONG's RangeError, also for a negative one */
         }
         korb_value sz = slots[0];                             /* else coerce via #to_int */
         RESULT ci = (KORB_PUBLISH(c, slots + 1), korb_coerce_to_int(c, &sz));
@@ -76,7 +75,9 @@ static RESULT korb_m_ary_cmp_body(CTX *c, korb_value self, korb_slice a) {
         slots[0] = o;
         RESULT ar = korb_send_impl_sp(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-        if (!KORB_ARRAY_P(ar.value)) return RESULT_OK(KORB_NIL);
+        if (ar.value == KORB_NIL) return RESULT_OK(KORB_NIL);
+        if (UNLIKELY(!KORB_ARRAY_P(ar.value)))            /* rb_check_array_type: a non-nil non-Array is a TypeError */
+            return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, ar.value)));
         o = ar.value;
     }
     slots[0] = self;                    /* root both across any <=> dispatch GC */
@@ -699,9 +700,9 @@ static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid) {
  * cannot dispatch without a CTX). */
 /* A C method that recurses through element #== / #eql? runs no Ruby frame, so it checks the stacks itself */
 /* CORUBY-TODO(m3): macro: left */
-#define KORB_ARY_RECUR_GUARD(c) do { \
-        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (c)->slots_top + 64 > (c)->slots_limit)) \
-            return korb_raise((c), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
+#define KORB_ARY_RECUR_GUARD(c, slots) do { \
+        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (slots) + 64 > (c)->slots_limit)) \
+            return korb_raise((c), (slots), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
 static RESULT korb_m_ary_eq(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */

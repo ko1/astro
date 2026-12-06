@@ -278,11 +278,11 @@ void korb_init_math(CTX *c) {
      * strand a class korb_value captured in a C local (the constant would then be
      * registered under a stale owner and never found). */
 /* CORUBY-TODO(m3): macro: left */
-#define KORB_MATH_MOD  sv[0]
+#define KORB_MATH_MOD  slots[0]
 #define KORB_FLOAT_CLS korb_builtin_class_obj(vm, KORB_C_FLOAT)
 #define KORB_CPX_CLS   korb_builtin_class_obj(vm, KORB_C_COMPLEX)
 /* CORUBY-TODO(m3): macro: left */
-#define MCONST(o, nm, n, v) do { const korb_value mv_ = (v); korb_const_define_owned(c, korb_intern(vm, nm, n), mv_, (o)); } while (0)
+#define MCONST(o, nm, n, v) do { slots[2] = (v); korb_const_define_owned(c, korb_intern(vm, nm, n), slots[2], (o)); } while (0)
     MCONST(KORB_MATH_MOD, "PI", 2, korb_float_new(c, M_PI).value);
     MCONST(KORB_MATH_MOD, "E",  1, korb_float_new(c, M_E).value);
     MCONST(KORB_FLOAT_CLS, "INFINITY", 8, korb_float_new(c, INFINITY).value);
@@ -317,7 +317,7 @@ void korb_init_math(CTX *c) {
     }
     /* slots[0] holds Math; re-read it each call — singleton alloc may move it. */
 /* CORUBY-TODO(m3): macro: left */
-#define MF(name, fn, ar) (korb_def_modfunc_vis(c, sv[0], name, korb_m_math_##fn, ar, 1))
+#define MF(name, fn, ar) korb_def_modfunc_vis(c, slots + 1, slots[0], name, korb_m_math_##fn, ar, 1)
     MF("sqrt", sqrt, 1); MF("cbrt", cbrt, 1);
     MF("sin", sin, 1); MF("cos", cos, 1); MF("tan", tan, 1);
     MF("asin", asin, 1); MF("acos", acos, 1); MF("atan", atan, 1);

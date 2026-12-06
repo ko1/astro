@@ -8,6 +8,7 @@ static RESULT korb_m_flt_uminus(CTX *c, korb_value self, korb_slice a) { (void)a
 /* Float#rationalize(eps=nil): simplest rational within eps (or within the
  * float's own rounding interval if no eps) of self. */
 static RESULT korb_m_flt_rationalize(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[2];
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     double f = SELF_FLT;
@@ -16,29 +17,38 @@ static RESULT korb_m_flt_rationalize(CTX *c, korb_value self, korb_slice a) {
     int64_t n, d;
     if (KORB_SLICE_LEN(a) >= 1) {
         double eps;
-        if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps))) return korb_raise(c, KORB_E_TYPE, 0, "not a real");
+        if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) goto slow;   /* #abs, NaN/Inf eps */
         eps = fabs(eps);
         if (eps == 0.0) return korb_flt_to_rat(c, f);          /* exact */
         /* the ceil-based CF needs a positive interval → rationalize |f| and
          * negate the numerator (matches CRuby float_rationalize). */
         const bool neg = f < 0.0;
         const double af = neg ? -f : f;
-        if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) return korb_flt_to_rat(c, f);
+        if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) goto slow;
         if (neg) n = -n;
     } else {
-        if (!korb_flt_simplest_roundtrip(f, &n, &d)) return korb_flt_to_rat(c, f);
+        if (!korb_flt_simplest_roundtrip(f, &n, &d)) goto slow;
     }
     return korb_rat_new(c, (korb_sword_t)n, (korb_sword_t)d);
+  slow:   /* p/q past int64 (1e-20) or an eps that is no plain real: prelude/numeric.rb follows rational.c */
+    sv[0] = self;
+    if (KORB_SLICE_LEN(a) == 0) return korb_send(c, sv[0], korb_intern_lit(c->vm, "__rationalize_noarg", 19), 0, 0, NULL);
+    sv[1] = KORB_SLICE_GET(a, 0);
+    return korb_send(c, sv[0], korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1, &sv[1]);
 }
 /* Rational#rationalize(eps=nil): the simplest rational within eps of self (no
  * eps → self unchanged); >1 arg → ArgumentError. */
 static RESULT korb_m_rat_rationalize(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[2];
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
-    if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) return RESULT_OK(self);
+    if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(self);
     double f = 0, eps = 0;
     korb_num_to_d(self, &f);
-    if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps))) return korb_raise(c, KORB_E_TYPE, 0, "not a real");
+    if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) {   /* nil/#abs/NaN: rational.c's steps in prelude/numeric.rb */
+        sv[0] = self; sv[1] = KORB_SLICE_GET(a, 0);
+        return korb_send(c, sv[0], korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1, &sv[1]);
+    }
     eps = fabs(eps);
     if (eps == 0.0) return RESULT_OK(self);
     const bool neg = f < 0.0; const double af = neg ? -f : f;
@@ -305,7 +315,7 @@ static RESULT korb_m_flt_divmod(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[3];
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "divmod", 0, &h); if (h) return cr; }
+        if (KORB_OBJECT_P(ov) || KORB_COMPLEX_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "divmod", 0, &h); if (h) return cr; }
         return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");

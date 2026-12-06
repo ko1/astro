@@ -77,7 +77,9 @@ static RESULT korb_ary_assoc(CTX *c, korb_value self, korb_value key, uint32_t i
             if (!KORB_CONV_CANDIDATE(sv[1]) || !korb_responds_to_coerce(c, sv[1], to_ary)) continue;
             RESULT cr = korb_send_impl(c, sv[1], to_ary, 0, 0, NULL, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!KORB_ARRAY_P(cr.value)) continue;
+            if (cr.value == KORB_NIL) continue;
+            if (UNLIKELY(!KORB_ARRAY_P(cr.value)))           /* rb_check_array_type: a non-nil non-Array is a TypeError */
+                return korb_raise_conv_mismatch(c, sv[1], cr.value, "Array", "to_ary");
             sv[1] = cr.value;
         }
         if (VAL2ARY(sv[1])->len <= idx) continue;
@@ -209,6 +211,10 @@ static RESULT korb_int_shift_arg(CTX *c, korb_value self, korb_value o, int dir,
             }
         }
         if (LIKELY(korb_to_index(o, sh_out))) return RESULT_OK(KORB_NIL);   /* Fixnum / Float / ... */
+        if (KORB_FLOAT_P(o) && !isfinite(korb_float_val(o))) {   /* rb_num2long: FloatDomainError, not a failed conversion */
+            const double d = korb_float_val(o);
+            return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+        }
         /* otherwise coerce once via #to_int, then re-check (Bignum/Fixnum) */
         const uint32_t mid = korb_intern_lit(c->vm, "to_int", 6);
         if (!KORB_OBJECT_P(o) || !korb_responds_to(c, o, mid))   /* shift keeps the "of X into Integer" wording, nil included (CRuby) */
@@ -252,17 +258,21 @@ static RESULT korb_m_int_rshift(CTX *c, korb_value self, korb_slice a) {
 /* Integer#[] — bit reference: int[i] (single bit), int[i, len] (len-bit field),
  * int[range] (bits in range).  Two's-complement semantics for negatives. */
 static RESULT korb_m_int_bitref(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[2];
     korb_value selfv = self;
     /* result = (self >> i), then: single_bit → &1 (n[i]); zero → 0; mask_len>0 →
      * low mask_len bits; mask_len==0 → all bits from the offset (endless/reversed
      * range, or n[i] with no length). */
     korb_sword_t i = 0, mask_len = 0; bool single_bit = false, zero = false;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* int[i..j] */
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, 2);
+    if (KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* int[i..j] */
         const KorbRange *rg = VAL2RANGE(KORB_SLICE_GET(a, 0));
-        if (KORB_FLOAT_P(rg->rbegin) && isinf(korb_float_val(rg->rbegin)))   /* an Infinity boundary is out of domain */
-            return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rbegin) < 0 ? "-Infinity" : "Infinity");
-        if (KORB_FLOAT_P(rg->rend) && isinf(korb_float_val(rg->rend)))
-            return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rend) < 0 ? "-Infinity" : "Infinity");
+        if (UNLIKELY((!FIXNUM_P(rg->rbegin) && rg->rbegin != KORB_NIL) || (!FIXNUM_P(rg->rend) && rg->rend != KORB_NIL))) {
+            sv[0] = selfv; sv[1] = KORB_SLICE_GET(a, 0);   /* Float / Bignum / other bounds: prelude's int_aref1 */
+            return korb_send(c, sv[0], korb_intern_lit(c->vm, "__aref_range", 12), 0, 1, &sv[1]);
+        }
+        if (UNLIKELY(rg->rbegin == KORB_NIL && rg->rend == KORB_NIL))      /* (nil..nil): CRuby compares the end with 0 */
+            return korb_raise(c, KORB_E_ARGUMENT, 0, "comparison of NilClass with 0 failed: unable to compare with zero");
         if (rg->rbegin == KORB_NIL) {                                       /* beginless (..j): result is 0 unless a bit in [0,j] is set */
             /* nz = self has any set bit in positions 0..j (two's-complement).
              * j<0 ⇒ empty range ⇒ 0; endless j ⇒ all bits ⇒ any nonzero self. */
@@ -308,7 +318,7 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value self, korb_slice a) {
                 int sgn = 0;
                 if (KORB_BIGNUM_P(iv)) sgn = korb_mp_sgn(VAL2BIG(iv)->z);
                 else if (KORB_FLOAT_P(iv) && isfinite(korb_float_val(iv))) sgn = korb_float_val(iv) < 0 ? -1 : 1;
-                else return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+                else return korb_raise_no_int(c, iv);
                 if (sgn < 0 || KORB_SLICE_LEN(a) >= 2) return RESULT_OK(LONG2FIX(0));
                 const bool neg = FIXNUM_P(selfv) ? FIX2LONG(selfv) < 0 : korb_mp_sgn(VAL2BIG(selfv)->z) < 0;
                 return RESULT_OK(LONG2FIX(neg ? 1 : 0));
@@ -318,6 +328,10 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value self, korb_slice a) {
             korb_sword_t len;
             korb_value lv = KORB_SLICE_GET(a, 1);
             if (UNLIKELY(!korb_to_index(lv, &len))) {
+                if (KORB_BIGNUM_P(lv)) {                                   /* generate_mask: 1 << len */
+                    if (korb_mp_sgn(VAL2BIG(lv)->z) > 0) return korb_raise(c, KORB_E_RANGE, 0, "shift width too big");
+                    lv = LONG2FIX(-1);                                     /* (1 << -big) - 1 == -1: all bits */
+                }
                 RESULT cr = korb_coerce_to_int(c, &lv);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (!korb_to_index(lv, &len)) return korb_raise_no_int(c, lv);
@@ -382,7 +396,8 @@ static RESULT korb_m_int_remainder(CTX *c, korb_value self, korb_slice a) {
     if (KORB_FLOAT_P(o)) {                             /* Integer#remainder(Float) → Float, truncated */
         double f = korb_float_val(o), s; korb_num_to_d(self, &s);
         if (UNLIKELY(f == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");
-        if (isinf(f) && FIXNUM_P(self)) return RESULT_OK(self);   /* x.remainder(±Infinity) is x itself (CRuby) */
+        if (UNLIKELY(isinf(f)) && FIXNUM_P(self) && s != 0.0 && (s < 0) != (f < 0))
+            return RESULT_OK(self);       /* num_remainder: x % ±Inf flips sign → x itself; same sign → Float */
         return korb_float_new(c, fmod(s, f));   /* C fmod = truncated remainder (sign of dividend) */
     }
     if (KORB_RATIONAL_P(o)) return korb_int_rat_divmod(c, self, o, 3);
@@ -483,7 +498,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
     korb_sword_t beg = 0, len = n; bool have_len = false;
     korb_value pos0 = KORB_SLICE_LEN(a) > base ? KORB_SLICE_GET(a, base) : KORB_NIL;
     if (UNLIKELY(KORB_RANGE_P(pos0) && KORB_SLICE_LEN(a) > base + 1))   /* fill(x, range, length) is invalid */
-        return korb_raise(c, KORB_E_TYPE, 0, "length invalid with range");
+        return korb_raise_no_int(c, pos0);        /* CRuby NUM2LONGs the Range as a start */
     if (KORB_RANGE_P(pos0)) {
         korb_sword_t b = 0, e = 0;
         sv[0] = v;                                    /* root the filler across the #to_int dispatch */
@@ -551,10 +566,9 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
     /* a fill region that would grow the array past what its uint32 index can hold
      * (koruby cap) is refused rather than looped to exhaustion. */
     if (UNLIKELY(beg > 0 && len > INTPTR_MAX - beg)) len = INTPTR_MAX;
-    korb_sword_t fill_end;   /* beg + len can overflow (UB): koruby's build happened to wrap */
-    if (UNLIKELY(__builtin_add_overflow(beg, len, &fill_end) || fill_end > (korb_sword_t)0x7fffffff))
+    if (UNLIKELY(beg + len > (korb_sword_t)0x7fffffff))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "argument too big");
-    sv[0] = v;                                       /* root value across any grow */
+    sv[0] = v;                                        /* root value across any grow */
     KORB_CHECK_FROZEN(c, self);   /* the coercions ran Ruby (rb_ary_modify) */
     if (len == 0 && beg > (korb_sword_t)VAL2ARY(self)->len) {   /* fill(x, 5, 0) still grows to beg (rb_ary_fill) */
         const uint32_t cur = VAL2ARY(self)->len;
@@ -574,6 +588,13 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
         for (korb_sword_t i = beg; i < beg + len; i++) ARO_STORE(c, korb_ary_owner(ary), &data[i], fv);
         return RESULT_OK(self);
     }
+    if (block != NULL && len > 0 && beg + len > (korb_sword_t)VAL2ARY(self)->len) {   /* CRuby grows to beg+len with nils before yielding */
+        const uint32_t cur = VAL2ARY(self)->len;
+        CHECK(korb_ary_ensure(c, self, (uint32_t)(beg + len) - cur));
+        KorbArray *const ga = VAL2ARY(self);
+        for (uint32_t k = ga->len; k < (uint32_t)(beg + len); k++) ARO_STORE(c, korb_ary_owner(ga), &korb_ary_ptr(ga)[k], KORB_NIL);
+        ga->len = (uint32_t)(beg + len);
+    }
     for (korb_sword_t i = beg; i < beg + len; i++) {
         if (i < 0) continue;
         if (block != NULL) {
@@ -582,6 +603,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             sv[0] = r.value;                          /* root before grow GC */
             KORB_CHECK_FROZEN(c, self);   /* the block may have frozen it (rb_ary_store) */
+            if (UNLIKELY(i >= (korb_sword_t)VAL2ARY(self)->len)) break;   /* the block shrank the array */
         }
         KorbArray *ary = VAL2ARY(self);
         if ((uint32_t)i >= ary->len) {
@@ -1581,12 +1603,10 @@ static RESULT korb_m_hash_one(CTX *c, korb_value self, korb_slice a, NODE *block
     return RESULT_OK(cnt == 1 ? KORB_TRUE : KORB_FALSE);
 }
 /* Build a fresh [k,v] pair array at *out (a rooted slot). cursor = scratch above it. */
-static RESULT korb_hash_make_pair(CTX *c, korb_value *kslot, korb_value *vslot, korb_value *out) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *cursor = c->slots_top; /* CORUBY-LEGACY(m3): hand */
-    *out = UNWRAP((KORB_PUBLISH(c, cursor), korb_ary_new(c, 2)));
-    CHECK((KORB_PUBLISH(c, cursor + 1), korb_ary_push_val(c, *out, *kslot)));
-    CHECK((KORB_PUBLISH(c, cursor + 1), korb_ary_push_val(c, *out, *vslot)));
+static RESULT korb_hash_make_pair(CTX *c, korb_value *cursor, korb_value *kslot, korb_value *vslot, korb_value *out) {
+    *out = UNWRAP(korb_ary_new(c, cursor, 2));
+    CHECK(korb_ary_push_val(c, cursor + 1, KORB_REF_AT(out), *kslot));
+    CHECK(korb_ary_push_val(c, cursor + 1, KORB_REF_AT(out), *vslot));
     return RESULT_OK(*out);
 }
 /* sort_by → array of [k,v] pairs sorted by block key */
@@ -1643,7 +1663,7 @@ static RESULT korb_hash_by_n(CTX *c, korb_value self, korb_slice a, NODE *block,
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_m_hash_to_a(c, self, KORB_SLICE_MAKE(NULL, 0))));
-    c->slots_top = slots + 1; return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots[0], a, block, def_env, cself);
+    return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_hash_min_by(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, block, def_env, cself));
@@ -1790,7 +1810,11 @@ static korb_value korb_zip_elem(korb_value arg, uint32_t i) {
             if (limv == KORB_NIL) return LONG2FIX(v);                       /* endless */
             double dl;
             if (korb_num_to_d(limv, &dl) && isinf(dl) && dl > 0) return LONG2FIX(v);   /* +∞ limit */
-            if (FIXNUM_P(limv) && v < FIX2LONG(limv)) return LONG2FIX(v);   /* finite (exclusive-ish) */
+            if (FIXNUM_P(limv)) {   /* finite: 7.step(9) includes 9; a negative step counts down */
+                const korb_sword_t lim = FIX2LONG(limv), st = FIX2LONG(stepv);
+                const bool in = st > 0 ? (excl ? v < lim : v <= lim) : st < 0 ? (excl ? v > lim : v >= lim) : true;
+                if (in) return LONG2FIX(v);
+            }
         }
     }
     return KORB_NIL;

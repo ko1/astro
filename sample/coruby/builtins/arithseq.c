@@ -148,7 +148,7 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value self, korb_slice a) {
     return korb_flt_toint(c, cnt > 0 ? cnt : 0, 0);                   /* rb_dbl2ival: a Bignum past the Fixnum range */
 }
 static RESULT korb_m_aseq_each(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    korb_value sv_[2];
+    korb_value sv_[3];
     (void)a;
     if (block == NULL) return RESULT_OK(self);
     {   /* an Integer sequence streams: a long (or endless) one must not materialize first */
@@ -184,6 +184,18 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value self, korb_slice a, NODE *bloc
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
         }
+        if (lv == KORB_NIL && (korb_aseq_generic_p(bv) || korb_aseq_generic_p(sv))) {   /* endless Rational / ...: begin + i * step, streamed */
+            for (korb_sword_t i = 0;; i++) {
+                korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);   /* the block may have moved them */
+                sv_[1] = sv; sv_[2] = LONG2FIX(i);
+                sv_[1] = UNWRAP(korb_send(c, sv_[1], korb_intern_lit(c->vm, "*", 1), 0, 1, &sv_[2]));
+                korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);
+                sv_[2] = sv_[1]; sv_[1] = bv;
+                sv_[0] = UNWRAP(korb_send(c, sv_[1], korb_intern_lit(c->vm, "+", 1), 0, 1, &sv_[2]));
+                const RESULT r = korb_block_yield(c, block, def_env, &sv_[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
     }
     sv_[0] = UNWRAP(korb_aseq_to_array(c, self));     /* materialize (rooted) */
     korb_value arr = sv_[0];
@@ -203,7 +215,10 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value self, korb_slice a) {
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
-    if (want_n) CHECK((KORB_PUBLISH(c, slots), korb_num2long(c, KORB_SLICE_GET(a, 0), &n)));
+    if (want_n) {
+        CHECK((KORB_PUBLISH(c, slots), korb_num2long(c, KORB_SLICE_GET(a, 0), &n)));
+        if (UNLIKELY(n < 0)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "attempt to take negative size"));
+    }
     const KorbArithSeq *as = VAL2ASEQ(self);   /* after the #to_int: it may have moved them */
     korb_value beginv, limv, stepv; bool excl;
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);

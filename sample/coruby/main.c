@@ -2964,19 +2964,19 @@ main(int argc, char *argv[])
     if (prelude_ast && !skip_run) {
         korb_value *pcur = c->slots + prelude_locals;
         memset(c->slots, 0, (size_t)prelude_locals * sizeof(korb_value));   /* locals + EP start clean */
-        RESULT pm = (KORB_PUBLISH(c, pcur), korb_obj_new(c, KORB_NIL));
+        RESULT pm = korb_obj_new(c, pcur, KORB_NIL);
         if (pm.state == KORB_RAISE) { korb_report_uncaught(c, pm.value); korb_io_flush_all(c->vm); return 1; }
         c->slots[-1] = pm.value;                  /* prelude self at base[-1] (bottom header) */
         korb_id_set(c->slots, korb_fid_main(korb_intern(c->vm, KORB_PRELUDE_FILE, sizeof KORB_PRELUDE_FILE - 1), true));
-        (KORB_PUBLISH(c, pcur), korb_relocate_object_methods(c));    /* before: the prelude itself asks Kernel for them */
+        korb_relocate_object_methods(c, pcur);    /* before: the prelude itself asks Kernel for them */
         RESULT pr = EVAL(c, prelude_ast, pcur);
         if (pr.state == KORB_RAISE) { korb_report_uncaught(c, pr.value); korb_io_flush_all(c->vm); return 1; }
-        (KORB_PUBLISH(c, pcur), korb_relocate_object_methods(c));  /* Object's own table is empty in CRuby: move to Kernel/BasicObject */
+        korb_relocate_object_methods(c, pcur);  /* Object's own table is empty in CRuby: move to Kernel/BasicObject */
         korb_sdi_init(c);                       /* the builtins the AOT inline sends (and C fast paths) stand for */
         c->vm->boot_done = true;                /* user `module Kernel; def require` may now shadow the builtin */
         c->vm->boot_class_serial = c->vm->class_serial;
         c->vm->main_public = false;             /* a bare `public` in the prelude does not reach the script */
-        (KORB_PUBLISH(c, pcur), korb_seed_provided_features(c));   /* CRuby-parity: fiber/pathname preload + pseudo $LOADED_FEATURES */
+        korb_seed_provided_features(c, pcur);   /* CRuby-parity: fiber/pathname preload + pseudo $LOADED_FEATURES */
         if (OPTION.no_gems) {                   /* CRuby: RbConfig / MonitorMixin come with rubygems' requires */
             pcur[0] = c->vm->kernel_mod;
             (void)korb_send_sp(c, pcur + 1, korb_intern_lit(c->vm, "__korb_hide_rbconfig", 20), 0, 0);
@@ -2989,7 +2989,7 @@ main(int argc, char *argv[])
             const char *const ext = OPTION.extenc ? OPTION.extenc : OPTION.kcode;
             if (ext) {
                 pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Encoding", 8));
-                pcur[1] = (KORB_PUBLISH(c, pcur + 1), korb_str_new(c, ext, (uint32_t)strlen(ext))).value;
+                pcur[1] = korb_str_new(c, pcur + 1, ext, (uint32_t)strlen(ext)).value;
                 if (korb_send_sp(c, pcur + 2, korb_intern(c->vm, "default_external=", 17), 0, 1).state != KORB_NORMAL) {
                     fprintf(stderr, "%s: unknown encoding name - %s (RuntimeError)\n", korb_progname, ext);
                     return 1;
@@ -2997,7 +2997,7 @@ main(int argc, char *argv[])
             }
             if (OPTION.intenc) {
                 pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Encoding", 8));
-                pcur[1] = (KORB_PUBLISH(c, pcur + 1), korb_str_new(c, OPTION.intenc, (uint32_t)strlen(OPTION.intenc))).value;
+                pcur[1] = korb_str_new(c, pcur + 1, OPTION.intenc, (uint32_t)strlen(OPTION.intenc)).value;
                 if (korb_send_sp(c, pcur + 2, korb_intern(c->vm, "default_internal=", 17), 0, 1).state != KORB_NORMAL) {
                     fprintf(stderr, "%s: unknown encoding name - %s (RuntimeError)\n", korb_progname, OPTION.intenc);
                     return 1;
@@ -3060,7 +3060,7 @@ main(int argc, char *argv[])
         /* builtin/exception class objects are now set up inside korb_ctx_new
          * (they must exist before core-method registration). */
         {
-            RESULT mr = (KORB_PUBLISH(c, toplevel_cursor), korb_obj_new(c, KORB_NIL));   /* klass=nil → `main` */
+            RESULT mr = korb_obj_new(c, toplevel_cursor, KORB_NIL);   /* klass=nil → `main` */
             if (mr.state == KORB_RAISE) { korb_report_uncaught(c, mr.value); korb_io_flush_all(c->vm); return 1; }
             c->slots[-1] = mr.value;                  /* main self at base[-1] (bottom header) */
             c->vm->top_self = mr.value;               /* every required file's top level runs as this same `main` */
@@ -3080,9 +3080,9 @@ main(int argc, char *argv[])
         /* TOPLEVEL_BINDING: a Binding over the (persistent) toplevel frame. */
         {
             /* no locals yet: -r libraries run before the main script is parsed in CRuby (filled in below) */
-            RESULT tb = (KORB_PUBLISH(c, toplevel_cursor), korb_make_binding(c, c->slots,
+            RESULT tb = korb_make_binding(c, toplevel_cursor, c->slots,
                                           korb_binding_tbl_flat(main_local_syms, 0), 0,
-                                          c->slots[-1], 0));
+                                          c->slots[-1], 0);
             if (tb.state == KORB_NORMAL)
                 korb_const_define(c, korb_intern(c->vm, "TOPLEVEL_BINDING", 16), tb.value);
         }
@@ -3100,14 +3100,14 @@ main(int argc, char *argv[])
                 char *save = NULL;
                 for (char *t = strtok_r(dup, ":", &save); t; t = strtok_r(NULL, ":", &save))
                     if (*t) strvec_push(&dirs, t);
-                while (dirs.n-- > 0) (KORB_PUBLISH(c, toplevel_cursor), korb_load_path_unshift(c, dirs.v[dirs.n], false));
+                while (dirs.n-- > 0) korb_load_path_unshift(c, toplevel_cursor, dirs.v[dirs.n], false);
                 free(dirs.v);
                 free(dup);
             }
         }
         if (OPTION.field_sep) {                 /* -Fpattern: $; = Regexp.new(pattern) (ruby.c's rb_reg_new) */
             toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "Regexp", 6));
-            const RESULT sr = (KORB_PUBLISH(c, toplevel_cursor + 1), korb_str_new(c, OPTION.field_sep, (uint32_t)strlen(OPTION.field_sep)));
+            const RESULT sr = korb_str_new(c, toplevel_cursor + 1, OPTION.field_sep, (uint32_t)strlen(OPTION.field_sep));
             if (sr.state == KORB_NORMAL) {
                 toplevel_cursor[1] = sr.value;
                 const RESULT rr = korb_send_sp(c, toplevel_cursor + 2, korb_intern(c->vm, "new", 3), 0, 1);
@@ -3117,7 +3117,7 @@ main(int argc, char *argv[])
         if (OPTION.rec_sep_given) {             /* -0[octal]: $/ (and its alias $-0), frozen */
             korb_value sep = KORB_NIL;
             if (OPTION.rec_sep) {
-                const RESULT sr = (KORB_PUBLISH(c, toplevel_cursor), korb_str_new(c, OPTION.rec_sep, OPTION.rec_sep_len));
+                const RESULT sr = korb_str_new(c, toplevel_cursor, OPTION.rec_sep, OPTION.rec_sep_len);
                 if (sr.state == KORB_NORMAL) {
                     sep = sr.value;
                     ((AroObjectHeader *)(uintptr_t)sep)->flags |= KORB_FL_FROZEN;
@@ -3128,10 +3128,10 @@ main(int argc, char *argv[])
         }
         free(c->vm->parse_warns);
         c->vm->parse_warns = script_warns; c->vm->parse_warns_len = script_warns_len;
-        (KORB_PUBLISH(c, toplevel_cursor), korb_flush_parse_warnings(c));   /* the script's parse warnings, now that $VERBOSE is set */
+        korb_flush_parse_warnings(c, toplevel_cursor);   /* the script's parse warnings, now that $VERBOSE is set */
         if (OPTION.inplace) {                   /* -i[ext]: ARGF.inplace_mode = ext */
             toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "ARGF", 4));
-            toplevel_cursor[1] = (KORB_PUBLISH(c, toplevel_cursor + 1), korb_str_new(c, OPTION.inplace, (uint32_t)strlen(OPTION.inplace))).value;
+            toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, OPTION.inplace, (uint32_t)strlen(OPTION.inplace)).value;
             (void)korb_send_sp(c, toplevel_cursor + 2, korb_intern(c->vm, "inplace_mode=", 13), 0, 1);
         }
 #ifndef KORUBY_EMBED   /* an embedded program never comes from stdin */
@@ -3145,7 +3145,7 @@ main(int argc, char *argv[])
 #endif
         if (data_offset >= 0) {          /* DATA = the script itself, seeked past __END__ */
             toplevel_cursor[0] = korb_const_get(c->vm, korb_intern(c->vm, "File", 4));
-            toplevel_cursor[1] = (KORB_PUBLISH(c, toplevel_cursor + 1), korb_str_new(c, src_name, (uint32_t)strlen(src_name))).value;
+            toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, src_name, (uint32_t)strlen(src_name)).value;
             const RESULT fr = korb_send_sp(c, toplevel_cursor + 2, korb_intern(c->vm, "open", 4), 0, 1);
             if (fr.state == KORB_NORMAL) {
                 toplevel_cursor[0] = fr.value;
@@ -3155,7 +3155,7 @@ main(int argc, char *argv[])
                     korb_const_define(c, korb_intern(c->vm, "DATA", 4), toplevel_cursor[0]);
             }
         }
-        for (int k = load_dirs.n; k-- > 0; ) (KORB_PUBLISH(c, toplevel_cursor), korb_load_path_unshift(c, load_dirs.v[k], true));
+        for (int k = load_dirs.n; k-- > 0; ) korb_load_path_unshift(c, toplevel_cursor, load_dirs.v[k], true);
         /* CRuby loads rubygems at startup unless --disable-gems, and a program
          * that requires a gem by name needs its Kernel#require hook installed
          * before -r and before the program runs.  A koruby install with no
@@ -3166,7 +3166,7 @@ main(int argc, char *argv[])
             const uint32_t vsym = korb_intern(c->vm, "$VERBOSE", 8);
             toplevel_cursor[0] = korb_const_get(c->vm, vsym);
             korb_const_define(c, vsym, KORB_NIL);
-            const RESULT gr = (KORB_PUBLISH(c, toplevel_cursor + 1), korb_require_feature(c, "rubygems"));
+            const RESULT gr = korb_require_feature(c, toplevel_cursor + 1, "rubygems");
             korb_const_define(c, vsym, toplevel_cursor[0]);
             if (gr.state == KORB_RAISE) {
                 char enm[128];
@@ -3180,15 +3180,15 @@ main(int argc, char *argv[])
             RESULT rr;
             if (!OPTION.no_gems) {                /* -r goes through Kernel#require (rubygems activates bundled gems: -rdrb/drb) */
                 toplevel_cursor[0] = c->slots[-1];   /* main */
-                toplevel_cursor[1] = (KORB_PUBLISH(c, toplevel_cursor + 1), korb_str_new(c, req_libs.v[k], (uint32_t)strlen(req_libs.v[k]))).value;
+                toplevel_cursor[1] = korb_str_new(c, toplevel_cursor + 1, req_libs.v[k], (uint32_t)strlen(req_libs.v[k])).value;
                 rr = korb_send_sp(c, toplevel_cursor + 2, korb_intern(c->vm, "require", 7), 0, 1);
             } else {
-                rr = (KORB_PUBLISH(c, toplevel_cursor), korb_require_feature(c, req_libs.v[k]));
+                rr = korb_require_feature(c, toplevel_cursor, req_libs.v[k]);
             }
             if (rr.state == KORB_RAISE) { korb_report_uncaught(c, rr.value); korb_io_flush_all(c->vm); return 1; }
         }
         if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* the main script did not parse: report, then at_exit */
-            if (!(KORB_PUBLISH(c, toplevel_cursor + 4), korb_report_main_syntax(c, c->vm->script_name ? c->vm->script_name : "-")))
+            if (!korb_report_main_syntax(c, toplevel_cursor + 4, c->vm->script_name ? c->vm->script_name : "-"))
                 fputs(c->vm->syntax_report, stderr);
             bool ex = false;
             const int hs = korb_drain_at_exit_x(c, toplevel_cursor + 4, &ex, NULL);
@@ -3211,9 +3211,9 @@ main(int argc, char *argv[])
         RESULT r = EVAL(c, ast, toplevel_cursor);
         clock_gettime(CLOCK_MONOTONIC, &t1);
         {   /* the main thread's Fiber scheduler runs to completion before at_exit (CRuby) */
-            extern RESULT korb_fiber_thread_end(CTX *);
+            extern RESULT korb_fiber_thread_end(CTX *, korb_value *);
             toplevel_cursor[0] = r.value;
-            const RESULT fr = (KORB_PUBLISH(c, toplevel_cursor + 4), korb_fiber_thread_end(c));
+            const RESULT fr = korb_fiber_thread_end(c, toplevel_cursor + 4);
             r.value = toplevel_cursor[0];
             if (UNLIKELY(fr.state == KORB_RAISE) && r.state != KORB_RAISE) r = fr;
         }
@@ -3230,8 +3230,8 @@ main(int argc, char *argv[])
              * quietly here hides the bug (and truncates whatever the script was
              * printing), so report it the way CRuby does.  A bare KORB_RETURN is
              * different: `return` at top level legitimately ends the script. */
-            RESULT lj = (KORB_PUBLISH(c, toplevel_cursor), korb_raise(c, KORB_E_LOCALJUMP, 0, "%s",
-                                   korb_break_blk_prelude_p(c) ? "unexpected break" : "break from proc-closure"));
+            RESULT lj = korb_raise(c, toplevel_cursor, KORB_E_LOCALJUMP, 0, "%s",
+                                   korb_break_blk_prelude_p(c) ? "unexpected break" : "break from proc-closure");
             r = RESULT_RAISE_(lj.value);
         }
         toplevel_cursor[0] = KORB_NIL;                    /* the main exception, rooted across at_exit */
@@ -3242,7 +3242,7 @@ main(int argc, char *argv[])
                 toplevel_cursor[0] = r.value;
                 /* nothing rescued it, so nothing snapshotted its positions: at_exit's $! and the
                  * report's #detailed_message (error_highlight) read #backtrace_locations */
-                (void)(KORB_PUBLISH(c, toplevel_cursor), korb_capture_backtrace(c, NULL));
+                (void)korb_capture_backtrace(c, toplevel_cursor, NULL);
                 uncaught = true;
             }
         }
@@ -3263,7 +3263,7 @@ main(int argc, char *argv[])
         const int die_sig = handler_sig > 0 ? handler_sig : uncaught ? korb_uncaught_signo(c, toplevel_cursor[0], &sig_quiet) : 0;
         /* CRuby reports the uncaught exception AFTER at_exit, even when a handler called exit or abort
          * (only exit! skips it, by never returning).  Read the (possibly moved) exception back. */
-        if (uncaught && !sig_quiet) (KORB_PUBLISH(c, toplevel_cursor + 4), korb_report_uncaught_detailed(c, toplevel_cursor[0]));
+        if (uncaught && !sig_quiet) korb_report_uncaught_detailed(c, toplevel_cursor + 4, toplevel_cursor[0]);
         fflush(stdout);
         if (exit_status >= 0 || uncaught || r.state == KORB_THROW || die_sig > 0) bake_at_exit(c, ast);
         if (die_sig > 0) {   /* even over an at_exit's exit, as CRuby */

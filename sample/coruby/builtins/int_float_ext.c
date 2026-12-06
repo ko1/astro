@@ -441,7 +441,7 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value self, korb_slice a) {
             RESULT cr = korb_coerce_to_ary(c, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value != KORB_TRUE) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
-            KORB_SLICE_SET(a, k, ov);
+            KORB_REF_SET(KORB_SLICE_GET(a, k), ov);
         }
     }
     /* rb_ary_difference_multi: an argument is a set only when both it and self are longer than KORB_ARY_SMALL */
@@ -598,7 +598,7 @@ static RESULT korb_copy_gen_ivars(CTX *c, korb_value self, korb_value *pdst) {
         if (h == KORB_NIL || i >= VAL2HASH(h)->len) break;
         sv[0] = korb_hash_pairs(VAL2HASH(h))[2 * i];
         sv[1] = korb_hash_pairs(VAL2HASH(h))[2 * i + 1];
-        CHECK(korb_ivar_set(c, *pdst, sv[0], sv[1]));
+        CHECK(korb_ivar_set(c, KORB_REF_AT(pdst), sv[0], sv[1]));
     }
     return RESULT_OK(*pdst);
 }
@@ -723,7 +723,12 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         slots[1] = (korb_value)nre;
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
         gen_done = true;
-        slots[2] = self;                    /* CRuby calls #initialize_copy(orig) after copying */
+        if (sub) {   /* a Regexp subclass: its #initialize_copy must see the class */
+            const korb_value dk = korb_copy_klass(c, slots[0], self);
+            if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); }
+            klass_done = true;
+        }
+        slots[2] = self;                   /* CRuby calls #initialize_copy(orig) after copying */
         RESULT icr = (KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done));
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE) {   /* Range → fresh (unfrozen) copy (literals/Range.new are frozen) */
@@ -763,7 +768,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         KorbEnumerator *ne = (KORB_PUBLISH(c, slots + 2), korb_alloc(c, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR));
         const KorbEnumerator *se = (const KorbEnumerator *)(uintptr_t)slots[1];   /* re-read: alloc may have GC-moved the source */
         ne->cursor = 0;                                    /* a copy starts its own external iteration (CRuby) */
-        ne->mode = se->mode; ne->op = se->op;
+        ne->mode = se->mode; ne->op = se->op; ne->lazy = se->lazy;
         korb_klass_word_sync(c, (korb_value)(uintptr_t)ne);
         ne->size_inf = se->size_inf; ne->size_unknown = se->size_unknown;
         ne->size = se->size;
@@ -930,6 +935,8 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value self, korb_slice a) {
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     int fmode = -1;                                       /* -1 preserve, 0 unfreeze, 1 freeze */
     const uint32_t n = KORB_SLICE_LEN(a);
+    if (UNLIKELY(n > 1 || (n == 1 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)))))   /* clone(freeze: nil): no positional */
+        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n - ((n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? 1u : 0u)));
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
         const korb_value h = KORB_SLICE_GET(a, n - 1);
         const int32_t fi = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
@@ -1031,8 +1038,7 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value self, korb_slice a) {
 /* product(other, ...) → cartesian product as an array of rows. */
 static RESULT korb_m_ary_product(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value sv[1];
-    uint32_t na = KORB_SLICE_LEN(a);
-    if (na > 15) return korb_raise(c, KORB_E_NOTIMPL, 0, "Array#product with >16 arrays is not supported");
+    const uint32_t na = KORB_SLICE_LEN(a);
     /* collect [self, *args] into a rooted array, coercing each arg via #to_ary. */
     korb_value cargs = UNWRAP(korb_ary_new(c, na + 1));
     CHECK(korb_ary_push_val(c, cargs, self));
@@ -1043,6 +1049,9 @@ static RESULT korb_m_ary_product(CTX *c, korb_value self, korb_slice a, NODE *bl
                 korb_value cv = sv[0];
                 const RESULT cr = korb_check_funcall(c, &cv, korb_intern_lit(c->vm, "to_ary", 6));
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (UNLIKELY(cr.value != KORB_FALSE && !KORB_ARRAY_P(cv)))
+                    return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
+                                      korb_coerce_name(c, KORB_SLICE_GET(a, j)), korb_coerce_name(c, KORB_SLICE_GET(a, j)), korb_coerce_name(c, cv));
                 sv[0] = cv;
             }
             if (UNLIKELY(!KORB_ARRAY_P(sv[0])))
@@ -1050,51 +1059,65 @@ static RESULT korb_m_ary_product(CTX *c, korb_value self, korb_slice a, NODE *bl
         }
         CHECK(korb_ary_push_val(c, cargs, sv[0]));
     }
-    uint32_t k = na + 1;                                  /* self + args */
+    const uint32_t k = na + 1;                            /* self + args */
+    korb_value ibuf;                                        /* lens[k] + idx[k], GC-managed: no cap on the number of arrays (CRuby) */
+    {
+        char *const z = calloc(k, 2 * sizeof(uint32_t));
+        if (UNLIKELY(z == NULL)) abort();
+        const RESULT br = korb_str_new(c, z, k * (uint32_t)(2 * sizeof(uint32_t)));
+        free(z);
+        ibuf = UNWRAP(br);
+    }
     #define ARR_J(j) (VAL2ARY(korb_ary_ptr(VAL2ARY(cargs))[(j)]))
-    uint32_t lens[16];
+    #define LENS ((uint32_t *)korb_str_data_w(ibuf))   /* re-read: an allocation may move it */
+    #define IDX (LENS + k)
     uint64_t total = 1;
     for (uint32_t j = 0; j < k; j++) {
-        lens[j] = ARR_J(j)->len;
+        const uint32_t lj = LENS[j] = ARR_J(j)->len;
         /* CRuby raises RangeError when the number of products can't fit; koruby
          * array sizes are uint32, so cap at INT32_MAX (also avoids uint64 overflow
          * silently wrapping and then looping to exhaustion). */
-        if (lens[j] != 0 && total > (uint64_t)0x7fffffff / lens[j]) {
-            if (block == NULL) return korb_raise(c, KORB_E_RANGE, 0, "too big to product");
+        if (lj != 0 && total > (uint64_t)0x7fffffff / lj) {
+            if (block == NULL) {   /* CRuby: RangeError only when the count overflows a long; otherwise the allocation fails */
+                uint64_t t = 1; bool ovf = false;
+                for (uint32_t r = 0; r < k && !ovf; r++) { const uint64_t l = ARR_J(r)->len; if (l != 0 && t > (uint64_t)INT64_MAX / l) ovf = true; else t *= l; }
+                if (ovf) return korb_raise(c, KORB_E_RANGE, 0, "too big to product");
+                return korb_raise_nested(c, "Object", "NoMemoryError", "failed to allocate memory");
+            }
             total = UINT64_MAX;                       /* with a block nothing is collected: just iterate (CRuby) */
-            for (uint32_t r = j; r < k; r++) { lens[r] = ARR_J(r)->len; if (lens[r] == 0) total = 0; }
+            for (uint32_t r = j; r < k; r++) { LENS[r] = ARR_J(r)->len; if (LENS[r] == 0) total = 0; }
             break;
         }
-        total *= lens[j];
+        total *= lj;
     }
     /* with a block: yield each combination, return self (no result array) */
     if (block != NULL) {
         if (total == 0) return RESULT_OK(self);
-        uint32_t bidx[16] = {0};
         for (uint64_t t = 0; t < total; t++) {
             sv[0] = UNWRAP(korb_ary_new(c, k));   /* row at slots[0] */
             korb_value row = sv[0];
-            for (uint32_t j = 0; j < k; j++) CHECK(korb_ary_push_val(c, row, korb_ary_ptr(ARR_J(j))[bidx[j]]));
+            for (uint32_t j = 0; j < k; j++) CHECK(korb_ary_push_val(c, row, korb_ary_ptr(ARR_J(j))[IDX[j]]));
             RESULT r = korb_block_yield(c, block, def_env, &sv[0], 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            for (int j = (int)k - 1; j >= 0; j--) { if (++bidx[j] < lens[j]) break; bidx[j] = 0; }
+            for (int j = (int)k - 1; j >= 0; j--) { if (++IDX[j] < LENS[j]) break; IDX[j] = 0; }
         }
         return RESULT_OK(self);
     }
     uint32_t capa = total > 0 && total < 0x40000000ull ? (uint32_t)total : 4;
     korb_value dst = UNWRAP(korb_ary_new(c, capa));
     if (total == 0) return RESULT_OK(dst);
-    uint32_t idx[16] = {0};
     for (uint64_t t = 0; t < total; t++) {
         sv[0] = UNWRAP(korb_ary_new(c, k));    /* row, rooted at slots[0] */
         korb_value row = sv[0];
         for (uint32_t j = 0; j < k; j++) {
-            korb_value e = korb_ary_ptr(ARR_J(j))[idx[j]];
+            korb_value e = korb_ary_ptr(ARR_J(j))[IDX[j]];
             CHECK(korb_ary_push_val(c, row, e));
         }
         CHECK(korb_ary_push_val(c, dst, sv[0]));
-        for (int j = (int)k - 1; j >= 0; j--) { if (++idx[j] < lens[j]) break; idx[j] = 0; }
+        for (int j = (int)k - 1; j >= 0; j--) { if (++IDX[j] < LENS[j]) break; IDX[j] = 0; }
     }
+    #undef LENS
+    #undef IDX
     #undef ARR_J
     return RESULT_OK(dst);
 }
