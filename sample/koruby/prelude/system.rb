@@ -1119,7 +1119,13 @@ class File
         else obj
         end
     unless s.is_a?(String)
-      raise TypeError, "no implicit conversion of #{obj.nil? ? 'nil' : obj.class} into String"
+      nm = ->(v) { v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class }
+      if obj.respond_to?(:to_path)          # CRuby names what #to_path gave
+        raise TypeError, "no implicit conversion of #{nm.(s)} into String"
+      elsif obj.respond_to?(:to_str)
+        raise TypeError, "can't convert #{obj.class} into String (#{obj.class}#to_str gives #{nm.(s)})"
+      end
+      raise TypeError, "no implicit conversion of #{nm.(obj)} into String"
     end
     unless s.encoding.ascii_compatible?   # before the NUL scan: UTF-16/32 paths are full of NUL bytes
       raise Encoding::CompatibilityError, "path name must be ASCII-compatible (#{s.encoding}): #{s.inspect}"
