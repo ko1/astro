@@ -28,6 +28,11 @@ class StringScanner
     @fixed_anchor = fixed_anchor ? true : false
   end
 
+  # CRuby keeps the scan state in a C struct, so a frozen scanner still scans; here the state is ivars,
+  # so freezing only sets the flag the user sees (#frozen? is true) and the ivars stay writable.
+  def freeze; @__frozen = true; self; end
+  def frozen? = @__frozen == true
+
   def self.must_C_version; self; end
 
   def fixed_anchor? = @fixed_anchor
@@ -115,7 +120,7 @@ class StringScanner
       # \A / ^ / $ refer to the REST of the string unless fixed_anchor is set,
       # so those patterns have to match a real slice (the offset form below
       # would anchor them to the original string).
-      m = pattern.match(rest)
+      m = pattern.send(:__match_byte, rest, 0)
       @md_base = @pos                    # m was taken on the rest: #pre_match puts the head back
       (m && m.begin(0) == 0) ? [m[0], m] : nil
     else
@@ -155,6 +160,8 @@ class StringScanner
         i += 1 if src[i] == "]"                        # a leading ] is a member
         next
       elsif ch == "^"
+        return true
+      elsif ch == "(" && (src[i + 1, 3] == "?<=" || src[i + 1, 3] == "?<!")   # a lookbehind must not see before the cursor (CRuby matches the rest)
         return true
       end
       i += 1
@@ -255,7 +262,7 @@ class StringScanner
     __check_encoding(re)
     if !@fixed_anchor && re.is_a?(Regexp) && __anchored?(re)
       sub = rest
-      m = re.match(sub) or return (@md = nil)
+      m = re.send(:__match_byte, sub, 0) or return (@md = nil)
       @md = m
       @md_base = @pos
       stop_b = @pos + m.byteoffset(0)[1]

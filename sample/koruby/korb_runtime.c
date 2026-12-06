@@ -9447,6 +9447,13 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     }
     if (ssing != KORB_NIL) CHECK(korb_singleton_copy(c, slots + 2, slots[1], ssing));
     korb_caches_flush(vm);
+    /* CRuby fires the copy's method_added for every copied method: the singleton's first, then the instance methods' */
+    slots[2] = ssing;
+    if (ssing != KORB_NIL)
+        for (uint32_t i = 0; i < VAL2CLASS(slots[2])->method_cnt; i++)
+            CHECK(korb_fire_method_added(c, slots + 3, slots[1], VAL2CLASS(slots[2])->methods[i]->mid));
+    for (uint32_t i = 0; i < n && i < VAL2CLASS(slots[0])->method_cnt; i++)
+        CHECK(korb_fire_method_added(c, slots + 3, slots[1], VAL2CLASS(slots[0])->methods[i]->mid));
     return RESULT_OK(slots[1]);
 }
 
@@ -23300,6 +23307,7 @@ korb_load_path_arg(CTX *c, korb_value *slots, korb_value *v)
     const char *const cls = korb_coerce_name(c, *v);          /* nil is "nil" (CRuby); capture before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
     static const uint32_t convlen[2] = { 7, 6 };
+    bool sent = false;
     for (int i = 0; i < 2; i++) {
         korb_value recv = *v;
         const uint32_t mid = korb_intern(c->vm, conv[i], convlen[i]);
@@ -23308,9 +23316,12 @@ korb_load_path_arg(CTX *c, korb_value *slots, korb_value *v)
         const RESULT pr = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         if (KORB_STRING_P(pr.value)) { *v = pr.value; return RESULT_OK(KORB_TRUE); }
+        if (i == 1)                                          /* #to_str answered wrongly: named by the receiver */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", cls, cls, korb_coerce_name(c, pr.value));
         *v = pr.value;                                       /* #to_path may hand on a #to_str-able */
+        sent = true;
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", sent ? korb_coerce_name(c, *v) : cls);
 }
 
 /* CRuby's rb_feature_p for a $LOAD_PATH-searched feature: is `<dir>/<name>[.rb]`
