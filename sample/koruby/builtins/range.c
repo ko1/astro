@@ -164,6 +164,11 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(LONG2FIX(hi > lo ? hi - lo : 0));
 }
 static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* defined below */
+/* each-based methods on nil..nil are a TypeError (Range#to_a itself says RangeError) */
+static RESULT korb_range_iter_to_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (SELF_RANGE->rbegin == KORB_NIL && SELF_RANGE->rend == KORB_NIL) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from NilClass");
+    return korb_m_range_to_a(c, slots, self, a);
+}
 static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static inline bool korb_range_endless_p(const KorbRange *r);   /* fwd */
@@ -181,7 +186,7 @@ static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_
         return korb_m_range_size(c, slots, self, a);   /* CRuby: an Integer begin counts by #size (Bignum begin / huge Float end) */
     if (block != NULL && korb_range_endless_p(SELF_RANGE)) return korb_range_via_enum(c, slots, self, "count", a, block, def_env, cself);
     if (block != NULL || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block or non-int → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_count(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     if (KORB_SLICE_LEN(a) >= 1) {                    /* count(obj): 1 if obj in the integer range else 0 */
@@ -498,7 +503,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
             /* endless range with a non-Integer begin can't be iterated from begin */
             if (r->rend == KORB_NIL && !KORB_INTEGER_P(r->rbegin))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(r->rbegin));
-            slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+            slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
             return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
         }
         if (n > hi - lo) n = hi > lo ? hi - lo : 0;   /* clamp before narrowing */
@@ -602,7 +607,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             r = SELF_RANGE;   /* #<=> ran Ruby: the range may have moved */
             if (cmp != 2) return RESULT_OK(cmp <= 0 ? r->rend : KORB_NIL);
         }
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
         return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
     }
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* max(n) → last n descending */
@@ -662,7 +667,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
         if (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend))) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         if (KORB_OBJECT_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* a #succ that never ends: take n, not to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
@@ -753,10 +758,14 @@ static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_s
             }
             return korb_range_big_last(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end, bn);
         }
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_last(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
+    if (hi <= lo && KORB_FLOAT_P(KORB_SLICE_GET(a, 0))) {   /* empty int range: a NaN / Inf / huge Float count is never converted (CRuby) */
+        const double fd = korb_float_val(KORB_SLICE_GET(a, 0));
+        if (!(fd >= -9223372036854775808.0 && fd < 9223372036854775808.0)) return korb_ary_new(c, slots, 0);
+    }
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(n < 0)) {
         if (hi <= lo) return korb_ary_new(c, slots, 0);   /* rb_int_range_last: an empty range answers [] before the count is checked */
@@ -826,7 +835,7 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_range_big_sum(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end,
                                   KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0));   /* a Bignum end: the series in closed form too */
     if (block != NULL || nonint_init || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block / non-int init / non-int range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_sum_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     const korb_sword_t init_n = KORB_SLICE_LEN(a) >= 1 ? FIX2LONG(KORB_SLICE_GET(a, 0)) : 0;   /* a Fixnum here (nonint_init above) */
@@ -908,7 +917,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "each"));
         const RESULT er0 = korb_enum_new(c, slots + 2, slots[0], slots[1]);
         const RESULT er = korb_enum_each_like(c, er0, KORB_REF_GET(self));
@@ -1004,7 +1013,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
         return RESULT_OK(KORB_REF_GET(self));
     }
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-integer (e.g. String) range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         RESULT r = korb_m_ary_each(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
         return (r.state == KORB_NORMAL) ? RESULT_OK(KORB_REF_GET(self)) : r;
     }
@@ -1128,13 +1137,13 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
     if (block == NULL) {                              /* → Enumerator over the range's elements */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "map"));
         return korb_enum_map_like(korb_enum_new(c, slots + 2, slots[0], slots[1]));
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-integer range → map over to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         return korb_m_ary_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0))));
@@ -1152,12 +1161,12 @@ static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_ary_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_range_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_SLICE_LEN(a) >= 1) {                    /* tally(hash) or String range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_tally(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_tally(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
     slots[0] = UNWRAP(korb_hash_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0)));
@@ -1179,7 +1188,7 @@ static RESULT korb_m_range_each_with_object(CTX *c, korb_value *slots, korb_ref 
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_each_with_object(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = KORB_SLICE_GET(a, 0);                 /* memo (rooted) */
@@ -1233,7 +1242,7 @@ static RESULT korb_range_by(CTX *c, korb_value *slots, korb_ref self, NODE *bloc
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "min_by", 6)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {     /* non-integer range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return (want < 0 ? korb_m_ary_min_by : korb_m_ary_max_by)(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
     }
     if (hi <= lo) return RESULT_OK(KORB_NIL);
@@ -1250,7 +1259,7 @@ static RESULT korb_range_by(CTX *c, korb_value *slots, korb_ref self, NODE *bloc
 }
 /* min_by(n) / max_by(n): the elements as an Array, then Array's n-extreme (the Enumerable form) */
 static RESULT korb_range_by_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool want_max) {
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1265,7 +1274,7 @@ static RESULT korb_m_ary_sort_by(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_range_sort_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "sort_by", 7)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "sort_by", a, block, def_env, cself);
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));      /* materialize, then Array#sort_by */
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));      /* materialize, then Array#sort_by */
     return korb_m_ary_sort_by(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_reverse_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1341,7 +1350,7 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value *slots, korb_ref self
         return RESULT_OK(KORB_REF_GET(self));
     }
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         RESULT r = korb_m_ary_reverse_each(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
         return (r.state == KORB_NORMAL) ? RESULT_OK(KORB_REF_GET(self)) : r;
     }
@@ -1385,7 +1394,7 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid slice size");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_each_slice(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                 /* array of slices */
@@ -1543,7 +1552,7 @@ static RESULT korb_m_range_minmax(CTX *c, korb_value *slots, korb_ref self, korb
  * fast paths.  A count arg on min/max (e.g. min(2)) also keeps the fast path. */
 static RESULT korb_m_range_sort_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                     NODE *block, korb_value *def_env, korb_value *cself) {
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, a));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
     if (block == NULL) return RESULT_OK(slots[0]);
     return korb_m_ary_sort(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
 }
@@ -1573,7 +1582,7 @@ static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "min", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "min", 3), entry);
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "min", a, block, def_env, cself);   /* a huge range: the block stops it */
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* min(n) { } too */
 }
 static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
@@ -1587,7 +1596,7 @@ static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "max", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "max", 3), entry);
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "max", a, block, def_env, cself);   /* a huge range: the block stops it */
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* max(n) { } too */
 }
 static RESULT korb_m_range_minmax_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
@@ -1597,30 +1606,30 @@ static RESULT korb_m_range_minmax_cmp(CTX *c, korb_value *slots, korb_ref self, 
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "minmax", 6), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "minmax", 6), entry);
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "minmax", a, block, def_env, cself);   /* a huge range: the block stops it */
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_minmax(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
 }
 static RESULT korb_m_ary_chunk_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);
 static RESULT korb_m_ary_slice_when(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);
 static RESULT korb_m_range_chunk_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_chunk_while(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_slice_when(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_slice_when(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT r, const char *meth, korb_slice a);   /* fwd (array_enum.c) */
 static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_cons", a, block, def_env, cself);
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form → self (the range) */
     return korb_enum_redesc(c, slots, self, r, "each_cons", a);
 }
 static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(block != NULL && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "uniq", a, block, def_env, cself);
-    slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+    slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_uniq_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_minmax_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1637,7 +1646,7 @@ static RESULT korb_m_range_partition(CTX *c, korb_value *slots, korb_ref self, k
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "partition", 9)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_partition(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));         /* matching */
@@ -1664,7 +1673,7 @@ static RESULT korb_m_range_flat_map(CTX *c, korb_value *slots, korb_ref self, ko
     if (UNLIKELY(block == NULL)) return korb_range_enum_nb(c, slots, self, "flat_map");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_flat_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0))));
@@ -1687,7 +1696,7 @@ static RESULT korb_m_ary_drop(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_range_drop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_drop(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
@@ -1702,7 +1711,7 @@ static RESULT korb_m_range_drop_while(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "drop_while", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_drop_while(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -1725,7 +1734,7 @@ static RESULT korb_m_range_take_while(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "take_while", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → via to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take_while(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -1744,7 +1753,7 @@ static RESULT korb_range_grep(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return (keep ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -1770,7 +1779,7 @@ static RESULT korb_m_range_group_by(CTX *c, korb_value *slots, korb_ref self, ko
     if (SELF_RANGE->rend == KORB_NIL && FIXNUM_P(SELF_RANGE->rbegin)) {   /* (1..): streams until the block breaks (CRuby) */
         lo = FIX2LONG(SELF_RANGE->rbegin); hi = FIXNUM_MAX;
     } else if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_group_by(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = UNWRAP(korb_hash_new(c, slots, 4));     korb_ref h = KORB_REF_AT(&slots[0]);
@@ -1796,7 +1805,7 @@ static RESULT korb_m_range_filter_map(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "filter_map", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_filter_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -1814,7 +1823,7 @@ static RESULT korb_m_range_each_wi(CTX *c, korb_value *slots, korb_ref self, kor
     (void)a;
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         RESULT r = korb_m_ary_each_wi(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
         return (r.state == KORB_NORMAL && block != NULL) ? RESULT_OK(KORB_REF_GET(self)) : r;
     }
@@ -1849,7 +1858,7 @@ static RESULT korb_m_range_zip(CTX *c, korb_value *slots, korb_ref self, korb_sl
         plain = KORB_ARRAY_P(av) || (KORB_RANGE_P(av) && FIXNUM_P(VAL2RANGE(av)->rbegin));
     }
     if (!plain || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* else via to_a and Array#zip's coercions */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_zip(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0))) : KORB_NIL;
@@ -1876,7 +1885,7 @@ static RESULT korb_m_range_one(CTX *c, korb_value *slots, korb_ref self, korb_sl
     bool has_pat = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_one(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     if (UNLIKELY(has_pat && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* the pattern wins */
@@ -1901,7 +1910,7 @@ static RESULT korb_m_range_find_index(CTX *c, korb_value *slots, korb_ref self, 
     if (KORB_SLICE_LEN(a) == 0 && block == NULL) return korb_range_enum_nb(c, slots, self, "find_index");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_find_index(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     bool has_arg = KORB_SLICE_LEN(a) >= 1;
@@ -1928,13 +1937,13 @@ static RESULT korb_m_range_reduce(CTX *c, korb_value *slots, korb_ref self, korb
         block = NULL;
     }
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {     /* non-integer range → reduce over to_a */
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_reduce(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
     if (block == NULL) {                                   /* symbol form */
         uint32_t na = KORB_SLICE_LEN(a), op_mid;
         if (UNLIKELY(na < 1 || !korb_reduce_op(c, KORB_SLICE_GET(a, na - 1), &op_mid))) {   /* arity / #to_str / TypeError: Array's */
-            slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+            slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
             return korb_m_ary_reduce(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
         }
         korb_sword_t i = lo;
@@ -1970,7 +1979,7 @@ static RESULT korb_range_filter(CTX *c, korb_value *slots, korb_ref self, NODE *
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "select", 6)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
-        slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return (keep ? korb_m_ary_select : korb_m_ary_reject)(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, captured_self);
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -2240,7 +2249,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → stride over to_a */
         {                                                /* a negative step yields just the first element, if any (CRuby) */
             const uint32_t stride = st > 0 && (uint64_t)st < UINT32_MAX ? (uint32_t)st : UINT32_MAX;   /* no truncation to 0 */
-            slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+            slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
             for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i = i > UINT32_MAX - stride ? UINT32_MAX : i + stride) {
                 korb_value ev = korb_ary_ptr(VAL2ARY(slots[0]))[i];
                 RESULT r = korb_block_yield(c, slots + 1, block, def_env, &ev, 1, captured_self);
