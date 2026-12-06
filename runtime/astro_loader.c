@@ -754,25 +754,32 @@ astro_ld_stats_report(void)
 {
     uint64_t sum = astro_ld_st.success;
     for (int i = 1; i < ASTRO_LD_W__N; i++) sum += astro_ld_st.cnt[i];
-    fprintf(stderr, "astro_ld: astro_cs_load calls=%llu bound=%llu not_baked(stay interpreter, not a weave failure)=%llu\n",
+    // ASTRO_LD_STATS=/abs/path appends the report there (one buffered write per process), else stderr.
+    const char *const dst = getenv("ASTRO_LD_STATS");
+    FILE *out = dst && dst[0] == '/' ? fopen(dst, "a") : NULL;
+    if (!out) out = stderr;
+    fprintf(out, "astro_ld: pid=%d\n", (int)getpid());
+    fprintf(out, "astro_ld: astro_cs_load calls=%llu bound=%llu not_baked(stay interpreter, not a weave failure)=%llu\n",
             (unsigned long long)astro_cs_ld_calls, (unsigned long long)(astro_cs_ld_calls - astro_cs_ld_unbaked),
             (unsigned long long)astro_cs_ld_unbaked);
-    fprintf(stderr, "astro_ld: weave attempts=%llu success=%llu failed=%llu\n",
+    fprintf(out, "astro_ld: weave attempts=%llu success=%llu failed=%llu\n",
             (unsigned long long)astro_ld_st.attempts, (unsigned long long)astro_ld_st.success,
             (unsigned long long)(astro_ld_st.attempts - astro_ld_st.success));
     for (int i = 1; i < ASTRO_LD_W__N; i++) {
         if (!astro_ld_st.cnt[i]) continue;
-        fprintf(stderr, "astro_ld:   fail %-16s %llu\n", astro_ld_why_name[i], (unsigned long long)astro_ld_st.cnt[i]);
+        fprintf(out, "astro_ld:   fail %-16s %llu\n", astro_ld_why_name[i], (unsigned long long)astro_ld_st.cnt[i]);
         for (int k = 0; k < ASTRO_LD_EX && k < (int)astro_ld_st.cnt[i]; k++)
-            fprintf(stderr, "astro_ld:     e.g. %s reloc=%u val=%lld sym=%s\n", astro_ld_st.ex[i][k].sd,
+            fprintf(out, "astro_ld:     e.g. %s reloc=%u val=%lld sym=%s\n", astro_ld_st.ex[i][k].sd,
                     astro_ld_st.ex[i][k].rtype, astro_ld_st.ex[i][k].val, astro_ld_st.ex[i][k].sym);
     }
-    fprintf(stderr, "astro_ld: sum check: success+reasons=%llu attempts=%llu legacy(n=%u failed=%u)\n",
+    fprintf(out, "astro_ld: sum check: success+reasons=%llu attempts=%llu legacy(n=%u failed=%u)\n",
             (unsigned long long)sum, (unsigned long long)astro_ld_st.attempts, astro_ld_stats.n, astro_ld_stats.failed);
     if (sum != astro_ld_st.attempts || astro_ld_st.success != astro_ld_stats.n) {
-        fprintf(stderr, "astro_ld: STATS MISMATCH\n");
+        fprintf(out, "astro_ld: STATS MISMATCH\n");
+        fflush(out);
         abort();
     }
+    if (out != stderr) fclose(out);
 }
 
 bool

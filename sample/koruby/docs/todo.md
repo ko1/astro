@@ -2623,3 +2623,10 @@ coruby（保守的 GC）との比較で「正確・動かさない」の枠に�
   - STRESS 64（1/4 shard）: cov_fn289_1201:461-462、cov_marshook347_1202 の @proc の 2 行（素と同じもの）。
   - 理由が分かっていて、この項では扱わないもの: cov_convrepl_1206:102 と todoD0_p3batch_1206（止めた agent のテストだけが入り、直しは入っていない）、todoAQ_p3batch_1206:21,23,24,29（上の todoAQ の 4 件）、todoC1_p3batch_1206:6（CRuby 側の出力が揺れる件）。
   - gate は NEW を「15 files」と数えるが、名前が出たのは 13 ファイル。残りの 2 ファイルは未確認。
+
+- [ ] weave（loader-only の `astro_cs_instantiate`）の失敗統計（2026-12-07 weave agent、trials/2026-12-07-koruby-weave-fail-stats）
+  - 実ワークロード（optcarrot・rubyharness/bench 54 本）では weave の失敗 0 件（first / all / --compiled-only）。`all` の `already_woven`（61〜69 件）は同じ NODE の重複呼び出しで、失敗ではない（直さなくてよい）。
+  - 失敗した body は既定では interpreter のまま正常に走り、`--compiled-only` では exit 7（人為的に op/*.o を消して確認済み）。
+  - 未確認: no_inline の子（code_repo の body でないもの）の dispatcher が interpreter のままか。観測点が要る。
+  - 未確認: `make test` が loader を通っていない（ASTRO_LD_STATS の出力ファイルが作られなかった）。store を焼いた構成で再度取る。
+  - 未確認: 理由 6（穴の値が即値に入らない）・7（dlsym・stub・GOT）の出力経路は、まだ 1 度も走らせていない。
