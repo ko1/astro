@@ -2454,6 +2454,8 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_modname367_1201.rb（網。Module の名前・set_temporary_name・命名の規則、出力 96 行、不一致 12 ラベル）: `name.encoding` が CRuby は匿名の入れ子 / `const_set` の名前で ASCII-8BIT・`set_temporary_name` の名前で UTF-8、koruby は US-ASCII（10 行）・特異クラスへの `set_temporary_name` が CRuby は `#<Class:#<Object:0x…>>` のまま（名前を付けない）、koruby は `x<y>` を付ける。他の命名の規則（const_set・入れ子・remove_const 後・dup・refinement など）は一致。
 - [P3][S] cov_hinsp368_1201.rb（網。Hash#inspect の Symbol key の書式 約 120 形 + 非 Symbol key 30 + 容器 + pp、出力 235 行、不一致 7 ラベル）: 値は全部一致（`{a: 1}` / `{"a b": 1}` / `{"+": 1}` の出し分け）。違いは `inspect.encoding`（不正バイトの Symbol や ISO-8859-1 / EUC-JP の Symbol で CRuby は元の encoding・ASCII-8BIT、koruby は US-ASCII）と UTF-16LE の Symbol key で CRuby は Encoding::CompatibilityError・koruby は通す、`{ }.method(:to_s).original_name` が CRuby は :inspect（alias）・koruby は :to_s。
 - [-] cov_masgn362_1201.rb（網。多重代入の評価順と変換プロトコル（左辺 25 形 × 右辺 25 種、右辺の splat 20 形 × 左辺 9 形、代入式の値・連鎖・交換など 約 70）、出力 771 行）: **不一致 0**（素・STRESS 7・64・重い構成のどれも）。todo なし。
+- [P3][S] cov_hash_cmp_1206.rb:lt_bad_to_hash（covE0、出力 7 行。差の 2 件はテストから外した）: `{} < o`（`o.to_hash` が Integer を返す）の TypeError の文言。CRuby は "can't convert BadTH into Hash (BadTH#to_hash gives Integer)"、koruby は "no implicit conversion of BadTH into Hash"。
+- [P3][S] cov_hash_cmp_1206.rb:default_argc（covE0、出力 55 行）: `{}.default(1, 2)` が CRuby は ArgumentError "wrong number of arguments (given 2, expected 0..1)"、koruby は nil を返す（個数を検査しない）。
 
 ## t/cruby_cov との差（2026-12-01〜）
 
