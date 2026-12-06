@@ -1126,7 +1126,7 @@ static RESULT korb_bi_cfunc_sigs(CTX *c, korb_value *slots, korb_slice a) {
 static void korb_cfunc_sig_mark(const korb_value mod, const uint32_t mid, const int arity) {
     korb_value def = KORB_NIL;
     struct korb_method *const km = korb_class_find_method(mod, mid, &def);
-    if (km != NULL && def == mod && (km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM)) {   /* the table lists prelude methods only */
+    if (km != NULL && def == mod && ((km->kind == KORB_METHOD_ISEQ && km->core) || km->kind == KORB_METHOD_DM)) {   /* prelude methods only: not a user redefinition */
         km->c_like = 1;
         km->c_arity = (int8_t)arity;
     }
