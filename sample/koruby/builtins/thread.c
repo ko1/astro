@@ -1996,9 +1996,13 @@ static struct korb_thread *korb_mutex_owner(const KorbMutex *m) {
     return (m->owner != NULL && m->owner->state == KORB_TH_DEAD) ? NULL : m->owner;
 }
 /* Every write of the owner: a rep a Mutex names is kept (mutex_held), the dead owner it replaces is let go. */
-static inline void korb_mutex_own(KorbMutex *const m, struct korb_thread *const t, KorbFiberRep *const f) {
+static inline uint64_t korb_cur_fid(const struct korb_vm *const vm) {
+    const KorbFiberRep *const f = vm->running_fiber ? vm->running_fiber : vm->root_fiber;
+    return f ? f->fid : 0;
+}
+static inline void korb_mutex_own(KorbMutex *const m, struct korb_thread *const t, const uint64_t f) {
     if (m->owner != NULL && m->owner->mutex_held != 0) m->owner->mutex_held--;
-    m->owner = t; m->owner_fiber = f;
+    m->owner = t; m->owner_fid = f;
     if (t != NULL) t->mutex_held++;
 }
 
@@ -2016,9 +2020,9 @@ korb_mutex_lock_core(CTX *c, korb_value *slots, korb_ref self, bool interruptibl
     for (;;) {
         KorbMutex *m = VAL2MUTEX(KORB_REF_GET(self));      /* park 跨ぎ毎に再導出 */
         struct korb_thread *const cur = vm->cur_thread;
-        if (korb_mutex_owner(m) == NULL) { korb_mutex_own(m, cur, vm->running_fiber); return RESULT_OK(KORB_REF_GET(self)); }
+        if (korb_mutex_owner(m) == NULL) { korb_mutex_own(m, cur, korb_cur_fid(vm)); return RESULT_OK(KORB_REF_GET(self)); }
         if (UNLIKELY(m->owner == cur))
-            return korb_raise_thread_error(c, slots, m->owner_fiber == vm->running_fiber
+            return korb_raise_thread_error(c, slots, m->owner_fid == korb_cur_fid(vm)
                                            ? "deadlock; recursive locking"
                                            : "deadlock; lock already owned by another fiber belonging to the same thread");
         korb_waitq_push(&m->wq_head, &m->wq_tail, cur);     /* ここから park まで alloc なし */
@@ -2043,9 +2047,9 @@ korb_mutex_unlock_core(CTX *c, korb_value *slots, korb_ref self)
     KorbMutex *const m = VAL2MUTEX(KORB_REF_GET(self));
     if (UNLIKELY(korb_mutex_owner(m) == NULL))
         return korb_raise_thread_error(c, slots, "Attempt to unlock a mutex which is not locked");
-    if (UNLIKELY(m->owner != vm->cur_thread || m->owner_fiber != vm->running_fiber))
+    if (UNLIKELY(m->owner != vm->cur_thread || m->owner_fid != korb_cur_fid(vm)))
         return korb_raise_thread_error(c, slots, "Attempt to unlock a mutex which is locked by another thread/fiber");
-    korb_mutex_own(m, NULL, NULL);
+    korb_mutex_own(m, NULL, 0);
     korb_waitq_wake_one(vm, &m->wq_head, &m->wq_tail);
     return RESULT_OK(KORB_REF_GET(self));
 }
@@ -2085,7 +2089,7 @@ korb_m_mutex_try_lock(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     korb_thread_boot(c);
     KorbMutex *const m = VAL2MUTEX(KORB_REF_GET(self));
     if (korb_mutex_owner(m) != NULL) return RESULT_OK(KORB_FALSE);
-    korb_mutex_own(m, c->vm->cur_thread, c->vm->running_fiber);
+    korb_mutex_own(m, c->vm->cur_thread, korb_cur_fid(c->vm));
     return RESULT_OK(KORB_TRUE);
 }
 
@@ -2102,7 +2106,7 @@ korb_m_mutex_owned_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)slots; (void)a;
     korb_thread_boot(c);
     const KorbMutex *const m = VAL2MUTEX(KORB_REF_GET(self));
-    return RESULT_OK(korb_mutex_owner(m) == c->vm->cur_thread && m->owner_fiber == c->vm->running_fiber ? KORB_TRUE : KORB_FALSE);
+    return RESULT_OK(korb_mutex_owner(m) == c->vm->cur_thread && m->owner_fid == korb_cur_fid(c->vm) ? KORB_TRUE : KORB_FALSE);
 }
 
 /* Mutex#synchronize { … } — lock; yield; ensure unlock (block の例外でも解放) */
