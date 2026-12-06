@@ -1250,6 +1250,10 @@ static RESULT korb_io_capture_default_internal(CTX *c, korb_value *slots, korb_r
  * という pipe の期待通りに振る舞わせる。 */
 static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                NODE *block, korb_value *def_env, korb_value *cself) {
+    {   const uint32_t an = KORB_SLICE_LEN(a);
+        const uint32_t np = (an > 0 && KORB_HASH_P(KORB_SLICE_GET(a, an - 1))) ? an - 1 : an;
+        if (UNLIKELY(np > 2))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", np); }
     int fds[2];
     if (pipe(fds) != 0) return korb_raise_errno(c, slots, errno, "pipe", "");
     (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
@@ -1261,7 +1265,7 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[3] = slots[0];
             slots[1 + e] = UNWRAP(korb_send(c, slots + 4, korb_intern_lit(c->vm, "allocate", 8), 0, 0));
             slots[3] = slots[1 + e]; slots[4] = LONG2FIX(fds[e]);
-            slots[5] = UNWRAP(korb_str_new(c, slots + 5, e == 0 ? "r" : "w", 1));
+            slots[5] = LONG2FIX(e == 0 ? O_RDONLY : O_WRONLY);   /* the open(2) flags, not "r" / "w" (CRuby) */
             CHECK(korb_send(c, slots + 6, korb_intern_lit(c->vm, "initialize", 10), 0, 2));
         }
     } else {
@@ -1291,6 +1295,9 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[4] = KORB_SLICE_GET(a, an - 1);
             const RESULT or_ = korb_send(c, slots + 5, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1);
             if (UNLIKELY(or_.state != KORB_NORMAL)) return or_;
+            /* autoclose: is not a pipe option; both ends still close their descriptor (CRuby) */
+            CHECK(korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)), KORB_TRUE));
+            { KorbIORep *const rd = korb_io_rep(c, slots[1]); if (rd) rd->keep_fd = 0; }
             slots[3] = slots[1];                          /* binmode: true applies to the write end too (CRuby) */
             const RESULT br = korb_send(c, slots + 4, korb_intern_lit(c->vm, "binmode?", 8), 0, 0);
             if (UNLIKELY(br.state != KORB_NORMAL)) return br;
@@ -3315,9 +3322,12 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
      * CRuby refuses rather than silently losing them */
     if (UNLIKELY(rep->rpos < rep->rlen))
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "sysread for buffered IO");
-    korb_sword_t want = 4096;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
-        CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", KORB_SLICE_LEN(a));
+    if (UNLIKELY(KORB_SLICE_GET(a, 0) == KORB_NIL))   /* the length is required (CRuby) */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Integer");
+    korb_sword_t want;
+    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
     CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
     if (want == 0) {                          /* a zero-length sysread reads nothing; 4.1 empties a given buffer */
@@ -3347,6 +3357,8 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
             continue;
         }
+        if (errno == EBADF && !(korb_io_rw(c, KORB_REF_GET(self)) & 1))   /* a write-only IO (CRuby checks up front) */
+            return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for reading");
         return korb_raise_errno(c, slots + 1, errno, "sysread", "");
     }
     if (r == 0 && want > 0) {                 /* EOF: the caller's buffer is emptied first (CRuby) */
@@ -3365,9 +3377,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[1] = bv;
             RESULT br = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(br.state != KORB_NORMAL)) return br;
-            if (UNLIKELY(!KORB_STRING_P(br.value) && br.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], br.value, "String", "to_str");
-            if (UNLIKELY(!KORB_STRING_P(br.value)))
-                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
+            if (UNLIKELY(!KORB_STRING_P(br.value))) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], br.value, "String", "to_str");
             bv = br.value;
         }
         slots[1] = bv;

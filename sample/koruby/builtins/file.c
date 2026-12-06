@@ -2992,10 +2992,14 @@ static int korb_glob_dsel(const struct dirent *d) { (void)d; return 1; }
 
 /* Append the separator that precedes segment `si` (the run of '/' written after
  * segment si-1 in the pattern).  Returns the new length. */
-static size_t korb_glob_sep(char *rel, size_t rlen, const uint8_t *slashed, int si)
+static bool korb_glob_rec_p(const char *const seg);
+static size_t korb_glob_sep(char *rel, size_t rlen, char *const *segs, const uint8_t *slashed, int si, bool at_base)
 {
     if (rlen == 0) return rlen;
     uint32_t n = (si > 0) ? slashed[si - 1] : 1;
+    /* after `**` the pattern's run is dropped (CRuby): a level it walked into
+     * gets one '/', and zero levels keep the run written before the `**` */
+    if (si > 0 && slashed[si - 1] && korb_glob_rec_p(segs[si - 1])) n = !at_base ? 1 : si > 1 ? slashed[si - 2] : 1;
     if (n == 0) n = 1;
     while (n-- && rlen + 1 < PATH_MAX) rel[rlen++] = '/';
     rel[rlen] = '\0';
@@ -3043,13 +3047,14 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         const size_t nl = strlen(seg);
         if (rlen + nl + 2 >= PATH_MAX) return RESULT_OK(KORB_NIL);
         const size_t save = rlen;
-        rlen = korb_glob_sep(rel, rlen, slashed, si);
+        rlen = korb_glob_sep(rel, rlen, segs, slashed, si, at_base);
         memcpy(rel + rlen, seg, nl); rlen += nl; rel[rlen] = '\0';
         char lp[PATH_MAX]; korb_glob_fspath(g, rel, lp, sizeof lp);
         struct stat lst;
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
             lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
+        else if (errno == ENAMETOOLONG) lr = korb_raise_errno(g->c, slots, errno, NULL, lp);   /* CRuby raises, not skips */
         else if (errno != 0) lr = korb_glob_stat_warn(g, slots, dir_only && si + 1 == nseg ? "do_stat" : "do_lstat", rel, errno);   /* `x/` is stat'ed; a raise in Warning.warn is the result */
         rlen = save; rel[rlen] = '\0';
         return lr;
@@ -3105,7 +3110,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             const size_t save = rlen;
             /* the pattern's separator run applies once, entering `**`; the levels
              * `**` then walks are plain single slashes */
-            rlen = korb_glob_sep(rel, rlen, slashed, at_base ? si : 0);
+            rlen = korb_glob_sep(rel, rlen, segs, slashed, at_base ? si : 0, at_base);
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             /* CRuby lists "." only for the level the pattern names, never for a
              * directory `**` walked into */
@@ -3139,7 +3144,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             const size_t nl = strlen(nm);
             if (rlen + nl + 2 >= PATH_MAX) continue;
             const size_t save = rlen;
-            rlen = korb_glob_sep(rel, rlen, slashed, si);
+            rlen = korb_glob_sep(rel, rlen, segs, slashed, si, at_base);
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             if (si + 1 == nseg || korb_glob_isdir(g, rel))                  /* only a dir can carry more */
                 r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
@@ -3173,7 +3178,7 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
     for (char *q = p; *q && nseg < 256; ) {
         char *sl = q;                                  /* the next '/' outside a closed [...] ("[abc/def]" is one class) */
         while (*sl && *sl != '/') {
-            if (*sl == '\\' && sl[1]) { sl += 2; continue; }
+            if (*sl == '\\' && sl[1] && sl[1] != '/') { sl += 2; continue; }   /* "\\/" is a separator */
             if (*sl == '[') { char *const cb = strchr(sl + 1, ']'); if (cb) { sl = cb + 1; continue; } }
             sl++;
         }
@@ -3206,7 +3211,10 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
         }
         nseg = w;
     }
-    if (nseg == 0) return RESULT_OK(KORB_NIL);
+    if (nseg == 0) {   /* "/" and "//" name the root itself (CRuby) */
+        if (absolute && *p == '\0') CHECK(korb_glob_emit(g, slots, segbuf, false));
+        return RESULT_OK(KORB_NIL);
+    }
     char rel[PATH_MAX]; rel[0] = '\0';
     RESULT r = korb_glob_walk(&gl, slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
