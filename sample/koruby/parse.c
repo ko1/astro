@@ -5424,6 +5424,18 @@ kp_re_forced_flags(pm_node_flags_t flags)
     return 0;
 }
 
+/* a `\p` / `\P` escape in a regexp literal's source */
+static bool
+kp_re_literal_has_prop(const char *const bytes, const uint32_t len)
+{
+    for (uint32_t i = 0; i + 1 < len; i++) {
+        if (bytes[i] != '\\') continue;
+        if (bytes[i + 1] == 'p' || bytes[i + 1] == 'P') return true;
+        i++;
+    }
+    return false;
+}
+
 /* rb_reg_check_preprocess on a regexp literal (or one literal piece of an
  * interpolated one) read in the encoding its modifier or the file gives it;
  * a bad escape is CRuby's compile-time SyntaxError. */
@@ -6099,6 +6111,14 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 flags = (flags & ~(uint32_t)PM_REGULAR_EXPRESSION_FLAGS_UTF_8) | pin;
                 derived = korb_re_literal_derived(bytes, len, flags);
             }
+        }
+        if (UNLIKELY(tc->src_enc == KORB_ENC_USASCII || tc->src_enc == KORB_ENC_BINARY) &&
+            !(rn->base.flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                                PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) &&
+            kp_re_literal_has_prop(bytes, len) && !korb_re_literal_uesc(bytes, len)) {
+            /* a `\p` in a US-ASCII / binary file's literal fixes it to BINARY (not /n, not UTF-8; CRuby) */
+            flags = (flags & ~(uint32_t)PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT) | KORB_RE_SRCENC | ((uint32_t)KORB_ENC_BINARY << 24);
+            derived = korb_re_literal_derived(bytes, len, flags);
         }
         if (UNLIKELY(tc->src_enc == KORB_ENC_BINARY) && !(flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
                                                                    PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) &&

@@ -143,6 +143,7 @@ typedef struct re_parser {
      * passes to the astrogre_pattern at the end of parsing. */
     char **names;
     int   *name_idx;
+    size_t *name_len;   /* a name may hold NUL */
     int    n_names;
     int    cap_names;
 
@@ -1229,6 +1230,7 @@ re_register_name(re_parser_t *q, const uint8_t *name_start, size_t name_len, int
         const int new_cap = q->cap_names ? q->cap_names * 2 : 4;
         q->names    = (char **)realloc(q->names,    sizeof(char *) * (size_t)new_cap);
         q->name_idx = (int   *)realloc(q->name_idx, sizeof(int)    * (size_t)new_cap);
+        q->name_len = (size_t *)realloc(q->name_len, sizeof(size_t) * (size_t)new_cap);
         q->cap_names = new_cap;
     }
     char *const dup = (char *)malloc(name_len + 1);
@@ -1236,6 +1238,7 @@ re_register_name(re_parser_t *q, const uint8_t *name_start, size_t name_len, int
     dup[name_len] = '\0';
     q->names[q->n_names]    = dup;
     q->name_idx[q->n_names] = idx;
+    q->name_len[q->n_names] = name_len;
     q->n_names++;
 }
 
@@ -1326,7 +1329,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     }
     const size_t nl = (size_t)(ne - ns);
     for (int i = 0; i < q->n_names; i++) {
-        if (strlen(q->names[i]) == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
+        if (q->name_len[i] == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
     }
     re_error_nm(q, call_plus ? "undefined group <" : "undefined name <", ns, ne, "> reference");
     return -1;
@@ -1789,7 +1792,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 /* a name several groups share: any of them, the last first (Onigmo's multiplex backref) */
                 const size_t nl = (size_t)(nend - ns);
                 for (int i = 0; i < q->n_names; i++) {
-                    if (q->name_idx[i] == idx || strlen(q->names[i]) != nl || memcmp(q->names[i], ns, nl) != 0) continue;
+                    if (q->name_idx[i] == idx || q->name_len[i] != nl || memcmp(q->names[i], ns, nl) != 0) continue;
                     ire_node_t *const b = ire_new(IRE_BACKREF);
                     b->u.backref.idx = q->name_idx[i]; b->u.backref.lv0 = false; b->u.backref.lvl = 0;
                     q->n_backrefs++;
@@ -3300,6 +3303,7 @@ re_parser_free_names(re_parser_t *q)
     for (int i = 0; i < q->n_names; i++) free(q->names[i]);
     free(q->names);    q->names = NULL;
     free(q->name_idx); q->name_idx = NULL;
+    free(q->name_len); q->name_len = NULL;
     q->n_names = 0;
 }
 
@@ -3615,6 +3619,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     /* Transfer ownership of named-capture table + subroutine chains. */
     p->group_names    = q.names;
     p->group_name_idx = q.name_idx;
+    p->group_name_len = q.name_len;
     p->n_named        = q.n_names;
     p->sub_chains     = sub_chains;
     p->sub_chains_n   = sub_chains_n;
@@ -3728,6 +3733,7 @@ astrogre_pattern_free(astrogre_pattern *p)
     for (int i = 0; i < p->n_named; i++) free(p->group_names[i]);
     free(p->group_names);
     free(p->group_name_idx);
+    free(p->group_name_len);
     free(p->sub_chains);  /* pointer array; the chain nodes are in p->nodes */
     free(p->entries);     /* pointer array; the nodes are in p->nodes */
     astrogre_ac_free((ac_t *)p->ac);
@@ -3748,6 +3754,12 @@ astrogre_pattern_named_at(const astrogre_pattern *p, int i, int *out_idx)
     if (!p || i < 0 || i >= p->n_named) return NULL;
     if (out_idx) *out_idx = p->group_name_idx[i];
     return p->group_names[i];
+}
+
+size_t
+astrogre_pattern_named_len(const astrogre_pattern *p, int i)
+{
+    return (!p || i < 0 || i >= p->n_named) ? 0 : p->group_name_len[i];
 }
 
 const char *

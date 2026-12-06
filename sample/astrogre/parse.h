@@ -27,6 +27,7 @@ typedef struct astrogre_pattern {
      * if no named groups.  Owned by the pattern. */
     char    **group_names;
     int      *group_name_idx;
+    size_t   *group_name_len;   /* byte length of each name (a name may hold NUL) */
     int       n_named;
 
     /* Lowered subroutine bodies, indexed by capture group # (slot 0
@@ -198,6 +199,7 @@ void astrogre_pattern_free(astrogre_pattern *p);
 /* Named-capture introspection. */
 int astrogre_pattern_n_named(const astrogre_pattern *p);
 const char *astrogre_pattern_named_at(const astrogre_pattern *p, int i, int *out_idx);
+size_t astrogre_pattern_named_len(const astrogre_pattern *p, int i);   /* the name may hold NUL */
 
 /* Original pattern source + flag accessors (used by the Cext for
  * Pattern#source / #options). */
