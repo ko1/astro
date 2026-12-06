@@ -454,7 +454,7 @@ class Object
     e = to_enum(meth, *args)
     return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object)   # each_with_object's arg is the memo, not a size-changing one
     case meth
-    when :find, :detect, :find_index, :take_while, :drop_while then e
+    when :find, :detect, :find_index, :index, :take_while, :drop_while then e   # Array#index is find_index's alias in CRuby
     else to_enum(meth, *args) { size }   # live: CRuby re-asks the receiver on each #size
     end
   end
