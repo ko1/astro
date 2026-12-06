@@ -41,7 +41,7 @@ fi
 rm -rf "$OUT/lib"; cp -r "$SRC/lib" "$OUT/lib"
 for d in "$SRC"/*/lib; do cp -r "$d"/. "$OUT/lib/digest/"; done   # sha2/lib: Digest::SHA2 (Ruby) + its loader
 # every symbol the extensions need must come from koruby (or libc / each other)
-nm -D --defined-only "$KDIR/koruby" | awk '{print $3}' | sort -u > "$OUT/obj/provided.txt"
+nm -D --defined-only "${KORUBY_BIN:-$KDIR/koruby}" | awk '{print $3}' | sort -u > "$OUT/obj/provided.txt"
 for f in "$OUT"/digest.kompat.so "$OUT"/digest/*.kompat.so; do nm -D --defined-only "$f" | awk '{print $3}'; done | sort -u >> "$OUT/obj/provided.txt"
 missing=$(for f in "$OUT"/digest.kompat.so "$OUT"/digest/*.kompat.so; do nm -Du "$f" | awk '{print $2}'; done | sort -u | grep -E '^(rb_|ruby_)' | grep -vxF -f "$OUT/obj/provided.txt" || true)
 if [ -n "$missing" ]; then echo "missing C API: $missing"; exit 1; fi

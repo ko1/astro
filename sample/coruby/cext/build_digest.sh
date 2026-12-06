@@ -1,0 +1,1 @@
+../../koruby/cext/build_digest.sh
