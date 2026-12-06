@@ -395,7 +395,7 @@
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
 - [P2][S] **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。11/23 調べ: `super(a, b, &bl)`（node_super_blkproc）も同じ。super から C のメソッドに入る korb_super_cfunc は引数を呼び出し側の slots のまま slice にするので args.p[-3] に link が無い。置くには引数を写し直して link を積む（super で C に入る毎回の書き込み、railsbench の SafeBuffer → String が通る）ので保留。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
-- [P2][S] **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
+- [x] [P2][S] **同じ行に raise が 2 つあるときの error_highlight の下線**: **2026-12-06 修正**（lib/ruby/koruby/backtrace_node.rb: ヒントが無く同じ行に `raise` が 2 つ以上あるとき、引数の定数名か文字列リテラルが例外のクラス名・メッセージと一致する 1 つを選ぶ。捕まえた例外の経路には何も足さない。回帰 rubyharness t/hand/error_highlight_two_raises_1206.rb）。原因は行だけで引き、候補のうち最小の 1 つ目を取っていたこと。(2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
 
