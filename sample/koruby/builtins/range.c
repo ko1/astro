@@ -1446,7 +1446,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         const korb_value bb = rg->rbegin, ee = rg->rend;
         const bool bok = bb == KORB_NIL || KORB_INTEGER_P(bb) || KORB_FLOAT_P(bb);
         const bool eok = ee == KORB_NIL || KORB_INTEGER_P(ee) || KORB_FLOAT_P(ee);
-        if (UNLIKELY(!bok || !eok)) {
+        if (UNLIKELY(!bok || !eok || (bb == KORB_NIL && ee == KORB_NIL))) {   /* nil..nil has no type to search */
             char nm[192]; korb_class_qname_into(c, korb_dispatch_class(c, bb), nm, sizeof nm);
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't do binary search for %s", nm);
         }

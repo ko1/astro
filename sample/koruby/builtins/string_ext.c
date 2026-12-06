@@ -2301,7 +2301,7 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (ch == 0)     UNDUMP_FAIL("string contains null byte");
         if (ch >= 0x80)  UNDUMP_FAIL("non-ASCII character detected");
         if (ch != '\\') { out[olen++] = (unsigned char)ch; i++; continue; }
-        if (++i >= s->len) break;                                /* trailing backslash → unterminated below */
+        if (++i >= s->len) UNDUMP_FAIL("invalid escape");        /* trailing backslash (CRuby) */
         const int e = (unsigned char)korb_str_ptr(s)[i++];
         switch (e) {
             case 'n': out[olen++] = '\n'; break;   case 't': out[olen++] = '\t'; break;
@@ -2363,11 +2363,12 @@ static RESULT korb_m_str_undump(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (rlen <= sizeof pre - 1 || strncmp(rest, pre, sizeof pre - 1) != 0)   /* the form first, as CRuby */
             UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
         if (seen_u) UNDUMP_FAIL("dumped string contained Unicode escape but used force_encoding");
-        if (rlen <= sizeof pre - 1 + 2 || rest[rlen - 2] != '"' || rest[rlen - 1] != ')')
+        if (rlen < sizeof pre - 1 + 2 || rest[rlen - 2] != '"' || rest[rlen - 1] != ')')
             UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
         char ename[64];
         const uint32_t elen = rlen - (uint32_t)(sizeof pre - 1) - 2;
-        if (elen == 0 || elen >= sizeof ename)
+        if (elen == 0) UNDUMP_FAIL("dumped string has unknown encoding name");   /* `force_encoding("")` */
+        if (elen >= sizeof ename)
             UNDUMP_FAIL("invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form");
         memcpy(ename, rest + sizeof pre - 1, elen); ename[elen] = '\0';
         if (!korb_enc_known_name_p(ename)) UNDUMP_FAIL("dumped string has unknown encoding name");

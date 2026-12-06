@@ -21540,10 +21540,10 @@ korb_sym_inspect_bare(const char *nm)
         if (p[0] == '-' && p[1] != '\0' && p[2] == '\0') return true;   /* $-w, $-I — one-char flag */
         if (p[0] != '\0' && p[1] == '\0' && strchr("!@&`'+~=/\\,;.<>*$?:\"", p[0])) return true;   /* $! $~ $+ $: ... */
     }
-    if (nm[0] == '_' || (nm[0] >= 'a' && nm[0] <= 'z') || (nm[0] >= 'A' && nm[0] <= 'Z')) {
-        const char *p = nm + 1;                      /* identifier with trailing '=' (setter) */
-        while (*p == '_' || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9')) p++;
-        if (*p == '=' && p[1] == '\0') return true;
+    if (korb_id_start((unsigned char)nm[0])) {
+        const char *p = nm + 1;                      /* identifier with trailing '=' (setter); non-ASCII too (`:Ä=`) */
+        while (korb_id_cont((unsigned char)*p)) p++;
+        if (*p == '=' && p[1] == '\0') return korb_utf8_printable_all(nm);
     }
     static const char *const ops[] = {
         "+","-","*","/","%","**","==","!=","<","<=",">",">=","<=>","<<",">>",
