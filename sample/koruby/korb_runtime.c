@@ -7262,9 +7262,8 @@ static uint32_t korb_bind_method_mid(const struct korb_vm *const vm, const KorbB
  * when that frame has returned, or when a block written at the top level has no
  * method to leave: a LocalJumpError.  NULL = the nearest boundary. */
 static korb_value *
-korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const b)
+korb_env_return_target(const struct korb_vm *const vm, korb_value ev)
 {
-    korb_value ev = b->env;
     bool via_block = false;   /* the main script's scope reached through a block is not a top-level return */
     for (uint32_t d = 0; d < 64 && ev != 0 && (ev & 7u) == 0; d++) {
         const KorbEnv *const e = VAL2ENV(ev);
@@ -7286,6 +7285,32 @@ korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const
         if ((id & 7u) == KORB_FID_MAIN && !(id & KORB_FID_MAIN_REQUIRED) && !KORB_FID_EVAL_P(id)) return KORB_RETURN_LAMBDA_GONE;
     }
     return NULL;
+}
+static korb_value *
+korb_eval_return_target(const struct korb_vm *const vm, const KorbBinding *const b)
+{
+    return korb_env_return_target(vm, b->env);
+}
+/* `return` in a block of an eval'd string (KORB_RET_EVAL_HOME): the eval frame is no home, the binding's method is */
+RESULT
+korb_return_eval_home(CTX *const c, korb_value *const slots, const int32_t prev_off, const uint32_t depth, const uint32_t line, const korb_value v)
+{
+    korb_value *const own = &slots[prev_off - KORB_EP_OFF];
+    korb_value *t = c->vm->lambda_lit_any ? korb_return_lambda_stop(own, slots[prev_off], depth) : NULL;
+    if (t == NULL) {
+        const korb_value h = korb_outer_handle_at(own, slots[prev_off], depth);   /* the eval frame, live or closed */
+        korb_value ev = 0;
+        if (h & 1u) {
+            const korb_value *const fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+            ev = korb_ep_get(fb);
+            if (ev != 0 && (ev & 7u) == 0 && VAL2ENV(ev)->closed == 0 && VAL2ENV(ev)->loc == fb) ev = VAL2ENV(ev)->prev;
+        } else if (h != 0 && (h & 7u) == 0) ev = VAL2ENV(h)->prev;
+        t = korb_env_return_target(c->vm, ev);
+    }
+    if (t == KORB_RETURN_LAMBDA_GONE || (t != NULL && (t < c->slots || t >= c->slots_limit)))
+        return korb_raise_return_lje_pub(c, slots, v, line);
+    c->return_target = t;
+    return RESULT_RETURN_(v);
 }
 
 /* eval(String) through `b` (`levels` scope levels): the block trio offset of the method at its outermost level,
@@ -26211,7 +26236,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         if (bkl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[bkl];
     }
     RESULT er = EVAL(c, entry, cur);
-    if (UNLIKELY(er.state == KORB_RETURN && c->return_target == NULL)) {   /* a bare `return` in the string: the binding's method's */
+    /* a `return` in the string, bare or from a block of it (aimed at this eval frame): the binding's method's */
+    if (UNLIKELY(er.state == KORB_RETURN && (c->return_target == NULL || c->return_target == fb))) {
         korb_value *const tgt = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
         if (tgt == KORB_RETURN_LAMBDA_GONE) er = korb_raise_return_lje_pub(c, cur, er.value, 0);   /* raised in the eval frame: its backtrace below */
         else c->return_target = tgt;

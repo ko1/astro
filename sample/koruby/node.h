@@ -753,6 +753,8 @@ korb_value *korb_outer_frame_base_at(korb_value *ep_cell, korb_value prev_handle
 korb_value *korb_return_lambda_stop(korb_value *frame_base, korb_value prev_handle, uint32_t depth);
 #define KORB_RETURN_LAMBDA_GONE ((korb_value *)(uintptr_t)8)   /* korb_return_lambda_stop: the lambda already returned */
 #define KORB_RET_NO_HOME 0x80000000u   /* node_return_outer depth bit: written in a class body (no method home) */
+#define KORB_RET_EVAL_HOME 0x40000000u   /* …: the home is an eval'd string's top (the target is the binding's method) */
+RESULT korb_return_eval_home(CTX *c, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v);
 RESULT korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, korb_value *self_cell, uint32_t line);   /* node_for: slots[0].each { blk }; KORB_UNDEF = ran to the end, else a break's value */
 bool korb_block_takes_kw_p(const struct Node *block);   /* korb_runtime.c */
 bool korb_block_kwempty_matters_p(const struct Node *block);   /* korb_runtime.c */
