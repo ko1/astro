@@ -5,7 +5,7 @@ static RESULT korb_lazy_new(CTX *c, korb_value *slots, korb_value source, uint8_
 static RESULT korb_arithseq_new(CTX *c, korb_value *slots, korb_value recv, korb_value a0, korb_value a1, uint8_t nargs, uint8_t is_pct);   /* arithseq.c */
 
 
-/* Array#index is a true alias of #find_index (registered to the same CFUNC). */
+/* Array#index and #find_index share korb_ary_find_index_named (two cfuncs; Method#== sees them as aliases). */
 
 static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
@@ -1832,10 +1832,10 @@ korb_ary_offset_kw(CTX *c, korb_value *slots, korb_slice *const a, bool *const h
     *has = true;
     return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+static RESULT korb_ary_find_index_named(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, const char *const nm) {
     uint32_t pos = 0;
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)))) {
-        if (KORB_SLICE_LEN(a) == 1 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, "find_index", a);   /* RETURN_ENUMERATOR: offset: is replayed, not checked yet */
+        if (KORB_SLICE_LEN(a) == 1 && block == NULL) return korb_ary_to_enum_unsized(c, slots, self, nm, a);   /* RETURN_ENUMERATOR: offset: is replayed, not checked yet */
         bool has; korb_sword_t off;
         CHECK(korb_ary_offset_kw(c, slots, &a, &has, &off));
         if (has) {
@@ -1862,7 +1862,7 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
         }
         return RESULT_OK(KORB_NIL);
     }
-    ARY_REQUIRE_BLOCK("Array#find_index");
+    ARY_REQUIRE_BLOCK(nm);
     for (uint32_t i = pos; ; i++) {
         const KorbArray *ary = SELF_ARY;
         if (i >= ary->len) break;
@@ -1872,6 +1872,14 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
         if (KORB_TRUTHY(r.value)) return RESULT_OK(LONG2FIX(i));
     }
     return RESULT_OK(KORB_NIL);
+}
+
+/* #index is its own cfunc so an Enumerator names the called method; Method#== treats the pair as one definition (korb_rbfn_canon) */
+static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    return korb_ary_find_index_named(c, slots, self, a, block, def_env, captured_self, "find_index");
+}
+static RESULT korb_m_ary_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    return korb_ary_find_index_named(c, slots, self, a, block, def_env, captured_self, "index");
 }
 
 static RESULT korb_m_ary_take_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
