@@ -26305,7 +26305,7 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
 {
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = args.p + KORB_FLINK_OFF;
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..4)");
     korb_value sv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(sv))) {                    /* coerce a non-String source via #to_str */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -26313,9 +26313,8 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = sv;                                 /* root receiver across the dispatch */
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-            if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(args, 0), sr.value); sv = sr.value; }
-            else sv = slots[0];                            /* the send may have moved it */
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+            KORB_REF_SET(KORB_SLICE_REF(args, 0), sr.value); sv = sr.value;
         }
         if (UNLIKELY(!KORB_STRING_P(sv)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sv));
@@ -26323,8 +26322,9 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
     /* a non-nil 2nd arg must be a Binding (a Proc is no longer accepted) */
     if (UNLIKELY(KORB_SLICE_LEN(args) >= 2 && KORB_SLICE_GET(args, 1) != KORB_NIL &&
                  !KORB_BINDING_P(KORB_SLICE_GET(args, 1))))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Binding)",
-                          korb_type_name(KORB_SLICE_GET(args, 1)));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected binding)",   /* T_DATA prints the data type's name */
+                          KORB_PROC_P(KORB_SLICE_GET(args, 1)) ? "proc" : KORB_METHOD_P(KORB_SLICE_GET(args, 1)) ? "method"
+                          : korb_coerce_name(c, KORB_SLICE_GET(args, 1)));
     const bool have_bind = KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1));
     /* optional 3rd/4th args: the filename and first line the source is reported
      * as (CRuby uses them for __FILE__ / __LINE__ / backtraces) */
@@ -26339,9 +26339,7 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
             const RESULT fr = korb_send(c, slots + 1, to_str, 0, 0);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            if (UNLIKELY(!KORB_STRING_P(fr.value) && fr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], fr.value, "String", "to_str");
-            if (!KORB_STRING_P(fr.value))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+            if (UNLIKELY(!KORB_STRING_P(fr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], fr.value, "String", "to_str");
             slots[0] = fr.value;
         }
         const KorbString *const fs = VAL2STR(slots[0]);
@@ -26350,7 +26348,7 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
     }
     if (KORB_SLICE_LEN(args) >= 4) {
         korb_sword_t l = 1;
-        if (!korb_to_index(KORB_SLICE_GET(args, 3), &l))
+        if (KORB_SLICE_GET(args, 3) == KORB_NIL || !korb_to_index(KORB_SLICE_GET(args, 3), &l))
             return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 3));
         if (UNLIKELY(l > INT32_MAX || l < INT32_MIN))     /* CRuby: NUM2INT */
             return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l > 0 ? "big" : "small");
