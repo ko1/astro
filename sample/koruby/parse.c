@@ -4424,7 +4424,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
      * メソッドも固定 arity なら同じ entry で呼べる (locals_cnt はブロック用の
      * 3 セルを含んでおり、ゼロ埋めで nil になる = yield は LocalJumpError)。
      * ブロック付きの呼び出しは別ノード (node_call_blk) を通るので無関係。 */
-    NODE *entry = NULL;
+    NODE *entry = ALLOC_node_lit(tc->na, KORB_NIL);   /* no entry: a NODE* operand is never NULL (-O0 read its dispatcher) */
     if (kw_info == NULL && rest_slot < 0 && post_cnt == 0 && req_cnt == params_cnt)
         entry = ALLOC_node_simple_entry(tc->na, body, params_cnt, frame_size,
                                         ((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));

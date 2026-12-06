@@ -1085,6 +1085,9 @@ static inline uint32_t korb_body_line(struct korb_vm *const vm, const struct Nod
     uint32_t f = 0, l = 0;
     return korb_get_srcloc(vm, body, &f, &l) ? l : 0;
 }
+extern const struct NodeKind kind_node_lit;
+/* node_def's entry operand: a nil node_lit stands for "none" */
+static inline struct Node *korb_def_entry(struct Node *const e) { return e->head.kind == &kind_node_lit ? NULL : e; }
 /* the def's line from its body, or its entry (an empty body `def m; end` has none of its own) */
 static inline uint32_t korb_def_line(struct korb_vm *const vm, const struct Node *const body, const struct Node *const entry) {
     const uint32_t l = korb_body_line(vm, body);
