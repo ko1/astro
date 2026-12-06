@@ -24,11 +24,12 @@
   test_instance_eval_cvar、test_parse の test_assign_in_conditional（3 つとも 2022 年以前のテストで、11/04 の回は通っていた）。37eb5ab59 と 171e0e772 の両方で再現。
   11/20〜22 の instance_eval(String) の @@ の変更（efebf55f9・5ba7631b3・83dfbf2f0・598d79fb6）のどれかと見るが未確認。
   再現 trials/2026-12-02-koruby-status-v80/tmp/triage/cvar_ie.rb・cvar_sclass.rb（2026-12-03、status v80）。
-- [P1][S][推定] **クラス本体で書いた define_method の本体の NameError で SEGV することがある**: (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
+- [x] [P1][S] **クラス本体で書いた define_method の本体の NameError で SEGV することがある** — **直した（2026-12-06）**。原因: 何も捕まえないブロックの外への生の link が、もう戻ったクラス本体のフレームを指し、局所変数名の walk（korb_frame_local_names / local_find・cref・block_given?・exec definee）がそこで再利用されたセルを id / EP として読んで env と見て deref していた。walk の外への 1 段を `korb_scope_outer_live`（生の link と開いた env の先が呼び出しの鎖の上にあるときだけ進む。binding の walk が持っていた検査を共通化）にした。再現: クラス本体を配列リテラルの要素の中で開き直して枠をずらし、引数に 1 / true を並べたメソッドから呼ぶ（~/ruby/rubyharness/t/hand/define_method_class_body_nameerror_1206.rb、修正前の master の koruby は SEGV）。 (2026-11-12) **クラス本体で書いた define_method の本体で未定義の名前を呼ぶと、NameError の文を作るところで SEGV することがある**:
   trials/2026-11-07-koruby-pgo の src/f30_fx.rb の初版（`class DA; x = 10; define_method(:d0) { x } ... end` の後で `class DA; define_method(:d1) { |a| a - x }; end`
   を開き直し、`o.d1(100)` を呼ぶ。CRuby は NameError）。korb_call_impl → korb_frame_local_names → korb_scope_outer → korb_scope_at_handle が 0xa8 を読む。
   ブロックの EP が、もう戻った 2 回目のクラス本体のフレームを指している（korb_block_bodied_p の注釈の「depth-0 の Proc が返ったフレームへの生の link を持つ」）と見るが未確認。
   入口（node_dm_entry）を作らない版でも同じく落ちるので F30 の前からある。小さく切り出した形（tmp/f30gate/repro/d.rb・e.rb）では落ちず、スタックの残りの値による。11/21: 今の f30_fx.rb の後ろに開き直した define_method（同名 d1 の再定義・rescue あり / なし・3 回）を足した形、GC STRESS 1 / 3 / 7 / 17 / 64 + PURGE、深さを変えたブロックからの呼び出しの形（trials/2026-11-21-koruby-todo-small/fx/dmne*.rb）は、今の版・直す前の版とも落ちない。初版のファイルは残っていない。11/27: dmne*.rb を素・STRESS 1 / 3 / 7 / 17 / 64 + PURGE で再確認、SEGV なし（rc=1 は未捕捉の NameError で CRuby と同じ）。（Track A 09/29〜）
+- [P3][S] **何も捕まえないクラス本体のブロックの NameError#local_variables に外の名前が出ない**（2026-12-06、上の SEGV の修正の確認で見つけた。修正前から同じ）: `class KB; y = 3; define_method(:h) { begin; zzq; rescue NameError => e; e.local_variables.sort; end }; end` の `KB.new.h`（トップレベルに局所変数 pr・top がある）が CRuby master は `[:e, :pr, :top, :y]`（クラス本体の y とトップレベルの局所変数まで）、koruby は `[:e]`。外への link が生で、クラス本体は戻っているので walk が止まる。did_you_mean の候補にだけ効く。また、戻ったフレームの番地がたまたま呼び出しの鎖の上の別のフレームの base と重なると、walk はそのフレームの名前を読む（落ちはしないが名前が違う）。直すなら生の link を env にする（何も捕まえないブロックにも env を作る）か、link に id を添えて照合する。
 - [P2][M] **saruby の t/cov に残る差（11/26、CRuby master 基準）**: ~/ruby/rubyharness/t/cov の期待出力は 4.0.10 製なので master で取り直してから比べる（trials/2026-11-21-koruby-todo-small/tmp/cov に取り直した出力）。残り:
   - json_gen_parse（10）: script_safe の出力（master は `\u003c/script>` 形、koruby は `<\/script>` 形）、max_nesting のエラーに出す深さが 1 違う（json の版の差）。
   - range_struct_hash（10）: Struct.new(keyword_init) に文字列キーの Hash、Hash#find / any? / all? / count / sum に lambda を渡したときの引数の渡し方（yield [k, v] の 1 引数が lambda にどう入るか）。
@@ -119,7 +120,7 @@
 - [P2][M][推定] **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。（10/16）
-- [P2][S] **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
+- [x] [2026-12-06 todoN: 現 master で再現せず（def o.m / class << o / super(x) / extend / クラスメソッドとも CRuby と一致）。以前の super refinement 対応で直っていた。t/hand/super_refined_singleton_def_1206.rb を追加] **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
   `using R`（R は B#m を refine）の後に `o = B.new; def o.m(x) = "o(" + super + ")"` → CRuby は `o(R(B#m…))`、koruby は R を飛ばして
   `o(B#m…)`。CRuby は super の行き先にも呼び出し地点の refinement を当てる。super キャッシュを refinement 下でも効かせた変更の前の
   binary でも同じ（t/hand/super_cache_under_refinements.rb から外した形）。直すときは super キャッシュの鍵に地点の refinement 集合が要る。（09/27）
