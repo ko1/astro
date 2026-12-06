@@ -320,6 +320,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     KorbFiberRep *rep = calloc(1, sizeof(KorbFiberRep));
     if (!rep) { fprintf(stderr, "koruby: oom (fiber rep)\n"); abort(); }
     fb->rep = rep;
+    rep->fid = ++c->vm->fiber_serial;
     rep->body = block;
     rep->def_env = NULL;
     rep->proc = slots[1];
@@ -626,6 +627,7 @@ korb_fiber_root_rep_alloc(CTX *c, korb_value *slots)
     KorbFiberRep *rp = calloc(1, sizeof(KorbFiberRep));
     if (!rp) { fprintf(stderr, "koruby: oom (root fiber rep)\n"); abort(); }
     fb->rep = rp;
+    rp->fid = ++c->vm->fiber_serial;
     rp->fibobj = (korb_value)fb;
     rp->transfer = KORB_NIL; rp->tilde = KORB_NIL;
     rp->storage = KORB_NIL;

@@ -556,7 +556,8 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
-- [P2][S] **終わった Fiber が lock した Mutex を、新しい Fiber が `owned?` と見る（ABA、11/04 からの退行）**: 1000 個の Fiber でそれぞれ Mutex を lock して終わらせ、
+- [x] [P2][S] **終わった Fiber が lock した Mutex を、新しい Fiber が `owned?` と見る（ABA、11/04 からの退行）**: 1000 個の Fiber でそれぞれ Mutex を lock して終わらせ、
+  - 2026-12-06 修正: Mutex の持ち主 Fiber を rep のアドレスでなく、vm->fiber_serial から振る再利用されない KorbFiberRep.fid（Mutex.owner_fid）で持つようにした（builtins/thread.c・fiber.c・context.h）。regression は rubyharness t/hand/mutex_fiber_aba_1206.rb。
   GC.start の後に新しい Fiber 1000 個で `mutexes.any?(&:owned?)` を数えると CRuby は 0、koruby は 990〜994。持ち主の印が、使い回された Fiber（または Fiber の置き場）と
   一致してしまうと見る。11/20 の efebf55f9「Fiber のスタックをスレッドと同じ置き場で使い回す」が候補（未確認）。新しい Fiber が他人の Mutex を unlock できてしまう恐れがある。
   CRuby の test_thread の test_mutexes_locked_in_fiber_dont_have_aba_issue_with_new_fibers（2025-08 のテスト、11/04 の回は通っていた）。37eb5ab59・171e0e772 とも。
@@ -823,7 +824,8 @@
   `Dir.mkdir(path, parents: true)` が TypeError「no implicit conversion of Hash into Integer」、rmdir は ArgumentError）、新しいファイル test_file_unlink.rb 15E
   （`File.unlink(path, recursive: true)` が TypeError「no implicit conversion of Hash into String」）、test_array の test_rindex 2F（offset、TestArray と TestArraySubclass）。
   test_dir と test_file_unlink のテストは ea058c7b3f・8ad4d1ac5b・dc543d5d69 ほか（author は 9 月、master への commit は 12/02）で入り、11/04 の回の CRuby（e4e11a7147）には無い。
-- [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
+- [x] 2026-12-06 [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: 直した（astrogre の node_re_keep が一致の始点を照合を始めた位置より前に動かしていた。CRuby f5467b99d9 と同じく始点をその位置で止める。始点が前回の終わりより前に戻り gsub の切り出しが負の長さになっていた。rubyharness t/hand/regexp_keep_in_lookbehind_1206.rb）。元の記述:
+  `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
   `[BUG] Segmentation fault`。`=~` だけなら 1 で CRuby と同じ。CRuby の test_string.rb の test_gsub_keep_in_lookbehind（11/25 の f5467b99d9 で追加）で
   test/ruby の test_string.rb ごと落ちる（37eb5ab59 と 11/30 の c64227956 の両方、2026-12-03 status v80）。
   2026-12-03 追記: これを除いても test_string は test_scan_timeout で止まる（上の「Regexp の `timeout:` が照合を打ち切らない」）。両方を除くと 171e0e772 で
