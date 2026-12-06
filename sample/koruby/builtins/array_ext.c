@@ -8,13 +8,45 @@
  * recovers them.  The store holds raw byte copies (no korb_values) so it needs no GC
  * root scanning and is unaffected by object motion.  Returns a 1-based index
  * (0 is reserved for nil / "no string"). */
-static uint32_t korb_pack_ptr_register(CTX *const c, const char *const data, const uint32_t len) {
+static uint32_t korb_pack_ptr_register(CTX *const c, const korb_value str) {
     struct korb_vm *const vm = c->vm;
+    const KorbString *const es = VAL2STR(str);
+    const char *const data = korb_str_ptr(es);
+    const uint32_t len = es->len;
+    korb_value id = korb_oid_find(vm, str);
+    if (id == KORB_NIL) id = korb_oid_assign(vm, str);   /* libc only: str stays valid */
+    const uint64_t oid = (uint64_t)FIX2LONG(id);
+    if (vm->pack_ptr_htcap == 0 || (uint64_t)vm->pack_ptr_count * 2 >= vm->pack_ptr_htcap) {   /* (re)build the oid table */
+        const uint32_t ncap = vm->pack_ptr_htcap ? vm->pack_ptr_htcap * 2 : 16;
+        uint32_t *const nht = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+        if (!nht) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+        for (uint32_t i = 0; i < vm->pack_ptr_count; i++) {
+            uint32_t h = (uint32_t)(vm->pack_ptr_oids[i] >> 3) & (ncap - 1);
+            while (nht[h]) h = (h + 1) & (ncap - 1);
+            nht[h] = i + 1;
+        }
+        free(vm->pack_ptr_ht);
+        vm->pack_ptr_ht = nht; vm->pack_ptr_htcap = ncap;
+    }
+    const uint32_t mask = vm->pack_ptr_htcap - 1;
+    uint32_t h = (uint32_t)(oid >> 3) & mask;
+    while (vm->pack_ptr_ht[h]) {                      /* the same String: same index, bytes as of now (CRuby's pointer sees them) */
+        const uint32_t i = vm->pack_ptr_ht[h] - 1;
+        if (vm->pack_ptr_oids[i] == oid) {
+            char *const copy = (char *)realloc(vm->pack_ptr_bufs[i], len ? len : 1);
+            if (!copy) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+            memcpy(copy, data, len);
+            vm->pack_ptr_bufs[i] = copy; vm->pack_ptr_lens[i] = len;
+            return i + 1;
+        }
+        h = (h + 1) & mask;
+    }
     if (vm->pack_ptr_count == vm->pack_ptr_cap) {
         const uint32_t ncap = vm->pack_ptr_cap ? vm->pack_ptr_cap * 2 : 8;
         vm->pack_ptr_bufs = (char **)realloc(vm->pack_ptr_bufs, (size_t)ncap * sizeof(char *));
         vm->pack_ptr_lens = (uint32_t *)realloc(vm->pack_ptr_lens, (size_t)ncap * sizeof(uint32_t));
-        if (!vm->pack_ptr_bufs || !vm->pack_ptr_lens) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+        vm->pack_ptr_oids = (uint64_t *)realloc(vm->pack_ptr_oids, (size_t)ncap * sizeof(uint64_t));
+        if (!vm->pack_ptr_bufs || !vm->pack_ptr_lens || !vm->pack_ptr_oids) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
         vm->pack_ptr_cap = ncap;
     }
     char *const copy = (char *)malloc(len ? len : 1);
@@ -23,6 +55,8 @@ static uint32_t korb_pack_ptr_register(CTX *const c, const char *const data, con
     const uint32_t idx = vm->pack_ptr_count++;
     vm->pack_ptr_bufs[idx] = copy;
     vm->pack_ptr_lens[idx] = len;
+    vm->pack_ptr_oids[idx] = oid;
+    vm->pack_ptr_ht[h] = idx + 1;
     return idx + 1;
 }
 
@@ -481,9 +515,9 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 errtype = KORB_E_TYPE; errmsg = errbuf; break;
             }
             if (KORB_STRING_P(e)) {
-                const KorbString *es = VAL2STR(e); idx = korb_pack_ptr_register(c, korb_str_ptr(es), es->len);
-                if (ptr_lo == 0) ptr_lo = idx;
-                ptr_hi = idx;
+                idx = korb_pack_ptr_register(c, e);
+                if (ptr_lo == 0 || idx < ptr_lo) ptr_lo = idx;   /* a repeated String reuses its index: keep the min..max span */
+                if (idx > ptr_hi) ptr_hi = idx;
             }
             for (int k = 0; k < 8; k++) PK_PUT((idx >> (8 * k)) & 0xff);
         } else if (d == 'a' || d == 'A' || d == 'Z' || d == 'B' || d == 'b' || d == 'H' || d == 'h' || d == 'M' || d == 'm' || d == 'u') {
