@@ -471,7 +471,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_sword_t beg = 0, len = n; bool have_len = false;
     korb_value pos0 = KORB_SLICE_LEN(a) > base ? KORB_SLICE_GET(a, base) : KORB_NIL;
     if (UNLIKELY(KORB_RANGE_P(pos0) && KORB_SLICE_LEN(a) > base + 1))   /* fill(x, range, length) is invalid */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "length invalid with range");
+        return korb_raise_no_int(c, slots, pos0);        /* CRuby NUM2LONGs the Range as a start */
     if (KORB_RANGE_P(pos0)) {
         korb_sword_t b = 0, e = 0;
         slots[0] = v;                                    /* root the filler across the #to_int dispatch */
@@ -561,6 +561,13 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
         for (korb_sword_t i = beg; i < beg + len; i++) ARO_STORE(c, korb_ary_owner(ary), &data[i], fv);
         return RESULT_OK(KORB_REF_GET(self));
     }
+    if (block != NULL && len > 0 && beg + len > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) {   /* CRuby grows to beg+len with nils before yielding */
+        const uint32_t cur = VAL2ARY(KORB_REF_GET(self))->len;
+        CHECK(korb_ary_ensure(c, slots + 1, self, (uint32_t)(beg + len) - cur));
+        KorbArray *const ga = VAL2ARY(KORB_REF_GET(self));
+        for (uint32_t k = ga->len; k < (uint32_t)(beg + len); k++) ARO_STORE(c, korb_ary_owner(ga), &korb_ary_ptr(ga)[k], KORB_NIL);
+        ga->len = (uint32_t)(beg + len);
+    }
     for (korb_sword_t i = beg; i < beg + len; i++) {
         if (i < 0) continue;
         if (block != NULL) {
@@ -569,6 +576,7 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[0] = r.value;                          /* root before grow GC */
             KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store) */
+            if (UNLIKELY(i >= (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len)) break;   /* the block shrank the array */
         }
         KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if ((uint32_t)i >= ary->len) {

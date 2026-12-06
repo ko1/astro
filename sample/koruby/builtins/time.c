@@ -1151,6 +1151,8 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_sword_t comp[6]; long nsec; uint32_t zs, zl; char emsg[256];
         {
             const KorbString *const str = VAL2STR(slots[4]);
+            if (UNLIKELY(memchr(korb_str_ptr(str), '\0', str->len) != NULL))   /* StringValueCStr */
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
             const int pr = korb_time_iso_parse(korb_str_ptr(str), str->len, comp, &nsec,
                                                &zs, &zl, prec, emsg, sizeof emsg);
             if (pr == 1) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no time information");

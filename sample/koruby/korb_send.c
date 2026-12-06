@@ -3088,8 +3088,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 slots[0] = name;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, line, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value)))
-                    return korb_raise_not_sym(c, slots, slots[-(korb_sword_t)argc]);
+                if (UNLIKELY(!KORB_STRING_P(sr.value)))      /* #to_str answered the wrong type: CRuby names the converter */
+                    return korb_raise_conv_mismatch(c, slots + 1, slots[-(korb_sword_t)argc], sr.value, "String", "to_str");
                 slots[0] = sr.value;                        /* root the coerced String while interning */
                 rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len, KORB_STR_ENC(slots[0]));
                 self = *recv_slot;                          /* re-read: the #to_str dispatch may have GC-moved self */

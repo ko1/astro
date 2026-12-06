@@ -20747,6 +20747,8 @@ korb_register_core_methods(CTX *c)
     MOD_CFN("public", korb_m_public, -1);
     MOD_CFN("protected", korb_m_protected, -1);
     MOD_CFN("module_function", korb_m_module_function, -1);
+    { struct korb_method *const m = korb_class_find_method(korb_const_get(c->vm, c->vm->name_module), korb_intern_lit(c->vm, "module_function", 15), NULL);
+      if (m) m->visibility = 1; }                         /* private (CRuby) */
     MOD_CFN("private_constant", korb_m_mod_private_constant, -1);
     MOD_CFN("deprecate_constant", korb_m_deprecate_constant, -1);
     MOD_CFN("public_constant", korb_m_mod_public_constant, -1);
