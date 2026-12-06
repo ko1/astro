@@ -257,12 +257,12 @@ class Rational
   # not coercible (CRuby raises rather than going through Float()).
   def coerce(other)
     case other
-    when Integer  then [Rational(other, 1), self]
+    when Integer  then [self.class.__send__(:convert, other), self]
     when Rational then [other, self]
     when Float    then [other, to_f]
     when Complex
       if other.imaginary.zero? && !other.imaginary.is_a?(Float)
-        [Rational(other.real, 1), self]
+        [self.class.__send__(:convert, other.real), self]
       else
         [other, Complex(self, 0)]
       end

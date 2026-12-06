@@ -286,7 +286,9 @@
   - `Enumerator#lazy` が元の Enumerator を配列にしてしまう（`"foo".each_char.lazy.inspect`）。
   - NoMethodError#private_call? が `self.foo` で false（CRuby は字句的な `self.` を FCALL として true）。上の `(self).priv` と同じく構文の印が要る。（test/ruby 10/17〜）
 - [P2][S] **Rational の残り（大きな指数の上限・派生クラス・coerce）**: 指数が 2^28〜2^32 の `Rational("1e300000000")` は koruby が Integer#** と同じ上限で "exponent is too large"（CRuby は計算する、数秒〜数分）。
-  派生クラスは 11/23 に演算・convert・Marshal で保つようにした（done.md）。残り: `2 ** r` と `Rational(r, 2)`（CRuby は Rational#coerce が子クラスで包み、Kernel#Rational は `r / 2` を通すので子クラス）、`Rational#coerce` 周り。（test/ruby 10/17〜）
+  派生クラスは 11/23 に演算・convert・Marshal で保つようにした（done.md）。
+  - [x] 2026-12-06: `2 ** r`（整数値の指数。Bignum の結果が Rational でなく Integer のままだった件も）・`Rational(r, 2)`（第 1 引数が子クラスのとき）・`Rational#coerce`（Integer / 実部だけの Complex を自分のクラスで包む）・`floor/ceil/round/truncate(n>0)` が子クラスを保つ（CRuby と一致、rubyharness t/hand/rational_subclass_coerce_1206.rb）。
+  - 残り: 指数が 2^28〜2^32 の Rational（上の「大きな指数の上限」）は未着手。`RS.__send__(:convert, '1/3')`（String 引数）は CRuby が素の Rational、koruby は子クラス（CRuby の癖。未修正）。（test/ruby 10/17〜）
 - [P2][M] **test_m17n / test_m17n_comb の残り（正規表現の EUC-JP / Shift_JIS ほか）**: test_m17n / test_m17n_comb の残り（10/18、13F / 12F+1E）: 大半は正規表現（EUC-JP / Shift_JIS の \xHH、埋め込みの escape 検査、
   Regexp.union の符号化の不一致、/ሴ#{"\x80"}/ の SyntaxError）。それ以外: 不正な UTF-8 の受け手で count / squeeze /
   delete が ArgumentError を出さない（coderange のキャッシュが無いので毎回走査になるため見送り）、UTF-16 の succ と chomp(rs) の

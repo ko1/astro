@@ -323,8 +323,9 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (VAL2RAT(ev)->den == LONG2FIX(1)) {         /* integer-valued exponent → Rational result (CRuby) */
             const RESULT ip = korb_int_pow(c, slots, selfv, VAL2RAT(ev)->num, 0);
             if (UNLIKELY(ip.state != KORB_NORMAL)) return ip;
-            if (FIXNUM_P(ip.value)) return korb_rat_new(c, slots, FIX2LONG(ip.value), 1);   /* n → (n/1) */
-            return ip;                                 /* already Rational (neg exp) or Bignum */
+            slots[0] = ip.value;                       /* root across the allocation; ev is stale after a GC, re-read it */
+            if (KORB_INTEGER_P(slots[0])) return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), korb_rat_new_v(c, slots + 1, slots[0], LONG2FIX(1)));   /* n → (n/1) */
+            return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), ip);   /* already Rational (neg exp) */
         }
         if (selfv == LONG2FIX(0) || selfv == LONG2FIX(1)) {   /* CRuby nurat_expt: 0 / 1 stay exact */
             if (selfv == LONG2FIX(0) && korb_int_cmp(VAL2RAT(ev)->num, LONG2FIX(0)) < 0)
