@@ -67,4 +67,8 @@ module Gem
     Gem::Ext::Builder.prepend(KorubyExtensionFallback) unless Gem::Ext::Builder < KorubyExtensionFallback
     true
   end
+
+  # CRuby's gem_prelude requires bundled_gems at boot; koruby loads it on first use
+  # (cgi.rb: `warn ..., uplevel: Gem::BUNDLED_GEMS.uplevel if $VERBOSE`)
+  autoload :BUNDLED_GEMS, "bundled_gems"
 end

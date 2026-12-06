@@ -6249,9 +6249,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_SOURCE_FILE_NODE: {                                    /* __FILE__ */
         const uint32_t fl = (uint32_t)strlen(tc->fname);
         const uint32_t fe = tc->c->vm->load_fname_enc;               /* a require by a non-UTF-8 name: its encoding (CRuby) */
-        bool hi = false;
+        bool hi = (fe & KORB_FNAME_ENC_EVAL) != 0;                   /* eval's fname keeps its encoding even when ASCII only */
         for (uint32_t i = 0; i < fl && !hi; i++) hi = (unsigned char)tc->fname[i] >= 0x80;
-        if (UNLIKELY(fe != 0) && hi) return ALLOC_node_str_enc(tc->na, tc->fname, fl, fe - 1, 0);
+        if (UNLIKELY(fe != 0) && hi) return ALLOC_node_str_enc(tc->na, tc->fname, fl, (fe & ~KORB_FNAME_ENC_EVAL) - 1, 0);
         return ALLOC_node_str(tc->na, tc->fname, fl);
       }
       case PM_POST_EXECUTION_NODE: {     /* END { } — an at_exit handler over the current scope */
