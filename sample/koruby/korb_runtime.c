@@ -3130,6 +3130,12 @@ static bool korb_ary_sub_plain_key_p(CTX *c, const korb_value key) {
     for (uint32_t i = 0; i < a->len; i++) if (korb_eq_needs_send(korb_ary_ptr(a)[i])) return false;
     return true;
 }
+/* every element of Array `a` compares in C (Array#hash of it dispatches nothing) */
+static bool korb_ary_elems_plain_p(const korb_value a) {
+    const KorbArray *const x = VAL2ARY(a);
+    for (uint32_t i = 0; i < x->len; i++) if (korb_eq_needs_send(korb_ary_ptr(x)[i])) return false;
+    return true;
+}
 /* pair i still holds `key` (a dispatch may have deleted or moved it) */
 static inline bool korb_hash_pair_key_is(const KorbHash *const h, const uint32_t i, const korb_value key) {
     return i < h->len && korb_hash_pairs(h)[2 * i] == key;
@@ -3176,9 +3182,17 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
         khr.value = cr.value;
     }
     slots[1] = khr.value;                                 /* searched key's #hash (rooted) */
-    const uint64_t khint = korb_value_hash(khr.value) | 1u;   /* 0 is reserved for "not recorded" */
+    const uint64_t khint_raw = korb_value_hash(khr.value) | 1u;   /* 0 is reserved for "not recorded" */
+    uint64_t khint = khint_raw;
+    /* An Array (subclass) whose #hash is Array#hash of its plain elements takes a plain Array's hint (the content
+     * hash), so the C find of a plain Array meets it as CRuby's [].eql?(M[]) does */
+    if (UNLIKELY(KORB_ARRAY_P(slots[0])) && FIXNUM_P(khr.value) && korb_ary_elems_plain_p(slots[0])) {
+        const RESULT ar = korb_m_obj_hash(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) { *out_err = ar; return -1; }
+        if (ar.value == slots[1]) khint = korb_value_hash(slots[0]) | 1u;
+    }
     if (out_hint) *out_hint = khint;
-    const uint32_t kmask = cls_key ? 0 : VAL2HASH(KORB_REF_GET(href))->kidx_mask;   /* a class key may predate its hint */
+    const uint32_t kmask = (cls_key || khint != khint_raw) ? 0 : VAL2HASH(KORB_REF_GET(href))->kidx_mask;   /* a class key may predate its hint */
     if (kmask) {                                          /* probe only the pairs stored under this #hash */
         const uint32_t len0 = VAL2HASH(KORB_REF_GET(href))->len;
         for (uint32_t slot = (uint32_t)(khint >> 1) & kmask; ; slot = (slot + 1) & kmask) {
@@ -3207,21 +3221,26 @@ rescan:
          * never compares it — not even by identity.  That is what makes an
          * entry whose key was mutated after insertion unreachable. */
         bool same_hash = false;                           /* the stored hint already says the #hash matches */
+        bool ary_hint = false;                            /* the stored hint is an Array's content hash: compare its #hash */
         if (h->khints && h->khint_len == h->len) {
             const uint64_t stored = ((const uint64_t *)korb_strbuf_data(h->khints))[i];
-            if (stored != 0 && stored != khint) continue;
-            same_hash = stored != 0;
+            if (stored != 0 && stored != khint && stored != khint_raw) {
+                if (khint != khint_raw || !KORB_ARRAY_P(existing) || stored != (korb_value_hash(existing) | 1u) ||
+                    !korb_ary_elems_plain_p(existing)) continue;
+                ary_hint = true;
+            }
+            same_hash = stored != 0 && !ary_hint;
         }
         if (existing == slots[0]) return (int32_t)i;      /* identity shortcut (no dispatch) */
         /* an object, or a builtin whose #hash is a method (Regexp: its C deep hash is another number; simplecov) */
-        if ((KORB_OBJECT_P(existing) || korb_eq_needs_send(existing)) && !same_hash) {
+        if ((KORB_OBJECT_P(existing) || korb_eq_needs_send(existing)) && !same_hash && !ary_hint) {
             slots[3] = existing;
             slots[4] = existing;
             const RESULT hr = korb_send_impl(c, slots + 5, hashm, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
             if (!korb_value_eq(hr.value, slots[1])) continue;
             if (!korb_hash_pair_key_is(VAL2HASH(KORB_REF_GET(href)), i, slots[3])) goto rescan;   /* #hash reshaped the table */
-        } else if (!same_hash) {                          /* a builtin key: its #hash in C (CRuby's any_hash), no dispatch */
+        } else if (!same_hash) {                          /* a builtin key (or ary_hint: Array#hash even of a subclass): its #hash in C (CRuby's any_hash), no dispatch */
             slots[3] = existing;
             const RESULT hr = korb_m_obj_hash(c, slots + 4, KORB_REF_AT(&slots[3]), KORB_SLICE_MAKE(NULL, 0));
             if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
@@ -3304,6 +3323,20 @@ korb_hash_khint_put(CTX *c, korb_value *slots, korb_ref href, uint32_t pi, uint6
     } else if (h->len >= 16 && (h->len & (h->len - 1)) == 0) {   /* retry at powers of two: amortized O(1) */
         return korb_hash_kindex_build(c, slots, href);
     }
+    return RESULT_OK(KORB_NIL);
+}
+
+/* Start the hint buffer with `n` unrecorded (0) hints for the pairs already there. */
+static RESULT
+korb_hash_khints_zero(CTX *c, korb_value *slots, korb_ref href, const uint32_t n)
+{
+    const uint32_t ncapa = VAL2HASH(KORB_REF_GET(href))->capa > n + 1 ? VAL2HASH(KORB_REF_GET(href))->capa : n + 1;
+    KorbStrBuf *const nb = korb_alloc(c, slots, sizeof(KorbStrBuf) + (size_t)ncapa * sizeof(uint64_t), KORB_OBJ_STR_BUF);
+    memset(korb_strbuf_data(nb), 0, (size_t)ncapa * sizeof(uint64_t));
+    KorbHash *const h = VAL2HASH(KORB_REF_GET(href));   /* re-read after GC */
+    ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->khints, (korb_value)(uintptr_t)nb);
+    h->khint_capa = ncapa;
+    h->khint_len = n;
     return RESULT_OK(KORB_NIL);
 }
 
@@ -3458,6 +3491,10 @@ korb_hash_set(CTX *c, korb_value *slots, korb_ref href, korb_ref kref, korb_valu
     ARO_STORE(c, it, &it_d[2 * i],     KORB_REF_GET(kref));
     ARO_STORE(c, it, &it_d[2 * i + 1], KORB_REF_GET(vref));
     h->len++;
+    if (UNLIKELY(khint != 0) && h->khints == NULL && i > 0) {   /* a #hash-dispatched key joins hint-less pairs: keep its hash (CRuby never asks it again) */
+        CHECK(korb_hash_khints_zero(c, slots, href, i));
+        h = VAL2HASH(KORB_REF_GET(href));
+    }
     if (!khint && KORB_ARRAY_P(KORB_REF_GET(kref)))   /* mutable key with a C-computed content hash */
         khint = korb_value_hash(KORB_REF_GET(kref)) | 1u;
     if (khint || h->khints) CHECK(korb_hash_khint_put(c, slots, href, i, khint));
