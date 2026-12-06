@@ -1684,7 +1684,7 @@ static size_t korb_strftime_y(char *out, size_t sz, const char *fmt, const struc
 }
 static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "format should have ASCII compatible encoding");
     struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
@@ -1713,10 +1713,22 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         }
         if (KORB_STRING_P(slots[0]) && !korb_str_ascii_only_p(c->vm, slots[0]) &&
             KORB_STR_ENC(slots[0]) != KORB_STR_ENC(KORB_SLICE_GET(a, 0))) {
-            /* rb_strftime: an ASCII-only format takes a non-ASCII zone name's encoding, any other format gets the
-             * name transcoded into its own */
-            if (korb_str_ascii_only_p(c->vm, KORB_SLICE_GET(a, 0))) res_enc = KORB_STR_ENC(slots[0]);
-            else {
+            /* CRuby (observed): only a %Z that is reached matters.  If the output before it is ASCII, the result
+             * takes the zone name's encoding (later format bytes are copied raw); otherwise the name is
+             * transcoded into the format's encoding. */
+            const char *const fp = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0)));
+            const uint32_t fl0 = VAL2STR(KORB_SLICE_GET(a, 0))->len;
+            bool zseen = false, ascii_before = true;
+            for (uint32_t k = 0; k < fl0 && !zseen; k++) {
+                if ((unsigned char)fp[k] >= 0x80) ascii_before = false;
+                if (fp[k] != '%') continue;
+                uint32_t m = k + 1;
+                while (m < fl0 && strchr("-_0123456789^#", fp[m])) m++;
+                if (m < fl0 && fp[m] == 'Z') zseen = true;
+                else k = m < fl0 ? m : k;   /* skip the directive (%% included) */
+            }
+            if (zseen && ascii_before) res_enc = KORB_STR_ENC(slots[0]);
+            else if (zseen) {
                 const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
                 slots[1] = slots[0];
                 slots[2] = UNWRAP(korb_str_new(c, slots + 2, en, (uint32_t)strlen(en)));
@@ -1830,7 +1842,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         const bool eo_bad = (spec == 'E' && !(i + 1 < fl && strchr("cCxXyY", fmt[i + 1]))) ||
                             (spec == 'O' && !(i + 1 < fl && strchr("deHkIlmMSuUVwWy", fmt[i + 1])));
         if ((width >= 0 && strchr("-_0^#", spec)) || spec == ':' || eo_bad ||
-            !strchr("aAbBcCdDeEFgGhHIjklLmMnNOpPrRsStTuUvVwWxXyYzZ+%", spec)) {
+            !strchr("aAbBcCdDeEFgGhHIjklLmMnNOpPrRsStTuUvVwWxXyYzZ%", spec)) {   /* %+ is not a Time directive (copied verbatim) */
             /* a flag after the width, a colon not before z: copied verbatim, the rest read afresh (CRuby) */
             for (uint32_t k = start; k <= i && o + 2 < ecap; k++) { if (fmt[k] == '%') efmt[o++] = '%'; efmt[o++] = fmt[k]; }
             continue;

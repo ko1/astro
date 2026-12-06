@@ -4778,6 +4778,19 @@ korb_eval_body_ns(const CTX *const c, const korb_value self)
     if (KORB_CLASS_P(ec) && VAL2CLASS(ec)->is_singleton && korb_singleton_attached_vm(c->vm, ec) == self) return ec;
     return self;
 }
+/* The namespace a NameError names for a constant missed in an eval(String)'s own cref (cold): a plain
+ * object's singleton reads as its class, a module's singleton as itself; nil when there is none. */
+korb_value
+korb_eval_miss_ns(const CTX *const c)
+{
+    korb_value k = c->eval_cref;
+    if (!KORB_CLASS_P(k)) return KORB_NIL;
+    if (VAL2CLASS(k)->is_singleton && !KORB_CLASS_P(korb_singleton_attached_vm(c->vm, k))) {
+        while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton && !VAL2CLASS(k)->is_main) k = VAL2CLASS(k)->superclass;
+        if (!KORB_CLASS_P(k)) return KORB_NIL;
+    }
+    return k;
+}
 korb_value
 korb_const_cref(const struct korb_vm *const vm, korb_value self, korb_value entry_cell)
 {
