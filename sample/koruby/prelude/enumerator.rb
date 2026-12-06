@@ -599,7 +599,7 @@ class Enumerator::Lazy
   def tap_each(&blk)
     raise ArgumentError, "tried to call lazy tap_each without a block" unless blk
     src = self
-    __lazy_gen(-> { src.size }) do |y|
+    __lazy_gen do |y|
       src.each do |*vs|
         blk.call(vs.size <= 1 ? vs[0] : vs)
         y.yield(*vs)
@@ -679,7 +679,7 @@ class Enumerator::Lazy
   end
 
   def slice_before(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil
@@ -696,7 +696,8 @@ class Enumerator::Lazy
   end
 
   def slice_after(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "both pattern and block are given" if b && !pat.empty?
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if !b && pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil
