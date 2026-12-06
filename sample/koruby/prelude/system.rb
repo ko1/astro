@@ -1263,7 +1263,9 @@ class ARGFClass
         return nil unless __next_file
       end
       return @current if __generic_input?
-      return @current unless @current.closed? || (probe && @current.eof?)
+      # closed behind our back (an ARGF.dup moved on and closed the shared file): CRuby's read raises
+      raise IOError, "closed stream" if @current.closed?
+      return @current unless probe && @current.eof?
       __finish_current
     end
   end
