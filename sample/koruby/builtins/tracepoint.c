@@ -427,7 +427,10 @@ korb_trace_class_new(CTX *c, korb_value *const sc, const uint32_t ev, const korb
 {
     static struct korb_method new_m;
     new_m.mid = c->vm->mid_new; new_m.kind = KORB_METHOD_CFUNC; new_m.owner = KORB_NIL;
-    return korb_trace_meth(c, sc, ev, &new_m, link, self, val, 0, 0, korb_builtin_class_obj(c->vm, KORB_C_CLASS));
+    const korb_value cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS);
+    /* `Class.new` is CRuby's singleton method: its owner is #<Class:Class> */
+    const korb_value sing = self == cls ? korb_dispatch_class(c, self) : KORB_NIL;
+    return korb_trace_meth(c, sc, ev, &new_m, link, self, val, 0, 0, KORB_CLASS_P(sing) ? sing : cls);
 }
 /* :call / :return of a define_method'd method: at its block (`file`, `line`), the hook's caller the calling frame */
 RESULT

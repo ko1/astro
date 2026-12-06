@@ -3170,7 +3170,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for Kernel", korb_sym_name(vm, mid));
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
-        if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && vm->class_new_redefined) {   /* CRuby's opt_new gave way */
+        /* CRuby's opt_new gave way; `Class.new` is a C singleton method there, always traced */
+        if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && (vm->class_new_redefined || self == korb_builtin_class_obj(vm, KORB_C_CLASS))) {
             if (!c->new_traced) return korb_new_traced(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);   /* the branch reads no caller_self */
             c->new_traced = false;
         }
@@ -3417,6 +3418,17 @@ korb_dm_traced(CTX *c, korb_value *slots, struct korb_method *const m, const uin
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     r.value = slots[0];
     return r;
+}
+
+/* :call / :return for `super` into a define_method'd method (its body is run without korb_dispatch_method).
+ * The receiver is parked in sc[0]; the hook runs above sc[2]. */
+static __attribute__((noinline, cold)) RESULT
+korb_super_dm_trace(CTX *c, korb_value *sc, const uint32_t ev, struct korb_method *const m, const korb_value *const link, const korb_value val)
+{
+    uint32_t fs = 0, ln = 0;
+    const KorbProc *const p = VAL2PROC(m->dm_proc);
+    if (!korb_get_srcloc(c->vm, p->iseq, &fs, &ln)) fs = 0;
+    return korb_trace_bmethod(c, sc + 3, ev, m, link, sc[0], val, fs, ln);   /* sc[0..2]: receiver, captured_self, value */
 }
 
 /* :raise for the exception `*excp` a C method called through `link` raised, unless it fired already */
@@ -4736,24 +4748,34 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
             slots[1] = captured_self;             /* parked: the forwarded block's cself pointer */
             return korb_cproc_call_blk(c, slots + 2, slots[0], &slots[-(korb_sword_t)argc], argc, block, def_env, &slots[1]);
         }
+        const bool tr_dm = UNLIKELY(c->vm->trace_mask & (KORB_TRE_CALL | KORB_TRE_RETURN)) && !c->trace_in_hook;
         slots[0] = self;                          /* captured_self = receiver (rooted scanned slot) */
         slots[1] = captured_self;                 /* park for the forwarded block's cself pointer */
+        if (UNLIKELY(tr_dm)) CHECK(korb_super_dm_trace(c, slots, KORB_TRE_CALL, m, &slots[-(korb_sword_t)argc - 3], KORB_NIL));
         const struct korb_method *const dm_saved = c->dm_entry;
         c->dm_entry = m;                          /* chained super out of this body */
         /* the refinements where the block was written (rspec's `let` memo calls it by super from its own file) */
-        const bool dm_refine = UNLIKELY(c->vm->refinements_active) && p->refine_set != KORB_NIL &&
-                               p->refine_set != c->refinements;
-        if (dm_refine) { korb_refine_push(c); c->refinements = p->refine_set; }
+        const KorbProc *const bp = VAL2PROC(m->dm_proc);   /* re-read: the :call hook may GC */
+        const bool dm_refine = UNLIKELY(c->vm->refinements_active) && bp->refine_set != KORB_NIL &&
+                               bp->refine_set != c->refinements;
+        if (dm_refine) { korb_refine_push(c); c->refinements = bp->refine_set; }
         /* The block rides along and the body binds its args method-shaped, as
          * the ordinary DM dispatch does — `super(*a) { }` into a
          * define_method'd parent must reach its `&blk` (rspec-core redefines
          * `it` that way over its own define_method'd one). */
-        RESULT r = korb_block_yield_full(c, slots + 2, p->iseq, (korb_value *)(uintptr_t)p->env,
+        RESULT r = korb_block_yield_full(c, slots + 2, bp->iseq, (korb_value *)(uintptr_t)bp->env,
                                          &slots[-(korb_sword_t)argc], argc, &slots[0],
                                          block, def_env, &slots[1], 2);
         if (dm_refine) korb_refine_pop(c);
         c->dm_entry = dm_saved;
         if (r.state == KORB_RETURN) { r.state = KORB_NORMAL; c->return_target = NULL; }   /* return-from-method */
+        if (UNLIKELY(tr_dm)) {
+            slots[2] = r.value;                   /* rooted across the hook (slots[0] is still the receiver) */
+            const RESULT tr = korb_super_dm_trace(c, slots, KORB_TRE_RETURN, m, &slots[-(korb_sword_t)argc - 3],
+                                                  r.state == KORB_NORMAL ? slots[2] : KORB_NIL);
+            if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+            r.value = slots[2];
+        }
         return r;
     }
     /* restage [identity, link, EP, self, args] above the cursor so the callee frame
