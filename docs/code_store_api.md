@@ -1,4 +1,6 @@
-# code store の置き場と層: ASTro と koruby の変更案（2026-12-07、lead 案・レビュー前）
+# code store の置き場と層: ASTro と koruby の変更案（2026-12-07、lead 案・第 1 版）
+
+**レビュー済み（Codex、2026-12-07）: 高 6・中 3・低 1 の指摘があり、第 2 版で直す予定。** 指摘と受け止めは `~/ruby/src/trials/2026-12-07-code-store-api-codex-review/README.md`。大きな点: 初版は `shared` でなくプログラム層を既定に（§1.3 は仕様と食い違っていた）、排他は最初の書き込みから公開まで・世代ごとの原子的な公開、層の選択を関数・記述子・`op/` で揃える、build-id の入力の不足（`node_eval.c` などの直接 include・生成時の環境変数・CPU 機能）、移行の順の組み替え。
 
 user 2026-12-07「さっき設計した code store API について、koruby 側、ASTro 側の変更をまとめ、それを codex にレビューしてもらっといて」。
 仕様（何をしたいか）は `sample/koruby/docs/code_store_spec.md`（了承済み）。ここは**どう変えるか**。まだ実装していない。
