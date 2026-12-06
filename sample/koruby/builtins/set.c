@@ -3615,7 +3615,7 @@ static RESULT korb_exec_symproc(CTX *c, korb_value *slots, const uint32_t mid, c
     return korb_send_vis(c, slots + argc, mid, 0, argc - 1, sm != NULL && sm->visibility == 1 ? KORB_VIS_OUTSIDE : caller);
 }
 static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool singleton_definee) {
-    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
+    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given");
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (block == KORB_BLK_CPROC) {                       /* forwarded Symbol/Method#to_proc: fixed binding, self-rebind is moot */
         for (uint32_t i = 0; i < argc; i++) slots[i] = KORB_SLICE_GET(a, i);

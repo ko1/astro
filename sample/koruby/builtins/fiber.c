@@ -296,7 +296,7 @@ static RESULT
 korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
     if (UNLIKELY(block == NULL))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create a Fiber without a block");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(vm->fiber_pool_max == UINT32_MAX)) {
         const char *const e = getenv("RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT");
@@ -873,7 +873,7 @@ korb_m_fiber_yield(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)self;
     KorbFiberRep *const rep = c->vm->running_fiber;
     if (UNLIKELY(rep == NULL))
-        return korb_raise_fiber_error(c, slots, "can't yield from root fiber");
+        return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
     rep->transfer = UNWRAP(korb_fiber_pack(c, slots, a, false));   /* several values → an Array */
     return korb_fiber_suspend(c, slots, rep);
 }
