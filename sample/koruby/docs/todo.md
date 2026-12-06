@@ -119,7 +119,7 @@
 - [P2][M][推定] **匿名の `*` / `**` / `&` を持つメソッドからの eval の素の `super`**: (2026-10-16 修正) eval の素の `super` は binding のメソッドの引数並びで `super(a, b: b, &blk)` に書き換えて
   parse、eval の最上位の `return` は binding の鎖の最初の lambda 本体かメソッドへ。匿名の `*` / `**` / `&` を
   持つメソッドからの eval の素の `super` は未対応のまま。（10/16）
-- [P2][S] **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
+- [x] [2026-12-06 todoN: 現 master で再現せず（def o.m / class << o / super(x) / extend / クラスメソッドとも CRuby と一致）。以前の super refinement 対応で直っていた。t/hand/super_refined_singleton_def_1206.rb を追加] **refined なスコープで定義した特異メソッドの super に refinement が効かない**: **refined なスコープで定義した特異メソッドの super に refinement が効かない（2026-10-02 発見、以前から）**:
   `using R`（R は B#m を refine）の後に `o = B.new; def o.m(x) = "o(" + super + ")"` → CRuby は `o(R(B#m…))`、koruby は R を飛ばして
   `o(B#m…)`。CRuby は super の行き先にも呼び出し地点の refinement を当てる。super キャッシュを refinement 下でも効かせた変更の前の
   binary でも同じ（t/hand/super_cache_under_refinements.rb から外した形）。直すときは super キャッシュの鍵に地点の refinement 集合が要る。（09/27）
