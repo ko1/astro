@@ -5017,9 +5017,19 @@ emit_super_fwd(struct kp_ctx *tc, uint32_t m_mid, uint32_t line, NODE *arr)
     struct kp_frame *mf = tc->frame;
     uint32_t depth = 0;
     while (mf->method_mid == 0 && !mf->dm_body && mf->prev) { mf = mf->prev; depth++; }
+    int32_t soff = -1 - tc->chain - 1, dco = -4 - tc->chain - 1;
+    const int32_t etrio = kp_eval_yield_trio(tc, mf, &depth);
+    if (etrio >= 0) {                                     /* an eval'd string: the binding's method's block */
+        if (depth > tc->frame->max_ref_depth) tc->frame->max_ref_depth = depth;
+        if (depth > tc->frame->yield_depth)   tc->frame->yield_depth = depth;
+        NODE *_eo = ALLOC_node_super_fwd_outer(tc->na, m_mid, line, soff, dco, -2 - tc->chain - 1, depth, etrio, arr);
+        bake_add(tc, &_eo->u.node_super_fwd_outer.self_off);
+        bake_add(tc, &_eo->u.node_super_fwd_outer.dc_off);
+        bake_add(tc, &_eo->u.node_super_fwd_outer.prev_off);
+        return _eo;
+    }
     if (mf->method_mid == 0 && !mf->dm_body) { mf = tc->frame; depth = 0; }
     mf->uses_block = true;                                /* reserve the block trio */
-    int32_t soff = -1 - tc->chain - 1, dco = -4 - tc->chain - 1;
     if (depth > 0) {                                      /* read the method frame's trio through the env chain */
         if (depth > tc->frame->max_ref_depth) tc->frame->max_ref_depth = depth;
         if (depth > tc->frame->yield_depth)   tc->frame->yield_depth = depth;
@@ -7338,8 +7348,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * top level ends the file), but a class/module body is not — a `return`
          * that reaches one has nowhere to go (LocalJumpError). */
         /* a class body is no home: only a define_method body (a lambda) on the way out ends the return */
-        const bool no_home = mf->method_mid == 0 && (mf->class_name_sym || mf->anon_class_body) && depth > 0;
-        if (mf->method_mid == 0 && (mf->class_name_sym || mf->anon_class_body) && !no_home) depth = 0;
+        /* a block of an eval'd string: the string's top is no home either, the binding's method is (found at run time) */
+        const bool eval_home = depth > 0 && mf->method_mid == 0 && !mf->lambda_body && kp_eval_top_p(tc, mf);
+        const bool no_home = !eval_home && mf->method_mid == 0 && (mf->class_name_sym || mf->anon_class_body) && depth > 0;
+        if (mf->method_mid == 0 && (mf->class_name_sym || mf->anon_class_body) && !no_home && !eval_home) depth = 0;
         else if (mf->method_mid == 0 && !mf->lambda_body && depth == 0 && rn->arguments && !tc->in_eval)   /* bare top-level return yields no value */
             kp_stash_warn_line(tc->c, 'D', tc->fname, "argument of top-level return is ignored");
         if (depth == 0) {
@@ -7352,7 +7364,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* node_return_outer reads this block frame's EP cell (the frame top) and
          * needs its base too, to recognize an env this very frame owns. */
         NODE *v = kp_jump_args_value(tc, rn->arguments);
-        NODE *ro = ALLOC_node_return_outer(tc->na, -2 - tc->chain, depth | (no_home ? KORB_RET_NO_HOME : 0u), kp_line(tc, node), v);
+        NODE *ro = ALLOC_node_return_outer(tc->na, -2 - tc->chain, depth | (no_home ? KORB_RET_NO_HOME : eval_home ? KORB_RET_EVAL_HOME : 0u), kp_line(tc, node), v);
         bake_add(tc, &ro->u.node_return_outer.prev_off);
         return ro;
       }
