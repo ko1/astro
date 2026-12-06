@@ -302,6 +302,7 @@ RESULT korb_dregx_interp(CTX *c, korb_value *slots, korb_ref acc, korb_value par
 RESULT korb_ary_new(CTX *c, uint32_t capa);
 RESULT korb_ary_new_vals(CTX *c, korb_value *slots, uint32_t n);   /* a new Array of the n values staged at slots[-n..-1] */
 RESULT korb_capture_backtrace(CTX *c, const korb_value *fbase);   /* position list into the exc at slots[0]; fbase = the rescuing frame's base (NULL: unwound frames only) */
+RESULT korb_capture_backtrace_exc(CTX *c, korb_value exc, const korb_value *fbase);   /* the same for a plain-C caller holding exc in a local */
 RESULT korb_capture_backtrace_thread(CTX *c, korb_value *slots);   /* the same for a thread's uncaught raise (no '<main>' closer) */
 RESULT korb_ary_push_val(CTX *c, korb_value aref, korb_value elem);
 void   korb_ary_store_at(CTX *c, korb_value ary, uint32_t i, korb_value val);   /* in-range ary[i]=val (WB) */

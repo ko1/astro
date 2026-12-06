@@ -3446,7 +3446,7 @@ korb_trace_c_raise(CTX *c, const korb_value *const link, korb_value *const excp,
     korb_value *const fb = korb_link_base(c, link);
     if (fb != NULL && VAL2EXC(*excp)->backtrace == KORB_NIL) {   /* CRuby's is set at the raise */
         sv[0] = *excp;
-        (void)korb_capture_backtrace(c, fb);
+        (void)korb_capture_backtrace_exc(c, sv[0], fb);
         *excp = sv[0];
     }
     if (m != NULL && !korb_trace_rb_core_p(c, m))   /* CRuby: in the C method's frame (its method_id / defined_class) */

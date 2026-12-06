@@ -1965,11 +1965,11 @@ korb_io_read_sep(CTX *c, KorbIORep *rep, korb_value sepref, struct korb_line_arg
     korb_str_set_len(s, len);
     korb_str_ptr_w(s)[len] = '\0';
     return RESULT_OK(KORB_REF_GET(sref));
-}/* CORUBY-TODO(m3): ref-out-param:sepref;cursor-io */
+}
 
 
 /* The record's code unit; on a transcoding stream the limit counts result bytes, so read about that many characters. */
-static void korb_io_line_unit(CTX *c, korb_value self, korb_value sepref, struct korb_line_args *la) {
+static void korb_io_line_unit(CTX *c, korb_value self, korb_value *const sepp, struct korb_line_args *la) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     bool be_;
@@ -1981,7 +1981,7 @@ static void korb_io_line_unit(CTX *c, korb_value self, korb_value sepref, struct
     const uint32_t xe = la->unit > 1 && !la->slurp ? (KORB_PUBLISH(c, slots), korb_io_byte_enc(c, self, korb_io_rep(c, self))) : re;
     const uint32_t xu = xe == re ? la->unit : korb_re_enc_unit(c->vm, xe, &wbe);
     if (xe == re) wbe = be_;
-    const korb_value sep = sepref;
+    const korb_value sep = *sepp;
     if (la->unit > 1 && xu > 1 && !la->slurp && KORB_STRING_P(sep) && KORB_STR_ENC(sep) != xe && korb_str_ascii_only_p(c->vm, sep)) {
         const KorbString *const ss = VAL2STR(sep);
         const uint32_t sl = ss->len, u = xu;
@@ -1992,7 +1992,7 @@ static void korb_io_line_unit(CTX *c, korb_value self, korb_value sepref, struct
             const RESULT wr = (KORB_PUBLISH(c, slots), korb_str_new(c, w, sl * u));
             if (LIKELY(wr.state == KORB_NORMAL)) {
                 KORB_STR_ENC_SET(wr.value, xe);
-                sepref = wr.value;
+                *sepp = wr.value;
                 la->wu = u; la->wbe = wbe;
             }
         }
@@ -2038,7 +2038,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value self, korb_slice a) {
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     rep = korb_io_rep(c, self);          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
     RESULT r = (KORB_PUBLISH(c, slots + 1), korb_io_read_sep(c, rep, slots[0], &la));
@@ -2092,7 +2092,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value self, korb_slice a) {
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines"));
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -2122,7 +2122,7 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value self, korb_slice a,
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line"));
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -3715,6 +3715,8 @@ static RESULT korb_m_io_write_nonblock(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     KorbIORep *const rep = korb_io_rep(c, self);
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0))   /* koruby reads garbage here; CRuby raises */
+        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)"));
     if (UNLIKELY(!korb_io_open_p(rep))) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_IOERROR, 0, "closed stream"));
     do { KORB_PUBLISH(c, slots); KORB_IO_NEED_WRITE(c, self); } while (0);
     bool exc = true;

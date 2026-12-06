@@ -809,6 +809,11 @@ static RESULT korb_m_ary_sum_b(CTX *c, korb_value self, korb_slice a, NODE *bloc
     const RESULT _br = korb_send(c, _bx, korb_intern_lit(c->vm, op, sizeof(op) - 1), 0, 1, _by); \
     if (UNLIKELY(_br.state != KORB_NORMAL)) { return _br; } \
     (dst) = _br.value; } while (0)
+/* for legacy bodies whose live cells are slots[0..5]: publish above them before the plain-C send (it pushes at c->slots_top) */
+#define KORB_BIGOP_L(dst, x, op, y) do { const korb_value _bx = (x); const korb_value _by[1] = { (y) }; KORB_PUBLISH(c, slots + 6); \
+    const RESULT _br = korb_send(c, _bx, korb_intern_lit(c->vm, op, sizeof(op) - 1), 0, 1, _by); \
+    if (UNLIKELY(_br.state != KORB_NORMAL)) { return _br; } \
+    (dst) = _br.value; } while (0)
 static RESULT korb_range_big_sum(CTX *c, const korb_value lo, const korb_value hi, const bool excl, const korb_value initv) {
     korb_value sv[8];
     sv[0] = lo; sv[1] = hi; sv[2] = initv;
@@ -1359,9 +1364,9 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value self, korb_slice a, N
         slots[0] = er.value;
         if (bigint) {   /* size = end - begin (+ 1 unless exclusive), at least 0; the enumerator is rooted in slots[0] */
             slots[4] = SELF_RANGE->rend;
-            if (!SELF_RANGE->exclude_end) { KORB_BIGOP(slots[4], slots[4], "+", LONG2FIX(1)); }
-            KORB_BIGOP(slots[4], slots[4], "-", SELF_RANGE->rbegin);
-            KORB_BIGOP(slots[5], slots[4], "<=>", LONG2FIX(0));
+            if (!SELF_RANGE->exclude_end) { KORB_BIGOP_L(slots[4], slots[4], "+", LONG2FIX(1)); }
+            KORB_BIGOP_L(slots[4], slots[4], "-", SELF_RANGE->rbegin);
+            KORB_BIGOP_L(slots[5], slots[4], "<=>", LONG2FIX(0));
             sz = slots[5] == LONG2FIX(-1) ? LONG2FIX(0) : slots[4];
         }
         KorbEnumerator *const e = VAL2ENUM(slots[0]);
@@ -1395,13 +1400,13 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value self, korb_slice a, N
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi) && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend)) {
         /* a Bignum bound: count down from the end on Integers, stopping at the begin (not the whole range as an Array) */
         slots[0] = SELF_RANGE->rend; slots[2] = SELF_RANGE->rbegin;
-        if (SELF_RANGE->exclude_end) { KORB_BIGOP(slots[0], slots[0], "-", LONG2FIX(1)); }
+        if (SELF_RANGE->exclude_end) { KORB_BIGOP_L(slots[0], slots[0], "-", LONG2FIX(1)); }
         for (;;) {
-            KORB_BIGOP(slots[3], slots[0], "<=>", slots[2]);
+            KORB_BIGOP_L(slots[3], slots[0], "<=>", slots[2]);
             if (slots[3] == LONG2FIX(-1)) break;
             RESULT r = (KORB_PUBLISH(c, slots + 4), korb_block_yield(c, block, def_env, &slots[0], 1, cself));
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            KORB_BIGOP(slots[0], slots[0], "-", LONG2FIX(1));
+            KORB_BIGOP_L(slots[0], slots[0], "-", LONG2FIX(1));
         }
         return RESULT_OK(self);
     }

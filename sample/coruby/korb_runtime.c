@@ -6516,7 +6516,7 @@ static RESULT korb_struct_inspect_impl(CTX *c, korb_value self, const char *kind
         if (val == sv) {                                         /* direct self-reference → "#<kind QualName:...>" (CRuby cycle form) */
             fputc('#', ms); fputc('<', ms); fputs(kind, ms);
             fputc(' ', ms);
-            if (VAL2CLASS(kv)->name_sym) korb_fprint_class_qname(c, ms, kv); else korb_fprint_inspect_d(c, c->slots_top, ms, kv, 1);
+            if (VAL2CLASS(kv)->name_sym) korb_fprint_class_qname(c, ms, kv); else korb_fprint_inspect_d(c, NULL, ms, kv, 1);
             fputs(":...>", ms);
         } else {
             korb_fprint_inspect_d(c, slots, ms, val, 1);         /* _d → nested Struct/Data fields render in full */
@@ -16362,6 +16362,16 @@ korb_capture_backtrace(CTX *c, const korb_value *fbase)
     return korb_capture_backtrace_core(c, slots, fbase, true);
 }
 /* A thread's uncaught raise: its bottom is the block, no '<main>' below it (the joiner's frames are not its). */
+/* For plain-C callers (the exception is in a C local, nothing published): park it at the top of the value stack, where korb_capture_backtrace reads it. */
+RESULT
+korb_capture_backtrace_exc(CTX *c, const korb_value exc, const korb_value *fbase)
+{
+    korb_value *const top = c->slots_top;
+    top[0] = exc;
+    const RESULT r = korb_capture_backtrace(c, fbase);
+    c->slots_top = top;
+    return r;
+}
 RESULT
 korb_capture_backtrace_thread(CTX *c, korb_value *slots)
 {
@@ -17170,12 +17180,15 @@ korb_raise_frozen_at(CTX *c, korb_value v, uint32_t line)
     if (v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE) {
         const char *const cn = (v == KORB_NIL) ? "NilClass" : (v == KORB_TRUE) ? "TrueClass" : "FalseClass";
         const char *const iv = (v == KORB_NIL) ? "nil" : (v == KORB_TRUE) ? "true" : "false";
-        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s: %s", cn, iv))));
+        /* evaluate the inner call first: the callee reads slots[0] from c->slots_top (nested PUBLISH order slip) */
+        const RESULT fe = (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s: %s", cn, iv));
+        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, fe));
     }
-    if (UNLIKELY(c->in_frozen_msg))                     /* re-entered from the object's own #inspect */
-        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c,
-                   (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s",
-                              korb_coerce_name(c, slots[0])))));
+    if (UNLIKELY(c->in_frozen_msg)) {                   /* re-entered from the object's own #inspect */
+        const RESULT fe = (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s",
+                              korb_coerce_name(c, slots[0])));
+        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, fe));
+    }
     c->in_frozen_msg = true;
     char *const kbuf = (KORB_PUBLISH(c, slots + 1), korb_class_label(c, slots[0]));
     if (KORB_OBJECT_P(slots[0])) {                     /* an object renders through its own #inspect */
@@ -27996,7 +28009,7 @@ korb_bi_raise(CTX *c, korb_slice args)
         if (fb != NULL && KORB_EXC_P(sv[0]) && VAL2EXC(sv[0])->backtrace == KORB_NIL) {   /* CRuby's is set at the raise */
             c->vm->bt_cnt = 0;
             if (VAL2EXC(sv[0])->line == 0) VAL2EXC(sv[0])->line = rline;
-            (void)korb_capture_backtrace(c, fb);
+            (void)korb_capture_backtrace_exc(c, sv[0], fb);
         }
         CHECK(korb_trace_event_at(c, KORB_TRE_RAISE, fb, fb ? fb[-1] : KORB_NIL, sv[0], rline));
         r.value = sv[0];

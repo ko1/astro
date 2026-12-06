@@ -2195,7 +2195,7 @@ static RESULT korb_fork_hook_result(CTX *c, const RESULT fr, const pid_t parent,
         if (korb_caller_pos(c, link, &fs, &ln)) {
             korb_bt_push(c->vm, NULL, ln, frame);
             VAL2EXC(sv[0])->line = ln;
-            (void)korb_capture_backtrace(c, korb_link_base(c, link));
+            (void)korb_capture_backtrace_exc(c, sv[0], korb_link_base(c, link));
         }
         status = korb_child_uncaught(c, sv[0], &die_sig, &rep);
     }
@@ -2230,7 +2230,7 @@ static RESULT korb_m_process_fork(CTX *c, korb_value self, korb_slice a,
                 korb_bt_push(c->vm, NULL, ln, "Kernel#fork");
                 VAL2EXC(r.value)->line = ln;
                 sv[0] = r.value;                        /* fixed now, with the live frames below the fork */
-                (void)korb_capture_backtrace(c, korb_link_base(c, a.p - 3));
+                (void)korb_capture_backtrace_exc(c, sv[0], korb_link_base(c, a.p - 3));
                 r.value = sv[0];
             }
             status = korb_child_uncaught(c, r.value, &die_sig, &rep);

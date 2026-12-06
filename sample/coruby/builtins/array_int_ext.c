@@ -551,9 +551,10 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
     /* a fill region that would grow the array past what its uint32 index can hold
      * (koruby cap) is refused rather than looped to exhaustion. */
     if (UNLIKELY(beg > 0 && len > INTPTR_MAX - beg)) len = INTPTR_MAX;
-    if (UNLIKELY(beg + len > (korb_sword_t)0x7fffffff))
+    korb_sword_t fill_end;   /* beg + len can overflow (UB): koruby's build happened to wrap */
+    if (UNLIKELY(__builtin_add_overflow(beg, len, &fill_end) || fill_end > (korb_sword_t)0x7fffffff))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "argument too big");
-    sv[0] = v;                                        /* root value across any grow */
+    sv[0] = v;                                       /* root value across any grow */
     KORB_CHECK_FROZEN(c, self);   /* the coercions ran Ruby (rb_ary_modify) */
     if (len == 0 && beg > (korb_sword_t)VAL2ARY(self)->len) {   /* fill(x, 5, 0) still grows to beg (rb_ary_fill) */
         const uint32_t cur = VAL2ARY(self)->len;
