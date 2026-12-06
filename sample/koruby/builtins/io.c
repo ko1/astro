@@ -2132,6 +2132,8 @@ static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int k
         if (rw == 0) return RESULT_OK(KORB_NIL);
         int sty0; socklen_t stl0 = sizeof sty0;
         if (getsockopt(rep0->fd, SOL_SOCKET, SO_TYPE, &sty0, &stl0) == 0) return RESULT_OK(KORB_NIL);
+        if (FIXNUM_P(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)))))
+            return RESULT_OK(KORB_NIL);                                /* a popen pipe is duplex in CRuby: the missing half is a no-op */
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "closing non-duplex IO for %s", what);
     }
     {
@@ -3562,7 +3564,7 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..3)");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     korb_sword_t want;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
@@ -3577,6 +3579,8 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
         if (KORB_HASH_P(v)) CHECK(korb_io_exception_opt(c, slots + 1, v, &exc));
         else slots[0] = v;
     }
+    if (UNLIKELY(slots[0] != KORB_NIL && !KORB_STRING_P(slots[0])))
+        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
     if (want == 0) {
         korb_io_clear_buf(slots[0]);
         return slots[0] == KORB_NIL ? korb_str_new(c, slots + 1, "", 0) : RESULT_OK(slots[0]);
@@ -3588,17 +3592,21 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
         return korb_io_raise_eof(c, slots + 1);
     }
     char stackbuf[8192];
-    const size_t cap = (size_t)want < sizeof stackbuf ? (size_t)want : sizeof stackbuf;
+    char *const heap = (size_t)want > sizeof stackbuf ? malloc((size_t)want) : NULL;   /* CRuby reads up to maxlen at once */
+    char *const buf = heap ? heap : stackbuf;
+    const size_t cap = heap ? (size_t)want : ((size_t)want < sizeof stackbuf ? (size_t)want : sizeof stackbuf);
     if (!rep->nonblk) korb_io_set_nonblock(rep);      /* CRuby's read_nonblock puts the fd in O_NONBLOCK for good */
     ssize_t n;
-    do { n = read(rep->fd, stackbuf, cap); } while (n < 0 && errno == EINTR);
+    do { n = read(rep->fd, buf, cap); } while (n < 0 && errno == EINTR);
     if (n < 0 && KORB_IO_DUPLEX_EOF(rep)) n = 0;
+    const int e = errno;
+    if (n <= 0) free(heap);
     if (n < 0) {
-        if (korb_io_would_block(errno))
+        if (korb_io_would_block(e))
             return exc ? korb_io_raise_wait(c, slots + 1, true)
                        : RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "wait_readable", 13)));
-        const int e = errno;
         korb_io_clear_buf(slots[0]);
+        if (e == EBADF) KORB_IO_NEED_READ(c, slots + 1, self);   /* a write-only File: IOError, not EBADF (CRuby) */
         return korb_raise_errno(c, slots + 1, e, "read", "");
     }
     if (n == 0) {
@@ -3607,7 +3615,8 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
         if (!exc) return RESULT_OK(KORB_NIL);
         return korb_io_raise_eof(c, slots + 1);
     }
-    const RESULT sr = korb_str_new(c, slots + 1, stackbuf, (uint32_t)n);
+    const RESULT sr = korb_str_new(c, slots + 1, buf, (uint32_t)n);
+    free(heap);
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
     if (slots[0] == KORB_NIL) return sr;
@@ -3671,7 +3680,7 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 1), &off));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
-    if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
+    if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
     CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL));
     korb_io_flush_rep(rep);
     const korb_value bufv = KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL;

@@ -394,7 +394,7 @@ class IO
 
   private def __apply_open_opts(opts)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    if opts.key?(:autoclose)
+    if opts.key?(:autoclose) && !(is_a?(File) && path)   # CRuby honours autoclose: only for an fd, not a File opened by path
       @autoclose = opts[:autoclose] ? true : false
       __keep_fd(!@autoclose)
     end

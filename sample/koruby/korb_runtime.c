@@ -8644,7 +8644,8 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         const korb_value tgt = korb_refinement_target(c->vm, klass);
         if (KORB_CLASS_P(tgt)) src = korb_class_find_method(tgt, oldm, NULL);
     }
-    if (src == NULL && oldm == c->vm->mid_new) {
+    if (src == NULL && oldm == c->vm->mid_new &&
+        (VAL2CLASS(klass)->is_singleton || klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5)))) {   /* a plain class's instances have no #new: NameError below */
         /* `alias newobj new` (net/http does this on its metaclass): .new is a
          * dispatch special-case, not a table entry, so alias a trampoline that
          * re-sends :new — same body Class#[] uses. */
