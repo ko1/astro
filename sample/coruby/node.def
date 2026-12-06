@@ -3678,7 +3678,7 @@ korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_
 }
 #else
 #define KORB_SDI_ALT(K, ARGC, BODY) \
-RESULT korb_sdi_alt_##K(CTX *c, NODE *n, uint32_t mid, int32_t self_off, uint32_t argv_cnt, \
+RESULT korb_sdi_alt_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, int32_t self_off, uint32_t argv_cnt, \
                         struct korb_inlcache *ic, korb_value kl);
 #endif
 /* CORUBY-TODO(m3): macro: calls-core:korb_send_site;slots-as-data:K;left */

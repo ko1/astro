@@ -179,8 +179,13 @@ prelude_ast.so: coruby $(wildcard prelude/*.rb)
 	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
 
 # Generated files: grouped target (single generator invocation).
-$(NODE_GENFILES) &: node.def coruby_gen.rb $(LIB)/astrogen.rb
-	ruby -I $(LIB) -r ./coruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
+# STAGE=1: node children are written to their slots as in koruby (coruby_gen.rb stage_children?).
+STAGE ?= 0
+stage.stamp: FORCE
+	@echo $(STAGE) | cmp -s - $@ || echo $(STAGE) > $@
+.PHONY: FORCE
+$(NODE_GENFILES) &: node.def coruby_gen.rb $(LIB)/astrogen.rb stage.stamp
+	CORUBY_STAGE=$(STAGE) ruby -I $(LIB) -r ./coruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
 
 run: coruby
 	./coruby -e 'def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(25)'

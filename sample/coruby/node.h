@@ -1842,7 +1842,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
 
 
 /* EXPERIMENT acct48 (korb_runtime.c): the binding stub an instance calls, and the undo when its cache is refilled. */
-RESULT korb_entry_call(CTX *c, NODE *body, const struct korb_inlcache *ic);
+RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);
 void korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_method *m);   /* before a bound site's cache is refilled */
 node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a body may still be on */
 
@@ -1861,7 +1861,7 @@ korb_invoke_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, 
     /* EXPERIMENT acct48: in a woven instance the call goes to a host stub that binds this very call to the body's
      * dispatcher (a direct rel32, as a PLT entry would), so later calls are one predicted direct call, not an
      * indirect one through two loads. */
-    const RESULT r = (KORB_PUBLISH(c, slots), korb_entry_call(c, ic->body, ic));
+    const RESULT r = korb_entry_call(c, ic->body, slots, ic);
 #else
     const RESULT r = (*ic->body->head.dispatcher)(c, ic->body, slots);
 #endif
@@ -2203,7 +2203,10 @@ KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_
 KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);
 KORB_SD_COLD(korb_raise_return_lje_pub); KORB_SD_COLD(korb_capture_backtrace); KORB_SD_COLD(korb_bt_unwind);
 KORB_SD_COLD(korb_cstack_guard_rearm); KORB_SD_COLD(korb_caseeq_memo_miss); KORB_SD_COLD(korb_cvar_get_c);
-KORB_SD_COLD(korb_massign_coerce); KORB_SD_COLD(aro_gc_remember);
+KORB_SD_COLD(korb_massign_coerce);
+#ifdef ARO_GC_HAS_WB   /* only the backends with a write barrier have it (GC=mark has none) */
+KORB_SD_COLD(aro_gc_remember);
+#endif
 #else
 #define KORB_SD_COLD_ATTR
 #endif

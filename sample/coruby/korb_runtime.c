@@ -11010,10 +11010,9 @@ korb_raise_argc(CTX *c, const uint32_t n, const uint32_t lo, const uint32_t hi)
 }/* CORUBY-LEGACY(m3): left:d)(c, body, slots),  | d)(c, body, slots), } */
 
 __attribute__((noinline)) RESULT
-korb_entry_call(CTX *c, NODE *body, const struct korb_inlcache *ic)
+korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    /* coruby: core — the call site gets patched to call the dispatcher directly with these same arguments */
     const node_dispatcher_func_t d = body->head.dispatcher;
 #ifdef KORB_WASI
     (void)ic; return (*d)(c, body, slots);   /* no return address, no code patching */
