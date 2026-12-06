@@ -863,27 +863,36 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_SLICE_LEN(a) >= 3) {                     /* the flags are NUM2INT: #to_int only */
         korb_value fv = KORB_SLICE_GET(a, 2);
         if (!FIXNUM_P(fv)) {
-            const char *const cls = korb_type_name(fv);
+            if (KORB_BIGNUM_P(fv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             const uint32_t toi = korb_intern_lit(c->vm, "to_int", 6);
             if (!korb_responds_to_coerce_p(c, slots, &fv, toi))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, fv));
             slots[0] = fv;
             const RESULT cr = korb_send_impl(c, slots + 1, toi, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (KORB_BIGNUM_P(cr.value)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (!FIXNUM_P(cr.value))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
+                                  korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, cr.value));
             fv = cr.value;
         }
         rf = FIX2LONG(fv);
+        if (UNLIKELY(rf > INT_MAX || rf < INT_MIN))           /* NUM2INT */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", rf, rf < 0 ? "small" : "big");
     }
     const KorbString *const pat = VAL2STR(KORB_SLICE_GET(a, 0));
     const KorbString *const str = VAL2STR(KORB_SLICE_GET(a, 1));
-    char pbuf[4096], sbuf[4096];
-    if (UNLIKELY(pat->len >= sizeof pbuf || str->len >= sizeof sbuf)) return RESULT_OK(KORB_FALSE);
+    char pst[4096], sst[4096];                         /* long operands go to the heap (CRuby has no length cap) */
+    char *const pbuf = pat->len < sizeof pst ? pst : malloc(pat->len);
+    char *const sbuf = str->len < sizeof sst ? sst : malloc(str->len);
+    if (UNLIKELY(pbuf == NULL || sbuf == NULL)) abort();
     memcpy(pbuf, korb_str_ptr(pat), pat->len);
     memcpy(sbuf, korb_str_ptr(str), str->len);
     const struct kfnm_enc x = { c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)) };
-    return RESULT_OK(kfnm_match(&x, pbuf, pat->len, sbuf, str->len, (int)rf, 0) ? KORB_TRUE : KORB_FALSE);
+    const bool m = kfnm_match(&x, pbuf, pat->len, sbuf, str->len, (int)rf, 0);
+    if (pbuf != pst) free(pbuf);
+    if (sbuf != sst) free(sbuf);
+    return RESULT_OK(m ? KORB_TRUE : KORB_FALSE);
 }
 
 /* stat-based File predicates.  The path pointer is used before any allocation,

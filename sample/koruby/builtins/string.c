@@ -2452,9 +2452,9 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_SLICE_GET(a, na - 1));   /* `a[i]=v` evaluates to v (original RHS, not the coerced string) */
 }
 static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const uint32_t na = KORB_SLICE_LEN(a);
+    if (UNLIKELY(na < 1 || na > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na);
     KORB_STR_MODIFY(c, slots, self);
-    uint32_t na = KORB_SLICE_LEN(a);
-    if (UNLIKELY(na < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     const bool re_idx = KORB_REGEXP_P(KORB_SLICE_GET(a, 0));   /* decided before the span call allocates */
     if (re_idx) CHECK(korb_re_check_subject(c, slots, KORB_REF_GET(self)));
     korb_value idx = KORB_SLICE_GET(a, 0);
