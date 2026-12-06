@@ -824,7 +824,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value self, korb_slice a) {
             si = pos;
         } else if (d == 'C' || d == 'c') {                /* unsigned / signed byte */
             const long reps = star ? (long)(slen - si) : cnt;
-            CHECK((KORB_PUBLISH(c, slots), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
+            CHECK((KORB_PUBLISH(c, slots + 3), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
             for (long r = 0; r < reps; r++) {
                 if (si >= VAL2STR(slots[1])->len) { CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(res), KORB_NIL))); continue; }
                 int b = (unsigned char)korb_str_ptr(VAL2STR(slots[1]))[si++];
@@ -833,7 +833,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value self, korb_slice a) {
         } else if (d == 'J' || d == 'j' || d == 'Q' || d == 'q') {   /* 8-byte int (J/Q unsigned, j/q signed); < > override */
             const bool sgn = (d == 'j' || d == 'q'), big = force_big;
             const long reps = star ? (long)((slen - si) / 8) : cnt;
-            CHECK((KORB_PUBLISH(c, slots), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
+            CHECK((KORB_PUBLISH(c, slots + 3), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s0 = VAL2STR(slots[1]);
                 if (si + 8 > s0->len) { CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(res), KORB_NIL))); continue; }   /* nothing consumed: a later directive may still fit (CRuby) */
@@ -928,7 +928,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value self, korb_slice a) {
             const int sz = (d == 'N' || d == 'V') ? 4 : 2;
             const bool big = (d == 'N' || d == 'n');
             const long reps = star ? (long)((slen - si) / sz) : cnt;
-            CHECK((KORB_PUBLISH(c, slots), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
+            CHECK((KORB_PUBLISH(c, slots + 3), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(res), KORB_NIL))); continue; }
@@ -943,7 +943,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value self, korb_slice a) {
             const bool big = force_big;                  /* default little (native x86); `>` = big */
             (void)force_little;
             const long reps = star ? (long)((slen - si) / sz) : cnt;
-            CHECK((KORB_PUBLISH(c, slots), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
+            CHECK((KORB_PUBLISH(c, slots + 3), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(res), KORB_NIL))); continue; }
@@ -968,7 +968,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value self, korb_slice a) {
             const int sz = (d == 'e' || d == 'g' || d == 'f' || d == 'F') ? 4 : 8;
             const bool big = (d == 'g' || d == 'G');
             const long reps = star ? (long)((slen - si) / sz) : cnt;
-            CHECK((KORB_PUBLISH(c, slots), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
+            CHECK((KORB_PUBLISH(c, slots + 3), korb_unpack_room(c, KORB_REF_GET(res), cnt_big > 0 && !star ? cnt_big : reps)));
             for (long r = 0; r < reps; r++) {
                 const KorbString *s = VAL2STR(slots[1]);
                 if (si + (uint32_t)sz > s->len) { CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(res), KORB_NIL))); continue; }

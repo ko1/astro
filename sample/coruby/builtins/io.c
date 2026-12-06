@@ -4194,7 +4194,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value self, korb_slice a,
         slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_obj_new(c, self)));   /* a File is all ivars */
         CHECK((KORB_PUBLISH(c, slots + 1), korb_sub_new_init(c, slots[0], a, NULL, NULL, NULL)));
         if (block == NULL) return RESULT_OK(slots[0]);
-        return (KORB_PUBLISH(c, slots + 1), korb_file_open_yield(c, slots[0], block, def_env, captured_self));
+        return (KORB_PUBLISH(c, slots + 2), korb_file_open_yield(c, slots[0], block, def_env, captured_self));
     }
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return (KORB_PUBLISH(c, slots), korb_raise_argc(c, 0, 1, 3));   /* else slice[0] is a stale slot */
     korb_value pv = KORB_SLICE_GET(a, 0);
@@ -4203,7 +4203,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value self, korb_slice a,
         const RESULT nr = (KORB_PUBLISH(c, slots), korb_m_io_s_new_fd(c, self, a, NULL, NULL, NULL));
         if (block == NULL || nr.state != KORB_NORMAL) return nr;
         slots[0] = nr.value;
-        return (KORB_PUBLISH(c, slots + 1), korb_file_open_yield(c, slots[0], block, def_env, captured_self));
+        return (KORB_PUBLISH(c, slots + 2), korb_file_open_yield(c, slots[0], block, def_env, captured_self));
     }
     CHECK(korb_file_path_arg(c, &pv));              /* #to_path then #to_str; also the encoding check */
     slots[0] = pv;                                         /* root the coerced path */
@@ -4360,7 +4360,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value self, korb_slice a,
         CHECK(korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1));
     }
     if (block == NULL) return RESULT_OK(KORB_REF_GET(io));
-    return (KORB_PUBLISH(c, slots), korb_file_open_yield(c, KORB_REF_GET(io), block, def_env, captured_self));
+    return (KORB_PUBLISH(c, slots + 1), korb_file_open_yield(c, KORB_REF_GET(io), block, def_env, captured_self));
 }
 
 /* File.new: like File.open, but a block is ignored with CRuby's warning. */

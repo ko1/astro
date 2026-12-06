@@ -408,7 +408,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
                 err = true; \
             else if (!has_named && i < flen && fmt[i] == '<') { \
                 named_open = i; \
-                int _nr = korb_fmt_named_arg(c, fmt, flen, fenc, &i, args, argn, &named_arg, &coerce_err); \
+                int _nr = (KORB_PUBLISH(c, slots + 1), korb_fmt_named_arg(c, fmt, flen, fenc, &i, args, argn, &named_arg, &coerce_err)); \
                 named_end = i; \
                 if (_nr < 0) { has_coerce_err = true; err = true; } \
                 else if (_nr > 0) { has_named = true; if (_nr == 2) FMT_REREAD_ARGS(); } \
@@ -642,7 +642,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
             /* Coerce to an Integer as Kernel#Integer (String base-0 / #to_int→#to_i
              * / Float trunc / Rational trunc), then render Fixnum or Bignum. */
             if (!FIXNUM_P(arg) && !KORB_BIGNUM_P(arg)) {
-                RESULT ir = (KORB_PUBLISH(c, slots), korb_fmt_integer(c, arg));
+                RESULT ir = (KORB_PUBLISH(c, slots + 1), korb_fmt_integer(c, arg));
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { coerce_err = ir; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS(); arg = ir.value;
             }
@@ -670,7 +670,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
             }
             double v;
             if (UNLIKELY(!korb_num_to_d(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
-                RESULT fr = (KORB_PUBLISH(c, slots), korb_fmt_float(c, arg, &v));
+                RESULT fr = (KORB_PUBLISH(c, slots + 1), korb_fmt_float(c, arg, &v));
                 if (UNLIKELY(fr.state != KORB_NORMAL)) { coerce_err = fr; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS();
             }
@@ -741,7 +741,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
           }
           case 'x': case 'X': case 'o': case 'b': case 'B': {
             if (!FIXNUM_P(arg) && !KORB_BIGNUM_P(arg)) {  /* coerce via Kernel#Integer (String / #to_int→#to_i / Rational trunc) */
-                RESULT ir = (KORB_PUBLISH(c, slots), korb_fmt_integer(c, arg));
+                RESULT ir = (KORB_PUBLISH(c, slots + 1), korb_fmt_integer(c, arg));
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { coerce_err = ir; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS(); arg = ir.value;
             }

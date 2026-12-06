@@ -3208,7 +3208,7 @@ static RESULT korb_m_str_rpartition(CTX *c, korb_value self, korb_slice a) {
       if (UNLIKELY(!korb_str_enc_combine(c->vm, self, sv, &ce)))
           return (KORB_PUBLISH(c, slots + 1), korb_raise_enc_compat(c, KORB_STR_ENC(self), KORB_STR_ENC(sv))); }
     if (UNLIKELY(!korb_str_ascii_only_p(c->vm, slots[0])) && (KORB_PUBLISH(c, slots + 1), korb_str_broken_sep_p(c, slots[0])))   /* never matches (rb_str_rindex) */
-        return (KORB_PUBLISH(c, slots), korb_str_partition_miss(c, self, true));
+        return (KORB_PUBLISH(c, slots + 1), korb_str_partition_miss(c, self, true));
     const KorbString *s = VAL2STR(self), *sep = VAL2STR(slots[0]);
     int32_t at = -1;
     if (sep->len == 0) at = (int32_t)s->len;
