@@ -4126,6 +4126,24 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * (which is why the reads used to re-look-up the argument every time). */
     char modestr[128] = ""; bool have_modestr = false;
     bool mode_is_int = false; long mode_int = 0;
+    {   /* perm (3rd positional / perm:) and flags: are NUM2INT: an Integer or #to_int, else TypeError (CRuby) */
+        korb_value pvs[3] = { npos >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL, KORB_NIL, KORB_NIL };
+        if (fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))) {
+            const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
+            const int32_t pi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "perm", 4)));
+            const int32_t fi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
+            if (pi >= 0) pvs[1] = korb_hash_pairs(oh)[2 * pi + 1];
+            if (fi >= 0) pvs[2] = korb_hash_pairs(oh)[2 * fi + 1];
+        }
+        for (int k = 0; k < 3; k++) {
+            if (LIKELY(pvs[k] == KORB_NIL || FIXNUM_P(pvs[k]))) continue;
+            slots[1] = pvs[k];
+            CHECK(korb_coerce_to_int_pub(c, slots + 2, &slots[1]));
+            if (UNLIKELY(!FIXNUM_P(slots[1]))) return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, pvs[k]));
+        }
+        if (fopts_idx >= 0) fopts = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* the coercion may have run Ruby */
+        pv = KORB_SLICE_GET(a, 0); slots[0] = pv;
+    }
     {
         korb_value mv = korb_file_mode_val(c, a, npos, fopts_idx);
         if (FIXNUM_P(mv)) { mode_is_int = true; mode_int = (long)FIX2LONG(mv); }
@@ -4230,7 +4248,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
         korb_io_rep(c, KORB_REF_GET(io))->univ = korb_mode_univ(modestr);
-        if (strchr(modestr, ':') != NULL && !korb_modestr_has_bom(modestr)) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open) */
+        if (strchr(modestr, ':') != NULL) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open) */
             slots[1] = KORB_REF_GET(io);
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
         }

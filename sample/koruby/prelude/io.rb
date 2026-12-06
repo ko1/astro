@@ -394,7 +394,7 @@ class IO
 
   private def __apply_open_opts(opts)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    if opts.key?(:autoclose)
+    if opts.key?(:autoclose) && !is_a?(File)   # File.open opens its own fd: CRuby ignores autoclose: there
       @autoclose = opts[:autoclose] ? true : false
       __keep_fd(!@autoclose)
     end
@@ -405,6 +405,10 @@ class IO
     if opts[:newline].nil?                     # the boolean spellings of the write decorator
       nl = (:crlf if opts[:crlf_newline]) || (:cr if opts[:cr_newline]) || (:lf if opts[:lf_newline])
       __check_newline_value(nl) if nl
+    end
+    if (!opts[:encoding].nil? || !opts[:external_encoding].nil? || !opts[:internal_encoding].nil?) && @__io_modestr.to_s.include?(":")
+      close
+      raise ArgumentError, "encoding specified twice"   # "r:utf-8" plus encoding: (CRuby)
     end
     __apply_univ_opts(opts)
     __record_ecopts(opts)

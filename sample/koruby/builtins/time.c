@@ -408,7 +408,7 @@ static bool korb_exact_ns(korb_value v, int64_t mul, __int128 *tot, int64_t *rn,
     if (FIXNUM_P(v)) { *tot = (__int128)FIX2LONG(v) * mul; return true; }
     if (KORB_BIGNUM_P(v)) {                                  /* Time.at(1, 2**70, :nsec): the double fallback overflowed int64 */
         __int128 x;
-        if (!korb_int_to_i128(v, &x) || x > ((__int128)1 << 80) || x < -((__int128)1 << 80)) return false;
+        if (!korb_int_to_i128(v, &x) || x > ((__int128)1 << 118) / mul || x < -((__int128)1 << 118) / mul) return false;
         *tot = x * mul; return true;
     }
     __int128 num, den;
@@ -702,7 +702,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         korb_time_subns_parts(c, v, &rn, &rd);
         src_utc = korb_time_is_utc(c, v);
     } else if (!korb_epoch_parts_w(v, &sec, &nsec, &rn, &rd)) {               /* try #to_r, then #to_int, else TypeError */
-        bool got = false;
+        bool got = false, asked_to_r = false;
         /* CRuby only takes #to_r from a Numeric (a bare object with #to_r is a
          * TypeError), so check the class before asking. */
         if (korb_obj_is_numeric(c, v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_r", 4))) {
@@ -711,8 +711,9 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             v = slots[0];                                  /* the send may have moved it */
             got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
+            asked_to_r = true;                             /* a #to_r that answers wrongly is the end: no #to_int fallback */
         }
-        if (!got && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_int", 6))) {
+        if (!got && !asked_to_r && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_int", 6))) {
             slots[0] = v;
             RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
@@ -762,6 +763,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 RESULT cr = korb_send_impl(c, slots + 1, korb_intern(c->vm, conv[k].nm, conv[k].len), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (korb_num_to_d(cr.value, &subv)) { sv2 = cr.value; ok = true; }
+                else if (k == 0) break;                          /* a #to_r that answers wrongly: no #to_int fallback */
             }
             if (!ok)                                             /* nil / String / non-Numeric → TypeError */
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number",
@@ -789,7 +791,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected unit: %s", un);
         }
         __int128 t2; int64_t n2, d2;
-        if (korb_exact_ns(sv2, per_ns_i, &t2, &n2, &d2) && t2 > -((__int128)1 << 100) && t2 < ((__int128)1 << 100)) {
+        if (korb_exact_ns(sv2, per_ns_i, &t2, &n2, &d2) && t2 > -((__int128)1 << 120) && t2 < ((__int128)1 << 120)) {
             const int carry = korb_subns_add(rn, rd, n2, d2, &rn, &rd);   /* the ns floor; the rest stays exact */
             __int128 tot = (__int128)sec * 1000000000 + nsec + t2 + carry;
             __int128 q = tot / 1000000000, r = tot % 1000000000;
