@@ -566,9 +566,10 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value self, korb_slice a, NODE *block
     /* a fill region that would grow the array past what its uint32 index can hold
      * (koruby cap) is refused rather than looped to exhaustion. */
     if (UNLIKELY(beg > 0 && len > INTPTR_MAX - beg)) len = INTPTR_MAX;
-    if (UNLIKELY(beg + len > (korb_sword_t)0x7fffffff))
+    korb_sword_t fill_end;   /* beg + len can overflow (UB): koruby's build happened to wrap */
+    if (UNLIKELY(__builtin_add_overflow(beg, len, &fill_end) || fill_end > (korb_sword_t)0x7fffffff))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "argument too big");
-    sv[0] = v;                                        /* root value across any grow */
+    sv[0] = v;                                       /* root value across any grow */
     KORB_CHECK_FROZEN(c, self);   /* the coercions ran Ruby (rb_ary_modify) */
     if (len == 0 && beg > (korb_sword_t)VAL2ARY(self)->len) {   /* fill(x, 5, 0) still grows to beg (rb_ary_fill) */
         const uint32_t cur = VAL2ARY(self)->len;
@@ -1603,10 +1604,12 @@ static RESULT korb_m_hash_one(CTX *c, korb_value self, korb_slice a, NODE *block
     return RESULT_OK(cnt == 1 ? KORB_TRUE : KORB_FALSE);
 }
 /* Build a fresh [k,v] pair array at *out (a rooted slot). cursor = scratch above it. */
-static RESULT korb_hash_make_pair(CTX *c, korb_value *cursor, korb_value *kslot, korb_value *vslot, korb_value *out) {
-    *out = UNWRAP(korb_ary_new(c, cursor, 2));
-    CHECK(korb_ary_push_val(c, cursor + 1, KORB_REF_AT(out), *kslot));
-    CHECK(korb_ary_push_val(c, cursor + 1, KORB_REF_AT(out), *vslot));
+static RESULT korb_hash_make_pair(CTX *c, korb_value *kslot, korb_value *vslot, korb_value *out) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *cursor = c->slots_top; /* CORUBY-LEGACY(m3): hand */
+    *out = UNWRAP((KORB_PUBLISH(c, cursor), korb_ary_new(c, 2)));
+    CHECK((KORB_PUBLISH(c, cursor + 1), korb_ary_push_val(c, *out, *kslot)));
+    CHECK((KORB_PUBLISH(c, cursor + 1), korb_ary_push_val(c, *out, *vslot)));
     return RESULT_OK(*out);
 }
 /* sort_by → array of [k,v] pairs sorted by block key */
@@ -1663,7 +1666,7 @@ static RESULT korb_hash_by_n(CTX *c, korb_value self, korb_slice a, NODE *block,
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_m_hash_to_a(c, self, KORB_SLICE_MAKE(NULL, 0))));
-    return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    c->slots_top = slots + 1; return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots[0], a, block, def_env, cself);
 }
 static RESULT korb_m_hash_min_by(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, block, def_env, cself));

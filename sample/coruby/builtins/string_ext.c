@@ -326,7 +326,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
                                   onm, onm, korb_coerce_name(c, ar.value)));
             /* to_ary → nil: keep the object itself (slots[1] auto-forwarded by GC) as the single arg */
         }
-        self = KORB_REF_AT(&slots[0]);                  /* self re-rooted after the possible GC */
+        self = slots[0];                  /* self re-rooted after the possible GC */
         single = slots[1];                               /* array or the (GC-forwarded) object */
         slots++;                                         /* keep self's slot: slots[0] below holds the args */
     }
@@ -408,7 +408,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
                 err = true; \
             else if (!has_named && i < flen && fmt[i] == '<') { \
                 named_open = i; \
-                int _nr = korb_fmt_named_arg(c, fmt, flen, fenc, &i, args, argn, &named_arg, &coerce_err); \
+                int _nr = (KORB_PUBLISH(c, slots + 1), korb_fmt_named_arg(c, fmt, flen, fenc, &i, args, argn, &named_arg, &coerce_err)); \
                 named_end = i; \
                 if (_nr < 0) { has_coerce_err = true; err = true; } \
                 else if (_nr > 0) { has_named = true; if (_nr == 2) FMT_REREAD_ARGS(); } \
@@ -2548,14 +2548,11 @@ static RESULT korb_m_str_center(CTX *c, korb_value self, korb_slice a) { return 
  * last builtin include so every korb_m_ary_* (array / range / array_int_ext /
  * array_ext) is in scope.  These all return fresh values (hash / array /
  * enumerator / index), never the receiver, so plain delegation is correct. */
-/* CORUBY-TODO(m3): macro: left */
 #define ENUM_DELEGATE_BLK(name, aryfn)                                                       \
-static RESULT korb_m_enum_##name(CTX *c, korb_value *slots, korb_ref self, korb_slice a,         \
-                                 NODE *block, korb_value *def_env, korb_value *cself) {                 \
-    RESULT av = korb_m_enum_to_a(c, slots, self, a);                                          \
-    if (UNLIKELY(av.state != KORB_NORMAL)) return av;                                         \
-    slots[0] = av.value;                                                                      \
-    return aryfn(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);            \
+static RESULT korb_m_enum_##name(CTX *c, korb_value self, korb_slice a,                     \
+                                 NODE *block, korb_value *def_env, korb_value *cself) {     \
+    const korb_value ary = UNWRAP(korb_m_enum_to_a(c, self, a));                           \
+    return aryfn(c, ary, a, block, def_env, cself);                                         \
 }
 ENUM_DELEGATE_BLK(group_by,    korb_m_ary_group_by)
 ENUM_DELEGATE_BLK(partition,   korb_m_ary_partition)

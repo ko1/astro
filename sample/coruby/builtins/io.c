@@ -398,7 +398,7 @@ static bool korb_io_flush_rep_p(CTX *c, KorbIORep *const rep, RESULT *perr) {
     return true;
 }
 /* non-parking shorthand for the paths that cannot suspend */
-static bool korb_io_flush_rep(KorbIORep *const rep) { return korb_io_flush_rep_p(NULL, NULL, rep, NULL); }
+static bool korb_io_flush_rep(KorbIORep *const rep) { return korb_io_flush_rep_p(NULL, rep, NULL); }
 
 /* Grow the write-behind buffer to hold at least `need` bytes. */
 static bool korb_io_wbuf_grow(KorbIORep *const rep, uint32_t need) {
@@ -461,7 +461,7 @@ static bool korb_io_wr_p(CTX *c, KorbIORep *const rep, const char *p, size_t n, 
 }
 /* non-parking shorthand (diagnostics, exit paths, in-memory sinks) */
 static bool korb_io_wr(KorbIORep *const rep, const char *p, size_t n) {
-    return korb_io_wr_p(NULL, NULL, rep, p, n, NULL);
+    return korb_io_wr_p(NULL, rep, p, n, NULL);
 }
 
 /* Bytes available in the read-ahead buffer, refilling it when empty.  0 = EOF.
@@ -604,8 +604,8 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, KorbIORep 
     }
 }/* CORUBY-LEGACY(m3): left:_str_new(c, slots + 2 + k, sv |  slots[2 + k] = sr */
 
-#define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) \
-    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_p((c_), (slots_), (rep_), (perr_)))
+#define KORB_IO_FILL_TXT(c_, rep_, perr_) \
+    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (rep_), (perr_)) : korb_io_fill_p((c_), (rep_), (perr_)))
 /* The converting fill: rbuf holds converted text only.  When it runs dry, convert the raw
  * bytes waiting (reading more when they end inside a character); an error found
  * while converting is raised after the text before it has been read, as CRuby does. */
@@ -645,7 +645,7 @@ static uint32_t korb_io_fill_conv_p(CTX *c, KorbIORep *const rep, RESULT *perr) 
                 const char *const sv[4] = { rc->fromb, rc->tob, rc->pend_bytes, rc->pend_after };
                 const uint32_t sl[4] = { (uint32_t)strlen(rc->fromb), (uint32_t)strlen(rc->tob), rc->pend_len, rc->pend_alen };
                 for (int k = 0; k < 4; k++) {
-                    const RESULT sr = korb_str_new(c, slots + 2 + k, sv[k], sl[k]);
+                    const RESULT sr = (KORB_PUBLISH(c, slots + 2 + k), korb_str_new(c, sv[k], sl[k]));
                     if (UNLIKELY(sr.state != KORB_NORMAL)) { *perr = sr; return 0; }
                     slots[2 + k] = sr.value;
                 }
@@ -762,17 +762,17 @@ static RESULT korb_io_wr_checked(CTX *c, KorbIORep *const rep, const char *p, si
 }
 
 /* Write, propagating a raise delivered while parked (Thread#raise / #kill). */
-#define KORB_IO_WR(c_, slots_, rep_, p_, n_) do {                              \
+#define KORB_IO_WR(c_, rep_, p_, n_) do {                              \
     RESULT werr__ = RESULT_OK(KORB_NIL);                                       \
     errno = 0;                                                                 \
-    const bool wok__ = korb_io_wr_p((c_), (slots_), (rep_), (p_), (n_), &werr__); \
+    const bool wok__ = korb_io_wr_p((c_), (rep_), (p_), (n_), &werr__); \
     if (UNLIKELY(werr__.state != KORB_NORMAL)) return werr__;                  \
     /* Only EPIPE (a vanished reader) and EMSGSIZE (an oversized datagram):    \
        a write that fails for any other reason has always been silent          \
        here, and turning those into raises changes unrelated paths. */          \
     if (UNLIKELY(!wok__ && errno != 0)) {   /* any failed write raises (CRuby); a dropped one lost data */ \
         (rep_)->wlen = 0;    /* a direct write keeps nothing; only #flush's buffered bytes stay */ \
-        return korb_raise_write_errno((c_), (slots_), (rep_), errno);          \
+        return korb_raise_write_errno((c_), (rep_), errno);          \
     }                                                                          \
 } while (0)
 
@@ -1463,9 +1463,9 @@ static bool korb_io_wconv(CTX *c, korb_value io, KorbIORep *rep) {
 }
 static RESULT korb_thread_check_ints(CTX *c);   /* fwd (thread.c) */
 /* write / print / puts are interrupt points (an :on_blocking Thread#raise lands before the text; Kernel#p is not) */
-#define KORB_IO_WRITE_CHECK_INTS(c_, slots_) do { \
+#define KORB_IO_WRITE_CHECK_INTS(c_) do { \
     if (UNLIKELY((c_)->vm->cur_thread != NULL && (c_)->vm->cur_thread->pending_ints != KORB_NIL)) \
-        CHECK(korb_thread_check_ints((c_), (slots_))); } while (0)
+        CHECK(korb_thread_check_ints((c_))); } while (0)
 static RESULT korb_m_io_write(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[5];
     KORB_IO_WRITE_CHECK_INTS(c);
@@ -1973,21 +1973,23 @@ korb_io_read_sep(CTX *c, KorbIORep *rep, korb_value sepref, struct korb_line_arg
     korb_str_set_len(s, len);
     korb_str_ptr_w(s)[len] = '\0';
     return RESULT_OK(KORB_REF_GET(sref));
-}/* CORUBY-TODO(m3): ref-out-param:sepref;cursor-io */
+}
 
 
 /* The record's code unit; on a transcoding stream the limit counts result bytes, so read about that many characters. */
-static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref sepref, struct korb_line_args *la) {
+static void korb_io_line_unit(CTX *c, korb_value self, korb_value *const sepp, struct korb_line_args *la) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     bool be_;
-    const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
+    const uint32_t re = (KORB_PUBLISH(c, slots), korb_io_read_enc(c, self, korb_io_rep(c, self)));
     la->unit = korb_re_enc_unit(c->vm, re, &be_);
     la->bin = re == KORB_ENC_BINARY;                  /* a binary stream: the limit counts bytes, no character to finish */
     /* the default "\n" (and paragraph mode's "\n\n") match in the UTF-16/32 the buffered bytes are in (CRuby's prepare_getline_args) */
     bool wbe = true;
-    const uint32_t xe = la->unit > 1 && !la->slurp ? korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self))) : re;
+    const uint32_t xe = la->unit > 1 && !la->slurp ? (KORB_PUBLISH(c, slots), korb_io_byte_enc(c, self, korb_io_rep(c, self))) : re;
     const uint32_t xu = xe == re ? la->unit : korb_re_enc_unit(c->vm, xe, &wbe);
     if (xe == re) wbe = be_;
-    const korb_value sep = KORB_REF_GET(sepref);
+    const korb_value sep = *sepp;
     if (la->unit > 1 && xu > 1 && !la->slurp && KORB_STRING_P(sep) && KORB_STR_ENC(sep) != xe && korb_str_ascii_only_p(c->vm, sep)) {
         const KorbString *const ss = VAL2STR(sep);
         const uint32_t sl = ss->len, u = xu;
@@ -1995,10 +1997,10 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref
         if (sl * u <= sizeof w) {
             memset(w, 0, sl * u);
             for (uint32_t i = 0; i < sl; i++) w[i * u + (wbe ? u - 1 : 0)] = korb_str_ptr(ss)[i];
-            const RESULT wr = korb_str_new(c, slots, w, sl * u);
+            const RESULT wr = (KORB_PUBLISH(c, slots), korb_str_new(c, w, sl * u));
             if (LIKELY(wr.state == KORB_NORMAL)) {
                 KORB_STR_ENC_SET(wr.value, xe);
-                KORB_REF_SET(sepref, wr.value);
+                *sepp = wr.value;
                 la->wu = u; la->wbe = wbe;
             }
         }
@@ -2006,7 +2008,7 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref
     if (re != KORB_ENC_UTF8 && !KORB_ENC_SB(c->vm, re) && la->unit <= 1 && korb_enc_ascii_compat_idx(c->vm, re))
         la->mbenc = korb_enc_name_of(c->vm, re);       /* EUC-JP, Shift_JIS ...: a limit rounds up to a whole character */
     if (la->unit > 1 && la->limit > 0) {
-        const uint32_t xe = korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
+        const uint32_t xe = (KORB_PUBLISH(c, slots), korb_io_byte_enc(c, self, korb_io_rep(c, self)));
         if (xe != re && korb_re_enc_unit(c->vm, xe, &be_) <= 1) {
             la->limit = (la->limit + la->unit - 1) / la->unit;
             la->unit = 1;
@@ -2044,7 +2046,7 @@ static RESULT korb_m_io_gets(CTX *c, korb_value self, korb_slice a) {
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     rep = korb_io_rep(c, self);          /* the parse may dispatch #to_str/#to_int */
     rep->line_rd = 1;
     RESULT r = (KORB_PUBLISH(c, slots + 1), korb_io_read_sep(c, rep, slots[0], &la));
@@ -2098,7 +2100,7 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value self, korb_slice a) {
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines"));
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -2128,7 +2130,7 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value self, korb_slice a,
     struct korb_line_args la;
     CHECK((KORB_PUBLISH(c, slots), korb_io_line_args(c, a, 0, &la)));      /* separator → slots[0] */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_rs_check(c, self, slots[0], a)));
-    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, slots[0], &la));
+    (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, self, &slots[0], &la));
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid limit: 0 for each_line"));
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
@@ -2928,9 +2930,9 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *mv, char *mode, size_t cap
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
 #define KORB_IO_BAD_MODE(sl)                                                              \
     (KORB_STRING_P(*mv)                                                                   \
-       ? korb_raise(c, (sl), KORB_E_ARGUMENT, 0, "invalid access mode %.*s",               \
-                    (int)VAL2STR(*mv)->len, korb_str_ptr(VAL2STR(*mv)))          \
-       : korb_raise(c, (sl), KORB_E_ARGUMENT, 0, "invalid access mode"))
+       ? (KORB_PUBLISH(c, (sl)), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid access mode %.*s",               \
+                    (int)VAL2STR(*mv)->len, korb_str_ptr(VAL2STR(*mv))))          \
+       : (KORB_PUBLISH(c, (sl)), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid access mode")))
     if (LIKELY(korb_io_mode_arg(*mv, mode, cap))) return RESULT_OK(KORB_TRUE);
     if (KORB_STRING_P(*mv) || FIXNUM_P(*mv)) return KORB_IO_BAD_MODE(slots);
     if (KORB_OBJECT_P(*mv) || KORB_FLOAT_P(*mv) || KORB_BIGNUM_P(*mv)) {   /* a Float / Bignum mode goes through #to_int like CRuby */
@@ -3744,6 +3746,8 @@ static RESULT korb_m_io_write_nonblock(CTX *c, korb_value self, korb_slice a) {
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)"));
     KorbIORep *const rep = korb_io_rep(c, self);
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0))   /* koruby reads garbage here; CRuby raises */
+        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)"));
     if (UNLIKELY(!korb_io_open_p(rep))) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_IOERROR, 0, "closed stream"));
     do { KORB_PUBLISH(c, slots); KORB_IO_NEED_WRITE(c, self); } while (0);
     bool exc = true;
@@ -4244,9 +4248,9 @@ static RESULT korb_m_file_open(CTX *c, korb_value self, korb_slice a,
         slots[0] = nr.value;
         return (KORB_PUBLISH(c, slots + 2), korb_file_open_yield(c, slots[0], block, def_env, captured_self));
     }
-    CHECK((KORB_PUBLISH(c, slots), korb_file_path_arg(c, &pv)));              /* #to_path then #to_str; also the encoding check */
+    CHECK(korb_file_path_arg(c, &pv));              /* #to_path then #to_str; also the encoding check */
     slots[0] = pv;                                         /* root the coerced path */
-    KORB_REF_SET(KORB_SLICE_REF(a, 0), pv);              /* #path reports the coerced String, not the wrapper */
+    KORB_SLICE_SET(a, 0, pv);              /* #path reports the coerced String, not the wrapper */
     /* A trailing Hash is keyword options (mode:, flags:, encoding: …), not a
      * positional argument; only 3 positionals are allowed. */
     uint32_t npos = KORB_SLICE_LEN(a);

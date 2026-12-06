@@ -282,10 +282,10 @@ static korb_sword_t korb_rand_below(KorbMT *st, uintptr_t n) {
 static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a);   /* fwd */
 /* After a call that may collect: the state of Random `owner` again (it lives in a movable String; nil = the default
  * generator, which does not move and keeps `st`). */
-#define KORB_RNG_REFIND(c_, slots_, owner_, st_) do { \
+#define KORB_RNG_REFIND(c_, owner_, st_) do { \
     if ((owner_) != KORB_NIL) { \
         (st_) = korb_rng_of((c_), (owner_)); \
-        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), (slots_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
+        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
 /* draw an Integer in [0, n) for a Bignum n (rejection sampling on whole limbs). */
 static RESULT korb_rand_below_big(CTX *c, KorbMT *st, const korb_mp_t n) {
     /* CRuby's limited_big_rand on limit = n - 1: 32-bit words from the top, the

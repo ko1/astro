@@ -202,10 +202,10 @@ korb_trace_frame_keys(const CTX *const c, const korb_value *const base, korb_val
 static RESULT
 korb_trace_send_fire(CTX *c, korb_value *const sc)
 {
-    sc[11] = UNWRAP(korb_ary_new(c, sc + 12, 10));
-    for (int i = 1; i <= 10; i++) CHECK(korb_ary_push_val(c, sc + 12, KORB_REF_AT(&sc[11]), sc[i]));
+    sc[11] = UNWRAP((KORB_PUBLISH(c, sc + 12), korb_ary_new(c, 10)));
+    for (int i = 1; i <= 10; i++) CHECK((KORB_PUBLISH(c, sc + 12), korb_ary_push_val(c, sc[11], sc[i])));
     sc[2] = sc[11];
-    return korb_send(c, sc + 3, korb_intern_lit(c->vm, "__fire", 6), 0, 2);
+    return korb_send_sp(c, sc + 3, korb_intern_lit(c->vm, "__fire", 6), 0, 2);
 }
 
 /* A block's parameters as Proc#parameters gives them (`lam`: a lambda's are required) */
@@ -215,14 +215,14 @@ korb_trace_block_params(CTX *c, korb_value *const sc, const struct Node *const e
     static const char *const knames[] = { "req", "opt", "rest", "keyreq", "key", "keyrest", "block", "nokey", "noblock" };
     const struct korb_param_info *const pi = entry->head.kind == &kind_node_entry ? (const struct korb_param_info *)entry->u.node_entry.param_info : NULL;
     const uint32_t n = pi ? pi->n : 0;
-    sc[0] = UNWRAP(korb_ary_new(c, sc + 1, n ? n : 1));
+    sc[0] = UNWRAP((KORB_PUBLISH(c, sc + 1), korb_ary_new(c, n ? n : 1)));
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t kind = pi->e[i].kind;
         const char *const kn = (kind == 0 && !lam) ? "opt" : knames[kind];
-        sc[1] = UNWRAP(korb_ary_new(c, sc + 2, 2));
-        CHECK(korb_ary_push_val(c, sc + 2, KORB_REF_AT(&sc[1]), ID2SYM(korb_intern(c->vm, kn, (uint32_t)strlen(kn)))));
-        if (pi->e[i].name) CHECK(korb_ary_push_val(c, sc + 2, KORB_REF_AT(&sc[1]), ID2SYM(pi->e[i].name)));
-        CHECK(korb_ary_push_val(c, sc + 2, KORB_REF_AT(&sc[0]), sc[1]));
+        sc[1] = UNWRAP((KORB_PUBLISH(c, sc + 2), korb_ary_new(c, 2)));
+        CHECK((KORB_PUBLISH(c, sc + 2), korb_ary_push_val(c, sc[1], ID2SYM(korb_intern(c->vm, kn, (uint32_t)strlen(kn))))));
+        if (pi->e[i].name) CHECK((KORB_PUBLISH(c, sc + 2), korb_ary_push_val(c, sc[1], ID2SYM(pi->e[i].name))));
+        CHECK((KORB_PUBLISH(c, sc + 2), korb_ary_push_val(c, sc[0], sc[1])));
     }
     return RESULT_OK(sc[0]);
 }
@@ -264,9 +264,11 @@ korb_trace_fire_frame(CTX *c, korb_value *const sc, const uint32_t ev, korb_valu
 
 /* :script_compiled carrying the eval's Binding itself in the frame cell (TracePoint#binding returns it) */
 static RESULT
-korb_trace_fire_compiled(CTX *c, korb_value *const sc, const uint32_t file, const uint32_t line,
+korb_trace_fire_compiled(CTX *c, const uint32_t file, const uint32_t line,
                          const korb_value *const bind_cell, const korb_value *const src_cell, const korb_value *const self_cell)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     struct korb_vm *const vm = c->vm;
     if (c->trace_in_hook) return RESULT_OK(KORB_NIL);
     sc[0] = korb_const_get(vm, korb_intern_lit(vm, "TracePoint", 10));
@@ -415,16 +417,20 @@ korb_trace_rb_core_p(CTX *c, const struct korb_method *const m)
 static RESULT korb_trace_meth(CTX *c, korb_value *sc, uint32_t ev, const struct korb_method *m, const korb_value *link,
                               korb_value self, korb_value val, uint32_t at_file, uint32_t at_line, korb_value owner);
 RESULT
-korb_trace_cfunc(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
+korb_trace_cfunc(CTX *c, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
                  const korb_value self, const korb_value val)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     return korb_trace_meth(c, sc, ev, m, link, self, val, 0, 0, KORB_UNDEF);
 }
 /* :c_call / :c_return of Class#new, which has no method table entry */
 RESULT
-korb_trace_class_new(CTX *c, korb_value *const sc, const uint32_t ev, const korb_value *const link, const korb_value self,
+korb_trace_class_new(CTX *c, const uint32_t ev, const korb_value *const link, const korb_value self,
                      const korb_value val)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     static struct korb_method new_m;
     new_m.mid = c->vm->mid_new; new_m.kind = KORB_METHOD_CFUNC; new_m.owner = KORB_NIL;
     const korb_value cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS);
@@ -434,9 +440,11 @@ korb_trace_class_new(CTX *c, korb_value *const sc, const uint32_t ev, const korb
 }
 /* :call / :return of a define_method'd method: at its block (`file`, `line`), the hook's caller the calling frame */
 RESULT
-korb_trace_bmethod(CTX *c, korb_value *const sc, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
+korb_trace_bmethod(CTX *c, const uint32_t ev, const struct korb_method *const m, const korb_value *const link,
                    const korb_value self, const korb_value val, const uint32_t file, const uint32_t line)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     return korb_trace_meth(c, sc, ev, m, link, self, val, file, line, KORB_UNDEF);
 }
 static RESULT
@@ -452,7 +460,7 @@ korb_trace_meth(CTX *c, korb_value *const sc, const uint32_t ev, const struct ko
     uint32_t fev = ev;   /* a method CRuby writes in Ruby gives :call / :return there */
     if ((ev == KORB_TRE_C_CALL || ev == KORB_TRE_C_RETURN) && korb_trace_rb_core_p(c, m)) fev = ev == KORB_TRE_C_CALL ? KORB_TRE_CALL : KORB_TRE_RETURN;
     if (!(vm->trace_mask & fev)) return RESULT_OK(KORB_NIL);
-    KORB_CFUNC_SIGS_ENSURE(c, sc + 12);            /* the c_like marks below (above the event cells) */
+    c->slots_top = sc + 12; KORB_CFUNC_SIGS_ENSURE(c);            /* the c_like marks below (above the event cells) */
     korb_value *const base = korb_link_base(c, link);
     {   /* a call made by the prelude's stand-in for a C method (TracePoint#enable's own bookkeeping) is not the program's;
          * through the C methods between (Array#include? calling #==) */
@@ -510,13 +518,14 @@ RESULT
 korb_trace_event(CTX *c, korb_value *const sc, const uint32_t ev, korb_value *const base, const korb_value self,
                  const korb_value val)
 {
-    return korb_trace_event_at(c, sc, ev, base, self, val, 0);
-}/* CORUBY-LEGACY(m3): slots-as-data:korb_frames_snapshot_at */
-
+    c->slots_top = sc; return korb_trace_event_at(c, ev, base, self, val, 0);
+}
 RESULT
-korb_trace_event_at(CTX *c, korb_value *const sc, const uint32_t ev, korb_value *const base, const korb_value self,
+korb_trace_event_at(CTX *c, const uint32_t ev, korb_value *const base, const korb_value self,
                     const korb_value val, uint32_t line)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *sc = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (!(c->vm->trace_mask & ev) || c->trace_in_hook) return RESULT_OK(KORB_NIL);
     sc[0] = self; sc[1] = val;
     uint32_t file = 0;
@@ -531,10 +540,8 @@ korb_trace_event_at(CTX *c, korb_value *const sc, const uint32_t ev, korb_value 
 
 
 RESULT
-korb_trace_dispatch(CTX *c, struct Node *n)
+korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     struct korb_vm *const vm = c->vm;
     const node_dispatcher_func_t d = n->head.kind->default_dispatcher;
     const struct korb_trace_rec *const r = korb_trace_rec_of(vm, n);

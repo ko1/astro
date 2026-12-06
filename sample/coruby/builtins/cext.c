@@ -514,8 +514,8 @@ static RESULT korb_cext_tramp_run(CTX *c, korb_value self, korb_slice a, NODE *b
 /* i is a 6-digit base-4 string; pasted as hex, each nibble is one digit */
 #define KCX_B4(h) ((((h) >> 20) & 15) * 1024 + (((h) >> 16) & 15) * 256 + (((h) >> 12) & 15) * 64 + \
                    (((h) >> 8) & 15) * 16 + (((h) >> 4) & 15) * 4 + ((h) & 15))
-#define KCX_T(i) static RESULT kcx_t##i(CTX *c, korb_value *s, korb_ref self, korb_slice a, NODE *b, korb_value *e, korb_value *cs) \
-    { return korb_cext_tramp_run(c, s, self, a, b, e, cs, KCX_B4(0x##i)); }
+#define KCX_T(i) static RESULT kcx_t##i(CTX *c, korb_value self, korb_slice a, NODE *b, korb_value *e, korb_value *cs) \
+    { return korb_cext_tramp_run(c, self, a, b, e, cs, KCX_B4(0x##i)); }
 #define KCX_T4(i)   KCX_T(i##0) KCX_T(i##1) KCX_T(i##2) KCX_T(i##3)
 #define KCX_T16(i)  KCX_T4(i##0) KCX_T4(i##1) KCX_T4(i##2) KCX_T4(i##3)
 #define KCX_T64(i)  KCX_T16(i##0) KCX_T16(i##1) KCX_T16(i##2) KCX_T16(i##3)
@@ -602,7 +602,7 @@ kcx_send(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *argv)
     korb_value *const s = kcx_slots(c);
     s[0] = recv;
     for (int i = 0; i < argc; i++) s[1 + i] = K(argv[i]);
-    return kcx_check(c, korb_send(c, s + 1 + argc, mid, 0, (uint32_t)argc));
+    return kcx_check(c, korb_send_sp(c, s + 1 + argc, mid, 0, (uint32_t)argc));
 }
 
 static inline uint32_t kcx_id(CTX *c, const char *name) { return korb_intern(c->vm, name, strlen(name)); }
@@ -634,8 +634,8 @@ static KVALUE
 kcx_ary_from(CTX *c, int argc, const KVALUE *argv)
 {
     korb_value *const s = kcx_slots(c);
-    s[0] = kcx_check(c, korb_ary_new(c, s + 1, (uint32_t)argc));
-    for (int i = 0; i < argc; i++) (void)kcx_check(c, korb_ary_push_val(c, s + 1, KORB_REF_AT(&s[0]), K(argv[i])));
+    s[0] = kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_ary_new(c, (uint32_t)argc)));
+    for (int i = 0; i < argc; i++) (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_ary_push_val(c, s[0], K(argv[i]))));
     return W(s[0]);
 }
 
@@ -757,7 +757,7 @@ rb_check_type(KVALUE h, int t)
     else if (v == KORB_TRUE) snprintf(got, sizeof got, "true");
     else if (v == KORB_FALSE) snprintf(got, sizeof got, "false");
     else korb_class_qname_into(c, korb_class_obj_of(c, v), got, sizeof got);
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "wrong argument type %s (expected %s)", got, want));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "wrong argument type %s (expected %s)", got, want)));
 }
 
 /* ---- memory ---- */
@@ -849,7 +849,7 @@ rb_sym2id(KVALUE h)
     const korb_value v = K(h);
     if (SYMBOL_P(v)) return kcx_id_out(SYM2ID(v));
     CTX *const c = kcx_c();
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "not a symbol"));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "not a symbol")));
 }
 KCX_API KVALUE
 rb_id2str(KVALUE id)
@@ -872,7 +872,7 @@ KCX_API KVALUE rb_to_symbol(KVALUE h) { return rb_id2sym(rb_to_id(h)); }
 KCX_API KVALUE rb_check_id(volatile KVALUE *namep) { return rb_to_id(*namep); }
 
 /* ---- numbers ---- */
-static RESULT kcx_raise_c(CTX *c, unsigned et, const char *msg) { return korb_raise(c, kcx_slots(c), et, 0, "%s", msg); }
+static RESULT kcx_raise_c(CTX *c, unsigned et, const char *msg) { return (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, et, 0, "%s", msg)); }
 
 /* "nil" / "true" / "false" / the class path — the name CRuby's conversion errors use */
 static void
@@ -892,9 +892,9 @@ kcx_convert(CTX *c, korb_value v, const char *target, const char *conv)
         const korb_value r = kcx_send_name(c, v, conv, 0, NULL);
         if (strcmp(target, "Integer") != 0 || FIXNUM_P(r) || KORB_BIGNUM_P(r)) return r;
         char rn[192]; kcx_type_name(c, r, rn, sizeof rn);
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "can't convert %s into %s (%s#%s gives %s)", nm, target, nm, conv, rn));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into %s (%s#%s gives %s)", nm, target, nm, conv, rn)));
     }
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "no implicit conversion of %s into %s", nm, target));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into %s", nm, target)));
 }
 
 KCX_API long
@@ -906,7 +906,7 @@ rb_num2long(KVALUE h)
     if (KORB_FLOAT_P(v)) {
         double d; (void)korb_num_to_d(v, &d);
         if (d < 9.2233720368547758e18 && d >= -9.2233720368547758e18) return (long)d;
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "float %g out of range of integer", d));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "float %g out of range of integer", d)));
     }
     if (!KORB_BIGNUM_P(v)) v = kcx_convert(c, v, "Integer", "to_int");
     if (FIXNUM_P(v)) return (long)FIX2LONG(v);
@@ -961,7 +961,7 @@ rb_num2int(KVALUE h)
     const long l = rb_num2long(h);
     if (l > INT32_MAX || l < INT32_MIN) {
         CTX *const c = kcx_c();
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", l, l < 0 ? "small" : "big"));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", l, l < 0 ? "small" : "big")));
     }
     return l;
 }
@@ -970,13 +970,13 @@ KCX_API void
 rb_out_of_int(intptr_t num)
 {
     CTX *const c = kcx_c();
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)num, num < 0 ? "small" : "big"));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)num, num < 0 ? "small" : "big")));
 }
 KCX_API void
 rb_out_of_long(intptr_t num)
 {
     CTX *const c = kcx_c();
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'long'", (long)num, num < 0 ? "small" : "big"));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'long'", (long)num, num < 0 ? "small" : "big")));
 }
 KCX_API short
 rb_num2short(KVALUE h)
@@ -984,7 +984,7 @@ rb_num2short(KVALUE h)
     const long l = rb_num2long(h);
     if (l > SHRT_MAX || l < SHRT_MIN) {
         CTX *const c = kcx_c();
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'short'", l, l < 0 ? "small" : "big"));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'short'", l, l < 0 ? "small" : "big")));
     }
     return (short)l;
 }
@@ -994,7 +994,7 @@ rb_num2ushort(KVALUE h)
     const long l = rb_num2long(h);
     if (l > USHRT_MAX || l < SHRT_MIN) {
         CTX *const c = kcx_c();
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_RANGE, 0, "integer %ld too %s to convert to 'unsigned short'", l, l < 0 ? "small" : "big"));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'unsigned short'", l, l < 0 ? "small" : "big")));
     }
     return (unsigned short)l;
 }
@@ -1010,7 +1010,7 @@ rb_num2dbl(KVALUE h)
     if (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v)) { (void)korb_num_to_d(v, &d); return d; }
     if (KORB_STRING_P(v) || v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE) {
         char nm[192]; kcx_type_name(c, v, nm, sizeof nm);
-        kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "no implicit conversion of %s into Float", nm));
+        kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", nm)));
     }
     v = kcx_send_name(c, v, "to_f", 0, NULL);
     (void)korb_num_to_d(v, &d);
@@ -1023,8 +1023,8 @@ rb_int2inum(intptr_t n)
     CTX *const c = kcx_c();
     char buf[32]; const int l = snprintf(buf, sizeof buf, "%ld", (long)n);
     korb_value *const s = kcx_slots(c);
-    s[0] = kcx_check(c, korb_str_new(c, s + 1, buf, (uint32_t)l));
-    return W(kcx_check(c, korb_send(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
+    s[0] = kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_str_new(c, buf, (uint32_t)l)));
+    return W(kcx_check(c, korb_send_sp(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
 }
 KCX_API KVALUE
 rb_uint2inum(uintptr_t n)
@@ -1033,8 +1033,8 @@ rb_uint2inum(uintptr_t n)
     CTX *const c = kcx_c();
     char buf[32]; const int l = snprintf(buf, sizeof buf, "%lu", (unsigned long)n);
     korb_value *const s = kcx_slots(c);
-    s[0] = kcx_check(c, korb_str_new(c, s + 1, buf, (uint32_t)l));
-    return W(kcx_check(c, korb_send(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
+    s[0] = kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_str_new(c, buf, (uint32_t)l)));
+    return W(kcx_check(c, korb_send_sp(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
 }
 KCX_API KVALUE rb_ll2inum(long long n) { return rb_int2inum((intptr_t)n); }
 KCX_API KVALUE rb_ull2inum(unsigned long long n) { return rb_uint2inum((uintptr_t)n); }
@@ -1042,7 +1042,7 @@ KCX_API KVALUE
 rb_float_new(double d)
 {
     CTX *const c = kcx_c();
-    return W(kcx_check(c, korb_float_new(c, kcx_slots(c), d)));
+    return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_float_new(c, d))));
 }
 KCX_API double rb_float_value(KVALUE h) { double d = 0; (void)korb_num_to_d(K(h), &d); return d; }
 KCX_API KVALUE rb_Integer(KVALUE h) { CTX *const c = kcx_c(); return W(kcx_send_name(c, korb_builtin_class_obj(c->vm, KORB_C_OBJECT), "Integer", 1, &h)); }
@@ -1075,7 +1075,7 @@ kcx_do_coerce(CTX *c, KVALUE *x, KVALUE *y, bool err)
             char yn[192], xn[192];
             kcx_coerce_name(c, K(*y), yn, sizeof yn);
             korb_class_qname_into(c, korb_class_obj_of(c, K(*x)), xn, sizeof xn);
-            kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "%s can't be coerced into %s", yn, xn));
+            kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into %s", yn, xn)));
         }
         return false;
     }
@@ -1093,7 +1093,7 @@ kcx_cmperr(KVALUE x, KVALUE y, const char *reason)
     char xn[192], yn[192];
     korb_class_qname_into(c, korb_class_obj_of(c, K(x)), xn, sizeof xn);
     kcx_coerce_name(c, K(y), yn, sizeof yn);
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "comparison of %s with %s failed%s%s", xn, yn, reason ? ": " : "", reason ? reason : ""));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "comparison of %s with %s failed%s%s", xn, yn, reason ? ": " : "", reason ? reason : "")));
 }
 KCX_API __attribute__((noreturn)) void rb_cmperr(KVALUE x, KVALUE y) { kcx_cmperr(x, y, NULL); }
 KCX_API KVALUE rb_num_coerce_bin(KVALUE x, KVALUE y, KVALUE op) { CTX *const c = kcx_c(); (void)kcx_do_coerce(c, &x, &y, true); return W(kcx_send(c, K(x), kcx_id_in(op), 1, &y)); }
@@ -1122,7 +1122,7 @@ rb_str_new(const char *ptr, long len)
     CTX *const c = kcx_c();
     if (len < 0) kcx_throw(c, kcx_raise_c(c, KORB_E_ARGUMENT, "negative string size (or size too big)"));
     korb_value *const s = kcx_slots(c);
-    KorbString *const str = korb_str_alloc(c, s, (uint32_t)len);
+    KorbString *const str = (KORB_PUBLISH(c, s), korb_str_alloc(c, (uint32_t)len));
     if (ptr) memcpy(korb_str_ptr_w(str), ptr, (size_t)len);
     else memset(korb_str_ptr_w(str), 0, (size_t)len);
     KORB_STR_ENC_SET((korb_value)str, KORB_ENC_BINARY);   /* CRuby: rb_str_new is ASCII-8BIT */
@@ -1140,7 +1140,7 @@ KCX_API KVALUE
 rb_str_buf_new(long capa)
 {
     CTX *const c = kcx_c();
-    KorbString *const str = korb_str_alloc(c, kcx_slots(c), (uint32_t)(capa > 0 ? capa : 0));
+    KorbString *const str = (KORB_PUBLISH(c, (kcx_slots(c))), korb_str_alloc(c, (uint32_t)(capa > 0 ? capa : 0)));
     korb_str_set_len(str, 0);
     korb_str_ptr_w(str)[0] = '\0';
     KORB_STR_ENC_SET((korb_value)str, KORB_ENC_BINARY);
@@ -1152,7 +1152,7 @@ rb_str_cat(KVALUE str, const char *ptr, long len)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
-    (void)kcx_check(c, korb_str_cat(c, s + 1, KORB_REF_AT(&s[0]), ptr, (uint32_t)len));
+    (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_str_cat(c, s[0], ptr, (uint32_t)len)));
     return str;
 }
 KCX_API KVALUE rb_str_buf_cat(KVALUE str, const char *ptr, long len) { return rb_str_cat(str, ptr, len); }
@@ -1207,7 +1207,7 @@ rb_str_resize(KVALUE str, long len)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
-    KorbString *const x = korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), (uint32_t)len);
+    KorbString *const x = (KORB_PUBLISH(c, s + 1), korb_str_ensure(c, s[0], (uint32_t)len));
     if ((uint32_t)len > x->len) memset(korb_str_ptr_w(x) + x->len, 0, (size_t)len - x->len);
     korb_str_set_len(x, (uint32_t)len);
     korb_str_ptr_w(x)[len] = '\0';
@@ -1241,7 +1241,7 @@ rb_str_to_str(KVALUE h)
     else if (v == KORB_TRUE) snprintf(nm, sizeof nm, "true");
     else if (v == KORB_FALSE) snprintf(nm, sizeof nm, "false");
     else korb_class_qname_into(c, korb_class_obj_of(c, v), nm, sizeof nm);
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "no implicit conversion of %s into String", nm));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", nm)));
 }
 KCX_API KVALUE rb_string_value(volatile KVALUE *ptr) { if (!KORB_STRING_P(K(*ptr))) *ptr = rb_str_to_str(*ptr); return *ptr; }
 KCX_API ARO_BORROW char *rb_string_value_ptr(volatile KVALUE *ptr) { return rb_string_ptr(rb_string_value(ptr)); }
@@ -1261,8 +1261,6 @@ KCX_API KVALUE rb_obj_as_string(KVALUE h) { CTX *const c = kcx_c(); const korb_v
  * stable across collections, but still a borrow of the string's bytes. */
 KCX_API ARO_BORROW char *rb_string_ptr(KVALUE h)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     CTX *const c = kcx_c();
     korb_value *const cell = (korb_value *)(uintptr_t)h;
     KorbString *s = VAL2STR(*cell);
@@ -1362,7 +1360,7 @@ kcx_vformat_str(CTX *c, const char *fmt, va_list ap)
 {
     size_t n;
     char *const b = kcx_vformat(c, fmt, ap, &n);
-    const korb_value s = kcx_check(c, korb_str_new(c, kcx_slots(c), b, (uint32_t)n));
+    const korb_value s = kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_str_new(c, b, (uint32_t)n)));
     free(b);
     return s;
 }
@@ -1546,9 +1544,9 @@ KCX_API __attribute__((noreturn)) void
 rb_error_arity(int argc, int min, int max)
 {
     CTX *const c = kcx_c();
-    if (min == max) kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d)", argc, min));
-    if (max < 0)    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d+)", argc, min));
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d..%d)", argc, min, max));
+    if (min == max) kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d)", argc, min)));
+    if (max < 0)    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d+)", argc, min)));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %d, expected %d..%d)", argc, min, max)));
 }
 KCX_API void rb_check_arity(int argc, int min, int max) { if (argc < min || (max >= 0 && argc > max)) rb_error_arity(argc, min, max); }
 
@@ -1711,7 +1709,7 @@ rb_rescue(KVALUE (*b_proc)(KVALUE), KVALUE data1, KVALUE (*r_proc)(KVALUE, KVALU
 }
 
 /* ---- arrays / hashes ---- */
-KCX_API KVALUE rb_ary_new_capa(long capa) { CTX *const c = kcx_c(); return W(kcx_check(c, korb_ary_new(c, kcx_slots(c), (uint32_t)(capa < 0 ? 0 : capa)))); }
+KCX_API KVALUE rb_ary_new_capa(long capa) { CTX *const c = kcx_c(); return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_ary_new(c, (uint32_t)(capa < 0 ? 0 : capa))))); }
 KCX_API KVALUE rb_ary_new(void) { return rb_ary_new_capa(0); }
 KCX_API KVALUE rb_ary_new_from_values(long n, const KVALUE *elts) { return kcx_ary_from(kcx_c(), (int)n, elts); }
 KCX_API KVALUE
@@ -1736,7 +1734,7 @@ rb_ary_push(KVALUE ary, KVALUE item)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(ary);
-    (void)kcx_check(c, korb_ary_push_val(c, s + 1, KORB_REF_AT(&s[0]), K(item)));
+    (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_ary_push_val(c, s[0], K(item))));
     return ary;
 }
 KCX_API long rb_array_len(KVALUE ary) { return (long)VAL2ARY(K(ary))->len; }
@@ -2035,7 +2033,7 @@ rb_struct_new(KVALUE klass, ...)
     va_end(ap);
     return W(kcx_send_name(c, K(klass), "new", (int)n, a));
 }
-KCX_API KVALUE rb_hash_new_capa(long capa) { CTX *const c = kcx_c(); return W(kcx_check(c, korb_hash_new(c, kcx_slots(c), (uint32_t)(capa < 0 ? 0 : capa)))); }
+KCX_API KVALUE rb_hash_new_capa(long capa) { CTX *const c = kcx_c(); return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_hash_new(c, (uint32_t)(capa < 0 ? 0 : capa))))); }
 KCX_API KVALUE rb_hash_new(void) { return rb_hash_new_capa(0); }
 KCX_API KVALUE rb_hash_aset(KVALUE h, KVALUE k, KVALUE v) { CTX *const c = kcx_c(); const KVALUE a[2] = { k, v }; (void)kcx_send_name(c, K(h), "[]=", 2, a); return v; }
 KCX_API void rb_hash_bulk_insert(long argc, const KVALUE *argv, KVALUE h) { for (long i = 0; i + 1 < argc; i += 2) (void)rb_hash_aset(h, argv[i], argv[i + 1]); }
@@ -2240,7 +2238,7 @@ rb_obj_alloc(KVALUE klass)
             }
     if (KORB_CLASS_P(k) && korb_builtin_base_class(c->vm, k) != KORB_C_OBJECT)   /* Mutex, Array ...: its own representation */
         return W(kcx_send_name(c, k, "allocate", 0, NULL));
-    return W(kcx_check(c, korb_obj_new(c, kcx_slots(c), k)));   /* no allocator up the chain: the hook passes it through */
+    return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_obj_new(c, k))));   /* no allocator up the chain: the hook passes it through */
 }
 KCX_API void
 rb_obj_call_init_kw(KVALUE obj, int argc0, const KVALUE *argv0, int kw_splat)
@@ -2254,7 +2252,7 @@ rb_obj_call_init_kw(KVALUE obj, int argc0, const KVALUE *argv0, int kw_splat)
     for (int i = 0; i < argc; i++) s[1 + i] = K(argv[i]);
     const uint32_t mid = kcx_id(c, "initialize");
     if (f->block) (void)kcx_check(c, korb_send_blk(c, s + 1 + argc, mid, 0, (uint32_t)argc, f->block, f->def_env, f->captured_self, 0, KORB_UNDEF));
-    else (void)kcx_check(c, korb_send(c, s + 1 + argc, mid, 0, (uint32_t)argc));
+    else (void)kcx_check(c, korb_send_sp(c, s + 1 + argc, mid, 0, (uint32_t)argc));
 }
 KCX_API void rb_obj_call_init(KVALUE obj, int argc, const KVALUE *argv) { rb_obj_call_init_kw(obj, argc, argv, 0); }
 KCX_API KVALUE
@@ -2309,7 +2307,7 @@ kcx_builtin(korb_method_fn fn, KVALUE self, int argc, const KVALUE *argv)
     korb_value *const s = kcx_slots(c);
     for (int i = 0; i < argc; i++) s[i] = K(argv[i]);
     s[argc] = K(self);
-    return W(kcx_check(c, fn(c, s + argc + 1, KORB_REF_AT(&s[argc]), KORB_SLICE_MAKE(s, (uint32_t)argc))));
+    return W(kcx_check(c, (KORB_PUBLISH(c, s + argc + 1), fn(c, s[argc], KORB_SLICE_MAKE(s, (uint32_t)argc)))));
 }
 KCX_API KVALUE rb_obj_freeze(KVALUE o) { if (!kcx_imm_p(o)) (void)kcx_builtin(korb_m_obj_freeze, o, 0, NULL); return o; }
 KCX_API KVALUE rb_obj_frozen_p(KVALUE o) { return kcx_imm_p(o) ? KQtrue : kcx_builtin(korb_m_obj_frozen_q, o, 0, NULL); }
@@ -2367,7 +2365,7 @@ rb_ivar_set(KVALUE o, KVALUE id, KVALUE v)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(o);
-    (void)kcx_check(c, korb_ivar_set(c, s + 1, KORB_REF_AT(&s[0]), ID2SYM(kcx_id_in(id)), K(v)));
+    (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_ivar_set(c, s[0], ID2SYM(kcx_id_in(id)), K(v))));
     return v;
 }
 KCX_API KVALUE rb_ivar_defined(KVALUE o, KVALUE id) { CTX *const c = kcx_c(); return korb_ivar_defined(c, K(o), ID2SYM(kcx_id_in(id))) ? KQtrue : KQfalse; }
@@ -2445,14 +2443,14 @@ KCX_API KVALUE rb_get_path(KVALUE obj)                /* #to_path / #to_str, as 
     if (KORB_STRING_P(v)) return obj;
     korb_value *const s = kcx_slots(c);
     s[0] = v;
-    (void)kcx_check(c, korb_file_path_arg(c, s + 1, &s[0]));
+    (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_file_path_arg(c, &s[0])));
     return W(s[0]);
 }
 KCX_API KVALUE rb_str_encode_ospath(KVALUE path) { return path; }   /* the filesystem encoding is the string's own here */
 KCX_API KVALUE rb_stat_new(const struct stat *st)
 {
     CTX *const c = kcx_c();
-    return W(kcx_check(c, korb_stat_make(c, kcx_slots(c), st)));
+    return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_stat_make(c, st))));
 }
 KCX_API KVALUE rb_file_open(const char *fname, const char *modestr)
 {
@@ -2495,17 +2493,17 @@ rb_funcall_passing_block(KVALUE recv, KVALUE mid, int argc, const KVALUE *argv)
 }
 KCX_API KVALUE rb_current_receiver(void) { return kcx_c()->cext_top->self; }
 KCX_API int rb_block_given_p(void) { const struct korb_cext_frame *const f = kcx_c()->cext_top; return f && f->block != NULL; }
-KCX_API void rb_need_block(void) { if (!rb_block_given_p()) { CTX *const c = kcx_c(); kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_LOCALJUMP, 0, "no block given")); } }
+KCX_API void rb_need_block(void) { if (!rb_block_given_p()) { CTX *const c = kcx_c(); kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_LOCALJUMP, 0, "no block given"))); } }
 KCX_API int rb_keyword_given_p(void) { const struct korb_cext_frame *const f = kcx_c()->cext_top; return f && f->kw_given; }
 KCX_API KVALUE
 rb_yield_values2(int argc, const KVALUE *argv)
 {
     CTX *const c = kcx_c();
     struct korb_cext_frame *const f = c->cext_top;
-    if (!f || !f->block) kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_LOCALJUMP, 0, "no block given"));
+    if (!f || !f->block) kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_LOCALJUMP, 0, "no block given")));
     korb_value *const s = kcx_slots(c);
     for (int i = 0; i < argc; i++) s[i] = K(argv[i]);
-    return W(kcx_check(c, korb_block_yield_c(c, s + argc, f->block, f->def_env, s, (uint32_t)argc, f->captured_self)));
+    return W(kcx_check(c, (KORB_PUBLISH(c, s + argc), korb_block_yield_c(c, f->block, f->def_env, s, (uint32_t)argc, f->captured_self))));
 }
 KCX_API KVALUE rb_yield(KVALUE v) { return rb_yield_values2(1, &v); }
 KCX_API KVALUE rb_yield_values_kw(int argc, const KVALUE *argv, int kw)
@@ -2539,7 +2537,7 @@ rb_block_proc(void)
     if (!f || !f->block) rb_raise(rb_eArgError, "tried to create Proc object without a block");
     if (f->def_env == KORB_BLK_FWD) return W(*f->captured_self);     /* a forwarded Proc */
     if (f->block == KORB_BLK_CPROC) rb_raise(rb_eNotImpError, "rb_block_proc of a C-level block is not supported by koruby yet");
-    return W(kcx_check(c, korb_make_proc(c, kcx_slots(c), f->block, f->def_env, *f->captured_self, 0)));
+    return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_make_proc(c, f->block, f->def_env, *f->captured_self, 0))));
 }
 KCX_API KVALUE rb_funcall_with_block(KVALUE recv, KVALUE mid, int argc, const KVALUE *argv, KVALUE procval);   /* fwd */
 KCX_API KVALUE rb_proc_call_with_block(KVALUE proc, int argc, const KVALUE *argv, KVALUE blk) { return rb_funcall_with_block(proc, rb_intern("call"), argc, argv, blk); }
@@ -3041,7 +3039,7 @@ kcx_cdata_new(KVALUE klass, const struct rb_data_type_struct *type, void *data, 
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = klass ? K(klass) : KORB_NIL;
-    KorbCData *const d = korb_alloc(c, s + 1, sizeof(KorbCData), KORB_OBJ_OBJECT);
+    KorbCData *const d = (KORB_PUBLISH(c, s + 1), korb_alloc(c, sizeof(KorbCData), KORB_OBJ_OBJECT));
     d->obj.shape_id = 1;
     d->obj.head.flags |= KORB_FL_CDATA;
     if (s[0] != KORB_NIL) ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->obj.klass, s[0]);
@@ -3080,8 +3078,8 @@ static void kcx_fl_user_put(KVALUE obj, const KVALUE bits) {
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(obj);
-    (void)kcx_check(c, korb_ivar_set(c, s + 1, KORB_REF_AT(&s[0]), ID2SYM(korb_intern_lit(c->vm, "__kcx_fl_user", 13)),
-                                     LONG2FIX((long)bits)));
+    (void)kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_ivar_set(c, s[0], ID2SYM(korb_intern_lit(c->vm, "__kcx_fl_user", 13)),
+                                     LONG2FIX((long)bits))));
 }
 KCX_API KVALUE rb_kx_fl_test(KVALUE obj, KVALUE flags) {
     if (kcx_imm_p(obj)) return 0;
@@ -3122,7 +3120,7 @@ rb_check_typeddata(KVALUE h, const struct rb_data_type_struct *type)
     else if (v == KORB_TRUE) snprintf(got, sizeof got, "true");
     else if (v == KORB_FALSE) snprintf(got, sizeof got, "false");
     else korb_class_qname_into(c, korb_class_obj_of(c, v), got, sizeof got);
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_TYPE, 0, "wrong argument type %s (expected %s)", got, type->wrap_struct_name));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_TYPE, 0, "wrong argument type %s (expected %s)", got, type->wrap_struct_name)));
 }
 
 /* ---- threads: green threads on one OS thread ----
@@ -3183,7 +3181,7 @@ kcx_nogvl_call(void *(*func)(void *), void *d1, void *ubf, void *d2)
         struct pollfd pf = { pfd[0], POLLIN, 0 };
         struct korb_blop b; memset(&b, 0, sizeof b);
         b.kind = KORB_BLOP_POLL; b.u.poll.fds = &pf; b.u.poll.nfds = 1;
-        const RESULT r = korb_blop_wait(c, kcx_slots(c), &b);
+        const RESULT r = (KORB_PUBLISH(c, (kcx_slots(c))), korb_blop_wait(c, &b));
         korb_cext_ctx = c;
         if (UNLIKELY(r.state != KORB_NORMAL)) {
             if (pend.state == KORB_NORMAL) pend = r;
@@ -3246,7 +3244,7 @@ KCX_API __attribute__((noreturn)) void
 ruby_malloc_size_overflow(size_t count, size_t elsize)
 {
     CTX *const c = kcx_c();
-    kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "malloc: possible integer overflow (%zu*%zu)", count, elsize));
+    kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "malloc: possible integer overflow (%zu*%zu)", count, elsize)));
 }
 /* ---- Regexp (ruby/re.h): through Ruby; $~ belongs to the Ruby caller, so backref save/restore is a no-op ---- */
 KCX_API KVALUE
@@ -3282,7 +3280,7 @@ KCX_API KVALUE
 rb_require(const char *feature)
 {
     CTX *const c = kcx_c();
-    return W(kcx_check(c, korb_require_feature(c, kcx_slots(c), feature)));
+    return W(kcx_check(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_require_feature(c, feature))));
 }
 KCX_API KVALUE rb_f_require(KVALUE self, KVALUE fname) {
     (void)self;
@@ -3293,7 +3291,7 @@ KCX_API KVALUE rb_f_require(KVALUE self, KVALUE fname) {
     memcpy(buf, p, n + 1);
     return rb_require(buf);
 }
-KCX_API void rb_provide(const char *feature) { CTX *const c = kcx_c(); (void)korb_mark_loaded(c->vm, feature); korb_loaded_features_push(c, kcx_slots(c), feature); }
+KCX_API void rb_provide(const char *feature) { CTX *const c = kcx_c(); (void)korb_mark_loaded(c->vm, feature); (KORB_PUBLISH(c, (kcx_slots(c))), korb_loaded_features_push(c, feature)); }
 KCX_API void *
 rb_ext_resolve_symbol(const char *feature, const char *symbol)
 {
@@ -3442,7 +3440,7 @@ rb_str_modify_expand(KVALUE str, long expand)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
-    (void)korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), VAL2STR(s[0])->len + (uint32_t)expand);
+    (void)(KORB_PUBLISH(c, s + 1), korb_str_ensure(c, s[0], VAL2STR(s[0])->len + (uint32_t)expand));
 }
 /* never 0: liquid-c grows by `capacity *= 2` until it fits, so an empty String gets a
  * real buffer here (CRuby's embedded String reports its embed room) */
@@ -3453,7 +3451,7 @@ rb_str_capacity(KVALUE str)
     CTX *const c = kcx_c();
     korb_value *const s = kcx_slots(c);
     s[0] = K(str);
-    return KORB_STR_CAPA(korb_str_ensure(c, s + 1, KORB_REF_AT(&s[0]), 1));
+    return KORB_STR_CAPA((KORB_PUBLISH(c, s + 1), korb_str_ensure(c, s[0], 1)));
 }
 KCX_API KVALUE rb_str_locktmp(KVALUE str) { return str; }
 KCX_API KVALUE rb_str_unlocktmp(KVALUE str) { return str; }
@@ -3651,7 +3649,7 @@ rb_enc_codepoint_len(const char *p, const char *e, int *len, struct rb_encoding_
     CTX *const c = kcx_c();
     if (p >= e) kcx_throw(c, kcx_raise_c(c, KORB_E_ARGUMENT, "empty string"));
     const int r = rb_enc_precise_mbclen(p, e, enc);
-    if (r <= 0) kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", rb_enc_name(enc)));
+    if (r <= 0) kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", rb_enc_name(enc))));
     uint32_t cl;
     const unsigned int cp = KCX_ENC_IDX(enc) == KORB_ENC_UTF8 ? korb_utf8_decode(p, (uint32_t)(e - p), &cl)
                           : korb_enc_codepoint_at(c->vm, KCX_ENC_IDX(enc), (const unsigned char *)p, 0, (uint32_t)(e - p), &cl);
@@ -3678,7 +3676,7 @@ rb_enc_codelen(int code, struct rb_encoding_kx *enc)
 {
     const uint32_t i = KCX_ENC_IDX(enc);
     if (i == KORB_ENC_UTF8) {
-        if (code < 0 || code > 0x10FFFF) { CTX *const c = kcx_c(); kcx_throw(c, korb_raise(c, kcx_slots(c), KORB_E_ARGUMENT, 0, "invalid codepoint 0x%X in UTF-8", (unsigned)code)); }
+        if (code < 0 || code > 0x10FFFF) { CTX *const c = kcx_c(); kcx_throw(c, (KORB_PUBLISH(c, (kcx_slots(c))), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid codepoint 0x%X in UTF-8", (unsigned)code))); }
         return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
     }
     return (int)VAL2STR(K(rb_enc_uint_chr((unsigned int)code, enc)))->len;

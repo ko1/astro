@@ -1,17 +1,17 @@
-# koruby v2 — build (docs/v2_spec.md §5).
+# coruby — build (copied from sample/koruby/Makefile; conservative GC, GC=mark).
 #
 # Sources are explicitly listed (no *.c glob) and the GC backend selection
 # is tracked through a marker file so `make GC=foo` after `make GC=bar`
 # relinks even when no source changed.
 
-all: koruby koruby_regex.so ruby_prism/.done prelude_ast.so
+all: coruby koruby_regex.so ruby_prism/.done prelude_ast.so
 
 # root/: CRuby's stdlib + rubygems + the bundled gems, so koruby alone requires what
 # CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
 CRUBY ?= $(HOME)/ruby/install/master/bin/ruby
 root: root/.complete
-root/.complete: koruby koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
-	bash tools/make_root.sh $(CRUBY)
+root/.complete: coruby koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defaults/operating_system.rb $(wildcard cext/include/*.h cext/include/ruby/*.h)
+	KORUBY_BIN=$(abspath coruby) bash tools/make_root.sh $(CRUBY)
 .PHONY: root
 
 .PHONY: all run clean
@@ -81,7 +81,7 @@ BIGNUM_LIBS := $(BIGNUM_LIBS_$(BIGNUM))
 ASTRO_DEBUG ?= 0
 
 # GC backend selector — default copy_gen (generational copying; copy was the default until 2026-11-04).
-GC ?= copy_gen
+GC ?= mark
 # copy_gen's initial young half (it doubles when a minor keeps > 1/4, gc_copy_gen.c young_resize; 64 MB fixed was 2026-11-16)
 GC_YOUNG_MB ?= 8
 GC_NUM_none             := 1
@@ -148,6 +148,7 @@ KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
 	    -DARO_GC_YOUNG_MB=$(GC_YOUNG_MB)u \
 	    -DASTRO_DEBUG=$(ASTRO_DEBUG) \
 	    -DKORUBY_SRC_DIR='"$(KORUBY_SRC_DIR)"' \
+	    -DKORUBY_LIB_DIR='"$(realpath lib/ruby)"' \
 	    -DASTRO_RUNTIME_DIR='"$(RUNTIME_ABSPATH)"' \
 	    -DASTRO_PRISM_INC_DIR='"$(PRISM_INC_ABSPATH)"' \
 	    -DKORB_BIGNUM=$(BIGNUM_NUM) \
@@ -170,26 +171,31 @@ define KORUBY_LINK
 	    -o $@ $(SRCS) $(1) $(GC_COMMON_SRC) $(GC_SRC) $(PRISM_LIB) -ldl -lm $(BIGNUM_LIBS) -lcrypt $(ZLIB_FLAGS) $(YAML_FLAGS)
 endef
 
-koruby: $(KORUBY_DEPS)
+coruby: $(KORUBY_DEPS)
 	$(call KORUBY_LINK)
 
 # The prelude's parse, prebuilt (main.c koruby_pa_load): used only while it matches the prelude text and this binary.
-prelude_ast.so: koruby $(wildcard prelude/*.rb)
-	./koruby --emit-prelude-ast=prelude_ast.c -e 0 < /dev/null
+prelude_ast.so: coruby $(wildcard prelude/*.rb)
+	./coruby --emit-prelude-ast=prelude_ast.c -e 0 < /dev/null
 	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
 
 # Generated files: grouped target (single generator invocation).
-$(NODE_GENFILES) &: node.def koruby_gen.rb $(LIB)/astrogen.rb
-	ruby -I $(LIB) -r ./koruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
+# STAGE=1: node children are written to their slots as in koruby (coruby_gen.rb stage_children?).
+STAGE ?= 0
+stage.stamp: FORCE
+	@echo $(STAGE) | cmp -s - $@ || echo $(STAGE) > $@
+.PHONY: FORCE
+$(NODE_GENFILES) &: node.def coruby_gen.rb $(LIB)/astrogen.rb stage.stamp
+	CORUBY_STAGE=$(STAGE) ruby -I $(LIB) -r ./coruby_gen -e 'ASTroGen.start([], node_def_class: KorubyNodeDef)'
 
-run: koruby
-	./koruby -e 'def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(25)'
+run: coruby
+	./coruby -e 'def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(25)'
 
 # Native-memory leak regression check (mpz limbs, class method tables, ...).
 # Churns leak-prone objects under GC stress in valgrind; asserts the
 # definitely-lost block count stays small.  Skips cleanly without valgrind.
-leak-check: koruby
-	tools/leak_check.sh ./koruby
+leak-check: coruby
+	tools/leak_check.sh ./coruby
 .PHONY: leak-check
 
 # The other blop engines (builtins/blop_engine.h) as binaries of their own, and the blop tests under all three
@@ -198,12 +204,12 @@ koruby_epoll: BLOP_NUM = 1
 koruby_uring: BLOP_NUM = 2
 koruby_epoll koruby_uring: $(KORUBY_DEPS)
 	$(call KORUBY_LINK)
-test-blop: koruby koruby_epoll koruby_uring
+test-blop: coruby koruby_epoll koruby_uring
 	RUBY=$(CEXT_RUBY) bash tools/test_blop.sh
 .PHONY: test-blop
 
 clean:
-	rm -f koruby koruby_epoll koruby_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
+	rm -f coruby koruby_epoll koruby_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
 	rm -rf code_store
 
 # CodeQL GC-borrow gate (docs/c_ext_api_design.md §4.1).  Run after changes:
@@ -226,14 +232,14 @@ lean-check:
 # diffs the outputs (then again under STRESS+PURGE); cext/test/digest.sh builds
 # CRuby's ext/digest for koruby and runs CRuby's test/digest with it.
 CEXT_RUBY ?= $(HOME)/ruby/install/master/bin/ruby   # the reference CRuby (master, not PATH's)
-cext-test: koruby
+cext-test: coruby
 	bash cext/test/run.sh $(CEXT_RUBY)
 	bash cext/test/digest.sh
 .PHONY: cext-test
 
 # rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
 RUBYHARNESS ?= $(HOME)/ruby/rubyharness
-INTERP ?= ./koruby
+INTERP ?= ./coruby
 # koruby reads BARUBY_GC_* (not the harness default ASTRO_GC_*), so override the
 # stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
 # would set the wrong vars and silently NOT stress (green but no GC audit).
@@ -242,8 +248,8 @@ include $(RUBYHARNESS)/harness.mk
 # The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
 # files): show it once (proof that the env took effect), then run the corpus with it silenced.
 GCWRAP = $(if $(STRESS),env $(GC_STRESS_ENV) ARO_GC_QUIET=1 ,)
-stress-banner: koruby
-	@$(if $(STRESS),env $(GC_STRESS_ENV) ./koruby --plain -e 0,true)
+stress-banner: coruby
+	@$(if $(STRESS),env $(GC_STRESS_ENV) ./coruby --plain -e 0,true)
 .PHONY: stress-banner
 test: stress-banner
 # GC gate: the corpus under STRESS+PURGE at each interval (minors), then with every GC a major (a minor never
@@ -251,30 +257,30 @@ test: stress-banner
 # need TIMEOUT well over 300 (a failing file's output and reference are kept in tmp/test-gc-fail/): sstack_rescue_mro takes 706 s alone at 17, io_universal_newline_read 263 s.
 STRESS_INTERVALS ?= 64 17
 STRESS_MAJOR_INTERVALS ?= 64
-test-gc: koruby root
+test-gc: coruby root
 	@set -e; export RUN_SPECS_KEEP_FAIL=$(CURDIR)/tmp/test-gc-fail; for iv in $(STRESS_INTERVALS); do echo "== STRESS=$$iv"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096"; done; \
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1"; done
 .PHONY: test-gc
-test bench: koruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
+test bench: coruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
 
 # rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
 # `make rubyspec-update` re-records the baseline (refused while there is a regression).
 .PHONY: rubyspec rubyspec-update
-rubyspec: koruby root ruby_prism/.done
+rubyspec: coruby root ruby_prism/.done
 	@$(RUBY) tools/spec_sweep/gate.rb
-rubyspec-update: koruby root ruby_prism/.done
+rubyspec-update: coruby root ruby_prism/.done
 	@$(RUBY) tools/spec_sweep/gate.rb --update
 
 # Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
 # (The shared `bench` target only prints to stdout.)  Knobs: BENCHRUNS=, BENCHMODES=.
 BENCHREPORT_MODES ?= $(if $(BENCHMODES),$(BENCHMODES),cruby,cruby+yjit,interp,aot+compile,aot+cached)
-bench-report: koruby
+bench-report: coruby
 	@mkdir -p bench-report
 	@f="bench-report/$$(date +%Y%m%d-%H%M%S)-$$(git rev-parse --short HEAD 2>/dev/null || echo nogit).txt"; \
-	{ printf '# koruby bench  %s  %s\n# modes: %s   runs: %s   host: %s\n\n' \
+	{ printf '# coruby bench  %s  %s\n# modes: %s   runs: %s   host: %s\n\n' \
 	    "$$(date '+%Y-%m-%d %H:%M:%S')" "$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)" \
 	    "$(BENCHREPORT_MODES)" "$(BENCHRUNS)" "$$(uname -sr)"; \
 	  $(RUBY) $(H)tools/run_bench.rb --interp "$(GCWRAP)$(INTERP)" --ref "$(RUBY)" \
@@ -289,17 +295,17 @@ bench-report: koruby
 # tree-walker (--plain); `optcarrot-aot` = bake + --compiled-only (AOT FPS).
 FRAMES ?= 180
 GCROUNDS ?= 7
-optcarrot: koruby
+optcarrot: coruby
 	tools/optcarrot.sh $(FRAMES)
-optcarrot-aot: koruby
+optcarrot-aot: coruby
 	OPTC_MODE=aot tools/optcarrot.sh $(FRAMES)
 # Same modes as bench-report (cruby/cruby+yjit/interp/aot+cached) but for the
 # optcarrot workload, reporting BOTH wall time and the emulator fps.  Saved to
 # bench-report/.  Knobs: FRAMES=, BENCHRUNS=.
-optcarrot-report: koruby
+optcarrot-report: coruby
 	@mkdir -p bench-report
 	@f="bench-report/$$(date +%Y%m%d-%H%M%S)-$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)-optcarrot.txt"; \
-	{ printf '# koruby optcarrot  %s  %s\n# frames: %s   runs: %s   host: %s\n\n' \
+	{ printf '# coruby optcarrot  %s  %s\n# frames: %s   runs: %s   host: %s\n\n' \
 	    "$$(date '+%Y-%m-%d %H:%M:%S')" "$$(git rev-parse --short HEAD 2>/dev/null || echo nogit)" \
 	    "$(FRAMES)" "$(BENCHRUNS)" "$$(uname -sr)"; \
 	  tools/optcarrot_bench.sh $(FRAMES) $(BENCHRUNS); \
@@ -318,6 +324,6 @@ gc-compare:
 
 # prelude/cfunc_sigs.rb: the prelude methods that are C in CRuby (reflection shows them as C methods).
 # Rerun after adding prelude methods; commit the result.
-cfunc-sigs: koruby
-	$(CRUBY) tools/gen_cfunc_sigs.rb $(CRUBY) ./koruby > prelude/cfunc_sigs.rb.new && mv prelude/cfunc_sigs.rb.new prelude/cfunc_sigs.rb
+cfunc-sigs: coruby
+	$(CRUBY) tools/gen_cfunc_sigs.rb $(CRUBY) ./coruby > prelude/cfunc_sigs.rb.new && mv prelude/cfunc_sigs.rb.new prelude/cfunc_sigs.rb
 .PHONY: cfunc-sigs
