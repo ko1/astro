@@ -12814,10 +12814,16 @@ korb_check_funcall_respond_to(CTX *c, korb_value *slots, korb_value *selfp, uint
 }
 /* rb_check_funcall for an explicit conversion (Integer() / String() / Array()): an overridden #respond_to? decides,
  * and a "yes" still needs the method itself, a #respond_to_missing?, or a user #method_missing (check_funcall_missing) */
+static bool korb_conv_check_funcall_found(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);
 static bool
 korb_conv_check_funcall(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
-    if (!korb_check_funcall_respond_to(c, slots, selfp, mid)) return false;
+    return korb_check_funcall_respond_to(c, slots, selfp, mid) && korb_conv_check_funcall_found(c, slots, selfp, mid);
+}
+/* the part after #respond_to? said yes */
+static bool
+korb_conv_check_funcall_found(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
     if (korb_responds_to(c, *selfp, mid)) return true;        /* the method table, not #respond_to? again */
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls)) return false;
@@ -13332,6 +13338,11 @@ korb_coerce_name(CTX *c, korb_value v)
     if (KORB_CLASS_P(v)) return VAL2CLASS(v)->is_module ? "Module" : "Class";
     if (KORB_OBJECT_P(v)) {
         const korb_value k = korb_obj_real_klass(v);
+        if (KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym == 0 && VAL2CLASS(k)->temp_name_sym == 0 && !VAL2CLASS(k)->is_module) {   /* anonymous: rb_obj_class's #<Class:0x…> */
+            char ab[48];
+            snprintf(ab, sizeof ab, "#<Class:0x%016zx>", korb_inspect_addr(c, k));
+            return korb_sym_name(c->vm, korb_intern(c->vm, ab, (uint32_t)strlen(ab)));
+        }
         if (KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym) {   /* the qualified name (A::B), interned: it outlives a dispatch */
             char *qb = NULL; size_t qz = 0;
             FILE *const qf = open_memstream(&qb, &qz);
@@ -26794,8 +26805,8 @@ korb_bi_hash(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    if (UNLIKELY(KORB_SLICE_LEN(args) != 1))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", (unsigned)KORB_SLICE_LEN(args));
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (KORB_STRING_P(a0)) return RESULT_OK(a0);
     const uint32_t to_s = korb_intern_lit(c->vm, "to_s", 4);
@@ -26806,8 +26817,15 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
     const bool mm_default = mm0 == NULL || (mm0->kind == KORB_METHOD_CFUNC && mm0->rfn == korb_m_obj_method_missing);
     slots[0] = a0;
     const bool ovr_rt = korb_respond_to_overridden_p(c->vm, dcls0);
-    const bool has_to_str = ovr_rt ? korb_conv_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6))
-                                   : !(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)));
+    bool has_to_str;
+    if (ovr_rt) {   /* an exception from the user #respond_to? propagates (rb_check_funcall) */
+        RESULT err;
+        const int ur = korb_user_respond_to(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6), &err);
+        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+        has_to_str = ur < 0 ? korb_conv_check_funcall(c, slots + 1, &slots[0], to_str)
+                   : ur == 1 && korb_conv_check_funcall_found(c, slots + 1, &slots[0], to_str);
+    } else has_to_str = !(mm_default && !korb_responds_to(c, a0, korb_intern_lit(c->vm, "to_str", 6)));
     a0 = slots[0];                                        /* the respond_to? probe may GC */
     if (has_to_str) {
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls

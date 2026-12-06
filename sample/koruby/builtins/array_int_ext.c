@@ -1722,7 +1722,11 @@ static korb_value korb_zip_elem(korb_value arg, uint32_t i) {
             if (limv == KORB_NIL) return LONG2FIX(v);                       /* endless */
             double dl;
             if (korb_num_to_d(limv, &dl) && isinf(dl) && dl > 0) return LONG2FIX(v);   /* +∞ limit */
-            if (FIXNUM_P(limv) && v < FIX2LONG(limv)) return LONG2FIX(v);   /* finite (exclusive-ish) */
+            if (FIXNUM_P(limv)) {   /* finite: 7.step(9) includes 9; a negative step counts down */
+                const korb_sword_t lim = FIX2LONG(limv), st = FIX2LONG(stepv);
+                const bool in = st > 0 ? (excl ? v < lim : v <= lim) : st < 0 ? (excl ? v > lim : v >= lim) : true;
+                if (in) return LONG2FIX(v);
+            }
         }
     }
     return KORB_NIL;
