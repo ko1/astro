@@ -17,6 +17,8 @@
 
 ## 言語・評価器（構文、eval / binding、cref・定数・クラス変数、可視性、refinement、Proc / ブロック）
 
+- [x] 2026-12-06 gate312 の退行と周辺（fix312）: (1) 読み取り専用の gvar への代入（`$* = boom`・`$! = boom`・`$<`・`$FILENAME`・`$LOAD_PATH`・`$:`）が右辺を評価せずに NameError（CRuby は右辺が先で IOError）。`$*` は todoY で読み取り専用にした時の退行、他は以前から → parse.c が右辺を先に評価する seq にした。(2) `$-W = 1` が通る（CRuby は NameError）→ 読み取り専用の表に `$-W`。`$=` の警告に category と位置が無く、`$VERBOSE = nil` でも出ていた → node_dollar_eq に行を持たせ `korb_warn_at` + category deprecated。(3) `remove_class_variable` の文言: 無名クラスが "for Object"、祖先にある / 特異クラスから見える cvar が "cannot remove" にならない → builtins/set.c。(2)(3) は 2cfa4e0b0 でも同じで、todoY の退行ではない（gate の差分の行ずれで新しく見えたと推定、未確認）。テスト t/hand/fix312_gvar_cvar_1206.rb
+- [ ] [P2][M] **to_enum 経由の Enumerator の C の map などに渡したブロックで refinement が切れる**（2026-12-06 fix312 で発見、以前から）: メソッドの中で `using` 下の `[[2]].each.to_enum(:with_index, 1).map { |y, i| y.refined }`・`[[2]].to_enum(:each_with_index).map { … }`・`each.with_object(1).map { … }` が NoMethodError（CRuby は refine が効く）。C の map が yield するとき、間に prelude の Enumerator#each / with_index の枠（refinement 集合 nil）が入り、利用者のブロックは cross の印（korb_refine_cross_mark、iseq のメソッドに渡したときだけ付く）が無いので home の集合に戻らない。todoX（c02662f1b）が blockless の `with_index` を to_enum に通したので `each.with_index(1).map { refined }` も同じ形になり、t/hand/refine_block_from_other_file.rb が gate312 で落ちた（bisect: 85942e7dd 良・c02662f1b 悪）。直すには C のメソッドにブロックを渡す地点で印を付ける（send の経路）か、with_index の blockless を C の enumerator のまま inspect / each の戻り値を直す。
 - [x] [P2][S] **eval(String) の中の `@@` が特殊定数・`class << c` の中で外のクラスを引かない（11/04 からの退行）** — **直した（2026-12-06 todoG）**。入れた commit は git log -S で 2 つ（ビルドしての bisect はしていない）: (1) 83dfbf2f0（11/21）が korb_eval_binding_core に「cref がクラスなら class_eval とみて cvar_cref を消す」を足し、true / false / nil の instance_eval の cref（TrueClass など、特異クラスでない）が class_eval 扱いになった → cref が受け手そのものでないときも instance_eval として呼び出し側のクラスを使う。(2) 1a22f9669（11/21）が korb_sclass_body で外の段がクラスでなければ cvar_cref = false（toplevel）にし、メソッドの中の eval の `class << c` の本体（フレームがクラスを持たない）が「toplevel」になった → その時の cvar_cref（eval が持つ呼び出し側のクラス）がクラスならそれを使う。以下は直す前の記述: `true` / `false` / `nil` への
   `instance_eval("@@cvar")` が koruby は NameError「uninitialized class variable @@cvar in TrueClass」/ RuntimeError「class variable access from toplevel」
   （CRuby は呼び出し側のクラスの 13。Object・[]・7・:sym は一致）。メソッドの中の `eval "c = Class.new; class << c; @@b = 2; end"` も koruby は
@@ -359,6 +361,7 @@
 
 ## 例外・backtrace・警告
 
+- [ ] [P3][S] `defined?($=)`・`defined?($-d)`・`defined?($>)` が koruby は nil（CRuby は "global-variable"。`$-0` は一致）。t/hand/gvar_special_1122b.rb の最後の p（2026-12-06 fix312 で確認、2cfa4e0b0 でも同じ）。
 - [x] [P2][S] **`module Warning; def warn(str) ... end; end` の後も `Warning.method(:warn).arity` が -1 のまま（Kernel#warn が category: を渡して ArgumentError）**:
   再定義してから初めて arity を尋ねると koruby は -1（CRuby は 1）。Kernel#warn は arity が 1 でないので `Warning.warn(msg, category: nil)` を呼び、
   利用者の `warn(str)` が「wrong number of arguments (given 2, expected 1)」で落ちる。prelude/cfunc_sigs.rb の `Warning, "#warn -1 ..."`（11/23 の 1ddd227e0 で入った）が、

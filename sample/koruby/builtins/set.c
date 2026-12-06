@@ -2720,8 +2720,18 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value *slots, korb_ref self,
     if (UNLIKELY(!KORB_CLASS_P(cls))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a class/module");
     const korb_value cvars = VAL2CLASS(cls)->cvars;
     if (!KORB_HASH_P(cvars) || korb_hash_find(VAL2HASH(cvars), ID2SYM(id)) < 0) {
-        const char *cname = VAL2CLASS(cls)->name_sym ? korb_sym_name(c->vm, VAL2CLASS(cls)->name_sym) : korb_type_name(cls);
-        return korb_raise(c, slots, KORB_E_NAME, 0, "class variable %s not defined for %s", korb_sym_name(c->vm, id), cname);
+        const korb_value fr = korb_cvar_front(c, cls);   /* a singleton also sees the attached one's */
+        char cname[256];
+        if (fr != cls) {   /* a class's singleton: "#<Class:Foo>" */
+            char an[240]; korb_class_desc_into(c, fr, an, sizeof an);
+            snprintf(cname, sizeof cname, "#<Class:%s>", an);
+        } else {
+            korb_class_desc_into(c, cls, cname, sizeof cname);
+        }
+        int32_t idx = -1;
+        const bool inherited = korb_cvar_own_index(fr, ID2SYM(id)) >= 0 || korb_cvar_owner(fr, ID2SYM(id), &idx) != KORB_NIL;
+        return korb_raise(c, slots, KORB_E_NAME, 0, inherited ? "cannot remove %s for %s" : "class variable %s not defined for %s",
+                          korb_sym_name(c->vm, id), cname);
     }
     slots[0] = cvars;
     slots[1] = ID2SYM(id);
