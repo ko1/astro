@@ -16,9 +16,11 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 }
 
 #define KORB_FIBER_VSLOTS_BYTES ((size_t)2 << 20)   /* per-fiber value stack */
-#define KORB_FIBER_CSTACK_BYTES ((size_t)1 << 20)   /* per-fiber native stack (1 MiB) */
+/* the margin under cstack_limit is as big as the main stack: node recursion has no poll, and a tree the main thread
+ * parsed must evaluate past the soft guard here as there.  MAP_NORESERVE: only touched pages cost memory. */
+#define KORB_FIBER_CSTACK_MARGIN ((size_t)8 << 20)  /* native-stack floor margin */
+#define KORB_FIBER_CSTACK_BYTES (((size_t)1 << 20) + KORB_FIBER_CSTACK_MARGIN)   /* per-fiber native stack: 1 MiB above the limit */
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
-#define KORB_FIBER_CSTACK_MARGIN ((size_t)64 << 10) /* native-stack floor margin */
 #define KORB_CSTACK_GUARD ((size_t)4096)              /* PROT_NONE page under each native stack */
 
 /* A fiber's / thread's native stack, with a guard page below it: an unchecked C recursion faults there
