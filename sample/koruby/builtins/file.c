@@ -300,7 +300,7 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
                 ok = true;
             }
         }
-        if (!ok) return korb_raise_errno(c, slots, e1, "realpath", joined);
+        if (!ok) return korb_raise_errno(c, slots, e1, "rb_check_realpath_internal", joined);
     }
     RESULT rr = korb_str_new(c, slots, real, (uint32_t)strlen(real));
     if (LIKELY(rr.state == KORB_NORMAL) && penc != KORB_ENC_UTF8) {   /* tagged with it; broken there → fs (UTF-8) → BINARY */
@@ -1633,8 +1633,9 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
         n--;
     }
     const uint32_t np = (n > from) ? n - from : 0;
-    if (UNLIKELY(np > 2))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", np);
+    if (UNLIKELY(np > 2))   /* File.foreach / readlines count the path too (CRuby) */
+        return from ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", np + from, from, from + 2)
+                    : korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", np);
     korb_value sep = KORB_UNDEF, lim = KORB_NIL;
     if (np == 1) {
         const korb_value v = KORB_SLICE_GET(a, from);
@@ -1760,7 +1761,13 @@ static RESULT korb_m_file_rename(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_file_binread(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2)) && FIX2LONG(KORB_SLICE_GET(a, 2)) < 0)
-        return korb_raise_errno(c, slots, EINVAL, "rb_io_seek", "");   /* binread seeks, it does not validate */
+    {   /* binread seeks, it does not validate */
+        korb_value pv;
+        KORB_PATH_ARG(c, slots, a, 0, pv);
+        char pb[PATH_MAX];
+        snprintf(pb, sizeof pb, "%.*s", (int)VAL2STR(pv)->len, korb_str_ptr(VAL2STR(pv)));
+        return korb_raise_errno(c, slots, EINVAL, "rb_io_seek", pb);
+    }
     RESULT r = korb_m_file_read(c, slots, self, a);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
     return r;
@@ -2369,7 +2376,7 @@ static RESULT korb_file_stat_impl(CTX *c, korb_value *slots, korb_slice a, bool 
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
-    if ((is_l ? lstat(pb, &st) : stat(pb, &st)) != 0) return korb_raise_errno(c, slots, errno, is_l ? "lstat" : "stat", pb);
+    if ((is_l ? lstat(pb, &st) : stat(pb, &st)) != 0) return korb_raise_errno(c, slots, errno, is_l ? "rb_file_s_lstat" : "rb_file_s_stat", pb);
     return korb_stat_make_path(c, slots, &st, pb);
 }
 static RESULT korb_m_file_stat(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)self; return korb_file_stat_impl(c, slots, a, false); }

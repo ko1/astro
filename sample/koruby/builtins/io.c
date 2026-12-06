@@ -2396,7 +2396,10 @@ static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     korb_io_flush_rep(rep);
     const off_t r = lseek(rep->fd, (off_t)off, whence);
-    if (r < 0) return korb_raise_errno(c, slots, errno, "sysseek", NULL);
+    if (r < 0) {   /* CRuby: "msg @ rb_io_sysseek - path", the bare message for a pathless IO */
+        const int e = errno;
+        return rep->path ? korb_raise_errno(c, slots, e, "rb_io_sysseek", rep->path) : korb_raise_errno(c, slots, e, NULL, NULL);
+    }
     return RESULT_OK(LONG2FIX((korb_sword_t)r));
 }
 
@@ -3312,7 +3315,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_sword_t want = 4096;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL)
         CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
-    if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length");
+    if (want < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative length %ld given", (long)want);
     CHECK(korb_io_len_huge(c, slots, want, KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL));
     if (want == 0) {                          /* a zero-length sysread reads nothing; 4.1 empties a given buffer */
         if (KORB_SLICE_LEN(a) < 2 || KORB_SLICE_GET(a, 1) == KORB_NIL) return korb_str_new(c, slots, "", 0);
@@ -3684,7 +3687,10 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
         KorbString *const sb = VAL2STR(slots[0]);                 /* re-derive: nothing allocs in between */
         r = pread(rep->fd, korb_str_ptr_w(sb), (size_t)want, (off_t)off);
     } while (r < 0 && errno == EINTR);
-    if (r < 0) return korb_raise_errno(c, slots + 1, errno, "pread", "");
+    if (r < 0) {
+        const int e = errno;
+        return rep->path ? korb_raise_errno(c, slots + 1, e, "rb_io_pread", rep->path) : korb_raise_errno(c, slots + 1, e, NULL, NULL);
+    }
     /* re-read the buffer argument: the alloc above may have moved it */
     const korb_value bufv2 = KORB_SLICE_LEN(a) >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL;
     if (r == 0 && want > 0) {                 /* EOF: the caller's buffer is emptied first (CRuby) */
