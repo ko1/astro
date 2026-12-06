@@ -1783,8 +1783,8 @@ static RESULT korb_m_cpx_polar(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
     }
     if (UNLIKELY(!korb_polar_real_d(KORB_SLICE_GET(a, 1), &ar))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a real");
-    if ((ar == 0.0 || ab == 0.0) && !KORB_COMPLEX_P(KORB_SLICE_GET(a, 0))) {       /* angle 0 (or magnitude 0) → real keeps the magnitude's type, imag 0.0 */
-        slots[0] = KORB_SLICE_GET(a, 0);
+    if (ar == 0.0 || ab == 0.0) {       /* angle 0 (or magnitude 0) → real keeps the magnitude's type, imag 0.0 */
+        slots[0] = KORB_COMPLEX_P(KORB_SLICE_GET(a, 0)) ? VAL2CPX(KORB_SLICE_GET(a, 0))->re : KORB_SLICE_GET(a, 0);   /* (x+0i) is x */
         slots[1] = UNWRAP(korb_float_new(c, slots + 1, 0.0));
         return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
     }
