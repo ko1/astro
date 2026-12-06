@@ -1,6 +1,7 @@
 # code store の置き場と扱い（配布向けの提案仕様、2026-12-07 lead 案）
 
-状態: **提案**（user の判断待ち）。user 2026-12-07「code store については、提案仕様をまとめてください」。
+状態: **了承**（user 2026-12-07「code store の提案はそれでいいかな。ASTro フレームワーク自体にどうフィードバックするかも検討して」。§6 の 3 問は lead のおすすめのとおり: XDG、開発中の木も揃える、build-id に gcc の版を入れる）。§7 は ASTro への反映の案（未了承）。
+user 2026-12-07「code store については、提案仕様をまとめてください」。
 前提の議論: 配布は Docker イメージ（gcc 込み）と tarball（rbenv / mise）と koruby.wasm。
 ソースは astro に残し、配布用のリポジトリを別に作る案（未決）。
 
@@ -91,6 +92,26 @@
 - 2026-09-21、cwd の code_store を別のプログラムと共有して、子プロセスが焼いた SD を親が拾い、クラス本体のフレームが `<main>` になった（rubyspec absolute_path_spec）。ノードのハッシュが SD の中身を一意に決め切れていない = ASTro の原則 (4) に反する。
 - 手掛かり: docs/usage.md で `void *` のオペランドはハッシュに入らない（「プロセスごとのポインタ」）。SD がその値に依存していれば取り違える。
 - user 依頼（2026-12-07）で agent hashA が調べている（`~/ruby/src/trials/2026-12-07-sd-hash-completeness/`）。結果で §3.3 の `shared/` を使えるかが決まる。
+
+## 7. ASTro フレームワークへの反映（案、未了承）
+
+koruby だけの話ではない。2026-12-07 の master で 27 サンプルが `astro_cs_init` を呼び、**21 本は `astro_cs_init("code_store", ".", 0)`**（cwd の store・ヘッダは cwd から・版の検査なし）。つまり「C を変えても古い SD を使う」「同じ cwd の別プログラムの SD を拾う」は全サンプルに共通する。koruby で作るものの多くは runtime（`runtime/astro_code_store.c`）に置くべき。
+
+| # | 何を | runtime に入れる形 | koruby 側に残るもの |
+|---|---|---|---|
+| F1 | 置き場の決め方（§3.1） | `astro_cs_open(const struct astro_cs_config *)`: 言語名（`"koruby"`）・build-id・プログラムの key を渡すと、`<LANG>_CODE_STORE` → `$XDG_CACHE_HOME/<lang>/<build-id>/` → `~/.cache/…` → 使わない、の順に決める。今の `astro_cs_init` は残す（引数そのままの開発用） | 言語名と key の決め方 |
+| F2 | build-id（§3.2） | runtime が「SD をコンパイルするときの入力」から計算する: 生成 C が `#include` するヘッダの中身・cc のパスと `-dumpfullversion`・CFLAGS。`version` 引数（サンプルが mtime などで手作りしている）は要らなくなる。インストール時に計算して読むだけの形も用意 | なし（版を手で作らない） |
+| F3 | 焼く区間の排他（§3.5） | `astro_cs_build` の中で `flock(LOCK_EX\|LOCK_NB)`、取れなければ焼かずに戻る | なし |
+| F4 | 層になった store（§3.3〜3.4） | 読む順を「プログラムの store → 共有 store → 読み取り専用の配布 store（今の preload）」の層として持つ。今の `astro_cs_set_preload` を一般化 | どの層に何を焼くか |
+| F5 | ヘッダの置き場（§3.7） | ASTro のヘッダ（`runtime/*.h`）を `PREFIX/include/astro/` に入れる `make install` と、場所を返す仕組み（`astro-config --cflags` のようなもの）。サンプルは `ASTRO_RUNTIME_DIR` を焼き込まない | 言語自身のヘッダ（node.h など）の置き場 |
+| F6 | 原則 (4) の検査（§5） | (a) astrogen: SD が定数として焼くオペランドは必ずハッシュに入る、ハッシュに入らない種類（`void *` など）は SD が実行時にノードから読む、を生成時に検査してエラーにする。(b) 検証モード `ASTRO_CS_VERIFY=1`: SD ごとにノードの形（オペランドの列）を store に書き、読むときに比べる。違えば取り違えとして報告（ハッシュの衝突・不完全さを実地で見つける） | hashA の結果しだいで個別の修正 |
+| F7 | 文書 | `docs/idea_code_store.md` に「store の層・build-id・置き場」を、`docs/usage.md` に新しい API を、`docs/code_store_quirks.md` の罠（cwd の store・mtime の版）は「F1〜F2 で解消」と書き換える | — |
+
+進め方の案:
+1. F6 は hashA（§5）の結果を待って決める（原則に関わるので最優先、P1）。
+2. F1〜F3 を runtime に入れ、koruby を最初の利用者にする（koruby の §4 の 2〜3 をこの形で作る）。他のサンプルは `astro_cs_init` のままでも動く（互換）。切り替えは各サンプルの作業として後から（memory の決まり「runtime のシグネチャ変更は全サンプルで確認」に従い、既存の関数は変えず新しい関数を足す）。
+3. F4・F5 は配布（tarball / Docker）を作るときに。
+4. F7 は各段の merge と同時に。
 
 ## 6. 決めてほしいこと
 
