@@ -237,6 +237,7 @@ class StringIO
   def __check_writable
     __check_frozen
     raise IOError, "not opened for writing" if !@__writable || @__closed_write
+    raise IOError, "not modifiable string" if @__buf.frozen?   # the string was frozen after the StringIO was made
   end
   private :__check_readable, :__check_writable, :__check_frozen
 
@@ -430,10 +431,11 @@ class StringIO
     n = __to_int(n)
     raise Errno::EINVAL, "negative length" if n < 0
     cur = @__buf.bytesize
-    if n < cur
-      @__buf.slice!(n, cur - n)
-    elsif n > cur
-      @__buf << ("\0" * (n - cur))
+    if n != cur   # by bytes: a cut inside a character leaves the broken tail (CRuby)
+      enc = @__buf.encoding
+      @__buf.force_encoding(Encoding::BINARY)
+      n < cur ? @__buf.slice!(n, cur - n) : @__buf << ("\0" * (n - cur))
+      @__buf.force_encoding(enc)
     end
     0
   end
@@ -485,6 +487,7 @@ class StringIO
     length = __to_int(length) unless length.nil?
     outbuf = __to_str(outbuf) unless outbuf.nil?
     __check_readable
+    raise ArgumentError, "negative length #{length} given" if length && length < 0
     return (outbuf ? outbuf.replace("") : "") if (length.nil? || length == 0) && eof?
     if eof?
       outbuf.replace("") if outbuf              # CRuby empties the buffer before raising
@@ -726,7 +729,7 @@ class StringIO
     enc = if ext.nil?
             Encoding.default_external
           else
-            (ext.is_a?(Encoding) ? ext : Encoding.find(ext.to_s) rescue nil)
+            (ext.is_a?(Encoding) ? ext : Encoding.find(ext.to_s.split(":", 2)[0]) rescue nil)   # "ext:int": the internal part is ignored
           end
     if enc
       @__enc = enc

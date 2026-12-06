@@ -6431,8 +6431,10 @@ static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self,
     fputc('>', ms);
     fclose(ms);
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
-    if (UNLIKELY(oenc != KORB_ENC_UTF8 && oenc != KORB_ENC_USASCII) && LIKELY(r.state == KORB_NORMAL) && !korb_str_bytes_ascii_p(buf, (uint32_t)sz))
-        KORB_STR_ENC_SET(r.value, oenc);
+    if (LIKELY(r.state == KORB_NORMAL)) {   /* CRuby builds it in a BINARY buffer: ASCII-only stays BINARY, else the first non-ASCII piece's encoding */
+        if (korb_str_bytes_ascii_p(buf, (uint32_t)sz)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
+        else if (UNLIKELY(oenc != KORB_ENC_UTF8 && oenc != KORB_ENC_USASCII)) KORB_STR_ENC_SET(r.value, oenc);
+    }
     free(buf);
     return r;
 }

@@ -1876,6 +1876,10 @@ class String
     if (r = opts[:replace]) && !(r = Encoding::Converter.__strval(r)).valid_encoding?
       raise ArgumentError, "replacement string is broken: #{r.dump} as #{r.encoding}"
     end
+    if opts[:universal_newline] && (opts[:crlf_newline] || opts[:cr_newline])   # the decorators cannot be chained
+      nl = opts[:crlf_newline] ? "crlf_newline" : "cr_newline"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? '' : "#{from_name} to #{to_name} with "}universal_newline,#{nl})"
+    end
     xml = opts[:xml]
     # escaping around a stateful or ASCII-incompatible side needs the decorator inside the econv chain
     if xml && (__encode_econv?(from_name) || __encode_econv?(to_name) || /\A(?:ISO-?2022-JP)\z/i.match?(to_name) ||
@@ -1936,8 +1940,9 @@ class String
       repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
     elsif repl.encoding.name.casecmp(to_name) != 0
       conv = __transcode(repl, repl.encoding.name, to_name, 0, "")
-      raise Encoding::UndefinedConversionError, "replacement not representable" unless conv.is_a?(String)
-      repl = conv
+      # CRuby converts the replacement only when it is used: 7-bit content never uses it
+      raise Encoding::UndefinedConversionError, "replacement not representable" unless conv.is_a?(String) || (src.ascii_only? && tenc.ascii_compatible?)
+      repl = conv.is_a?(String) ? conv : +""
     end
 
     fb = opts[:fallback]
