@@ -604,7 +604,8 @@
   Test::Sanitizers）、Process._fork のフック（popen・raise は after_fork）、duplex な popen IO をリダイレクトに渡したときの
   ArgumentError（socketpair 1 本では見分けられない）、setgroups（CRuby 4.1 のこの build には無い）、initgroups の検査は 11/25 に直した（done.md）、wait_and_sigchild の self-pipe、
   popen_fork_ensure（fork した子の ensure の出力）、argv0_keep_alive。（test/ruby 10/17〜）
-- [P2][S] **ARGF.dup のストリーム共有**: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
+- [x] [P2][S] **ARGF.dup のストリーム共有** — **直した（2026-12-06 todoU）**: ARGF の __stream が、共有している今のファイルが dup 側に閉じられていたとき（closed なのに @advance でない）次のファイルへ黙って進まず IOError "closed stream" を上げる（CRuby の argf_getline と同じ）。回帰: rubyharness t/hand/argf_dup_1206.rb。以下は直す前の記述: 11/22 に確かめると、`$.` と ARGF.lineno の連動（`$. =`・ARGF.lineno =・別の IO の gets）、$FILENAME、-i の puts / print / ARGF.puts は CRuby と同じ。残り: ARGF.dup の共有（CRuby は dup が次のファイルへ進むと元の ARGF の今のファイルを閉じ、元の gets / rewind が IOError "closed stream"。koruby は元がそのまま読む）。標準入力のスクリプトの shebang 行の -i（test_inplace_bug_17117）も 11/22 には CRuby と同じ。（test/ruby 10/17〜）
+- [ ] [P3][S] **argf_reopen_1124i.rb と cov_argf296_1201.rb が CRuby と不一致（2026-12-06 todoU が ARGF.dup の修正の確認で見つけた、修正前から）**: reopen は ARGF 終了後の fileno / pos / eof? / lineno のエラー種別・文言（CRuby: "no stream" / "no stream to tell" / IOError "closed stream" / lineno 0、koruby: "closed stream" / "closed stream" / "stream closed" / 1）、cov_argf296 は 198 行違う。修正前の koruby の出力と今の出力は同一（cov_argf296）。
 - [P2][M] **IO の m17n・読み出し変換の残り（test_io_m17n）**: test_io_m17n の残り（31F）: "rt" で読んだ途中の binmode（変換済みの先読みを生のバイトに戻せない）、読みの変換での
   InvalidByteSequenceError（getc / gets / read の invalid 系）、ISO-2022-JP など状態を持つ変換の行区切り、ungetc の
   変換後の位置、BOM の検査（Unsupported encoding / BOM のエラー）。（test/ruby 10/17〜）
