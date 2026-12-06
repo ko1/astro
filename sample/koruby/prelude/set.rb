@@ -98,7 +98,7 @@ class Set
             w = stack.pop; on_stack[w] = false; comp << els[w]
             break if w == v
           end
-          comps << comp
+          comps << comp.reverse
         end
       end
       els.each_index { |i| strongconnect.call(i) if idx[i].nil? }

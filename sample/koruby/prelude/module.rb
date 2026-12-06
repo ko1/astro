@@ -441,5 +441,5 @@ end
 class Class
   # Ruby 4.1 gives Class its own #dup / #clone (the copy of a class runs its initialize_copy hooks there)
   def dup = super
-  def clone(*, **) = super
+  def clone(freeze: nil) = freeze.nil? ? super() : super(freeze: freeze)
 end
