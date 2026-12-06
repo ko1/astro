@@ -954,10 +954,11 @@ major_collect(CTX *c)
     }
     gc->ps.young_n = 0;
     if (gc->ps.young_in) memset(gc->ps.young_in, 0, gc->ps.young_in_n * sizeof *gc->ps.young_in);
+    size_t pinned_live = 0;
     for (PinnedObj **link = &gc->pinned_head; *link != NULL; ) {   /* a pinned payload no one reached is garbage */
         PinnedObj *const po = *link;
         AroObjectHeader *const ph = (AroObjectHeader *)pinned_payload(po);
-        if (ph->gc_flags & HDR_PIN_MARK_BIT) { ph->gc_flags &= (uint16_t)~HDR_PIN_MARK_BIT; link = &po->next; }
+        if (ph->gc_flags & HDR_PIN_MARK_BIT) { ph->gc_flags &= (uint16_t)~HDR_PIN_MARK_BIT; link = &po->next; pinned_live += ph->gc_size; }
         else { *link = po->next; free(po); }
     }
 
@@ -975,7 +976,7 @@ major_collect(CTX *c)
     /* Reset young: empty (= survivors all promoted). */
     young_top = young_active_base;
 
-    size_t live = (size_t)(tenured_top - tenured_base);
+    const size_t live = (size_t)(tenured_top - tenured_base) + pinned_live;   /* the pinned payloads are old too */
     gc->common.stats.heap_bytes = live;
     old_alloc_since_major = 0;
     if (!gc->stress_saved) {
@@ -1095,6 +1096,9 @@ aro_gc_alloc_byte_pinned_raw(CTX *c, size_t payload_size)
 {
     ASTroGC *const gc = ARO_GC_INSTANCE(c);
     if (__builtin_expect(gc->in_gc, 0)) alloc_in_gc();   /* a minor's end would free it unmarked */
+    /* only a major frees them: their bytes count toward its trigger (a minor would not help) */
+    if (!aro_gc_auto_disabled(c) && (aro_gc_stress_due(c) || old_alloc_since_major + payload_size > old_major_threshold)) major_gc(c);
+    old_alloc_since_major += payload_size;
     PinnedObj *const po = malloc(sizeof(PinnedObj) + ALIGN8(payload_size));
     if (po == NULL) { fprintf(stderr, "aro_gc=copy_gen: OOM (pinned %zu)\n", payload_size); abort(); }
     po->next = gc->pinned_head;
