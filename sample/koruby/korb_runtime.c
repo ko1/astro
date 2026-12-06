@@ -21026,6 +21026,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_mode", korb_m_enum_mode, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_started?", korb_m_enum_started_p, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_cursor", korb_m_enum_cursor, 0);
+    korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_op", korb_m_enum_op, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "next", korb_m_enum_next, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "peek", korb_m_enum_peek, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "rewind", korb_m_enum_rewind, 0);

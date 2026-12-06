@@ -1509,7 +1509,10 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
     }
     if (block != NULL && opc == 4) return RESULT_OK(KORB_NIL);   /* find with no match */
     if (block != NULL && opc == 6) return RESULT_OK(SELF_ENUM->source);
-    if (block == NULL) return korb_enum_new(c, slots + 2, KORB_REF_GET(dst), KORB_NIL);
+    if (block == NULL) {
+        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(dst), KORB_NIL);
+        return opc == 6 ? korb_enum_each_like(c, er, SELF_ENUM->source) : er;   /* `.each {}` on it returns what the source's each does */
+    }
     return RESULT_OK(KORB_REF_GET(dst));
 }
 /* with_object(o): yield (value, o) for each; return o. */
@@ -1596,6 +1599,11 @@ static RESULT korb_m_enum_started_p(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_enum_cursor(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a;
     return RESULT_OK(LONG2FIX((long)SELF_ENUM->cursor));
+}
+/* __enum_op: the builtin op it stands for (6 = each-like: `each {}` on it returns the source) */
+static RESULT korb_m_enum_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c;(void)slots;(void)a;
+    return RESULT_OK(LONG2FIX((long)SELF_ENUM->op));
 }
 /* An eager enumerator ran out: StopIteration whose #result is what `each` returned (the receiver, for the
  * each-like ones; unknown otherwise, nil) */
