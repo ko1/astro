@@ -735,7 +735,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         KorbEnumerator *ne = korb_alloc(c, slots + 2, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR);
         const KorbEnumerator *se = (const KorbEnumerator *)(uintptr_t)slots[1];   /* re-read: alloc may have GC-moved the source */
         ne->cursor = 0;                                    /* a copy starts its own external iteration (CRuby) */
-        ne->mode = se->mode; ne->op = se->op;
+        ne->mode = se->mode; ne->op = se->op; ne->lazy = se->lazy;
         korb_klass_word_sync(c, (korb_value)(uintptr_t)ne);
         ne->size_inf = se->size_inf; ne->size_unknown = se->size_unknown;
         ne->size = se->size;

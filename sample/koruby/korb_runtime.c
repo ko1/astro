@@ -12526,8 +12526,7 @@ korb_field_klass(struct korb_vm *const vm, const korb_value v)
         break;
       }
       case KORB_OBJ_ENUMERATOR: {
-        const uint8_t m = VAL2ENUM(v)->mode;
-        if (m == 1 || m == 4) return vm->lazy_class;   /* not a class yet in the boot: no word */
+        if (VAL2ENUM(v)->lazy) return vm->lazy_class;   /* not a class yet in the boot: no word */
         break;
       }
       default: break;
@@ -12610,8 +12609,7 @@ korb_class_obj_of(CTX *c, korb_value self)
     if (KORB_CLASS_P(self) && VAL2CLASS(self)->is_module)    /* a Module object → Module (not Class) */
         return korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6));
     if (KORB_ENUM_P(self)) {                                 /* lazy-mode enumerators → Enumerator::Lazy */
-        const uint8_t m = VAL2ENUM(self)->mode;
-        if ((m == 1 || m == 4) && KORB_CLASS_P(c->vm->lazy_class)) return c->vm->lazy_class;
+        if (VAL2ENUM(self)->lazy && KORB_CLASS_P(c->vm->lazy_class)) return c->vm->lazy_class;
     }
     const enum korb_class e = korb_class_of(self);
     const korb_value k = korb_builtin_class_obj(c->vm, e);      /* the cached constant row, not a lookup by name (is_a? on a builtin value) */
