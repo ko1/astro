@@ -1192,10 +1192,10 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 
 ## カバレッジのテストで見つかった差（2026-11-28）
 
-- [P3][S] cov_builtins_1128.rb:bytesplice_argc（出力 102 行）: `String#bytesplice` の引数個数エラーの文言。CRuby は "expected 2..5"、koruby は "expected 2, 3, or 5"。
-- [P3][S] cov_builtins_1128.rb:bitref_err（出力 108 行）: `5["a"]` の TypeError の文言。CRuby は "no implicit conversion of String into Integer"、koruby は "no implicit conversion into Integer"（型名が抜ける）。
-- [P3][S] cov_builtins_1128.rb:time_utc_err（出力 188 行）: 引数なしの `Time.utc` が、CRuby は ArgumentError（"wrong number of arguments (given 0, expected 1..8)"）、koruby は 1970-01-01 00:00:00 UTC を返す。
-- [P3][S] cov_builtins_1128.rb:str_tr_err（出力 238 行）: `String#tr` の逆順の範囲のエラーの文言。CRuby は "invalid range \"c-a\" in string transliteration"、koruby は範囲を出さない（agent の報告から漏れていた 4 件目、lead が sp3 の出力で確認）。
+- [x][P3][S] cov_builtins_1128.rb:bytesplice_argc（出力 102 行）: `String#bytesplice` の引数個数エラーの文言。CRuby は "expected 2..5"、koruby は "expected 2, 3, or 5"。 **[x] 2026-12-06 todoV: 引数個数 <2 / >5 は "expected 2..5"、4 個は "expected 2, 3, or 5"**
+- [x][P3][S] cov_builtins_1128.rb:bitref_err（出力 108 行）: `5["a"]` の TypeError の文言。CRuby は "no implicit conversion of String into Integer"、koruby は "no implicit conversion into Integer"（型名が抜ける）。 **[x] 2026-12-06 todoV: raise_no_int で型名を付けた**
+- [x][P3][S] cov_builtins_1128.rb:time_utc_err（出力 188 行）: 引数なしの `Time.utc` が、CRuby は ArgumentError（"wrong number of arguments (given 0, expected 1..8)"）、koruby は 1970-01-01 00:00:00 UTC を返す。 **[x] 2026-12-06 todoV: 再現せず（Time.utc の個数検査は既にあり、dev_cmp 3 構成で CRuby と一致）**
+- [x][P3][S] cov_builtins_1128.rb:str_tr_err（出力 238 行）: `String#tr` の逆順の範囲のエラーの文言。CRuby は "invalid range \"c-a\" in string transliteration"、koruby は範囲を出さない（agent の報告から漏れていた 4 件目、lead が sp3 の出力で確認）。 **[x] 2026-12-06 todoV: tr / tr_s の逆順範囲に ASCII なら範囲を出す（非 ASCII は CRuby も範囲なし）**
 - [P3][S] cov_builtins3_1128.rb:sysseek_bad（出力 40 行）: `IO#sysseek(-100)` の EINVAL の文言。CRuby は "Invalid argument @ rb_io_sysseek - パス"、koruby は "Invalid argument - sysseek"（pipe_sysseek 270 行も同様に "Illegal seek - sysseek"）。
 - [P3][S] cov_builtins3_1128.rb:sysread_neg（出力 46 行）: `IO#sysread(-1)` の ArgumentError の文言。CRuby は "negative length -1 given"、koruby は "negative length"。
 - [P3][S] cov_builtins3_1128.rb:foreach_bad（出力 84 行）: `File.foreach(f, 1, 2, 3)` の引数個数エラー。CRuby は "given 4, expected 1..3"、koruby は "given 3, expected 0..2"（path を数えていない）。
@@ -1209,12 +1209,12 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_builtins4_1128.rb:ie_noblk（出力 258 行）: ブロック無しの `instance_exec` の LocalJumpError の文言。CRuby "no block given"、koruby "no block given (yield)"。
 - [P3][S] cov_builtins4_1128.rb:remove_mm（出力 270 行）: 既に undef 済みのメソッドへの `remove_method :x` が koruby は成功して UM を返す。CRuby は NameError "method 'x' not defined in UM"。
 - [P3][S] cov_builtins4_1128.rb:const_remove / const_remove_missing（出力 391・392 行）: 無い定数への `remove_const` の NameError の文言。CRuby "constant PC::Y not defined"、koruby "constant Y not defined"（クラス名の接頭辞が無い）。
-- [P3][S] cov_builtins5_1128.rb:ib13 / ib14 / ib15（出力 50〜52 行）: 両端 nil の範囲 `5[(nil..nil)]`・`(2**70)[(nil..nil)]`・`0[(nil..nil)]` が、CRuby は ArgumentError "comparison of NilClass with 0 failed: unable to compare with zero"（3 件とも）。koruby は 5・2**70 で "The beginless range for Integer#[] results in infinity"、0 では 0 を返す。
-- [P3][S] cov_builtins5_1128.rb:ib27（出力 64 行）: `5["a"]` の TypeError の文言。CRuby "no implicit conversion of String into Integer"、koruby "no implicit conversion into Integer"（型名が無い）。
-- [P3][S] cov_builtins5_1128.rb:bs5/bs14/bs21（出力 72・81・88 行）: String#bytesplice の引数検査。個数の文言（"2..5"）、Range でない引数の TypeError "wrong argument type String (expected Range)"（koruby は "no implicit conversion into Integer" / 個数エラー）。
+- [x][P3][S] cov_builtins5_1128.rb:ib13 / ib14 / ib15（出力 50〜52 行）: 両端 nil の範囲 `5[(nil..nil)]`・`(2**70)[(nil..nil)]`・`0[(nil..nil)]` が、CRuby は ArgumentError "comparison of NilClass with 0 failed: unable to compare with zero"（3 件とも）。koruby は 5・2**70 で "The beginless range for Integer#[] results in infinity"、0 では 0 を返す。 **[x] 2026-12-06 todoV: (nil..nil) は ArgumentError**
+- [x][P3][S] cov_builtins5_1128.rb:ib27（出力 64 行）: `5["a"]` の TypeError の文言。CRuby "no implicit conversion of String into Integer"、koruby "no implicit conversion into Integer"（型名が無い）。 **[x] 2026-12-06 todoV: bitref_err と同じ。直した**
+- [x][P3][S] cov_builtins5_1128.rb:bs5/bs14/bs21（出力 72・81・88 行）: String#bytesplice の引数検査。個数の文言（"2..5"）、Range でない引数の TypeError "wrong argument type String (expected Range)"（koruby は "no implicit conversion into Integer" / 個数エラー）。 **[x] 2026-12-06 todoV: 個数 "2..5"、3 個で先頭が Integer でないとき・(range, str, X) の X が Range でないときは TypeError "wrong argument type X (expected Range)"**
 - [P3][S] cov_builtins5_1128.rb:env5〜7（出力 142〜144 行）: ENV.replace(nil) の文言（"of nil"、koruby は "of NilClass"）、setenv の EINVAL の名前の引用（CRuby は引用なし）。
 - [P3][S] cov_builtins5_1128.rb:md13（出力 159 行）: MatchData の整数の添字の取り出しに String を渡すと、CRuby は TypeError、koruby は名前付きとして "a" を返す。
-- [P3][S] cov_builtins5_1128.rb:an6（出力 177 行）: Array.new(巨大な Bignum) が、CRuby は RangeError "bignum too big to convert into 'long'"、koruby は ArgumentError "array size too big"。
+- [x][P3][S] cov_builtins5_1128.rb:an6（出力 177 行）: Array.new(巨大な Bignum) が、CRuby は RangeError "bignum too big to convert into 'long'"、koruby は ArgumentError "array size too big"。 **[x] 2026-12-06 todoV: Array.new(巨大 Bignum) は正負とも RangeError（korb_send.c の lean 経路も）**
 - [P3][S] cov_builtins5_1128.rb:ec2（出力 204 行）: IO#each_char の結果（CRuby 8、koruby 0）。中身は未確認。
 - [P3][M] cov_builtins5_1128.rb:ss1〜ss13（出力 208〜220 行）: 読み込みのバッファがある IO への sysseek を、CRuby は IOError "sysseek for buffered IO" にする。koruby は検査せずに seek する。whence に不正な Symbol の文言も違う。
 - [P3][S] cov_builtins5_1128.rb:dir5/dir7（出力 229・231 行）: Dir.new(path, encoding: "bogus-enc") を CRuby は ArgumentError にする（koruby は開けて、出力に一時ディレクトリのパスが出る）。Dir.new の引数無しの文言。

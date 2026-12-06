@@ -33,8 +33,7 @@ static RESULT korb_m_ary_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     korb_sword_t n;
     if (UNLIKELY(!korb_to_index(slots[0], &n))) {        /* size form */
         if (KORB_BIGNUM_P(slots[0])) {                   /* a real Integer, just too large for an array size */
-            if (korb_mp_sgn(VAL2BIG(slots[0])->z) < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
+            return korb_raise_no_int(c, slots, slots[0]);   /* CRuby: NUM2LONG's RangeError, also for a negative one */
         }
         korb_value sz = slots[0];                             /* else coerce via #to_int */
         RESULT ci = korb_coerce_to_int(c, slots + 1, &sz);

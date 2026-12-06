@@ -2428,8 +2428,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 korb_value nv = slots[-(korb_sword_t)argc];
                 if (UNLIKELY(!korb_to_index(nv, &n))) {
                     if (KORB_BIGNUM_P(nv)) {                 /* a real Integer, just too large for an array size */
-                        if (korb_mp_sgn(VAL2BIG(nv)->z) < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "negative array size");
-                        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "array size too big");
+                        return korb_raise_no_int(c, slots, nv);   /* NUM2LONG's RangeError, also for a negative one */
                     }
                     RESULT cr = korb_coerce_to_int(c, slots, &nv);   /* else coerce the size via #to_int */
                     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
