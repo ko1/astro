@@ -73,8 +73,14 @@ node_add(CTX *c, NODE *n, NODE *lv, NODE *rv)
 |------|------|------|-------------|
 | `int32_t` | MurmurHash | `%d` | Signed 32-bit integer |
 | `uint32_t` | MurmurHash | `%u` | Unsigned 32-bit integer |
+| `uint64_t` | MurmurHash | `%llu` | Unsigned 64-bit integer |
+| `double` | bit pattern | `%.17g` | Floating-point literal |
+| `VALUE` (the language's value type) | as 64-bit scalar | hex | Baked immediate value |
+| `void *` | contributes 0 | `<name>` | Per-process pointer (not part of the shape) |
 | `NODE *` | Recursive node hash | Recursive dump | Child AST node |
-| `const char *` | FNV hash | `"%s"` | String literal |
+| `const char *` | FNV hash | escaped string | String literal |
+
+The per-type code is in `Operand#hash_call` / `build_dumper` / `build_emit_ast` in `lib/astrogen.rb`.
 
 Additional operand types can be added by subclassing (see [Extending ASTroGen](#extending-astrogen)).
 
@@ -186,23 +192,27 @@ void code_repo_add(const char *name, NODE *body, bool force);
 struct NodeHead {
     struct NodeFlags {
         bool has_hash_value;
+        bool has_hash_opt;       // read/written by astro_code_store.c (PG)
         bool is_specialized;
         bool is_specializing;
         bool is_dumping;
         bool no_inline;
     } flags;
     const struct NodeKind *kind;
-    struct Node *parent;
+    struct Node *parent;         // initialised only with ASTRO_NODEHEAD_PARENT
     node_hash_t hash_value;
+    node_hash_t hash_opt;        // used by astro_code_store.c (PG)
     const char *dispatcher_name;
     node_dispatcher_func_t dispatcher;
 
-    // Required by generated allocators:
+    // Initialised by generated allocators only when the sample defines
+    // ASTRO_NODEHEAD_JIT_STATUS / ASTRO_NODEHEAD_DISPATCH_CNT:
     enum jit_status {
         JIT_STATUS_Unknown,
         // JIT_STATUS_Querying, JIT_STATUS_NotFound, etc. (if using JIT)
     } jit_status;
     unsigned int dispatch_cnt;
+    int line;                    // used by astro_code_store.c as the PG key
 };
 
 // node_head.h provides:
@@ -213,9 +223,16 @@ struct NodeHead {
 #include "node_head.h"
 ```
 
+Optional `NodeHead` fields are switched on by macros defined before
+`#include "node_head.h"`: `ASTRO_NODEHEAD_PARENT`, `_JIT_STATUS`,
+`_DISPATCH_CNT`, `_SLOT_COUNT` (`slot_count`), and `_POOL` (`pool` /
+`nholes`, the opt-in for load-time node binding — see
+[`idea_code_store.md`](./idea_code_store.md) §1.4).  `sample/calc/node.h`
+is the smallest working example.
+
 ## Writing `node.c`
 
-You provide a few small helpers (allocator, optional dispatch trace) and
+You provide a small allocator helper and
 then `#include` two runtime files plus the generated ones.  The runtime
 files (`runtime/astro_node.c` and `runtime/astro_code_store.c`) are
 intentionally `#include`-style — they need to see your `NODE`,
@@ -250,6 +267,7 @@ static NODE *node_allocate(size_t size) {
 #include "node_hash.c"
 #include "node_specialize.c"
 #include "node_replace.c"
+#include "node_emit_ast.c"
 #include "node_alloc.c"
 
 // --- The two functions that ASTroGen / runtime expect you to provide ---
@@ -294,7 +312,7 @@ ASTRO_RUNTIME = path/to/astro/runtime
 
 GENERATED = node_eval.c node_dispatch.c node_hash.c \
             node_dump.c node_alloc.c node_specialize.c \
-            node_replace.c node_head.h
+            node_replace.c node_emit_ast.c node_head.h
 
 # Generate from node.def
 $(GENERATED): node.def
@@ -350,8 +368,8 @@ sample.  Pre-conditions for each include are noted below.
 
 ### `runtime/astro_node.c` — common per-node helpers
 
-`#include` it from your `node.c` AFTER defining `node_allocate` and
-`dispatch_info`, AFTER `#include "node.h"`, and BEFORE
+`#include` it from your `node.c` AFTER defining `node_allocate`
+(`dispatch_info` is no longer called by generated code), AFTER `#include "node.h"`, and BEFORE
 `#include "astro_code_store.c"` and the generated files.
 
 | Symbol | Purpose |
@@ -366,6 +384,7 @@ sample.  Pre-conditions for each include are noted below.
 | `void DUMP(FILE *, NODE *, bool oneline)`     | Public dump entry; cycle-safe via `flags.is_dumping`. |
 | `astro_fprintf_cstr(FILE *, const char *)`   | Escape-and-quote a C string for embedding in generated source. |
 | `alloc_dispatcher_name(NODE *)`               | Produce `SD_<hash>` (or `PGSD_<hash>` under PG mode). |
+| `astro_hash_memo_begin()` / `astro_hash_memo_end()` | Memoise `HASH` for a phase in which no node changes (nestable); used around a code-store load. |
 
 The hash functions are the building blocks ASTroGen's generated
 `node_hash.c` calls into — you don't write them yourself, you just
@@ -409,6 +428,14 @@ void astro_cs_reload(void);
 // No-op if n isn't specialised yet.  Diagnostic only.
 void astro_cs_disasm(NODE *n);
 ```
+
+The header also has `astro_cs_build_objs`, the preload store
+(`astro_cs_set_preload` / `astro_cs_preload_has`), load-time node binding
+(`astro_cs_instantiate` / `astro_cs_is_loader_only` /
+`astro_cs_instantiate_stats`), and the static SD table for hosts without
+dlopen (`astro_cs_static_sd_lookup` / `_count`).  Their contract is in
+[`idea_code_store.md`](./idea_code_store.md) §1.2–§1.4; the excerpt above
+covers what a sample without those features needs.
 
 The full design rationale (entry-as-public, hash-keyed dedup, the
 PGC vs AOT split, the JIT/AOT/PG mode matrix) is in
@@ -678,6 +705,10 @@ end
 | `astro_cs_build(extra_cflags)`            | "                    | `make -j` all SD_*.c → all.so. |
 | `astro_cs_reload()`                       | "                    | dlclose + dlopen of all.so to pick up freshly-baked code. |
 | `astro_cs_disasm(n)`                      | "                    | Diagnostic: objdump n's specialised SD. |
+| `astro_cs_build_objs(extra_cflags)`       | "                    | Build the `.o` files only (exe build / cross). |
+| `astro_cs_set_preload(path)` / `astro_cs_preload_has(n)` | "     | Second store for fixed code (prelude); see `code_store_quirks.md`. |
+| `astro_cs_instantiate(n)` / `astro_cs_is_loader_only()` / `astro_cs_instantiate_stats(…)` | " | Load-time node binding (opt-in via `ASTRO_NODEHEAD_POOL`); see `idea_code_store.md` §1.4. |
+| `astro_cs_static_sd_lookup(sym)` / `astro_cs_static_sd_count()` | " | SD table linked into the binary for hosts without dlopen (wasm32-wasip1). |
 | `HASH(n)`                                 | (via `astro_node.c`) | Cached structural hash, used as the SD lookup key. |
 | `DUMP(fp, n, oneline)`                    | "                    | Cycle-safe AST pretty-printer. |
 | `EVAL(c, n)` / `EVAL_ARG(c, n)`           | (defined per-sample) | Dispatch macros — see the table above. |
@@ -704,6 +735,21 @@ ruby -r astrogen -e 'ASTroGen.start ARGV' -- [options]
   --verbose             Enable verbose output
 ```
 
+`--output-dir` does not work as of 2026-12-06: the option handler in
+`ASTroGen.parse_opt` assigns an undefined `output_file`, and `gen` never
+reads `:output_dir`.  Run ASTroGen from the output directory instead.
+
+### Other runtime files
+
+| File | What it is |
+|------|------------|
+| `runtime/astro_build.{c,h}` | Framework CLI flags and `--build` (exe with the AST and SDs linked in); see [`sample_cli.md`](./sample_cli.md). |
+| `runtime/astro_hole.h`, `runtime/astro_loader.c`, `runtime/loader/` | Load-time node binding and the copy loader (x86-64 only); see [`idea_code_store.md`](./idea_code_store.md) chapter 2. |
+| `runtime/astro_debug.h` | `ASTRO_ASSERT(expr)`, compiled out unless `-DASTRO_DEBUG=1`. |
+| `runtime/precise_gc/` | Precise GC framework, 15 backends; see [`gc_design.md`](./gc_design.md), [`gc_runtime.md`](./gc_runtime.md), [`precise_gc_quickstart.md`](./precise_gc_quickstart.md). |
+| `runtime/astro_ref_template.h` | Rooted reference / slice types derived from the sample's value type (koruby's slots ABI). |
+| `runtime/aro_gc_effect.h` | `ARO_MAYGC` / `ARO_NOGC` / `ARO_BORROW` markers read by koruby's CodeQL checks. |
+
 ### Examples
 
 - `sample/calc/` — Minimal calculator (6 nodes).  Good starting point for understanding the runtime + ASTroGen flow without language-design noise.
@@ -713,7 +759,8 @@ ruby -r astrogen -e 'ASTroGen.start ARGV' -- [options]
 - `sample/abruby/` — Ruby subset as a CRuby C extension.  Classes, methods, blocks, GC integration, builtins.  Demonstrates `register_gen_task` for custom mark function generation and `@ref` operands for inline caches.
 - `sample/ancaml/` — [MinCaml](https://esumii.github.io/min-caml/) (a monomorphic ML subset).  Demonstrates a from-scratch **Hindley–Milner type inferer** (destructive unification, `type.c`), **de Bruijn frame** variable resolution (`node_lref(depth, idx)` resolved at parse time), boxed-float/closure/tuple/array values, tail-call elimination (trampoline) + leaf-frame `alloca`, and a differential harness vs the system `ocaml` (a two-line prelude reconciles the only surface differences).  Ships a self-contained reimplementation reference (`docs/mincaml_impl_spec.md`).  Part of the **An\*** series ("ASTro Nutshell" — bite-sized pedagogical languages; cf. `anpy`).
 - `sample/anlox/` — [Lox](https://craftinginterpreters.com/) (the *Crafting Interpreters* teaching language: dynamic typing, closures, single-inheritance classes).  Demonstrates a parse-time **resolver** assigning `(depth, slot)` to locals while globals stay late-bound by name, bound methods via a `this`-frame, and `super` dispatch.  Tested with the book's canonical **`// expect:` annotated format** (self-contained — no system Lox exists), optionally diffed against a reference via `ANLOX_REF`.  Variable-arity children use index-addressed side-tables, so `--build` (AST embedding) is unsupported; interpreter + `--aot-compile` work.  Part of the **An\*** series.
-- `sample/koruby/`, `sample/luastro/`, `sample/jstro/`, `sample/pystro/`, `sample/ascheme/`, `sample/astocaml/`, `sample/asom/`, `sample/pascalast/`, `sample/castro/`, `sample/aforth/`, `sample/astr/`, `sample/wastro/` — additional language fronts using the same framework. See [`samples.md`](./samples.md) for a cross-sample analysis.
+- `sample/baruby_precise/`, `sample/ascheme_precise/`, `sample/koruby/` — samples on the precise GC framework (`baruby_precise` is the smallest reference; `koruby` is the main Ruby, renamed from koruby_precise on 2026-12-05).
+- `sample/luastro/`, `sample/jstro/`, `sample/pystro/`, `sample/ascheme/`, `sample/astocaml/`, `sample/asom/`, `sample/pascalast/`, `sample/castro/`, `sample/aforth/`, `sample/astr/`, `sample/wastro/` — additional language fronts using the same framework. See [`samples.md`](./samples.md) for a cross-sample analysis.
 - `sample/astrogre/` — Ruby/Onigmo-compatible regex engine with a grep CLI (`are`).  Demonstrates entry-node registration for AST shapes that have multiple runtime-indirect dispatch sites (rep continuations, subroutine chains).  Particularly useful when the AST isn't tree-shaped from a single root.
 - `sample/nuq/` — `jq` 1.7-compatible clone (JSON filter DSL).  Demonstrates how DSL-style frontends with their own pipeline operators (`|`, `,`, `try-catch`, `reduce`, `foreach`, `import` / module / call-by-name) map onto ASTro's tree-walking model.
 - `sample/arjsv/` — JSON Schema (draft-07 / 2020-12) validator distributed as a CRuby C extension.  Demonstrates a *library*-shaped ASTro use (no CLI; called from Ruby as `Arjsv.schema(...).valid?(value)`), per-schema SD baking, and a `consts[]` indirection for embedding Ruby `VALUE`s (frozen Strings, regexes) without invalidating the structural hash.

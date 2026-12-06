@@ -213,7 +213,7 @@ class StringIO
   # #to_int / #to_str coercion, exactly once per call (CRuby's Check_Type path).
   def __to_int(v, what = nil)
     return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into #{what || "Integer"}" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into #{what || "Integer"}" unless v.respond_to?(:to_int)
     r = v.to_int
     raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
     r
@@ -462,7 +462,7 @@ class StringIO
     if length
       raise ArgumentError, "negative length #{length} given" if length < 0
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
-        outbuf&.replace("")
+        outbuf&.clear                                  # clear keeps the buffer's encoding (replace("") would take UTF-8)
         return length == 0 ? (outbuf || +"") : nil
       end
       if outbuf                                      # straight into the buffer: no String per read (zip_kit)
@@ -654,6 +654,7 @@ class StringIO
     @__st[1] += 1
     line.force_encoding(@__enc) if @__enc && line.encoding != @__enc   # the io's encoding labels what it returns, not the buffer's
     return line unless chomp
+    return (line.getbyte(-1) == 10 && line.getbyte(-2) == 10 ? line.chomp("") : line) if sep == ""   # paragraph mode: only a blank-line terminator goes
     return line.chomp if sep.nil? || sep == "\n"
     has_sep ? line.byteslice(0, line.bytesize - sep.bytesize) : line.delete_suffix(sep)
   end
@@ -748,7 +749,7 @@ class StringIO
     head = @__buf.byteslice(0, 4).to_s.b
     BOMS__.each do |bom, enc|
       next unless head.start_with?(bom)
-      @__st[0] = bom.bytesize if @__st[0] == 0
+      @__st[0] = bom.bytesize
       @__enc = enc
       @__buf.force_encoding(enc) unless @__buf.frozen?
       return enc

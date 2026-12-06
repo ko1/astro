@@ -392,9 +392,9 @@ class IO
     end
   end
 
-  private def __apply_open_opts(opts)
+  private def __apply_open_opts(opts, path_open = false)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    if opts.key?(:autoclose)
+    if opts.key?(:autoclose) && !path_open   # a path open makes its own fd: CRuby ignores autoclose: there (File.open(fd) honors it)
       @autoclose = opts[:autoclose] ? true : false
       __keep_fd(!@autoclose)
     end
@@ -405,6 +405,10 @@ class IO
     if opts[:newline].nil?                     # the boolean spellings of the write decorator
       nl = (:crlf if opts[:crlf_newline]) || (:cr if opts[:cr_newline]) || (:lf if opts[:lf_newline])
       __check_newline_value(nl) if nl
+    end
+    if (!opts[:encoding].nil? || !opts[:external_encoding].nil? || !opts[:internal_encoding].nil?) && @__io_modestr.to_s.include?(":")
+      close
+      raise ArgumentError, "encoding specified twice"   # "r:utf-8" plus encoding: (CRuby)
     end
     __apply_univ_opts(opts)
     __record_ecopts(opts)
@@ -431,6 +435,12 @@ class IO
       @__enc_done = true
       __enc_pair(__open_enc(ext), __open_enc(int),
                  Encoding.default_external, Encoding.default_internal)
+      # CRuby's validate_enc_binmode: a readable text stream cannot read an ASCII-incompatible encoding
+      e = @__enc
+      if path_open != :pipe && e && !e.ascii_compatible? && !@__enc2 && !__io_binmode_raw? && __io_readable?
+        close
+        raise ArgumentError, "ASCII incompatible encoding needs binmode"
+      end
     end
     __apply_bom_opt if @__bom_req
     self
@@ -478,11 +488,17 @@ class IO
   end
 
   # An each_char Enumerator has no size; a closed stream raises when iterated.
+  # One getc at a time: a break must leave the rest of the stream unread (CRuby).
   alias_method :__each_char_raw, :each_char
   private :__each_char_raw
   def each_char(&blk)
     return to_enum(:each_char) { nil } unless blk
-    __each_char_raw(&blk)
+    raise IOError, "closed stream" if closed?
+    return __each_char_raw(&blk) if internal_encoding   # transcoding: getc does not apply invalid:/undef: yet (todo)
+    while (ch = getc)
+      blk.call(ch)
+    end
+    self
   end
 end
 

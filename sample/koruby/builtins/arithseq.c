@@ -176,6 +176,18 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
         }
+        if (lv == KORB_NIL && (korb_aseq_generic_p(bv) || korb_aseq_generic_p(sv))) {   /* endless Rational / ...: begin + i * step, streamed */
+            for (korb_sword_t i = 0;; i++) {
+                korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);   /* the block may have moved them */
+                slots[1] = sv; slots[2] = LONG2FIX(i);
+                slots[1] = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "*", 1), 0, 1));
+                korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
+                slots[2] = slots[1]; slots[1] = bv;
+                slots[0] = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "+", 1), 0, 1));
+                const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
     }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));     /* materialize (rooted) */
     korb_ref arr = KORB_REF_AT(&slots[0]);
@@ -192,7 +204,10 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
-    if (want_n) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
+    if (want_n) {
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
+        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
+    }
     const KorbArithSeq *as = VAL2ASEQ(KORB_REF_GET(self));   /* after the #to_int: it may have moved them */
     korb_value beginv, limv, stepv; bool excl;
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);

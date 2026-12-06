@@ -16,9 +16,11 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 }
 
 #define KORB_FIBER_VSLOTS_BYTES ((size_t)2 << 20)   /* per-fiber value stack */
-#define KORB_FIBER_CSTACK_BYTES ((size_t)1 << 20)   /* per-fiber native stack (1 MiB) */
+/* the margin under cstack_limit is as big as the main stack: node recursion has no poll, and a tree the main thread
+ * parsed must evaluate past the soft guard here as there.  MAP_NORESERVE: only touched pages cost memory. */
+#define KORB_FIBER_CSTACK_MARGIN ((size_t)8 << 20)  /* native-stack floor margin */
+#define KORB_FIBER_CSTACK_BYTES (((size_t)1 << 20) + KORB_FIBER_CSTACK_MARGIN)   /* per-fiber native stack: 1 MiB above the limit */
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
-#define KORB_FIBER_CSTACK_MARGIN ((size_t)64 << 10) /* native-stack floor margin */
 #define KORB_CSTACK_GUARD ((size_t)4096)              /* PROT_NONE page under each native stack */
 
 /* A fiber's / thread's native stack, with a guard page below it: an unchecked C recursion faults there
@@ -296,7 +298,7 @@ static RESULT
 korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
     if (UNLIKELY(block == NULL))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create a Fiber without a block");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(vm->fiber_pool_max == UINT32_MAX)) {
         const char *const e = getenv("RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT");
@@ -320,6 +322,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     KorbFiberRep *rep = calloc(1, sizeof(KorbFiberRep));
     if (!rep) { fprintf(stderr, "koruby: oom (fiber rep)\n"); abort(); }
     fb->rep = rep;
+    rep->fid = ++c->vm->fiber_serial;
     rep->body = block;
     rep->def_env = NULL;
     rep->proc = slots[1];
@@ -626,6 +629,7 @@ korb_fiber_root_rep_alloc(CTX *c, korb_value *slots)
     KorbFiberRep *rp = calloc(1, sizeof(KorbFiberRep));
     if (!rp) { fprintf(stderr, "koruby: oom (root fiber rep)\n"); abort(); }
     fb->rep = rp;
+    rp->fid = ++c->vm->fiber_serial;
     rp->fibobj = (korb_value)fb;
     rp->transfer = KORB_NIL; rp->tilde = KORB_NIL;
     rp->storage = KORB_NIL;
@@ -717,6 +721,27 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                           "Fiber storage can only be accessed from the Fiber it belongs to");
     return korb_fiber_storage_of(c, slots, rep, false);
+}
+/* Fiber#initialize(blocking:, storage:): reached by a subclass's `super(**k, &b)`; Fiber.new already built the fiber, so only storage: is applied */
+static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t n = KORB_SLICE_LEN(a);
+    korb_value sv = KORB_NIL;
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, n - 1));
+        for (uint32_t k = 0; k < kh->len; k++) {
+            const korb_value kk = korb_hash_pairs(kh)[2 * k];
+            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) sv = korb_hash_pairs(kh)[2 * k + 1];
+            else if (kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
+        }
+        n--;
+    }
+    if (UNLIKELY(n > 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+    if (sv != KORB_NIL) {
+        CHECK(korb_fiber_check_storage(c, slots, sv));
+        VAL2FIBER(KORB_REF_GET(self))->rep->storage = sv;
+    }
+    return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
@@ -871,7 +896,7 @@ korb_m_fiber_yield(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)self;
     KorbFiberRep *const rep = c->vm->running_fiber;
     if (UNLIKELY(rep == NULL))
-        return korb_raise_fiber_error(c, slots, "can't yield from root fiber");
+        return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
     rep->transfer = UNWRAP(korb_fiber_pack(c, slots, a, false));   /* several values → an Array */
     return korb_fiber_suspend(c, slots, rep);
 }

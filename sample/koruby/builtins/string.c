@@ -210,7 +210,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     const korb_value s = KORB_REF_GET(self);
     KORB_CHECK_FROZEN(c, slots, s);          /* chilled → warn and carry on, frozen → raise */
     korb_value enc = KORB_SLICE_GET(a, 0);
-    if (KORB_OBJECT_P(enc) && VAL2OBJ(enc)->klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8))) {
+    if (KORB_OBJECT_P(enc) && korb_obj_real_klass(enc) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8))) {
         /* EXPERIMENT FENC: an Encoding itself (rb_to_encoding asks no #to_str) under a core name: no probe, no name copy */
         const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
         if (LIKELY(KORB_STRING_P(nm))) {
@@ -226,7 +226,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     char nbuf[64] = {0};
     if (!KORB_STRING_P(enc) && KORB_OBJECT_P(enc)) {   /* EXPERIMENT FENCOBJ: an Encoding is taken as one before any #to_str probe (CRuby's rb_to_encoding) */
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
-        if (KORB_CLASS_P(encm) && korb_hdr_klass(enc) == encm) {
+        if (KORB_CLASS_P(encm) && korb_obj_real_klass(enc) == encm) {
             const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
             if (KORB_STRING_P(nm)) enc = nm;
         }
@@ -240,12 +240,16 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             enc = sr.value;
         } else {
-            const korb_value nm = KORB_OBJECT_P(enc) ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
+            const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+            const bool is_enc = KORB_OBJECT_P(enc) && (!KORB_CLASS_P(encm) || korb_obj_real_klass(enc) == encm);   /* any other @name holder is not one */
+            const korb_value nm = is_enc ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
             if (!KORB_STRING_P(nm)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, enc));
             enc = nm;
         }
     }
     { const KorbString *es = VAL2STR(enc);
+      if (UNLIKELY(memchr(korb_str_ptr(es), '\0', es->len) != NULL))
+          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid encoding name (NUL byte)");
       uint32_t l = es->len < sizeof nbuf - 1 ? es->len : (uint32_t)sizeof nbuf - 1;
       memcpy(nbuf, korb_str_ptr(es), l); }
     /* A name no registry knows is an ArgumentError in CRuby, and an alias has to
@@ -423,7 +427,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const uint32_t wunit = (!strcmp(ename, "UTF-16LE") || !strcmp(ename, "UTF-16BE")) ? 2u
                          : (!strcmp(ename, "UTF-32LE") || !strcmp(ename, "UTF-32BE")) ? 4u : 0u;
     const bool wbe = wunit && ename[6] == 'B';
-    char repbuf[64]; const char *rep; uint32_t replen;
+    const char *rep; uint32_t replen;
     if (wunit == 2) { rep = wbe ? "\xFF\xFD" : "\xFD\xFF"; replen = 2; }                       /* U+FFFD */
     else if (wunit == 4) { rep = wbe ? "\x00\x00\xFF\xFD" : "\xFD\xFF\x00\x00"; replen = 4; }
     else if (us_ascii || trans != NULL) { rep = "?"; replen = 1; }
@@ -435,8 +439,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = KORB_SLICE_GET(a, 0);
         CHECK(korb_scrub_repl_check(c, slots, enc, wunit != 0));
         const KorbString *const rs = VAL2STR(slots[0]);
-        replen = rs->len < sizeof repbuf ? rs->len : (uint32_t)sizeof repbuf;
-        memcpy(repbuf, korb_str_ptr(rs), replen); rep = repbuf;
+        replen = rs->len; rep = NULL;   /* read from slots[0] at each emit: no allocation runs in the non-block loop */
     }
     const bool use_blk = !use_arg && block != NULL;
     size_t cap = VAL2STR(KORB_REF_GET(self))->len + 4, len = 0;
@@ -496,7 +499,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
             const KorbString *const bs = VAL2STR(slots[0]);
             SCRUB_PUT(korb_str_ptr(bs), bs->len);
         } else {
-            SCRUB_PUT(rep, replen);
+            SCRUB_PUT(use_arg ? korb_str_ptr(VAL2STR(slots[0])) : rep, replen);
         }
         i = bad_end;
     }
@@ -605,10 +608,7 @@ static RESULT korb_raise_sym_enc_at(CTX *c, korb_value *slots, korb_value sv, co
         char msg[192];
         snprintf(msg, sizeof msg, "invalid symbol in encoding %s :\"%s\"", korb_enc_name_of(c->vm, enc), esc);
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "EncodingError", 13));
-        RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, line, "%s", msg);
-        if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-            korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-        return r;
+        return korb_raise_as(c, slots + 1, slots[0], line, "%s", msg);
     }
 }
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) { return korb_raise_sym_enc_at(c, slots, sv, 0); }
@@ -1397,6 +1397,374 @@ static uint32_t korb_str_trailing_nl(const struct korb_vm *vm, korb_value sv) {
     }
     return last == '\r' ? u : 0;
 }
+/* GB18030 left_adjust_char_head: Onigmo enc/gb18030.c's backward state machine, ported as is (a cut-short 4-byte character
+ * is one unit for String#chop, which a forward walk cannot reproduce) */
+enum { KGB_C1, KGB_C2, KGB_C4, KGB_CM };
+static int korb_gb18030_class(const unsigned char b) {
+    if (b >= 0x81 && b <= 0xFE) return KGB_CM;
+    if (b >= 0x30 && b <= 0x39) return KGB_C4;
+    if ((b >= 0x40 && b <= 0x7E) || b == 0x80) return KGB_C2;
+    return KGB_C1;
+}
+static bool korb_enc_is_gb18030(const struct korb_vm *vm, uint32_t enc) {
+    if (enc < KORB_ENC_OTHER_MIN || enc >= KORB_STR_ENC_MAX || vm->str_enc_names[enc] == 0) return false;
+    return strcasecmp(korb_sym_name(vm, vm->str_enc_names[enc]), "GB18030") == 0;
+}
+enum korb_gb_state {
+  KGB_S_START,
+  KGB_S_one_C2,
+  KGB_S_one_C4,
+  KGB_S_one_CM,
+
+  KGB_S_odd_CM_one_CX,
+  KGB_S_even_CM_one_CX,
+
+  /* CMC4 : pair of "KGB_CM KGB_C4" */
+  KGB_S_one_CMC4,
+  KGB_S_odd_CMC4,
+  KGB_S_one_C4_odd_CMC4,
+  KGB_S_even_CMC4,
+  KGB_S_one_C4_even_CMC4,
+
+  KGB_S_odd_CM_odd_CMC4,
+  KGB_S_even_CM_odd_CMC4,
+
+  KGB_S_odd_CM_even_CMC4,
+  KGB_S_even_CM_even_CMC4,
+
+  /* C4CM : pair of "KGB_C4 KGB_CM" */
+  KGB_S_odd_C4CM,
+  KGB_S_one_CM_odd_C4CM,
+  KGB_S_even_C4CM,
+  KGB_S_one_CM_even_C4CM,
+
+  KGB_S_even_CM_odd_C4CM,
+  KGB_S_odd_CM_odd_C4CM,
+  KGB_S_even_CM_even_C4CM,
+  KGB_S_odd_CM_even_C4CM
+};
+
+static const unsigned char *korb_gb18030_left_adjust_char_head(const unsigned char *start, const unsigned char *s, const unsigned char *end)
+{
+  const unsigned char *p;
+  enum korb_gb_state state = KGB_S_START;
+
+  if (s >= end) return (const unsigned char *)s;
+  for (p = s; p >= start; p--) {
+    switch (state) {
+    case KGB_S_START:
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+	return (const unsigned char *)s;
+      case KGB_C2:
+	state = KGB_S_one_C2; /* KGB_C2 */
+	break;
+      case KGB_C4:
+	state = KGB_S_one_C4; /* KGB_C4 */
+	break;
+      case KGB_CM:
+	state = KGB_S_one_CM; /* KGB_CM */
+	break;
+      }
+      break;
+    case KGB_S_one_C2: /* KGB_C2 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX; /* KGB_CM KGB_C2 */
+	break;
+      }
+      break;
+    case KGB_S_one_C4: /* KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_one_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_CM: /* KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)s;
+      case KGB_C4:
+	state = KGB_S_odd_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX; /* KGB_CM KGB_CM */
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_one_CX: /* KGB_CM KGB_C2 */ /* KGB_CM KGB_CM */ /* KGB_CM KGB_CM KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CM_one_CX;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_one_CX: /* KGB_CM KGB_CM KGB_C2 */ /* KGB_CM KGB_CM KGB_CM */ /* KGB_CM KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX;
+	break;
+      }
+      break;
+
+    case KGB_S_one_CMC4: /* KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 1);
+      case KGB_C4:
+	state = KGB_S_one_C4_odd_CMC4; /* KGB_C4 KGB_CM KGB_C4 */
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_one_CX; /* KGB_CM KGB_CM KGB_C4 */
+	break;
+      }
+      break;
+    case KGB_S_odd_CMC4: /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 1);
+      case KGB_C4:
+	state = KGB_S_one_C4_odd_CMC4;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_C4_odd_CMC4: /* KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CMC4; /* KGB_CM KGB_C4 KGB_CM KGB_C4 */
+	break;
+      }
+      break;
+    case KGB_S_even_CMC4: /* KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 3);
+      case KGB_C4:
+	state = KGB_S_one_C4_even_CMC4;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_C4_even_CMC4: /* KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_odd_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_odd_CMC4: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_odd_CMC4: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_even_CMC4: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CM_even_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_even_CMC4: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_C4CM: /* KGB_C4 KGB_CM */  /* KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM*/
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_one_CM_odd_C4CM; /* KGB_CM KGB_C4 KGB_CM */
+	break;
+      }
+      break;
+    case KGB_S_one_CM_odd_C4CM: /* KGB_CM KGB_C4 KGB_CM */ /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_C4 KGB_CM */
+      case KGB_C4:
+	state = KGB_S_even_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_even_C4CM: /* KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2);  /* KGB_C4|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_one_CM_even_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_one_CM_even_C4CM: /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 0);  /*|KGB_CM KGB_C4 KGB_CM KGB_C4|KGB_CM */
+      case KGB_C4:
+	state = KGB_S_odd_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_even_C4CM;
+	break;
+      }
+      break;
+
+    case KGB_S_even_CM_odd_C4CM: /* KGB_CM KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 0); /* |KGB_CM KGB_CM|KGB_C4|KGB_CM */
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_odd_CM_odd_C4CM: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_CM|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_C4CM;
+	break;
+      }
+      break;
+
+    case KGB_S_even_CM_even_C4CM: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_CM|KGB_C4|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_odd_CM_even_C4CM: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 0);  /* |KGB_CM KGB_CM|KGB_CM KGB_C4 KGB_CM KGB_C4|KGB_CM */
+      case KGB_CM:
+	state = KGB_S_even_CM_even_C4CM;
+	break;
+      }
+      break;
+    }
+  }
+  switch (state) {
+  case KGB_S_START:             return (const unsigned char *)(s - 0);
+  case KGB_S_one_C2:            return (const unsigned char *)(s - 0);
+  case KGB_S_one_C4:            return (const unsigned char *)(s - 0);
+  case KGB_S_one_CM:            return (const unsigned char *)(s - 0);
+
+  case KGB_S_odd_CM_one_CX:     return (const unsigned char *)(s - 1);
+  case KGB_S_even_CM_one_CX:    return (const unsigned char *)(s - 0);
+
+  case KGB_S_one_CMC4:          return (const unsigned char *)(s - 1);
+  case KGB_S_odd_CMC4:          return (const unsigned char *)(s - 1);
+  case KGB_S_one_C4_odd_CMC4:   return (const unsigned char *)(s - 1);
+  case KGB_S_even_CMC4:         return (const unsigned char *)(s - 3);
+  case KGB_S_one_C4_even_CMC4:  return (const unsigned char *)(s - 3);
+
+  case KGB_S_odd_CM_odd_CMC4:   return (const unsigned char *)(s - 3);
+  case KGB_S_even_CM_odd_CMC4:  return (const unsigned char *)(s - 1);
+
+  case KGB_S_odd_CM_even_CMC4:  return (const unsigned char *)(s - 1);
+  case KGB_S_even_CM_even_CMC4: return (const unsigned char *)(s - 3);
+
+  case KGB_S_odd_C4CM:          return (const unsigned char *)(s - 0);
+  case KGB_S_one_CM_odd_C4CM:   return (const unsigned char *)(s - 2);
+  case KGB_S_even_C4CM:         return (const unsigned char *)(s - 2);
+  case KGB_S_one_CM_even_C4CM:  return (const unsigned char *)(s - 0);
+
+  case KGB_S_even_CM_odd_C4CM:  return (const unsigned char *)(s - 0);
+  case KGB_S_odd_CM_odd_C4CM:   return (const unsigned char *)(s - 2);
+  case KGB_S_even_CM_even_C4CM: return (const unsigned char *)(s - 2);
+  case KGB_S_odd_CM_even_C4CM:  return (const unsigned char *)(s - 0);
+  }
+
+  return (const unsigned char *)s;  /* never come here. (escape warning) */
+}
+
 /* Byte count of the last character (for #chop), \r\n counted as one. */
 static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv) {
     const KorbString *const s = VAL2STR(sv);
@@ -1415,6 +1783,8 @@ static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv
     if (u != 0) return (len % u == 0) ? u : 1;
     const uint32_t enc = KORB_STR_ENC(sv);
     if (KORB_ENC_SB(vm, enc)) return 1;
+    if (korb_enc_is_gb18030(vm, enc))
+        return len - (uint32_t)(korb_gb18030_left_adjust_char_head(p, p + len - 1, p + len) - p);
     if (enc != KORB_ENC_UTF8 && korb_enc_char_steppable(vm, enc)) {
         uint32_t i = 0, last = 0;                   /* EUC-JP / Shift_JIS have no reverse rule: walk forward */
         while (i < len) { last = i; i += korb_str_char_bytes(vm, enc, p, i, len); }
@@ -1563,50 +1933,60 @@ static RESULT korb_m_str_concat(CTX *c, korb_value *slots, korb_ref self, korb_s
  * Returns self.  A trailing kwargs Hash (encoding:/capacity:) is ignored. */
 static RESULT korb_m_str_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name);   /* fwd */
-/* String.new(..., encoding: enc): retag self (an Encoding or its name). */
+static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
+/* String.new(..., encoding: enc): retag self (rb_to_encoding: nil / Integer → TypeError, an unknown name → ArgumentError) */
 static RESULT korb_str_init_encoding(CTX *c, korb_value *slots, korb_ref self, korb_value kw) {
     const int32_t hi = korb_hash_find(VAL2HASH(kw), ID2SYM(korb_intern_lit(c->vm, "encoding", 8)));
     if (hi < 0) return RESULT_OK(KORB_NIL);
-    korb_value ev = korb_hash_pairs(VAL2HASH(kw))[2 * hi + 1];
-    if (ev == KORB_NIL) return RESULT_OK(KORB_NIL);
-    if (!KORB_STRING_P(ev)) {                           /* Encoding object → its #name */
-        slots[0] = ev;
-        RESULT nr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "name", 4), 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
-        ev = nr.value;
-        if (UNLIKELY(!KORB_STRING_P(ev))) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Encoding)", korb_type_name(slots[0]));
-    }
-    char nm[64]; const KorbString *es = VAL2STR(ev);
-    const uint32_t nl = es->len < sizeof nm - 1 ? es->len : (uint32_t)sizeof nm - 1;
-    memcpy(nm, korb_str_ptr(es), nl); nm[nl] = '\0';
-    KORB_STR_ENC_SET(KORB_REF_GET(self), korb_enc_index_for_name(c->vm, nm));
+    slots[0] = korb_hash_pairs(VAL2HASH(kw))[2 * hi + 1];
+    CHECK(korb_m_str_force_encoding(c, slots + 1, self, KORB_SLICE_MAKE(&slots[0], 1)));
     return RESULT_OK(KORB_NIL);
 }
-/* capacity: n → a buffer of n bytes now (CRuby); a non-Fixnum or an oversized one is left to the growth on demand */
-static void korb_str_init_capacity(CTX *c, korb_value *slots, korb_ref self, korb_value kw) {
+/* capacity: n → a buffer of n bytes now (CRuby); NUM2LONG raises for a non-Integer / a Bignum */
+static RESULT korb_str_init_capacity(CTX *c, korb_value *slots, korb_ref self, korb_value kw) {
     const int32_t hi = korb_hash_find(VAL2HASH(kw), ID2SYM(korb_intern_lit(c->vm, "capacity", 8)));
-    if (hi < 0) return;
+    if (hi < 0) return RESULT_OK(KORB_NIL);
     const korb_value cv = korb_hash_pairs(VAL2HASH(kw))[2 * hi + 1];
-    if (!FIXNUM_P(cv) || FIX2LONG(cv) <= 0 || FIX2LONG(cv) > (korb_sword_t)KORB_STR_CAPA_MAX) return;
+    if (UNLIKELY(!FIXNUM_P(cv))) { korb_sword_t l; CHECK(korb_num2long(c, slots, cv, &l)); return RESULT_OK(KORB_NIL); }
+    if (FIX2LONG(cv) <= 0 || FIX2LONG(cv) > (korb_sword_t)KORB_STR_CAPA_MAX) return RESULT_OK(KORB_NIL);
     (void)korb_str_ensure(c, slots, self, (uint32_t)FIX2LONG(cv));
+    return RESULT_OK(KORB_NIL);
+}
+/* only encoding: / capacity: (rb_get_kwargs) */
+static RESULT korb_str_init_check_kw(CTX *c, korb_value *slots, korb_value kw) {
+    const KorbHash *const h = VAL2HASH(kw);
+    const korb_value ke = ID2SYM(korb_intern_lit(c->vm, "encoding", 8)), kc = ID2SYM(korb_intern_lit(c->vm, "capacity", 8));
+    for (uint32_t i = 0; i < h->len; i++) {
+        const korb_value k = korb_hash_pairs(h)[2 * i];
+        if (UNLIKELY(k != ke && k != kc && k != KORB_UNDEF)) {
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 1, expected 0)");
+        }
+    }
+    return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t na = KORB_SLICE_LEN(a);
     if (na == 0) return RESULT_OK(KORB_REF_GET(self));
-    if (KORB_HASH_P(KORB_SLICE_GET(a, 0))) {           /* kwargs-only (encoding:/capacity:) */
+    const korb_value last = KORB_SLICE_GET(a, na - 1);
+    const bool has_kw = KORB_HASH_P(last) && (((const AroObjectHeader *)(uintptr_t)last)->flags & KORB_FL_KWARGS);   /* a braced Hash is the source: TypeError below */
+    const uint32_t npos = na - (has_kw ? 1u : 0u);
+    if (UNLIKELY(npos > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", npos);
+    if (has_kw) CHECK(korb_str_init_check_kw(c, slots, last));
+    if (npos == 0) {                                   /* kwargs-only (encoding:/capacity:) */
         if (VAL2HASH(KORB_SLICE_GET(a, 0))->len > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, 0));   /* after it: a chilled receiver warns (may GC) */
         if (korb_hash_find(kh, ID2SYM(korb_intern_lit(c->vm, "capacity", 8))) >= 0)
             korb_str_set_len(VAL2STR(KORB_REF_GET(self)), 0);     /* a capacity without a source empties the string (CRuby), the encoding stays */
         CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, 0)));
-        korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, 0));
+        CHECK(korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, 0)));
         return RESULT_OK(KORB_REF_GET(self));
     }
     RESULT r = korb_m_str_replace(c, slots, self, a);   /* replace content from the string source (#replace reads only arg0) */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
+    if (has_kw) {
         CHECK(korb_str_init_encoding(c, slots, self, KORB_SLICE_GET(a, na - 1)));
-        korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, na - 1));
+        CHECK(korb_str_init_capacity(c, slots, self, KORB_SLICE_GET(a, na - 1)));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
@@ -1710,7 +2090,10 @@ static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, 
         memcpy(korb_str_ptr_w(s), tmp, len); free(tmp);
         return RESULT_OK(KORB_REF_GET(self));
     }
-    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
+    const uint32_t be_ = KORB_STR_ENC(KORB_REF_GET(self));
+    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, be_) ||   /* Latin-1 & co. too, as #upcase: the byte mapper would write UTF-8 */
+                 (KORB_ENC_SB(c->vm, be_) && be_ != KORB_ENC_BINARY && be_ != KORB_ENC_USASCII && mode != 1 &&
+                  !korb_str_bytes_ascii(KORB_REF_GET(self))))) {
         const RESULT wr = korb_str_case_wide(c, slots, self, op, mode);
         if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
         if (wr.value != KORB_NIL) {
@@ -1804,6 +2187,8 @@ static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, boo
     if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_int)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
     RESULT r = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);   /* receiver at slots[0] */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (raise_mismatch && UNLIKELY(KORB_FLOAT_P(r.value)))   /* #to_int answered a Float: rb_to_integer wants an Integer */
+        return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Integer", "to_int");
     if (!korb_to_index(r.value, &tmp)) {
         if (raise_mismatch && !KORB_BIGNUM_P(r.value))   /* an out-of-range Integer answer is not a type mismatch */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Integer", "to_int");
@@ -2015,6 +2400,11 @@ static RESULT korb_str_target_span(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t fl = ((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags;
+    if (KORB_SLICE_LEN(a) == 3) {   /* rb_str_aset_m: (Regexp, capture) or NUM2LONG both; a Range / String start or a nil length is a TypeError */
+        const korb_value i0 = KORB_SLICE_GET(a, 0), l0 = KORB_SLICE_GET(a, 1);
+        const korb_value bad = (!KORB_REGEXP_P(i0) && (i0 == KORB_NIL || KORB_STRING_P(i0) || KORB_RANGE_P(i0))) ? i0 : l0 == KORB_NIL ? l0 : KORB_UNDEF;
+        if (UNLIKELY(bad != KORB_UNDEF)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, bad));
+    }
     if (UNLIKELY((fl & KORB_FL_FROZEN) && !(fl & KORB_FL_CHILLED)) && KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_LEN(a) <= 3) {
         bool ff; uint32_t fbs, fbe;   /* CRuby locates the target first: a bad range / index is RangeError / IndexError, not FrozenError */
         const RESULT fsp = korb_str_target_span(c, slots, self, KORB_SLICE_GET(a, 0), KORB_SLICE_LEN(a) == 3 ? KORB_SLICE_GET(a, 1) : KORB_NIL, &ff, &fbs, &fbe, true);
@@ -2065,9 +2455,9 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_SLICE_GET(a, na - 1));   /* `a[i]=v` evaluates to v (original RHS, not the coerced string) */
 }
 static RESULT korb_m_str_slice_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const uint32_t na = KORB_SLICE_LEN(a);
+    if (UNLIKELY(na < 1 || na > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na);
     KORB_STR_MODIFY(c, slots, self);
-    uint32_t na = KORB_SLICE_LEN(a);
-    if (UNLIKELY(na < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     const bool re_idx = KORB_REGEXP_P(KORB_SLICE_GET(a, 0));   /* decided before the span call allocates */
     if (re_idx) CHECK(korb_re_check_subject(c, slots, KORB_REF_GET(self)));
     korb_value idx = KORB_SLICE_GET(a, 0);
@@ -2263,7 +2653,7 @@ static RESULT korb_m_str_chomp_b(CTX *c, korb_value *slots, korb_ref self, korb_
         slots[0] = sv0;
         RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+        if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value);   /* the slice cell is rooted; keep the coerced String there */
@@ -2379,7 +2769,7 @@ static RESULT korb_str_sets_coerce(CTX *c, korb_value *slots, korb_slice a) {
             slots[0] = sv;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, j), sr.value); continue; }
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, j)));
@@ -2401,6 +2791,8 @@ static bool korb_charset_bad_range(const char *set, uint32_t n, unsigned char *l
     }
     return false;
 }
+static bool korb_charset_bad_range_cp(const char *s, uint32_t n, uint32_t *lo_out, uint32_t *hi_out, const bool bytes);   /* fwd */
+static RESULT korb_raise_tr_range(CTX *c, korb_value *slots, const uint32_t lo, const uint32_t hi);   /* fwd */
 /* Raise ArgumentError if any set arg in `a` has a descending range. */
 static RESULT korb_str_sets_validate(CTX *c, korb_value *slots, korb_slice a) {
     unsigned char lo, hi;
@@ -2410,7 +2802,11 @@ static RESULT korb_str_sets_validate(CTX *c, korb_value *slots, korb_slice a) {
         /* CRuby decodes the set char by char, so malformed bytes are an error */
         if (UNLIKELY(KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in UTF-8");
-        if (korb_charset_bad_range(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &lo, &hi))
+        if (KORB_STR_ENC(sv) == KORB_ENC_UTF8) {   /* codepoint ranges (a multibyte "ん-ち") */
+            uint32_t clo, chi;
+            if (korb_charset_bad_range_cp(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &clo, &chi, false))
+                return korb_raise_tr_range(c, slots, clo, chi);
+        } else if (korb_charset_bad_range(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &lo, &hi))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range \"%c-%c\" in string transliteration", lo, hi);
     }
     return RESULT_OK(KORB_NIL);
@@ -2437,7 +2833,8 @@ static RESULT korb_str_delfix(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[0] = pv;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+            /* StringValue: a nil from #to_str is a mismatch too */
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             pv = sr.value;
         }
         if (!KORB_STRING_P(pv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
@@ -2619,6 +3016,11 @@ static bool korb_charset_bad_range_cp(const char *s, uint32_t n, uint32_t *lo_ou
         }
     }
     return false;
+}
+/* CRuby names the range only when both ends are ASCII */
+static RESULT korb_raise_tr_range(CTX *c, korb_value *slots, const uint32_t lo, const uint32_t hi) {
+    if (lo < 128 && hi < 128) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range \"%c-%c\" in string transliteration", (int)lo, (int)hi);
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration");
 }
 /* String#tr(from, to) — byte-level translate; `^` negation, ranges, to-empty
  * deletes, to-shorter repeats its last char.  (UTF-8 chars beyond ASCII pass.) */
@@ -2804,7 +3206,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
       if (korb_str_enc_combine(c->vm, KORB_REF_GET(self), tv, &ce) && ce != res_enc) { res_enc = ce; bytes = KORB_ENC_SB(c->vm, ce); } }
     { uint32_t rlo, rhi;
       if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
-          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration"); }
+          return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
     uint32_t fn = korb_tr_expand_cp(korb_str_ptr(fs) + (neg ? 1 : 0), fs->len - (neg ? 1u : 0u), fromx, 1024, bytes);
@@ -2816,13 +3218,14 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     char *const buf = cap <= sizeof sbuf ? sbuf : malloc(cap);
     if (!buf) { fprintf(stderr, "koruby: oom (tr)\n"); abort(); }
     size_t sz = 0;
+    bool hit = false;                                       /* no char replaced: the encoding stays the receiver's */
     for (uint32_t i = 0; i < s->len; ) {
         uint32_t cl; const uint32_t cp = korb_str_dec1(korb_str_ptr(s) + i, s->len - i, &cl, bytes);
         int idx = -1;
         for (uint32_t k = 0; k < fn; k++) if (fromx[k] == cp) { idx = (int)k; break; }
         bool match = neg ? (idx < 0) : (idx >= 0);
         if (!match) { memcpy(buf + sz, korb_str_ptr(s) + i, cl); sz += cl; i += cl; continue; }   /* pass through verbatim */
-        i += cl;
+        i += cl; hit = true;
         if (tn == 0) continue;                              /* delete */
         const uint32_t out_cp = neg ? tox[tn - 1] : tox[(uint32_t)idx < tn ? (uint32_t)idx : tn - 1];
         if (bytes) buf[sz++] = (char)(out_cp & 0xFFu);
@@ -2830,7 +3233,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     RESULT r = korb_str_new(c, slots, buf, (uint32_t)sz);
     if (buf != sbuf) free(buf);
-    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, res_enc);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, hit ? res_enc : KORB_STR_ENC(KORB_REF_GET(self)));
     return r;
 }
 /* tr_s: like tr, but runs of *translated* chars that map to the same output are
@@ -2842,14 +3245,14 @@ static RESULT korb_m_str_tr_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (!KORB_STRING_P(slots[0]) && KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {
         RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
+        if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
         slots[0] = r.value;
     }
     slots[1] = KORB_SLICE_GET(a, 1);                    /* to_str (staged after from's coercion) */
     if (!KORB_STRING_P(slots[1]) && KORB_OBJECT_P(slots[1]) && korb_responds_to_coerce(c, slots + 2, slots[1], to_str)) {
         RESULT r = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], r.value, "String", "to_str");
+        if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], r.value, "String", "to_str");
         slots[1] = r.value;
     }
     if (UNLIKELY(!KORB_STRING_P(slots[0]) || !KORB_STRING_P(slots[1])))
@@ -2860,7 +3263,7 @@ static RESULT korb_m_str_tr_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));   /* binary / Latin-1: tr works on bytes */
     { uint32_t rlo, rhi;
       if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
-          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration"); }
+          return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
     uint32_t fn = korb_tr_expand_cp(korb_str_ptr(fs) + (neg ? 1 : 0), fs->len - (neg ? 1u : 0u), fromx, 1024, bytes);
@@ -3490,6 +3893,7 @@ static RESULT korb_m_str_index(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 
 static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);   /* rb_str_to_i: arity before the radix */
     CHECK(korb_str_need_ascii_compat(c, slots, KORB_REF_GET(self)));
     int base = 10;
     bool have_base = false;
@@ -3903,7 +4307,7 @@ static RESULT korb_m_str_chomp(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (KORB_OBJECT_P(sv) && korb_responds_to_coerce(c, slots + 2, slots[1], korb_intern_lit(c->vm, "to_str", 6))) {
                 RESULT sr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
                 slots[1] = sr.value;
             }
             if (UNLIKELY(!KORB_STRING_P(slots[1]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
@@ -3990,19 +4394,19 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (KORB_SLICE_LEN(a) >= 2) {
         korb_value lv = KORB_SLICE_GET(a, 1);
         if (UNLIKELY(lv == KORB_NIL))                        /* an explicit nil limit is a TypeError */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion from nil to integer");
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Integer");
         if (!korb_to_index(lv, &limit)) {                    /* coerce a non-Integer limit via #to_int */
             const bool big = KORB_BIGNUM_P(lv);
             RESULT cr = korb_coerce_to_int(c, slots, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(lv, &limit))                  /* Bignum → RangeError; anything else → TypeError */
-                return big ? korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int")
+                return big ? korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'")
                            : korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                         korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
         }
     }
-    if ((limit > 0 && limit > INT32_MAX) || (limit < 0 && limit < INT32_MIN))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int");
+    if (limit > INT32_MAX || limit < INT32_MIN)
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)limit, limit > 0 ? "big" : "small");
     {                                                         /* re-read: the limit's #to_int may have moved the separator */
         sepv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
         if (sepv == KORB_NIL) {
@@ -4035,8 +4439,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 else sepv = slots[0];                        /* the send may have moved it */
             }
             if (UNLIKELY(!KORB_STRING_P(sepv)))
-                return SYMBOL_P(sepv) ? korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type Symbol (expected Regexp)")
-                                      : korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sepv));
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, sepv));
         }
         {   /* receiver and separator must share an encoding (CRuby's rb_enc_check) */
             uint32_t renc;
@@ -4831,6 +5234,10 @@ static RESULT korb_tr_bang_two(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
 }
 static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len == 0 && KORB_SLICE_LEN(a) == 2)) {   /* tr_trans: args checked, then nil before the frozen check */
+        CHECK(korb_m_str_tr(c, slots, self, a));
+        return RESULT_OK(KORB_NIL);
+    }
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr!");
     if (KORB_SLICE_LEN(a) == 1) {                       /* Ruby 4.1 hash form */
@@ -4849,6 +5256,10 @@ static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_
     return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr);
 }
 static RESULT korb_m_str_tr_s_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len == 0 && KORB_SLICE_LEN(a) == 2)) {   /* tr_trans: args checked, then nil before the frozen check */
+        CHECK(korb_m_str_tr_s(c, slots, self, a));
+        return RESULT_OK(KORB_NIL);
+    }
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr_s!");
     return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr_s);

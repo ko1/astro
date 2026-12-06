@@ -1119,7 +1119,13 @@ class File
         else obj
         end
     unless s.is_a?(String)
-      raise TypeError, "no implicit conversion of #{obj.nil? ? 'nil' : obj.class} into String"
+      nm = ->(v) { v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class }
+      if obj.respond_to?(:to_path)          # CRuby names what #to_path gave
+        raise TypeError, "no implicit conversion of #{nm.(s)} into String"
+      elsif obj.respond_to?(:to_str)
+        raise TypeError, "can't convert #{obj.class} into String (#{obj.class}#to_str gives #{nm.(s)})"
+      end
+      raise TypeError, "no implicit conversion of #{nm.(obj)} into String"
     end
     unless s.encoding.ascii_compatible?   # before the NUL scan: UTF-16/32 paths are full of NUL bytes
       raise Encoding::CompatibilityError, "path name must be ASCII-compatible (#{s.encoding}): #{s.inspect}"
@@ -1263,6 +1269,9 @@ class ARGFClass
         return nil unless __next_file
       end
       return @current if __generic_input?
+      # a file ARGF opened, closed behind our back (an ARGF.dup moved on and closed the shared file): CRuby's read raises.
+      # "-" is the user's $stdin: closing it just ends that stream
+      raise IOError, "closed stream" if @current.closed? && @current_name != "-"
       return @current unless @current.closed? || (probe && @current.eof?)
       __finish_current
     end
@@ -2254,7 +2263,7 @@ class SignalException < Exception
       raise ArgumentError, "wrong number of arguments (given 2, expected 1)" unless msg.nil?
       nm = sig.to_s.sub(/\ASIG/, "")
       n = Signal.list[nm]
-      raise ArgumentError, "unsupported name '#{sig}'" if n.nil?
+      raise ArgumentError, "unsupported signal 'SIG#{nm}'" if n.nil?
       @signo = n
       @signm = "SIG#{nm}"
     else
@@ -3343,7 +3352,7 @@ class << ENV
       k = k.to_str
       raise TypeError, "no implicit conversion into String" unless k.is_a?(String)
     end
-    raise Errno::EINVAL, "setenv(#{k.inspect})" if k.empty? || k.include?("=")
+    raise Errno::EINVAL, "setenv(#{k})" if k.empty? || k.include?("=")
     k
   end
   private def __env_value(v)
@@ -3402,7 +3411,7 @@ class << ENV
     keys = self.keys
     return self if other.equal?(self)
     h = other.is_a?(Hash) ? other : (other.respond_to?(:to_hash) ? other.to_hash : nil)
-    raise TypeError, "no implicit conversion of #{other.class} into Hash" unless h.is_a?(Hash)
+    raise TypeError, "no implicit conversion of #{other.nil? ? "nil" : other == true ? "true" : other == false ? "false" : other.class} into Hash" unless h.is_a?(Hash)
     h.each do |k, v|
       name = __env_name(k)
       self[name] = v

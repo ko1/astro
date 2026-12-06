@@ -175,7 +175,30 @@ module Koruby
         # assignment, not `A::B`)
         return named.max_by { |n| [n.location.end_offset - n.location.start_offset, -n.location.start_offset] } unless named.empty?
       end
+      # several `raise`s on the line (`begin; raise "a"; rescue; raise T, "b"; end`): the one whose class or
+      # message literal is this exception's, when that singles one out
+      if !hint && (exc = loc.instance_variable_get(:@__exc))
+        raises = cands.select { |n| n.is_a?(Ruby::Prism::CallNode) && n.receiver.nil? && (n.name == :raise || n.name == :fail) }
+        if raises.size > 1
+          hit = raises.select { |n| raise_of?(n, exc) }
+          return hit[0] if hit.size == 1
+        end
+      end
       cands.min_by { |n| n.location.end_offset - n.location.start_offset }
+    end
+
+    # does this `raise` call's argument list name the exception's class or spell its message?
+    def self.raise_of?(call, exc)
+      args = call.arguments&.arguments or return false
+      cname = exc.class.name&.split("::")&.last
+      msg = exc.message.to_s
+      args.any? do |a|
+        case a
+        when Ruby::Prism::StringNode then a.unescaped == msg
+        when Ruby::Prism::ConstantReadNode, Ruby::Prism::ConstantPathNode then a.name.to_s == cname
+        else false
+        end
+      end
     end
 
     # raisers covering the line in the scope's own code (nested scopes are candidates themselves but are not entered)

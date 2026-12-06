@@ -193,7 +193,8 @@ korb_mload_obj(CTX *c, korb_value *slots, korb_value *const links, struct korb_m
             if (!korb_mload_bytes(st, &ep, &en) || en == 0 || en >= 64) return KORB_MLOAD_NO();
             char ename[64];
             memcpy(ename, ep, en); ename[en] = '\0';
-            enc = korb_enc_index_pub(c->vm, ename);
+            enc = korb_enc_index_known(c->vm, ename);
+            if (enc == UINT32_MAX) return KORB_MLOAD_NO();   /* unregistered / unknown name: the Ruby loader decides (CRuby ignores an unknown one) */
             /* the name String is numbered in the `@` table too (a repeat is a link) */
             const korb_value nm = UNWRAP(korb_str_new(c, slots, ename, en));
             UNWRAP(korb_mload_entry(c, slots, links, nm));

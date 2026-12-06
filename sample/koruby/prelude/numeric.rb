@@ -40,6 +40,7 @@ class Numeric
   def arg; self < 0 ? Math::PI : 0; end
   alias angle arg
   alias phase arg
+  def to_c = Complex(self, 0)             # Numeric#to_c (a user Numeric; the builtins have their own)
   def rectangular; [self, 0]; end         # a real's rectangular form (Complex overrides)
   alias rect rectangular
   def polar; [self.abs, self.arg]; end
@@ -69,6 +70,7 @@ class Numeric
   end
   def dup; self; end                      # a Numeric is its own copy
   def clone(freeze: nil)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
     raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
     self
   end
@@ -231,6 +233,44 @@ class Float
   alias angle arg
   alias phase arg
   def polar; [abs, arg]; end
+  # the C rationalize's slow path (eps not a plain real, NaN/Inf eps, or p/q past int64): CRuby's rational.c steps
+  def __rationalize_prec(prec)   # rb_flt_rationalize_with_prec
+    e = prec.abs
+    a = self - e
+    b = self + e
+    return to_r if a == b
+    __rationalize_internal(a, b)
+  end
+  def __rationalize_noarg        # rb_flt_rationalize
+    fr, n = Math.frexp(self)
+    f = Math.ldexp(fr, 53).to_i
+    n -= 53
+    return Rational(f << n, 1) if f == 0 || n >= 0
+    den = 2**(1 - n)
+    a = 2 * f - 1
+    b = 2 * f + 1
+    return to_r if a == b
+    __rationalize_internal(Rational(a, den), Rational(b, den))
+  end
+  private :__rationalize_prec, :__rationalize_noarg
+end
+class Numeric
+  def __rationalize_internal(a, b)   # nurat_rationalize_internal
+    p0, p1, q0, q1 = 0, 1, 1, 0
+    while true
+      c = a.ceil
+      break if c < b
+      k = c - 1
+      p2 = k * p1 + p0
+      q2 = k * q1 + q0
+      t = 1.quo(b - k)
+      b = 1.quo(a - k)
+      a = t
+      p0, q0, p1, q1 = p1, q1, p2, q2
+    end
+    Rational(c * p1 + p0, c * q1 + q0)
+  end
+  private :__rationalize_internal
 end
 
 # Rational sign predicates: a reduced Rational keeps den > 0, so the sign is the
@@ -242,6 +282,17 @@ class << Rational; undef_method :allocate; end
 class << Complex; undef_method :allocate; end
 
 class Rational
+  def __rationalize_prec(prec)   # nurat_rationalize (the C path's slow side)
+    e = prec.abs
+    neg = numerator < 0
+    rat = neg ? -self : self
+    a = e.equal?(0) ? rat : rat - e
+    b = e.equal?(0) ? rat : rat + e
+    return self if a == b
+    r = __rationalize_internal(a, b)
+    neg ? -r : r
+  end
+  private :__rationalize_prec
   # CRuby nurat_fdiv: the exact quotient, then to_f ((5/3r).fdiv(5) is 1/3.to_f, (0/1r).fdiv(-3) is 0.0)
   def fdiv(other)
     return self / 0.0 if other.is_a?(Numeric) && other.zero? && !other.is_a?(Float)
@@ -257,12 +308,12 @@ class Rational
   # not coercible (CRuby raises rather than going through Float()).
   def coerce(other)
     case other
-    when Integer  then [Rational(other, 1), self]
+    when Integer  then [self.class.__send__(:convert, other), self]
     when Rational then [other, self]
     when Float    then [other, to_f]
     when Complex
       if other.imaginary.zero? && !other.imaginary.is_a?(Float)
-        [Rational(other.real, 1), self]
+        [self.class.__send__(:convert, other.real), self]
       else
         [other, Complex(self, 0)]
       end
@@ -600,6 +651,39 @@ class Rational
 end
 
 class Integer
+  # Integer#[] with a Range whose bounds are not Fixnum / nil (Float, Bignum, other): CRuby's int_aref1
+  private def __aref_range(r)
+    b = r.begin; e = r.end; x = r.exclude_end?
+    if b.nil?
+      return 0 if e < 0
+      e = __aref_bin(e, 1, :+) unless x
+      return 0 if (self & ((1 << e) - 1)) == 0
+      raise ArgumentError, "The beginless range for Integer#[] results in infinity"
+    end
+    c = b <=> e
+    c = c.nil? ? 1 : (c > 0 ? 1 : (c < 0 ? -1 : 0))
+    if !e.nil? && c < 0
+      len = __aref_bin(e, b, :-)
+      len = __aref_bin(len, 1, :+) unless x
+      (self >> b) & ((1 << len) - 1)
+    elsif c == 0
+      x ? 0 : self[b]
+    else
+      self >> b
+    end
+  end
+
+  # rb_int_plus / rb_int_minus: a non-Integer left side goes through y.coerce(x) (rb_num_coerce_bin)
+  private def __aref_bin(x, y, op)
+    return x.__send__(op, y) if Integer === x
+    unless y.respond_to?(:coerce)
+      yd = (nil.equal?(y) || true.equal?(y) || false.equal?(y) || Symbol === y || Float === y || (Integer === y && y.bit_length < 62)) ? y.inspect : y.class
+      raise TypeError, "#{yd} can't be coerced into #{x.class}"
+    end
+    p, q = y.coerce(x)
+    p.__send__(op, q)
+  end
+
   # numeric.rb's upto / downto loop, taken when an Integer operator was redefined: `until from > to`,
   # a nil answer is ArgumentError (rb_cmperr_reason)
   private def __iter_generic(to, up)

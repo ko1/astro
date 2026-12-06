@@ -288,14 +288,14 @@ core/dir/glob_spec.rb	117	0	0	117
 core/dir/home_spec.rb	9	0	0	9
 core/dir/initialize_spec.rb	1	0	0	1
 core/dir/inspect_spec.rb	3	0	0	3
-core/dir/mkdir_spec.rb	11	0	3	8
+core/dir/mkdir_spec.rb	11	0	0	11
 core/dir/open_spec.rb	11	0	0	11
 core/dir/path_spec.rb	1	0	0	1
 core/dir/pos_spec.rb	4	0	0	4
 core/dir/pwd_spec.rb	5	0	0	5
 core/dir/read_spec.rb	5	0	0	5
 core/dir/rewind_spec.rb	3	0	0	3
-core/dir/rmdir_spec.rb	11	0	10	1
+core/dir/rmdir_spec.rb	11	0	0	11
 core/dir/scan_spec.rb	20	0	0	20
 core/dir/seek_spec.rb	2	0	0	2
 core/dir/tell_spec.rb	1	0	0	1
@@ -692,7 +692,7 @@ core/file/symlink_spec.rb	9	0	0	9
 core/file/to_path_spec.rb	8	0	0	8
 core/file/truncate_spec.rb	23	0	0	23
 core/file/umask_spec.rb	5	0	0	5
-core/file/unlink_spec.rb	5	0	3	2
+core/file/unlink_spec.rb	5	0	0	5
 core/file/utime_spec.rb	7	0	0	7
 core/file/world_readable_spec.rb	7	0	0	7
 core/file/world_writable_spec.rb	7	0	0	7
@@ -1770,7 +1770,7 @@ core/string/b_spec.rb	2	0	0	2
 core/string/bit_clear_spec.rb	9	0	0	9
 core/string/bit_count_spec.rb	8	0	0	8
 core/string/bit_flip_spec.rb	9	0	0	9
-core/string/bit_get_spec.rb	18	0	11	7
+core/string/bit_get_spec.rb	18	0	0	18
 core/string/bit_set_p_spec.rb	6	0	0	6
 core/string/bit_set_spec.rb	9	0	0	9
 core/string/bitwise_and_spec.rb	6	0	0	6

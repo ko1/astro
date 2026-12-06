@@ -475,10 +475,12 @@ node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, 
 // `$=` — removed from Ruby long ago: reading or writing it warns and the write
 // is ignored.  Same Warning[:deprecated] gate as node_deprecated_gvar_warn.
 NODE_DEF @noinline
-node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, korb_value val@child)
+node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, uint32_t line, korb_value val@child)
 {
     (void)n;
     slots[0] = val;                                   /* park: the Warning[] dispatch allocates */
+    if (korb_const_get(c->vm, korb_intern_lit(c->vm, "$VERBOSE", 8)) == KORB_NIL)   /* -W0: none */
+        return RESULT_OK(assigned ? slots[0] : KORB_FALSE);
     slots[1] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Warning", 7));
     bool dep_on = false;
     if (KORB_CLASS_P(slots[1])) {
@@ -487,14 +489,16 @@ node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, korb_value
         if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
         dep_on = KORB_TRUTHY(wr.value);
     }
-    if (dep_on)
-        korb_warn_ignore_verbose(c, slots + 1, "variable $= is no longer effective%s", assigned ? "; ignored" : "");
+    if (dep_on) {
+        c->vm->warn_category = "deprecated";
+        korb_warn_at(c, slots + 1, korb_bt_cur_file(c->vm), line, "variable $= is no longer effective%s", assigned ? "; ignored" : "");
+    }
     return RESULT_OK(assigned ? slots[0] : KORB_FALSE);
 }
 
 // ---- sequencing ------------------------------------------------------------
 
-NODE_DEF
+NODE_DEF @tailcall
 node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b)
 {
     (void)n;
@@ -1934,6 +1938,7 @@ node_return(CTX *c, NODE *n, korb_value *slots, korb_value v@child)
 RESULT
 korb_return_no_home(CTX *c, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v)
 {
+    if (depth & KORB_RET_EVAL_HOME) return korb_return_eval_home(c, slots, prev_off, depth & ~KORB_RET_EVAL_HOME, line, v);
     korb_value *const lt = c->vm->lambda_lit_any
         ? korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth & ~KORB_RET_NO_HOME) : NULL;
     if (lt == NULL || lt == KORB_RETURN_LAMBDA_GONE || lt < c->slots || lt >= c->slots_limit)
@@ -1954,7 +1959,7 @@ NODE_DEF
 node_return_outer(CTX *c, NODE *n, korb_value *slots, int32_t prev_off, uint32_t depth, uint32_t line, korb_value v@child)
 {
     (void)n;
-    if (UNLIKELY(depth & KORB_RET_NO_HOME)) return korb_return_no_home(c, slots, prev_off, depth, line, v);
+    if (UNLIKELY(depth & (KORB_RET_NO_HOME | KORB_RET_EVAL_HOME))) return korb_return_no_home(c, slots, prev_off, depth, line, v);
     korb_value *t = korb_outer_frame_base_at(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
     if (UNLIKELY(c->vm->lambda_lit_any)) {             /* a lambda by call on the way out ends the return there */
         korb_value *const lt = korb_return_lambda_stop(&slots[prev_off - KORB_EP_OFF], slots[prev_off], depth);
@@ -1986,7 +1991,7 @@ korb_match_req_fail(CTX *c, korb_value *slots, uint32_t line)
 {
     char *ibuf = NULL; size_t ilen = 0;
     FILE *ims = open_memstream(&ibuf, &ilen);
-    if (ims) { korb_fprint_inspect(c, ims, slots[0]); fclose(ims); }
+    if (ims) { korb_fprint_rb_inspect(c, slots, ims, slots[0]); fclose(ims); }
     RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, line, "%s", ibuf ? ibuf : "");
     free(ibuf);
     return rr;
@@ -2120,6 +2125,7 @@ NODE_DEF @noinline
 node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE *entry, uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt, uint32_t uses_block, void *opt_defaults, void *kw_info, void *param_info, void *locals_info, int32_t self_off, int32_t dc_off, uint32_t sclass_cref, uint32_t cref_name@sym)
 {
     (void)body_dispatcher; (void)entry_dispatcher;
+    entry = korb_def_entry(entry);
     /* default definee: instance_eval/class_eval's cref if set, else self when it
      * IS a class (class body), else the enclosing method's owner — a nested
      * `def` lands in the class the outer method belongs to (CRuby). */
@@ -2177,6 +2183,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         if (nested) VAL2CLASS(slots[0])->cur_visibility = 0;
         else if (main_priv) VAL2CLASS(slots[0])->cur_visibility = 1;
         korb_warn_serious_redef_node(c, slots + 1, slots[0], mid, body);   /* redefining __send__ / __id__ / object_id */
+        korb_perf_warn_predef(c, slots + 1, &slots[self_off + 1], slots[0], mid, body);   /* before the table changes (CRuby) */
         struct korb_redef_msg rm;
         korb_warn_method_redef_def(c, &rm, slots[0], mid, body);
         korb_class_def_method(c, slots[0], mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
@@ -2209,6 +2216,7 @@ NODE_DEF @noinline
 node_singleton_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE *entry, uint32_t params_cnt, uint32_t req_cnt, uint32_t post_cnt, int32_t rest_slot, uint32_t locals_cnt, uint32_t uses_block, void *opt_defaults, void *kw_info, void *param_info, void *locals_info, int32_t self_off, uint32_t in_eval_body, uint32_t cref_name@sym, korb_ref recv@child)
 {
     (void)body_dispatcher; (void)entry_dispatcher;
+    entry = korb_def_entry(entry);
     korb_value obj = KORB_REF_GET(recv);
     if (UNLIKELY(!AROH_IS_GC_OBJECT(obj))) {
         /* nil/true/false have a sole instance, so a singleton def lands on their class;
@@ -2855,6 +2863,11 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
              * flat table finds the FIRST module with that short name, so with a
              * Test::Unit::Color loaded, a miss inside FFaker::Color fired
              * Test::Unit::Color.const_missing (ffaker). */
+            if (self_off != INT32_MIN) {   /* a singleton cref (`class << self` body / its methods) is the namespace CRuby names */
+                const korb_value sc = (dc_off != INT32_MIN) ? korb_const_cref_at(c->vm, slots[self_off], &slots[dc_off])
+                                                            : (KORB_CLASS_P(slots[self_off]) ? slots[self_off] : KORB_NIL);
+                if (KORB_CLASS_P(sc) && VAL2CLASS(sc)->is_singleton) miss_cref = sc;
+            }
             const korb_value owner_cls = KORB_CLASS_P(miss_cref) ? miss_cref : korb_const_get(vm, owner_name);
             if (KORB_CLASS_P(owner_cls)) {
                 slots[0] = owner_cls;
@@ -2873,7 +2886,8 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         {   /* Top-level miss: CRuby fires Object.const_missing(:Name) here too —
              * that is how a top-level `autoload` gets its chance to require the
              * file.  The prelude default re-raises the same NameError. */
-            const korb_value objc = korb_const_get(vm, korb_intern_lit(vm, "Object", 6));
+            const korb_value evns = UNLIKELY(c->eval_cref != KORB_NIL) ? korb_eval_miss_ns(c) : KORB_NIL;
+            const korb_value objc = KORB_CLASS_P(evns) ? evns : korb_const_get(vm, korb_intern_lit(vm, "Object", 6));
             if (KORB_CLASS_P(objc)) {
                 slots[0] = objc;
                 slots[1] = ID2SYM(name_sym);
@@ -2972,7 +2986,9 @@ node_defined(CTX *c, NODE *n, korb_value *slots, uint32_t kind, uint32_t id@sym,
             const char *const rn = korb_sym_name(vm, rid);
             if (rn[0] == '$' && rn[1] && !rn[2] && (rn[1] == '!' || rn[1] == '@' || rn[1] == '~')) { res = "global-variable"; break; }
         }
-        uint32_t i = korb_const_index(vm, rid); if (i != UINT32_MAX) res = "global-variable"; break; }   /* a global assigned nil is still defined */
+        uint32_t i = korb_const_index(vm, rid);   /* a global assigned nil is still defined */
+        if (i != UINT32_MAX || korb_gvar_builtin_p(korb_sym_name(vm, rid))) res = "global-variable";
+        break; }
       case 4: res = "local-variable"; break;
       case 5: res = "expression"; break;
       case 6: res = "self"; break;
@@ -3228,6 +3244,8 @@ korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown
     if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
                           korb_coerce_name(c, val));
+    if (strcmp(gn, "$-i") == 0 && val != KORB_NIL && !KORB_STRING_P(val))   /* the in-place suffix: a String or nil */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, val));
     if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
     if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
@@ -4478,20 +4496,29 @@ node_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t params_cnt, 
 // (the home's value then sits parked in the bref stack, in the first entry above
 // the home frame), run the body on the home's value and put it back afterwards.
 NODE_DEF
-node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_size)
+node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_size, uint32_t caller_home)
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
     const korb_value *hb = korb_block_bref_home(c, base);
+    uint32_t k;
     if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
-        hb = korb_bref_isolated_outer(c, base);
-        if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-    }
-    const uint32_t k = korb_bref_home_index(c, hb);
+        if (caller_home) {   /* the home was a C-like method (CRuby's ifunc): `$~` is its caller's, parked by the first entry above it */
+            hb = korb_bref_returned_home_loc(c, base);
+            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
+            k = korb_bref_entry_from(c, hb);
+        } else {
+            hb = korb_bref_isolated_outer(c, base);
+            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
+            k = korb_bref_home_index(c, hb);
+        }
+    } else k = korb_bref_home_index(c, hb);
     if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
     korb_value *cell = korb_re_tilde_cell(c);
-    const uint32_t kl = korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
-    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
+    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
+    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
     *cell = c->bref_saved[k];
     if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
     const RESULT r = EVAL_ARG(c, body);
@@ -4565,7 +4592,7 @@ node_undef_dyn(CTX *c, NODE *n, korb_value *slots, korb_value name@child, int32_
 // names (innermost first), resolving each to its live class object.  Names that
 // don't resolve to a class (anonymous / not yet defined) are skipped.
 NODE_DEF @noinline
-node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t name_cnt)
+node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t name_cnt, uint32_t dyn_inner, int32_t self_off, int32_t dc_off)
 {
     (void)n;
     const uint32_t *const ids = (const uint32_t *)(const void *)name_syms;   /* innermost first; UINT32_MAX = `class << self` */
@@ -4582,7 +4609,28 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t
         prefix[cnt - 1 - i] = nn;                                             /* names up to and including level ids[cnt-1-i] */
     }
     korb_value prev = KORB_NIL;
-    for (uint32_t i = 0; i < cnt; i++) {
+    const uint32_t kind = dyn_inner & 3u, k = dyn_inner >> 2;                 /* see transduce_call */
+    uint32_t from = 0;                                                        /* ids[from..] resolve by name */
+    if (kind == 2 && k == 0) {                                                /* instance_eval(String), no level of its own: the receiver heads */
+        const korb_value ecell = dc_off != INT32_MIN ? slots[dc_off] : KORB_NIL;
+        if (((uintptr_t)ecell & 7u) == KORB_FID_METHOD)                       /* a def in the string: the singleton it went to */
+            slots[1] = ((const struct korb_method *)((uintptr_t)ecell & ~(uintptr_t)7u))->owner;
+        else
+            slots[1] = UNWRAP(korb_eval_nesting_head(c, slots + 2, slots[self_off]));
+        if (KORB_CLASS_P(slots[1])) CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
+        if (!AROH_IS_GC_OBJECT(slots[self_off])) prev = slots[1];             /* nil / Integer: the seed names that class too, once is enough */
+    } else if (kind != 0) {                                                   /* the levels from the frame's class out, by each class's lexical parent */
+        const korb_value self = slots[self_off];
+        slots[1] = KORB_CLASS_P(self) ? self : dc_off != INT32_MIN ? korb_body_cref(c, self, slots[dc_off], 0) : KORB_NIL;
+        const uint32_t nlv = kind == 1 ? k + 1 : k;
+        if (KORB_CLASS_P(slots[1]) || kind == 1) from = nlv;                  /* else (kind 2) by name, with no receiver level */
+        for (uint32_t i = 0; i < nlv && i < cnt && KORB_CLASS_P(slots[1]); i++) {
+            CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
+            slots[1] = (i + 1 < nlv || kind == 2) ? korb_cref_step_out(c->vm, slots[1], ids[i]) : KORB_NIL;
+        }
+        if (kind == 2 && KORB_CLASS_P(slots[1]) && from == nlv) CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));   /* the receiver's level */
+    }
+    for (uint32_t i = from; i < cnt; i++) {
         if (ids[i] == UINT32_MAX) {                                           /* `class << self` in the class one level out */
             const korb_value outer = prefix[i] ? korb_cref_resolve(c->vm, chain, prefix[i], 0) : KORB_NIL;
             if (!KORB_CLASS_P(outer)) continue;

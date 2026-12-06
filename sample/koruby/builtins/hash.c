@@ -412,7 +412,9 @@ static RESULT korb_m_hash_assoc(CTX *c, korb_value *slots, korb_ref self, korb_s
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         const korb_value k = korb_hash_pairs(h)[2 * i];
         bool match;
-        if (korb_eq_send_p_(eqr, k, slots[0])) {  /* user == → dispatch (key == needle) */
+        if (k == slots[0]) {                      /* rb_equal: identity first (NaN key) */
+            match = true;
+        } else if (korb_eq_send_p_(eqr, k, slots[0])) {  /* user == → dispatch (key == needle) */
             slots[1] = k; slots[2] = slots[0];
             RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;

@@ -210,10 +210,13 @@ class Enumerator
     raise ArgumentError, "unknown keywords: #{opts.keys.join(', ')}" unless opts.empty?
     raise ArgumentError, "wrong number of arguments" if args.size > 1
     Enumerator.new(size) do |y|
-      cur = args.empty? ? block.call(nil) : args[0]
-      loop do
-        y << cur
-        cur = block.call(cur)
+      begin   # CRuby rescues StopIteration around the whole body, including the first block.call
+        cur = args.empty? ? block.call(nil) : args[0]
+        loop do
+          y << cur
+          cur = block.call(cur)
+        end
+      rescue StopIteration
       end
     end
   end
@@ -237,7 +240,7 @@ class Enumerator
   alias_method :__c_rewind, :rewind
   private :__c_rewind
 
-  def __c_ext? = ((m = __enum_mode) == 0 || m == 2)
+  def __c_ext? = (((m = __enum_mode) == 0 || m == 2) && !@__ext_started)   # a feed moved it onto the Fiber
   private :__c_ext?
 
   # external iteration changes the enumerator's state: a frozen one refuses (rb_check_frozen)
@@ -312,12 +315,20 @@ class Enumerator
   # iteration is a Fiber, so it is simply the next #resume argument.
   def feed(value)
     raise TypeError, "feed value already set" if @__ext_fed
+    __c_to_fiber if __c_ext?
     @__ext_fed = true
     @__ext_feed = value
     nil
   end
 
   private
+
+  # feed needs the Fiber's yield to return the value: replay what the C cursor already handed out
+  def __c_to_fiber
+    n = __enum_cursor
+    __c_rewind
+    n.times { __ext_next_values }
+  end
 
   # The Fiber yields [args] for every element and returns nil when `each` ends,
   # so a nil resume value unambiguously means "exhausted".
@@ -591,7 +602,7 @@ class Enumerator::Lazy
   def tap_each(&blk)
     raise ArgumentError, "tried to call lazy tap_each without a block" unless blk
     src = self
-    __lazy_gen(-> { src.size }) do |y|
+    __lazy_gen do |y|
       src.each do |*vs|
         blk.call(vs.size <= 1 ? vs[0] : vs)
         y.yield(*vs)
@@ -671,7 +682,7 @@ class Enumerator::Lazy
   end
 
   def slice_before(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil
@@ -688,7 +699,8 @@ class Enumerator::Lazy
   end
 
   def slice_after(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "both pattern and block are given" if b && !pat.empty?
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if !b && pat.size != 1
     src = self
     __lazy_gen do |y|
       cur = nil
@@ -878,13 +890,24 @@ class Enumerator
     return off.to_i if off.is_a?(Float)
     raise TypeError, "no implicit conversion of #{off.class} into Integer" unless off.respond_to?(:to_int)
     n = off.to_int
-    raise TypeError, "no implicit conversion of #{off.class} into Integer" unless n.is_a?(Integer)
+    unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{off.class} into Integer (#{off.class}#to_int gives #{n.nil? || n == true || n == false ? n.inspect : n.class})"
+    end
     n
   end
 
-  def with_index(offset = 0, &blk)
-    # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
-    return to_enum(:with_index, offset) { size } if !blk && defined?(@__src_recv) && __enum_mode != 2
+  def with_index(offset = (wi_omit = true; 0), &blk)
+    if !blk && __enum_mode != 2
+      # an each-like builtin enumerator stays in C: a to_enum one puts prelude frames between C #map and a
+      # refined block, which then loses its refinements (todo: the general case is still open)
+      if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv) && (offset.nil? || (offset.is_a?(Integer) && offset.between?(-(1 << 61), (1 << 61))))
+        e = __with_index_c(offset)
+        e.instance_variable_set(:@__insp, [self, :with_index, wi_omit ? [] : [offset]])
+        return e
+      end
+      # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
+      return to_enum(:with_index, offset) { size }
+    end
     i = __wi_offset(offset)
     if __enum_mode == 3                             # plain generator (may be infinite): stream, never force it
       return to_enum(:with_index, offset) { size } unless blk
@@ -920,7 +943,7 @@ class Enumerator
   alias_method :__each_cons_c, :each_cons
   private :__each_slice_c, :__each_cons_c
   def each_slice(n, &b)
-    return __each_slice_c(n, &b) unless __enum_mode == 3
+    return __each_slice_c(n, &b) unless (m = __enum_mode) == 3 || m == 2   # a generator or a cycle may be infinite
     n = __as_int(n)
     raise ArgumentError, "invalid slice size" unless n > 0
     return to_enum(:each_slice, n) { (s = size).is_a?(Integer) ? (s + n - 1) / n : s } unless b
@@ -930,7 +953,7 @@ class Enumerator
     self
   end
   def each_cons(n, &b)
-    return __each_cons_c(n, &b) unless __enum_mode == 3
+    return __each_cons_c(n, &b) unless (m = __enum_mode) == 3 || m == 2   # a generator or a cycle may be infinite
     n = __as_int(n)
     raise ArgumentError, "invalid size" unless n > 0
     return to_enum(:each_cons, n) { (s = size).is_a?(Integer) ? [s - n + 1, 0].max : s } unless b

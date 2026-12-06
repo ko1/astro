@@ -49,6 +49,12 @@ ARO_BORROW static const char *korb_env_name(CTX *c, korb_value *slots, korb_valu
     return korb_env_name_at(c, slots, 0, v, err);
 }
 
+/* ENV.key / ENV.rassoc: a value with a NUL byte matches nothing (CRuby nil, not ArgumentError) */
+ARO_BORROW static const char *korb_env_value_arg(CTX *c, korb_value *slots, korb_value v, RESULT *err) {
+    if (!korb_env_coerce_at(c, slots, 0, v, err)) return NULL;
+    if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL)) { *err = RESULT_OK(KORB_NIL); return NULL; }
+    return korb_env_check_at(c, slots, 0, err);
+}
 /* Every name and value here crossed the OS boundary: CRuby tags them with the
  * locale encoding and converts them to Encoding.default_internal when set.
  * The bytes are copied before any of that runs, so the caller's environ /
@@ -391,7 +397,7 @@ static RESULT korb_m_env_each_value(CTX *c, korb_value *slots, korb_ref self, ko
 /* ENV.key(value) → the first key whose value == value, or nil. */
 static RESULT korb_m_env_key(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    RESULT err; const char *want = korb_env_name(c, slots, KORB_SLICE_GET(a, 0), &err);   /* #to_str coercion; parks in slots[0] */
+    RESULT err; const char *want = korb_env_value_arg(c, slots, KORB_SLICE_GET(a, 0), &err);   /* #to_str coercion; parks in slots[0] */
     if (!want) return err;
     const size_t wl = strlen(want);
     for (char **e = environ; *e; e++) {
@@ -422,7 +428,7 @@ static RESULT korb_m_env_rassoc(CTX *c, korb_value *slots, korb_ref self, korb_s
     const korb_value want = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(want) && !(AROH_IS_GC_OBJECT(want) && korb_responds_to(c, want, korb_intern_lit(c->vm, "to_str", 6))))
         return RESULT_OK(KORB_NIL);                       /* not String-like → nil, never TypeError (CRuby) */
-    RESULT err; const char *ws = korb_env_name(c, slots, want, &err);   /* #to_str coercion; parks in slots[0] */
+    RESULT err; const char *ws = korb_env_value_arg(c, slots, want, &err);   /* #to_str coercion; parks in slots[0] */
     if (!ws) return err;
     const size_t wl = strlen(ws);
     for (char **e = environ; *e; e++) {

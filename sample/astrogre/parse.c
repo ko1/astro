@@ -126,6 +126,7 @@ typedef struct re_parser {
     enum { AGRE_CC_DEFAULT, AGRE_CC_ASCII, AGRE_CC_UNICODE } cc_mode;
     agre_encoding_t encoding;
     bool cls_and;        /* the class being parsed has `&&`: Onigmo folds no member of it */
+    bool ruby_strict;    /* ASTROGRE_PARSE_RUBY_STRICT: Onigmo's look-behind length check (are keeps variable-length look-behind) */
     int in_lookbehind;   /* Onigmo does not widen "ss" to ß inside (?<=…) / (?<!…) */
 
     int n_groups;     /* # of capturing groups assigned so far */
@@ -143,6 +144,7 @@ typedef struct re_parser {
      * passes to the astrogre_pattern at the end of parsing. */
     char **names;
     int   *name_idx;
+    size_t *name_len;   /* a name may hold NUL */
     int    n_names;
     int    cap_names;
 
@@ -1229,6 +1231,7 @@ re_register_name(re_parser_t *q, const uint8_t *name_start, size_t name_len, int
         const int new_cap = q->cap_names ? q->cap_names * 2 : 4;
         q->names    = (char **)realloc(q->names,    sizeof(char *) * (size_t)new_cap);
         q->name_idx = (int   *)realloc(q->name_idx, sizeof(int)    * (size_t)new_cap);
+        q->name_len = (size_t *)realloc(q->name_len, sizeof(size_t) * (size_t)new_cap);
         q->cap_names = new_cap;
     }
     char *const dup = (char *)malloc(name_len + 1);
@@ -1236,6 +1239,7 @@ re_register_name(re_parser_t *q, const uint8_t *name_start, size_t name_len, int
     dup[name_len] = '\0';
     q->names[q->n_names]    = dup;
     q->name_idx[q->n_names] = idx;
+    q->name_len[q->n_names] = name_len;
     q->n_names++;
 }
 
@@ -1265,6 +1269,77 @@ ref_decimal(const uint8_t *restrict s, const uint8_t *restrict e)
         v = v * 10 + (*p - '0');
     }
     return v;
+}
+
+/* Onigmo fetch_name on `-` + non-number: the name in the message runs to the first closer / ')' after the
+ * offending char, or to the pattern's end when that closer is the last byte. */
+static void
+re_error_dash_name(re_parser_t *q, const uint8_t *const s, const uint8_t *const e)
+{
+    const uint8_t closer = (e < q->end && *e == '\'') ? '\'' : '>';
+    const uint8_t *o = s + 1;
+    while (o < e && *o >= '0' && *o <= '9') o++;   /* offender: first non-digit, or the closer */
+    const uint8_t oc = o < q->end ? *o : closer;
+    const bool word = (oc >= '0' && oc <= '9') || (oc >= 'a' && oc <= 'z') || (oc >= 'A' && oc <= 'Z') || oc == '_' || oc >= 0x80;
+    const uint8_t *t = o + 1;
+    while (t < q->end && *t != closer && *t != ')') t++;
+    const uint8_t *const ne = (t + 1 >= q->end) ? q->end : t;
+    re_error_nm(q, (word || o == e) ? "invalid group name <" : "invalid char in group name <", s, ne, ">");
+}
+
+static bool ire_has_capture(const ire_node_t *n);
+
+/* Look-behind body length in characters for Onigmo's check: >= 0 fixed, -1 varies, -2 unknown (accepted). */
+static int
+ire_lb_len(const ire_node_t *const n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+    case IRE_LIT: {
+        int c = 0;
+        for (uint32_t i = 0; i < n->u.lit.len; i++) if (((uint8_t)n->u.lit.bytes[i] & 0xC0) != 0x80) c++;
+        return c;
+    }
+    case IRE_CLASS: case IRE_UNICLASS: case IRE_DOT: return 1;
+    case IRE_GRAPHEME: case IRE_LOOKAHEAD: case IRE_NEG_LOOKAHEAD: return -1;   /* look-ahead is not allowed in look-behind */
+    case IRE_BACKREF: case IRE_SUBROUTINE: case IRE_ABSENCE: return -2;
+    case IRE_GROUP: return ire_lb_len(n->u.group.body);
+    case IRE_NCGROUP: case IRE_ATOMIC: return ire_lb_len(n->u.nc.body);
+    case IRE_REP: {
+        if (n->u.rep.min != n->u.rep.max || n->u.rep.min < 0) return -1;
+        const int per = ire_lb_len(n->u.rep.body);
+        return per < 0 ? per : per * n->u.rep.min;
+    }
+    case IRE_CONCAT: {
+        int sum = 0; bool unk = false;
+        for (size_t i = 0; i < n->u.cat.n; i++) {
+            const int sub = ire_lb_len(n->u.cat.xs[i]);
+            if (sub == -1) return -1;
+            if (sub == -2) unk = true; else sum += sub;
+        }
+        return unk ? -2 : sum;
+    }
+    case IRE_ALT: case IRE_CONDITIONAL: {
+        const ire_node_t *const a = n->kind == IRE_ALT ? n->u.alt.l : n->u.cond.yes;
+        const ire_node_t *const b = n->kind == IRE_ALT ? n->u.alt.r : n->u.cond.no;
+        const int l = ire_lb_len(a), r = ire_lb_len(b);
+        if (l == -1 || r == -1) return -1;
+        if (l == -2 || r == -2) return -2;
+        return l == r ? l : -1;
+    }
+    default: return 0;   /* anchors, look-around, \K, \G */
+    }
+}
+
+/* Onigmo: each top-level alternative of a look-behind must have a fixed length; captures are not allowed in (?<!…). */
+static void
+re_check_lookbehind(re_parser_t *const q, const ire_node_t *const body, const bool neg)
+{
+    if (neg && ire_has_capture(body)) { re_error(q, "invalid pattern in look-behind"); return; }
+    const ire_node_t *n = body;
+    while (n && (n->kind == IRE_NCGROUP || (n->kind == IRE_CONCAT && n->u.cat.n == 1))) n = n->kind == IRE_NCGROUP ? n->u.nc.body : n->u.cat.xs[0];
+    if (n && n->kind == IRE_ALT) { re_check_lookbehind(q, n->u.alt.l, false); re_check_lookbehind(q, n->u.alt.r, false); return; }
+    if (ire_lb_len(n) == -1) re_error(q, "invalid pattern in look-behind");
 }
 
 /* Resolve a reference body to a group index; -1 (with the parse error
@@ -1317,7 +1392,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     /* name reference.  A sign before a name: `\g<+x>` drops it ("undefined group <x>"), `-x` is an invalid name */
     const uint8_t *ns = s;
     bool call_plus = false;
-    if (*s == '-') { re_error_nm(q, "invalid group name <", s, ne, ">"); return -1; }
+    if (*s == '-') { re_error_dash_name(q, s, ne); return -1; }
     if (*s == '+' && kind == REF_CALL) {
         if (s + 1 >= ne) { re_error(q, "group name is empty"); return -1; }
         /* `+` starts a relative number, never a name: with named groups a numbered call is an error (Onigmo) */
@@ -1326,7 +1401,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     }
     const size_t nl = (size_t)(ne - ns);
     for (int i = 0; i < q->n_names; i++) {
-        if (strlen(q->names[i]) == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
+        if (q->name_len[i] == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
     }
     re_error_nm(q, call_plus ? "undefined group <" : "undefined name <", ns, ne, "> reference");
     return -1;
@@ -1627,6 +1702,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         q->in_lookbehind += lb;
         ire_node_t *body = parse_alt(q);
         q->in_lookbehind -= lb;
+        if (lb && q->ruby_strict && !q->error) re_check_lookbehind(q, body, neg_lookbehind);
         if (re_get(q) != ')') re_error(q, "end pattern with unmatched parenthesis");
 
         (void)saved_flags;                /* every group restores: a bare (?-x) inside it ends at its ')' */
@@ -1789,7 +1865,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 /* a name several groups share: any of them, the last first (Onigmo's multiplex backref) */
                 const size_t nl = (size_t)(nend - ns);
                 for (int i = 0; i < q->n_names; i++) {
-                    if (q->name_idx[i] == idx || strlen(q->names[i]) != nl || memcmp(q->names[i], ns, nl) != 0) continue;
+                    if (q->name_idx[i] == idx || q->name_len[i] != nl || memcmp(q->names[i], ns, nl) != 0) continue;
                     ire_node_t *const b = ire_new(IRE_BACKREF);
                     b->u.backref.idx = q->name_idx[i]; b->u.backref.lv0 = false; b->u.backref.lvl = 0;
                     q->n_backrefs++;
@@ -3300,6 +3376,7 @@ re_parser_free_names(re_parser_t *q)
     for (int i = 0; i < q->n_names; i++) free(q->names[i]);
     free(q->names);    q->names = NULL;
     free(q->name_idx); q->name_idx = NULL;
+    free(q->name_len); q->name_len = NULL;
     q->n_names = 0;
 }
 
@@ -3367,6 +3444,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     q.case_insensitive = (flags & PR_FLAGS_IGNORE_CASE) != 0;
     q.multiline        = (flags & PR_FLAGS_MULTI_LINE)  != 0;
     q.extended         = (flags & PR_FLAGS_EXTENDED)    != 0;
+    q.ruby_strict      = (flags & ASTROGRE_PARSE_RUBY_STRICT) != 0;
     if (flags & PR_FLAGS_ASCII_8BIT) q.encoding = AGRE_ENC_ASCII;
     else                              q.encoding = AGRE_ENC_UTF8;
     /* PR_FLAGS_UTF_8 also maps to UTF-8 here (default). */
@@ -3615,6 +3693,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     /* Transfer ownership of named-capture table + subroutine chains. */
     p->group_names    = q.names;
     p->group_name_idx = q.name_idx;
+    p->group_name_len = q.name_len;
     p->n_named        = q.n_names;
     p->sub_chains     = sub_chains;
     p->sub_chains_n   = sub_chains_n;
@@ -3728,6 +3807,7 @@ astrogre_pattern_free(astrogre_pattern *p)
     for (int i = 0; i < p->n_named; i++) free(p->group_names[i]);
     free(p->group_names);
     free(p->group_name_idx);
+    free(p->group_name_len);
     free(p->sub_chains);  /* pointer array; the chain nodes are in p->nodes */
     free(p->entries);     /* pointer array; the nodes are in p->nodes */
     astrogre_ac_free((ac_t *)p->ac);
@@ -3748,6 +3828,12 @@ astrogre_pattern_named_at(const astrogre_pattern *p, int i, int *out_idx)
     if (!p || i < 0 || i >= p->n_named) return NULL;
     if (out_idx) *out_idx = p->group_name_idx[i];
     return p->group_names[i];
+}
+
+size_t
+astrogre_pattern_named_len(const astrogre_pattern *p, int i)
+{
+    return (!p || i < 0 || i >= p->n_named) ? 0 : p->group_name_len[i];
 }
 
 const char *

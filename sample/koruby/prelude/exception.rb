@@ -454,7 +454,7 @@ class Object
     e = to_enum(meth, *args)
     return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object)   # each_with_object's arg is the memo, not a size-changing one
     case meth
-    when :find, :detect, :find_index, :take_while, :drop_while then e
+    when :find, :detect, :find_index, :index, :take_while, :drop_while then e   # Array#index is find_index's alias in CRuby
     else to_enum(meth, *args) { size }   # live: CRuby re-asks the receiver on each #size
     end
   end
@@ -485,6 +485,7 @@ class SystemCallError < StandardError
       errno.to_int
     end
   end
+  def self.__scerr_fix1?(args) = args.size == 1 && args[0].is_a?(Integer) && args[0].bit_length < 63   # a Bignum is a message (CRuby FIXNUM_P)
   def self.__scerr_int_p(v)
     v.is_a?(Integer) || v.is_a?(Float) || v.is_a?(Complex) || v.respond_to?(:to_int)
   end
@@ -492,15 +493,21 @@ class SystemCallError < StandardError
   def self.new(*args)
     if self == SystemCallError
       raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if args.empty?
-      num = (args[0].is_a?(Integer) && args.size == 1) ? args[0] : __scerr_num(args[1])
+      num = __scerr_fix1?(args) ? args[0] : __scerr_num(args[1])
       cls = num && Errno.send(:const_get, :BY_NUM__)[num]
-      return cls.new(*args) if cls
+      if cls   # not cls.new: its Errno arity check below is for a direct call
+        o = cls.allocate
+        o.__send__(:initialize, *args)
+        return o
+      end
+    elsif __errno_num && args.size > 2
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)"
     end
     super(*args)
   end
   def initialize(*args)
     msg = errno = loc = nil
-    if args[0].is_a?(Integer) && args.size == 1     # SystemCallError.new(errno_number)
+    if SystemCallError.__scerr_fix1?(args)     # SystemCallError.new(errno_number)
       errno = args[0]
     elsif self.class.__errno_num && !(args.size >= 2 && SystemCallError.__scerr_int_p(args[1]))
       msg, loc = args[0], args[1]                   # Errno::X.new(msg[, location])
@@ -574,11 +581,12 @@ class NameError
   def initialize(msg = nil, name = nil, receiver: UNSET__)
     super(msg)
     @__name = name
+    @__lvars = __korb_caller_lvars
     unless receiver.equal?(UNSET__); @__receiver = receiver; @__has_recv = true; end
   end
   # the local variables in scope where a bare name missed (did_you_mean's
   # VariableNameChecker suggests from them); [] for any other NameError
-  def local_variables = (@__lvars || []).dup
+  def local_variables = @__lvars || []
 end
 class NoMethodError
   def initialize(msg = nil, name = nil, args = nil, priv = false, receiver: NameError::UNSET__)
@@ -654,13 +662,6 @@ class Binding
   class << self; undef_method :new; end   # made only by #binding (CRuby)
   IMPLICIT_PARAM_NAMES__ = [:it, :_1, :_2, :_3, :_4, :_5, :_6, :_7, :_8, :_9].freeze
 
-  alias_method :__keval, :eval   # Kernel#eval with this binding as the receiver (CRuby's Binding#eval is C: :script_compiled's self)
-  private :__keval
-  def eval(*args)
-    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" unless (1..3).cover?(args.size)
-    src, *rest = args
-    __keval(src, self, *rest)
-  end
   def self.allocate = raise(TypeError, singleton_class? ? "can't create instance of singleton class" : "allocator undefined for Binding")
 
   alias_method :__lvars_all, :local_variables

@@ -8,13 +8,45 @@
  * recovers them.  The store holds raw byte copies (no korb_values) so it needs no GC
  * root scanning and is unaffected by object motion.  Returns a 1-based index
  * (0 is reserved for nil / "no string"). */
-static uint32_t korb_pack_ptr_register(CTX *const c, const char *const data, const uint32_t len) {
+static uint32_t korb_pack_ptr_register(CTX *const c, const korb_value str) {
     struct korb_vm *const vm = c->vm;
+    const KorbString *const es = VAL2STR(str);
+    const char *const data = korb_str_ptr(es);
+    const uint32_t len = es->len;
+    korb_value id = korb_oid_find(vm, str);
+    if (id == KORB_NIL) id = korb_oid_assign(vm, str);   /* libc only: str stays valid */
+    const uint64_t oid = (uint64_t)FIX2LONG(id);
+    if (vm->pack_ptr_htcap == 0 || (uint64_t)vm->pack_ptr_count * 2 >= vm->pack_ptr_htcap) {   /* (re)build the oid table */
+        const uint32_t ncap = vm->pack_ptr_htcap ? vm->pack_ptr_htcap * 2 : 16;
+        uint32_t *const nht = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+        if (!nht) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+        for (uint32_t i = 0; i < vm->pack_ptr_count; i++) {
+            uint32_t h = (uint32_t)(vm->pack_ptr_oids[i] >> 3) & (ncap - 1);
+            while (nht[h]) h = (h + 1) & (ncap - 1);
+            nht[h] = i + 1;
+        }
+        free(vm->pack_ptr_ht);
+        vm->pack_ptr_ht = nht; vm->pack_ptr_htcap = ncap;
+    }
+    const uint32_t mask = vm->pack_ptr_htcap - 1;
+    uint32_t h = (uint32_t)(oid >> 3) & mask;
+    while (vm->pack_ptr_ht[h]) {                      /* the same String: same index, bytes as of now (CRuby's pointer sees them) */
+        const uint32_t i = vm->pack_ptr_ht[h] - 1;
+        if (vm->pack_ptr_oids[i] == oid) {
+            char *const copy = (char *)realloc(vm->pack_ptr_bufs[i], len ? len : 1);
+            if (!copy) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+            memcpy(copy, data, len);
+            vm->pack_ptr_bufs[i] = copy; vm->pack_ptr_lens[i] = len;
+            return i + 1;
+        }
+        h = (h + 1) & mask;
+    }
     if (vm->pack_ptr_count == vm->pack_ptr_cap) {
         const uint32_t ncap = vm->pack_ptr_cap ? vm->pack_ptr_cap * 2 : 8;
         vm->pack_ptr_bufs = (char **)realloc(vm->pack_ptr_bufs, (size_t)ncap * sizeof(char *));
         vm->pack_ptr_lens = (uint32_t *)realloc(vm->pack_ptr_lens, (size_t)ncap * sizeof(uint32_t));
-        if (!vm->pack_ptr_bufs || !vm->pack_ptr_lens) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
+        vm->pack_ptr_oids = (uint64_t *)realloc(vm->pack_ptr_oids, (size_t)ncap * sizeof(uint64_t));
+        if (!vm->pack_ptr_bufs || !vm->pack_ptr_lens || !vm->pack_ptr_oids) { fprintf(stderr, "koruby: pack(P) OOM\n"); abort(); }
         vm->pack_ptr_cap = ncap;
     }
     char *const copy = (char *)malloc(len ? len : 1);
@@ -23,6 +55,8 @@ static uint32_t korb_pack_ptr_register(CTX *const c, const char *const data, con
     const uint32_t idx = vm->pack_ptr_count++;
     vm->pack_ptr_bufs[idx] = copy;
     vm->pack_ptr_lens[idx] = len;
+    vm->pack_ptr_oids[idx] = oid;
+    vm->pack_ptr_ht[h] = idx + 1;
     return idx + 1;
 }
 
@@ -193,7 +227,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, tv));
     }
     CHECK(korb_str_need_ascii_compat(c, slots + 1, slots[0]));   /* rb_must_asciicompat(fmt) */
-    size_t bufbase = 0;                                  /* bytes already in `buffer:` */
+    size_t bufbase = 0, bufcut = 0;                      /* bytes already in `buffer:`; how many of its tail @ / X dropped */
     /* CRuby rejects a non-String `buffer:` before packing anything, so check it
      * up front rather than after the directives have had a chance to raise. */
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
@@ -361,6 +395,12 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (KORB_FLOAT_P(e) && (korb_float_val(e) >= 0x1p63 || korb_float_val(e) < -0x1p63) && isfinite(korb_float_val(e))) {   /* the Bignum conversion of a huge Float */
                     errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break;
                 }
+                if (KORB_RATIONAL_P(e)) {   /* its truncated Integer, checked as a Bignum is below (no allocation here) */
+                    korb_mp_t rz; korb_mp_init(rz); korb_pack_rat_trunc(e, rz);
+                    const bool fits = korb_mp_fits_slong_p(rz);   /* a fitting one takes the Fixnum path below */
+                    korb_mp_clear(rz);
+                    if (!fits) { errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break; }
+                }
                 if (KORB_BIGNUM_P(e)) {   /* not wrapped to 64 bits; one past `long` fails the conversion first (CRuby) */
                     errtype = KORB_E_RANGE;
                     errmsg = korb_mp_fits_slong_p(VAL2BIG(e)->z) ? "pack(U): value out of range" : "bignum too big to convert into 'long'";
@@ -385,14 +425,18 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                    for (uint32_t k = 0; k < emit; k++) PK_PUT(0); }
         } else if (d == 'X') {                            /* back up cnt bytes (X* → 0) */
             size_t back = star ? 0 : (size_t)cnt;
-            if (back > olen) { errtype = KORB_E_ARGUMENT; errmsg = "X outside of string"; break; }
-            olen -= back;
+            if (back > olen) {                            /* past this call's bytes: eat into the `buffer:` String */
+                const size_t extra = back - olen;
+                if (extra > bufbase - bufcut) { errtype = KORB_E_ARGUMENT; errmsg = "X outside of string"; break; }
+                bufcut += extra; olen = 0;
+            } else olen -= back;
         } else if (d == '@') {                            /* absolute output position: NUL-fill or truncate (@* → 0) */
             size_t pos = star ? 0 : (size_t)cnt;
             if (align) {                                  /* `@!N`: round the WHOLE output's length up to N */
-                const size_t abs = bufbase + olen;
-                pos = (abs + (size_t)align - 1) / (size_t)align * (size_t)align - bufbase;
-            }
+                const size_t abs = bufbase - bufcut + olen;
+                pos = (abs + (size_t)align - 1) / (size_t)align * (size_t)align - (bufbase - bufcut);
+            } else if (pos >= bufbase - bufcut) pos -= bufbase - bufcut;   /* @N counts from the start of the `buffer:` String */
+            else { bufcut += (bufbase - bufcut) - pos; pos = 0; olen = 0; }
             if (pos > olen) { PK_RESERVE(pos - olen); memset(ob + olen, 0, pos - olen); }
             olen = pos;
         } else if (d == 'w') {                            /* BER-compressed integer (star/count → all/n) */
@@ -411,6 +455,15 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                         free(g); korb_mp_clear(fz);
                         continue;
                     }
+                }
+                if (KORB_RATIONAL_P(e)) {                      /* its truncated Integer, at full precision */
+                    korb_mp_t rz; korb_mp_init(rz); korb_pack_rat_trunc(e, rz);
+                    if (korb_mp_sgn(rz) < 0) { korb_mp_clear(rz); errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
+                    size_t n = 0;
+                    uint8_t *const g = korb_mp_groups7(rz, 1, &n);
+                    while (n) { n--; PK_PUT((uint8_t)(g[n] | (n ? 0x80 : 0))); }
+                    free(g); korb_mp_clear(rz);
+                    continue;
                 }
                 if (KORB_BIGNUM_P(e)) {                        /* beyond 64 bits: 7-bit groups off the mpz */
                     if (korb_mp_sgn(VAL2BIG(e)->z) < 0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
@@ -481,9 +534,9 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 errtype = KORB_E_TYPE; errmsg = errbuf; break;
             }
             if (KORB_STRING_P(e)) {
-                const KorbString *es = VAL2STR(e); idx = korb_pack_ptr_register(c, korb_str_ptr(es), es->len);
-                if (ptr_lo == 0) ptr_lo = idx;
-                ptr_hi = idx;
+                idx = korb_pack_ptr_register(c, e);
+                if (ptr_lo == 0 || idx < ptr_lo) ptr_lo = idx;   /* a repeated String reuses its index: keep the min..max span */
+                if (idx > ptr_hi) ptr_hi = idx;
             }
             for (int k = 0; k < 8; k++) PK_PUT((idx >> (8 * k)) & 0xff);
         } else if (d == 'a' || d == 'A' || d == 'Z' || d == 'B' || d == 'b' || d == 'H' || d == 'h' || d == 'M' || d == 'm' || d == 'u') {
@@ -607,6 +660,8 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     if (!m_nowrap) PK_PUT('\n');             /* m0 emits no line break */
                 }
             }
+        } else if (d == '%') {
+            errtype = KORB_E_ARGUMENT; errmsg = "% is not supported"; break;
         } else {
             bad = d; has_bad = true; break;
         }
@@ -632,27 +687,11 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     return korb_raise_frozen(c, slots, slots[1]);   /* CRuby: can't modify frozen String: "x" */
                 }
             }
-            /* A leading `@N` positions the write INSIDE the buffer: keep the
-             * first N bytes (NUL-padded), drop whatever followed them. */
-            size_t skip = 0;
-            { uint32_t k = 0;
-              while (k < t->len && isspace((unsigned char)korb_str_ptr(t)[k])) k++;
-              if (k + 1 < t->len && korb_str_ptr(t)[k] == '@' && korb_str_ptr(t)[k + 1] != '!') {
-                  k++;
-                  size_t n = 0; bool any = false;
-                  if (k < t->len && korb_str_ptr(t)[k] == '*') { k++; any = true; }
-                  else while (k < t->len && isdigit((unsigned char)korb_str_ptr(t)[k])) { n = n * 10 + (size_t)(korb_str_ptr(t)[k] - '0'); k++; any = true; }
-                  (void)any;
-                  skip = n <= olen ? n : olen;
-                  KorbString *const bs = VAL2STR(slots[1]);
-                  if (bs->len > skip) korb_str_set_len(bs, (uint32_t)skip);          /* truncate to the offset */
-                  while (VAL2STR(slots[1])->len < skip) {                 /* … or NUL-pad up to it */
-                      static const char z[64] = { 0 };
-                      const uint32_t need = (uint32_t)skip - VAL2STR(slots[1])->len;
-                      RESULT zr = korb_str_cat(c, slots + 2, KORB_REF_AT(&slots[1]), z, need > 64 ? 64 : need);
-                      if (UNLIKELY(zr.state != KORB_NORMAL)) { free(ob); return zr; }
-                  }
-              } }
+            if (bufcut > 0) {                                     /* @ / X went back into the buffer: drop what they passed over */
+                KorbString *const bs = VAL2STR(slots[1]);
+                if (bs->len > bufbase - bufcut) korb_str_set_len(bs, (uint32_t)(bufbase - bufcut));
+            }
+            const size_t skip = 0;
             RESULT ar = korb_str_cat(c, slots + 2, KORB_REF_AT(&slots[1]), ob ? (const char *)ob + skip : "", (uint32_t)(olen - skip));
             free(ob);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
@@ -695,6 +734,8 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    if (UNLIKELY(na >= 2 && (na > 2 || !KORB_HASH_P(KORB_SLICE_GET(a, 1)))))   /* unpack(fmt, offset: 0): a second positional is an error */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", na);
     slots[0] = KORB_SLICE_GET(a, 0);                    /* template (rooted across the coercion) */
     if (UNLIKELY(!KORB_STRING_P(slots[0]))) {            /* coerce the template via #to_str (as pack does) */
         if (KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
@@ -1271,13 +1312,8 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
         return RESULT_OK(korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[idx]);
     }
     korb_sword_t n;
-    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* count coerces via #to_int */
-        korb_value cv = KORB_SLICE_GET(a, 0);
-        RESULT ci = korb_coerce_to_int(c, slots, &cv);
-        if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
-        if (ci.value != KORB_TRUE || !korb_to_index(cv, &n))
-            return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-    }
+    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))   /* count: NUM2LONG (#to_int, Bignum → RangeError) */
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative sample number");
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;   /* after #to_int, which may resize self */
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
@@ -1503,6 +1539,8 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 const RESULT r = korb_check_funcall(c, slots + 2, &cv, to_ary_id);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (r.value == KORB_TRUE && KORB_ARRAY_P(cv)) { slots[1] = cv; done = true; }
+                else if (UNLIKELY(r.value == KORB_TRUE && cv != KORB_NIL && cv != slots[1]))   /* #to_ary gave a non-Array */
+                    return korb_raise_conv_mismatch(c, slots + 2, slots[1], cv, "Array", "to_ary");
             }
             const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
                 ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;
@@ -1519,14 +1557,21 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
             }
             if (UNLIKELY(!done))                              /* neither Array-like nor iterable */
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", KORB_OBJECT_P(KORB_SLICE_GET(a, j)) ? korb_coerce_name(c, KORB_SLICE_GET(a, j)) : korb_type_name(KORB_SLICE_GET(a, j)));
+            {
+                char cn[256];                                 /* the class as inspect shows it ("#<Class:0x…>" when anonymous) */
+                slots[2] = KORB_SLICE_GET(a, j);
+                const korb_value kc = korb_class_obj_of(c, slots[2]);   /* not a send: a BasicObject has no #class */
+                if (KORB_CLASS_P(kc)) korb_class_desc_into(c, kc, cn, sizeof cn);
+                else snprintf(cn, sizeof cn, "%s", korb_type_name(KORB_SLICE_GET(a, j)));
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", cn);
+            }
         }
         CHECK(korb_ary_push_val(c, slots + 2, cargs, slots[1]));
     }
     const uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
     slots[1] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots + 2, n)) : KORB_NIL;   /* dst */
     korb_ref dst = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n && i < VAL2ARY(KORB_REF_GET(self))->len; i++) {   /* the block may shrink self (CRuby stops) */
         slots[2] = UNWRAP(korb_ary_new(c, slots + 3, k + 1));              /* row at slots[2] */
         korb_ref row = KORB_REF_AT(&slots[2]);
         CHECK(korb_ary_push_val(c, slots + 3, row, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
@@ -1535,6 +1580,10 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (block != NULL) {
             const KorbArray *const ra = VAL2ARY(slots[2]);
             RESULT r;
+            if (UNLIKELY(ra->len > 8 && def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && korb_entry_params_cnt(block) >= 2 &&
+                         !korb_entry_has_rest(block) && korb_entry_opt_defaults(block) == NULL &&
+                         (uint32_t)korb_entry_params_cnt(block) != ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
+                return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)korb_entry_params_cnt(block));
             if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
                          korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
                          korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */

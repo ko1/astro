@@ -25,12 +25,17 @@
 - pascalast (Pascal)、castro (C subset)、astocaml (OCaml subset)、wastro (Wasm 1.0) が静的型側を埋めた。
 - 結論: 静的型情報を活かした **算術ノードの per-type 分裂** + AOT が、`fpc -O3` 等のネイティブコンパイラと張り合えるケースが出ている (pascalast のタイト数値ループ)。
 
+### 独自ローダ — 実装済み (x86-64 Linux、opt-in した言語だけ)
+- `runtime/astro_loader.c` が patch SD (`op/SD_<h>.o`) をノードごとにコピーし、ノードの値で再配置して織り込む。
+  arch の backend は `runtime/loader/arch_x86_64.h` だけが有効 (`arch_aarch64.h` は未実装の印、2026-12-06 にコードで確認)。
+- 使うのは `ASTRO_NODEHEAD_POOL` で opt-in した言語だけで、2026-12-06 時点では koruby だけ。他の言語は今も `all.so` を dlopen する。
+- 設計は [idea_code_store.md](./idea_code_store.md) 第 2 章。dlopen の罠 ([code_store_quirks.md](./code_store_quirks.md)) は dlopen を使う経路には残る。
+
 ## 2. 未踏 / 検討中
 
-### 独自ローダ
-- 現在は .so ファイルベースで、ページアライメントにより小さな関数でもメモリ浪費。
-- 専用のネイティブコードローダ (copy & patch + ELF relocation) で密に mmap する設計が候補。CPython JIT (PEP 744) 同様の方向。
-- 計算機環境ごとの実装が必要で、ポータビリティとのトレードオフ。code_store_quirks.md の 3 つの罠 (パス名キャッシュ・atomic rename・dlclose 不能) もこれで一掃される。
+### 独自ローダの残り
+- aarch64 など x86-64 以外の backend。
+- opt-in していない言語は dlopen のまま。
 
 ### コードストア上限サイズ
 - 現在は生成コードを削除しない → 実運用では LRU 等で上限管理が必要。
@@ -98,5 +103,6 @@
 意味論なしにどこまで粘れるかを見極めてから、が現実的な順序か。
 
 ### 統一 GC 基盤
-- 現状は libgc (Boehm) ベースが多数派 (koruby / asom / astr / astocaml 等)、自前 mark-sweep が一部 (luastro)、CRuby GC 流用 (abruby) と分かれている。
-- pluggable GC (例: Bartlett mostly-copying) を `value.def` + frame iterator + AST 不動を前提に共通化する設計が [gc_design.md](./gc_design.md) で成文化済み (実装は `runtime/precise_gc/` 配下、reference sample は `sample/baruby_precise/`)。
+- libgc (Boehm) を使う sample が多い (2026-12-06 に Makefile とソースを grep: abc / ancaml / anlox / anpy / arawk / ascheme / asom / astocaml / astr / baruby / pystro)。自前 mark-sweep が一部 (luastro)、CRuby GC 流用 (abruby)。
+- precise GC framework は実装済み: `runtime/precise_gc/` に 15 backend、使う sample は `baruby_precise` (最小の reference) / `ascheme_precise` / `koruby` (既定 `copy_gen`)。設計は [gc_design.md](./gc_design.md)、各 backend は [gc_runtime.md](./gc_runtime.md)、移行手順は [precise_gc_quickstart.md](./precise_gc_quickstart.md)。
+- 次は coruby (計画中 2026-12-05): koruby を保守的な GC で作り、正確な GC と比べる (`sample/coruby/README.md`)。

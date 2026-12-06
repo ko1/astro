@@ -33,8 +33,7 @@ static RESULT korb_m_ary_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     korb_sword_t n;
     if (UNLIKELY(!korb_to_index(slots[0], &n))) {        /* size form */
         if (KORB_BIGNUM_P(slots[0])) {                   /* a real Integer, just too large for an array size */
-            if (korb_mp_sgn(VAL2BIG(slots[0])->z) < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
+            return korb_raise_no_int(c, slots, slots[0]);   /* CRuby: NUM2LONG's RangeError, also for a negative one */
         }
         korb_value sz = slots[0];                             /* else coerce via #to_int */
         RESULT ci = korb_coerce_to_int(c, slots + 1, &sz);
@@ -70,7 +69,9 @@ static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = o;
         RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-        if (!KORB_ARRAY_P(ar.value)) return RESULT_OK(KORB_NIL);
+        if (ar.value == KORB_NIL) return RESULT_OK(KORB_NIL);
+        if (UNLIKELY(!KORB_ARRAY_P(ar.value)))            /* rb_check_array_type: a non-nil non-Array is a TypeError */
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, ar.value));
         o = ar.value;
     }
     slots[0] = KORB_REF_GET(self);                    /* root both across any <=> dispatch GC */
@@ -79,8 +80,8 @@ static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb
     const uint32_t m = xl0 < yl0 ? xl0 : yl0;
     for (uint32_t i = 0; i < m; i++) {
         const korb_value xi = korb_ary_ptr(VAL2ARY(slots[0]))[i], yi = korb_ary_ptr(VAL2ARY(slots[1]))[i];
-        if (xi == yi && !KORB_FLOAT_P(xi)) continue;   /* identical (also breaks self-referential) */
-        if (UNLIKELY(korb_eq_needs_send(xi) || korb_eq_needs_send(yi))) {   /* user/Comparable element → dispatch <=> */
+        if (xi == yi && !KORB_FLOAT_P(xi) && (LIKELY(!c->vm->cmp_redefined) || KORB_ARRAY_P(xi)) && !korb_str_sub_p(xi)) continue;   /* identical (also breaks self-referential); CRuby sends <=> even then */
+        if (UNLIKELY(c->vm->cmp_redefined || korb_eq_needs_send(xi) || korb_eq_needs_send(yi) || korb_str_sub_p(xi) || korb_str_sub_p(yi))) {   /* user/Comparable element → dispatch <=> */
             slots[2] = xi; slots[3] = yi;
             RESULT cr = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
