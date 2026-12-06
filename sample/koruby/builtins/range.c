@@ -2154,14 +2154,14 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
         const KorbRange *const rng = SELF_RANGE;
         const korb_value bg = rng->rbegin;
         const bool numeric_begin = FIXNUM_P(bg) || KORB_FLOAT_P(bg) || KORB_BIGNUM_P(bg) || KORB_RATIONAL_P(bg);
-        const bool int_step = FIXNUM_P(sv) || KORB_BIGNUM_P(sv);
         /* An Integer step over a String range means "#succ that many times" and
          * falls through; anything else goes through #+, which is also how a Float
          * step gets the element type's own TypeError ("Float into String"). */
         /* CRuby walks with #+ / #<=> unless all three are numbers the Fixnum/Float paths cover (a Rational/Bignum walks too) */
         const bool all_num = numeric_begin && (rng->rend == KORB_NIL || FIXNUM_P(rng->rend) || KORB_FLOAT_P(rng->rend)) && s_num &&   /* a Bignum end walks with #+ (the Fixnum loop below can't hold it) */
                              FIXNUM_P(bg) && (FIXNUM_P(sv) || KORB_FLOAT_P(sv));
-        if (block != NULL && bg != KORB_NIL && !all_num && !(int_step && (KORB_STRING_P(bg) || SYMBOL_P(bg)))) {   /* #succ stepping is String/Symbol only */
+        /* a Bignum step over String/Symbol goes through #+ too (CRuby: TypeError / NoMethodError) */
+        if (block != NULL && bg != KORB_NIL && !all_num && !(FIXNUM_P(sv) && (KORB_STRING_P(bg) || SYMBOL_P(bg)))) {   /* #succ stepping is String/Symbol only */
             const bool excl = rng->exclude_end;       /* value copy — safe across GC */
             const uint32_t mid_plus = korb_intern_lit(c->vm, "+", 1);
             slots[0] = bg;                            /* v    — all rooted (moving GC): the range,   */
@@ -2189,6 +2189,10 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
                         break;
                     }
                 }
+                if (slots[2] == KORB_NIL) {           /* endless: yield v before v + step (CRuby) */
+                    RESULT yr = korb_block_yield(c, slots + 3, block, def_env, &slots[0], 1, captured_self);
+                    if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
+                }
                 slots[3] = slots[0];                  /* recv for v+step */
                 slots[4] = slots[1];
                 RESULT nr = korb_send(c, slots + 5, mid_plus, 0, 1);   /* next = v + step */
@@ -2200,8 +2204,10 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
                     if (pc == 2 || (forward ? pc >= 0 : pc <= 0)) break;   /* no progress → stop, no yield */
                     first = false;
                 }
-                RESULT yr = korb_block_yield(c, slots + 5, block, def_env, &slots[0], 1, captured_self);
-                if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
+                if (slots[2] != KORB_NIL) {
+                    RESULT yr = korb_block_yield(c, slots + 5, block, def_env, &slots[0], 1, captured_self);
+                    if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
+                }
                 slots[0] = slots[3];                  /* v = next */
             }
             return RESULT_OK(KORB_REF_GET(self));
@@ -2232,7 +2238,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-int (e.g. String) range → stride over to_a */
         {                                                /* a negative step yields just the first element, if any (CRuby) */
-            const uint32_t stride = st > 0 ? (uint32_t)st : UINT32_MAX;
+            const uint32_t stride = st > 0 && (uint64_t)st < UINT32_MAX ? (uint32_t)st : UINT32_MAX;   /* no truncation to 0 */
             slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
             for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i = i > UINT32_MAX - stride ? UINT32_MAX : i + stride) {
                 korb_value ev = korb_ary_ptr(VAL2ARY(slots[0]))[i];

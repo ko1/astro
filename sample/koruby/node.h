@@ -1130,6 +1130,7 @@ const char *korb_sym_name(const struct korb_vm *vm, uint32_t id);
 /* printing (no GC allocation — writes directly to fp) */
 void korb_fprint_to_s(CTX *c, FILE *fp, korb_value v);
 void korb_fprint_inspect(CTX *c, FILE *fp, korb_value v);
+void korb_fprint_rb_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v);
 void korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz);
 RESULT korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v);
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value str);   /* EncodingError: a malformed name String */

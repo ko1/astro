@@ -1990,7 +1990,7 @@ korb_match_req_fail(CTX *c, korb_value *slots, uint32_t line)
 {
     char *ibuf = NULL; size_t ilen = 0;
     FILE *ims = open_memstream(&ibuf, &ilen);
-    if (ims) { korb_fprint_inspect(c, ims, slots[0]); fclose(ims); }
+    if (ims) { korb_fprint_rb_inspect(c, slots, ims, slots[0]); fclose(ims); }
     RESULT rr = korb_raise(c, slots, KORB_E_NO_MATCHING_PATTERN, line, "%s", ibuf ? ibuf : "");
     free(ibuf);
     return rr;

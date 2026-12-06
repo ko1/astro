@@ -1009,6 +1009,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
          * the fwrite).  korb_send_impl takes the element as receiver via slots+1. */
         korb_value scalar = KORB_NIL;
         bool recurse = KORB_ARRAY_P(slots[0]), conv = false;   /* conv: slots[1] holds the element #to_ary came from */
+        bool any_s = false;
         /* a Regexp / Hash / Range ... goes through its #to_s too (rb_obj_as_string): its text may be non-ASCII */
         const bool via_send = KORB_OBJECT_P(slots[0]) ||
                               (AROH_IS_GC_OBJECT(slots[0]) && !KORB_STRING_P(slots[0]) && !KORB_FLOAT_P(slots[0]) && !KORB_BIGNUM_P(slots[0]));
@@ -1031,6 +1032,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
                 RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { rr = r; goto done; }
                 if (KORB_STRING_P(r.value)) scalar = r.value;           /* non-String → fprint below */
+                else any_s = true;                                      /* rb_obj_as_string → rb_any_to_s */
             }
         }
         if (!recurse && scalar == KORB_NIL && SYMBOL_P(slots[0])) {   /* a Symbol's name keeps its own encoding */
@@ -1068,6 +1070,11 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
             /* Integer / nil / Symbol ... #to_s is US-ASCII: as the first piece it starts the result there (ary_join_1_str) */
             if (*enc == KORB_JOIN_ENC_NONE) { *enc = KORB_ENC_USASCII; *asc = true; }
             if (FIXNUM_P(slots[0])) { char nb[24]; korb_bb_put(ms, nb, korb_fix_dec(nb, FIX2LONG(slots[0]))); }
+            else if (UNLIKELY(any_s)) {
+                korb_value k = korb_dispatch_class(c, slots[0]);
+                while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->superclass;   /* rb_obj_class */
+                KORB_BB_VIA_FILE(ms, (fputs("#<", vf_), korb_fprint_class_desc(c, vf_, k), fprintf(vf_, ":0x%016lx>", korb_inspect_addr(c, slots[0]))));
+            }
             else KORB_BB_VIA_FILE(ms, korb_fprint_to_s_s(c, slots + 1, vf_, slots[0]));       /* immediate / builtin / non-String #to_s (slots: a Class may override it) */
         }
         *first = false;
