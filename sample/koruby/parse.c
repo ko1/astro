@@ -148,6 +148,7 @@ struct kp_ctx {
                                * are all literal (a `<<~` heredoc), so that case reads the file's setting here. */
     const char *syntax_err;   /* a compile-time error found while lowering (bad Regexp literal): parse fails */
     bool syntax_compile;      /* …one CRuby's compile.c raises (Invalid yield): its backtrace is the path alone */
+    bool stack_overflow;      /* transduce ran into cstack_limit: SystemStackError, as CRuby's compile */
     uint32_t eval_aliases[8]; /* `alias x eval`: names that get eval's hidden-binding lowering too */
     uint32_t eval_alias_cnt;
     uint32_t eval_method_mid; /* eval(str, binding): the method the BINDING was taken in, so `__method__`
@@ -5846,6 +5847,10 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
 static NODE *
 transduce(struct kp_ctx *tc, const pm_node_t *node)
 {
+    if (UNLIKELY(KORB_STACK_ADDR() < tc->c->cstack_limit)) {   /* a deep nest (`v + v + …`): no fault past the guard */
+        tc->stack_overflow = tc->syntax_error = true;
+        return lit_nil(tc);
+    }
     if (UNLIKELY(node == tc->share_val && node != NULL)) {   /* value.__korb_shareable(spec) */
         char *const spec = tc->share_spec;
         tc->share_val = NULL;
@@ -5859,6 +5864,59 @@ transduce(struct kp_ctx *tc, const pm_node_t *node)
     NODE *const r = transduce_1(tc, node);
     tc->cur_node = outer;
     return r;
+}
+
+/* out of transduce_1: their buffers would be in its frame, which every nesting level of the source pays */
+static __attribute__((noinline, cold)) void
+kp_re_literal_warn(struct kp_ctx *tc, const pm_node_t *at, const char *w, const char *bytes, size_t len)
+{
+    char loc[300], msg[512];
+    snprintf(loc, sizeof loc, "%s:%u", tc->fname, kp_line(tc, at));
+    snprintf(msg, sizeof msg, "%s: /%.*s/", w, (int)len, bytes);
+    kp_stash_warn_line(tc->c, 'D', loc, msg);
+}
+static __attribute__((noinline, cold)) uint32_t
+kp_block_label_levels(const struct kp_ctx *tc, unsigned lv, const char *owner)
+{
+    char buf[352];
+    const int len = snprintf(buf, sizeof buf, "block (%u levels) in %s", lv, owner);
+    return korb_intern(tc->c->vm, buf, (size_t)(len >= (int)sizeof buf ? (int)sizeof buf - 1 : len));
+}
+
+/* `a && b || c …` nests on the left: walk that spine in a loop, so 10,000 terms do not recurse (CRuby takes them) */
+static NODE *
+kp_and_or_chain(struct kp_ctx *tc, const pm_node_t *node)
+{
+    uint32_t n = 0, capa = 16;
+    const pm_node_t **spine = malloc(capa * sizeof(*spine));
+    if (spine == NULL) abort();
+    const pm_node_t *l = node;
+    while (PM_NODE_TYPE_P(l, PM_AND_NODE) || PM_NODE_TYPE_P(l, PM_OR_NODE)) {
+        if (n == capa) {
+            capa *= 2;
+            spine = realloc(spine, capa * sizeof(*spine));
+            if (spine == NULL) abort();
+        }
+        spine[n++] = l;
+        l = PM_NODE_TYPE_P(l, PM_AND_NODE) ? ((const pm_and_node_t *)l)->left : ((const pm_or_node_t *)l)->left;
+    }
+    /* the rights outermost first, the leftmost last: the order the recursive version had (gcc evaluated the right
+     * argument first), so the lowering's side effects stay as they were */
+    const pm_node_t *const outer = tc->cur_node;
+    NODE **const rights = malloc(n * sizeof(*rights) + 1);
+    if (rights == NULL) abort();
+    for (uint32_t i = 0; i < n; i++) {
+        tc->cur_node = spine[i];
+        rights[i] = transduce(tc, PM_NODE_TYPE_P(spine[i], PM_AND_NODE) ? ((const pm_and_node_t *)spine[i])->right
+                                                                         : ((const pm_or_node_t *)spine[i])->right);
+    }
+    tc->cur_node = outer;
+    NODE *acc = transduce(tc, l);
+    while (n-- > 0)
+        acc = PM_NODE_TYPE_P(spine[n], PM_AND_NODE) ? ALLOC_node_and(tc->na, acc, rights[n]) : ALLOC_node_or(tc->na, acc, rights[n]);
+    free(rights);
+    free(spine);
+    return acc;
 }
 
 /* The literal shape of a `shareable_constant_value: literal` value (Ractor.__share_lit reads it): L a literal,
@@ -6166,12 +6224,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 tc->syntax_error = true;
             } else {
                 const char *const w = korb_re_literal_warning(tc->c);
-                if (UNLIKELY(w != NULL)) {
-                    char loc[300], msg[512];
-                    snprintf(loc, sizeof loc, "%s:%u", tc->fname, kp_line(tc, (const pm_node_t *)rn));
-                    snprintf(msg, sizeof msg, "%s: /%.*s/", w, (int)len, bytes);
-                    kp_stash_warn_line(tc->c, 'D', loc, msg);
-                }
+                if (UNLIKELY(w != NULL)) kp_re_literal_warn(tc, (const pm_node_t *)rn, w, bytes, len);
             }
         }
         return ALLOC_node_regexp(tc->na, bytes, len, flags | derived);
@@ -6296,11 +6349,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             unsigned lv = 1; const char *owner = NULL;
             if (strncmp(lb, "block in ", 9) == 0) owner = lb + 9;
             else if (sscanf(lb, "block (%u levels) in ", &lv) == 1 && (owner = strstr(lb, ") in ")) != NULL) owner += 5;
-            if (owner) {
-                char buf[352];
-                const int len = snprintf(buf, sizeof buf, "block (%u levels) in %s", lv + 1, owner);
-                entry->u.node_entry.blk_label = korb_intern(tc->c->vm, buf, (size_t)(len >= (int)sizeof buf ? (int)sizeof buf - 1 : len));
-            }
+            if (owner) entry->u.node_entry.blk_label = kp_block_label_levels(tc, lv + 1, owner);
         }
         korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)), kp_line(tc, node));
         NODE *en = ALLOC_node_end_block(tc->na, entry, -tc->chain, -1 - tc->chain);   /* the once cell lives in the node */
@@ -7327,14 +7376,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         bake_add(tc, &fnode->u.node_for.base_off);
         return fnode;
       }
-      case PM_AND_NODE: {
-        const pm_and_node_t *an = (const pm_and_node_t *)node;
-        return ALLOC_node_and(tc->na, transduce(tc, an->left), transduce(tc, an->right));
-      }
-      case PM_OR_NODE: {
-        const pm_or_node_t *on = (const pm_or_node_t *)node;
-        return ALLOC_node_or(tc->na, transduce(tc, on->left), transduce(tc, on->right));
-      }
+      case PM_AND_NODE:
+      case PM_OR_NODE:
+        return kp_and_or_chain(tc, node);
       case PM_RETURN_NODE: {
         const pm_return_node_t *rn = (const pm_return_node_t *)node;
         /* A `return` inside a block targets the enclosing METHOD (non-local).
@@ -8430,8 +8474,10 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
         kp_parser_free(parser, arena, options);
         if (!exit_on_error) {                        /* eval(str): caller raises SyntaxError */
             if (tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }
+            c->vm->last_syntax_sysstack = tc.stack_overflow;
             return NULL;
         }
+        if (tc.stack_overflow) { fprintf(stderr, "%s: stack level too deep (SystemStackError)\n", fname); exit(1); }
         if (tc.syntax_err) fprintf(stderr, "%s\n", tc.syntax_err);
         fprintf(stderr, "%s: syntax error (SyntaxError)\n", fname);
         exit(1);
@@ -8680,6 +8726,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     free(tc.cid_sym);
     bool serr = tc.syntax_error;
     if (serr && tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }   /* the real reason, not the generic */
+    c->vm->last_syntax_sysstack = tc.stack_overflow;
     kp_parser_free(parser, arena, options);
     if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c, ast);   /* parsed while tracing */
     return serr ? NULL : ast;   /* binding in alternative pattern → SyntaxError */
