@@ -13,7 +13,7 @@ module Enumerable
   # rb_to_int: an Integer as-is, else #to_int, else TypeError (not NoMethodError).
   def __as_int(n)
     return n if n.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
     n.to_int
   end
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
@@ -97,7 +97,7 @@ module Enumerable
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     n = args[0]
     unless n.is_a?(Integer)                # coerce via #to_int; a non-numeric arg (incl. nil) is a TypeError
-      raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
       n = n.to_int
     end
     raise ArgumentError, "attempt to take negative size" if n < 0
@@ -387,7 +387,7 @@ module Enumerable
     end
   end
   def slice_before(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     Enumerator.new do |y|
       cur = nil
       __each_el { |x| t = b ? b.call(x) : (pat[0] === x); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
@@ -395,7 +395,8 @@ module Enumerable
     end
   end
   def slice_after(*pat, &b)
-    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if b ? !pat.empty? : pat.size != 1
+    raise ArgumentError, "both pattern and block are given" if b && !pat.empty?
+    raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if !b && pat.size != 1
     Enumerator.new do |y|
       cur = []
       __each_el { |x| cur << x; t = b ? b.call(x) : (pat[0] === x); if t; y << cur; cur = []; end }
@@ -441,13 +442,13 @@ module Enumerable
     mn = mx = mnk = mxk = nil; f = true
     each { |*w|
       x = w.size <= 1 ? w[0] : w
-      k = sp ? __fbc(blk, w) : yield(x)                  # the block runs once per element
+      k = sp ? __fbc(blk, w) : (w.size != 1 && (w.empty? || blk.arity < 0)) ? yield(*w) : yield(x)                # the block runs once per element
       if f
         mn = mx = x; mnk = mxk = k; f = false
       else
-        c = (k <=> mnk); ::Kernel.__cmperr(k, mnk) if c.nil?
+        c = (k <=> mnk); ::Kernel.__cmperr(mnk, k) if c.nil?
         (mn = x; mnk = k) if c < 0
-        c = (k <=> mxk); ::Kernel.__cmperr(k, mxk) if c.nil?
+        c = (k <=> mxk); ::Kernel.__cmperr(mxk, k) if c.nil?
         (mx = x; mxk = k) if c > 0
       end
     }
@@ -480,7 +481,7 @@ module Enumerable
   end
   def filter_map(&blk); return __to_enum_sized(:filter_map) unless blk; r = []; each { |*ar| v = blk.call(*ar); r << v if v }; r; end
   alias collect_concat flat_map
-  def reverse_each(*args); return __to_enum_sized(:reverse_each, *args) unless block_given?; a = []; each(*args) { |*x| a << (x.size == 1 ? x[0] : x) }; a.reverse.each { |x| yield x }; self; end
+  def reverse_each(*args); return __to_enum_sized(:reverse_each, *args) unless block_given?; a = []; each(*args) { |*x| a << (x.size <= 1 ? x[0] : x) }; a.reverse.each { |x| yield x }; self; end
   def uniq; seen = {}; r = []; __each_el { |x| k = block_given? ? yield(x) : x; unless seen.key?(k); seen[k] = true; r << x; end }; r; end
   def each_entry(*args, &blk)
     return __to_enum_sized(:each_entry, *args) unless blk
