@@ -2270,10 +2270,7 @@ korb_raise_nested(CTX *c, korb_value *slots, const char *owner, const char *name
         if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
     }
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
-    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-    return r;
+    return korb_raise_as(c, slots + 1, slots[0], 0, "%s", msg);
 }
 /* Encoding::CompatibilityError, which lives in the prelude (nested in Encoding). */
 /* raise Encoding::CompatibilityError (a prelude class) with `msg` */
@@ -2287,10 +2284,7 @@ korb_raise_enc_compat_msg(CTX *c, korb_value *slots, const char *msg)
         if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
     }
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
-    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-    return r;
+    return korb_raise_as(c, slots + 1, slots[0], 0, "%s", msg);
 }
 RESULT
 korb_raise_enc_compat(CTX *c, korb_value *slots, uint32_t ea, uint32_t eb)
@@ -9084,6 +9078,9 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
             ? korb_ivar_get(c, klass, ID2SYM(korb_intern_lit(vm, "@__refine_target", 16))) : klass;   /* a refinement: its target */
         if (tgt == cls) vm->class_new_redefined = true;
     }
+    if (!vm->exc_initialize_redefined && vm->boot_done && mid == korb_intern_lit(vm, "initialize", 10) && KORB_CLASS_P(klass) &&
+        VAL2CLASS(klass)->exc_builtin)    /* a builtin exception class: korb_raise builds those without .new */
+        vm->exc_initialize_redefined = true;
     if (!vm->exc_set_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "set_backtrace", 13) && KORB_CLASS_P(klass) &&
         korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
         vm->exc_set_backtrace_redefined = true;
@@ -13135,6 +13132,7 @@ korb_init_exception_classes(CTX *c, korb_value *slots)
             : KORB_NIL;
         korb_value cls = korb_class_new(c, slots, name_sym, super).value;   /* never raises */
         VAL2CLASS(cls)->exc_etype = defs[i].etype;
+        VAL2CLASS(cls)->exc_builtin = 1;
         korb_const_define(c, name_sym, cls);
         if (defs[i].etype >= 0) vm->exc_name[defs[i].etype] = name_sym;
     }
@@ -16088,18 +16086,53 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
     return RESULT_OK(KORB_NIL);
 }
 
+/* CRuby's rb_raise makes the exception with .new, so a user's #initialize on a builtin exception class runs; here only after one was defined. */
+static RESULT
+korb_raise_run_initialize(CTX *c, korb_value *slots, const korb_ref eref, const korb_value msg, const uint32_t line)
+{
+    const uint32_t imid = korb_intern_lit(c->vm, "initialize", 10);
+    const korb_value ex = KORB_REF_GET(eref);
+    const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, ex), imid, NULL);
+    if (m == NULL || m->kind == KORB_METHOD_CFUNC) return RESULT_OK(KORB_NIL);
+    SLOTS_PUSH(slots, ex);
+    SLOTS_PUSH(slots, msg);
+    const RESULT r = korb_send(c, slots, imid, line, 1);
+    return r.state != KORB_NORMAL ? r : RESULT_OK(KORB_NIL);
+}
+
+static RESULT korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_value cls, const char *fmt, va_list ap) __attribute__((format(printf, 6, 0)));
+
 RESULT
 korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
            const char *fmt, ...)
 {
+    va_list ap;
+    va_start(ap, fmt);
+    const RESULT r = korb_vraise(c, slots, etype, line, KORB_NIL, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+/* raise an instance of `cls` (a builtin exception class without its own etype): its user #initialize sees the right class */
+RESULT
+korb_raise_as(CTX *c, korb_value *slots, const korb_value cls, const uint32_t line, const char *const fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const RESULT r = korb_vraise(c, slots, KORB_E_RUNTIME, line, cls, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+static RESULT
+korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_value cls, const char *fmt, va_list ap)
+{
     char sbuf[512];
     char *buf = sbuf;                      /* a longer message (a prism snippet) goes to the heap: never truncate */
     size_t cap = sizeof sbuf;
-    va_list ap, ap2;
-    va_start(ap, fmt);
+    va_list ap2;
     va_copy(ap2, ap);
     const int need = vsnprintf(sbuf, cap, fmt, ap);
-    va_end(ap);
     if (UNLIKELY(need >= 0 && (size_t)need + 256 > cap)) {   /* +256: room for the pattern-match suffixes below */
         cap = (size_t)need + 256;
         buf = malloc(cap);
@@ -16166,10 +16199,17 @@ korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
     KorbException *e = korb_alloc(c, slots, sizeof(KorbException), KORB_OBJ_EXCEPTION);
     e->etype = etype;
     e->line = line;
-    korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
+    if (UNLIKELY(KORB_CLASS_P(cls))) korb_exc_class_set(c, e, cls);
+    else korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     ARO_STORE(c, e, &e->msg, KORB_REF_GET(msg));
     const korb_value cause_v = korb_errinfo_top(c);                /* $! at raise time → #cause */
     if (cause_v != KORB_NIL && cause_v != (korb_value)e) ARO_STORE(c, e, &e->cause, cause_v);
+    if (UNLIKELY(c->vm->exc_initialize_redefined)) {
+        korb_ref xref = SLOTS_PUSH(slots, (korb_value)e);
+        const RESULT ir = korb_raise_run_initialize(c, slots, xref, KORB_REF_GET(msg), line);
+        if (ir.state != KORB_NORMAL) return ir;
+        e = VAL2EXC(KORB_REF_GET(xref));
+    }
     if (UNLIKELY(pk_mid != 0)) {                              /* NoMatchingPatternKeyError#key / #matchee */
         korb_ref eref = SLOTS_PUSH(slots, (korb_value)e);
         korb_exc_ivar_set(c, slots, eref, ID2SYM(korb_intern_lit(c->vm, "@__key", 6)), ID2SYM(pk_mid));
