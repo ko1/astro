@@ -891,9 +891,18 @@ class Enumerator
     n
   end
 
-  def with_index(offset = 0, &blk)
-    # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
-    return to_enum(:with_index, offset) { size } if !blk && __enum_mode != 2
+  def with_index(offset = (wi_omit = true; 0), &blk)
+    if !blk && __enum_mode != 2
+      # an each-like builtin enumerator stays in C: a to_enum one puts prelude frames between C #map and a
+      # refined block, which then loses its refinements (todo: the general case is still open)
+      if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv) && (offset.nil? || (offset.is_a?(Integer) && offset.between?(-(1 << 61), (1 << 61))))
+        e = __with_index_c(offset)
+        e.instance_variable_set(:@__insp, [self, :with_index, wi_omit ? [] : [offset]])
+        return e
+      end
+      # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
+      return to_enum(:with_index, offset) { size }
+    end
     i = __wi_offset(offset)
     if __enum_mode == 3                             # plain generator (may be infinite): stream, never force it
       return to_enum(:with_index, offset) { size } unless blk
