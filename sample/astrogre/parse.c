@@ -126,6 +126,7 @@ typedef struct re_parser {
     enum { AGRE_CC_DEFAULT, AGRE_CC_ASCII, AGRE_CC_UNICODE } cc_mode;
     agre_encoding_t encoding;
     bool cls_and;        /* the class being parsed has `&&`: Onigmo folds no member of it */
+    bool ruby_strict;    /* ASTROGRE_PARSE_RUBY_STRICT: Onigmo's look-behind length check (are keeps variable-length look-behind) */
     int in_lookbehind;   /* Onigmo does not widen "ss" to ß inside (?<=…) / (?<!…) */
 
     int n_groups;     /* # of capturing groups assigned so far */
@@ -1701,7 +1702,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         q->in_lookbehind += lb;
         ire_node_t *body = parse_alt(q);
         q->in_lookbehind -= lb;
-        if (lb && !q->error) re_check_lookbehind(q, body, neg_lookbehind);
+        if (lb && q->ruby_strict && !q->error) re_check_lookbehind(q, body, neg_lookbehind);
         if (re_get(q) != ')') re_error(q, "end pattern with unmatched parenthesis");
 
         (void)saved_flags;                /* every group restores: a bare (?-x) inside it ends at its ')' */
@@ -3443,6 +3444,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     q.case_insensitive = (flags & PR_FLAGS_IGNORE_CASE) != 0;
     q.multiline        = (flags & PR_FLAGS_MULTI_LINE)  != 0;
     q.extended         = (flags & PR_FLAGS_EXTENDED)    != 0;
+    q.ruby_strict      = (flags & ASTROGRE_PARSE_RUBY_STRICT) != 0;
     if (flags & PR_FLAGS_ASCII_8BIT) q.encoding = AGRE_ENC_ASCII;
     else                              q.encoding = AGRE_ENC_UTF8;
     /* PR_FLAGS_UTF_8 also maps to UTF-8 here (default). */
