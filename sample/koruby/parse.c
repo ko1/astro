@@ -7738,7 +7738,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (gn == korb_intern(tc->c->vm, "$'", 2)) { kp_note_backref(tc); return ALLOC_node_backref(tc->na, 2); }
         if (gn == korb_intern(tc->c->vm, "$+", 2)) { kp_note_backref(tc); return ALLOC_node_backref(tc->na, 3); }
         if (gn == korb_intern(tc->c->vm, "$=", 2))                /* removed: warns, always false */
-            return ALLOC_node_dollar_eq(tc->na, 0, ALLOC_node_lit(tc->na, KORB_FALSE));
+            return ALLOC_node_dollar_eq(tc->na, 0, kp_line(tc, node), ALLOC_node_lit(tc->na, KORB_FALSE));
         if (gn == korb_intern(tc->c->vm, "$FILENAME", 9))         /* virtual: ARGF.filename (opens the first file) */
             return kp_send0(tc, korb_intern(tc->c->vm, "filename", 8), kp_line(tc, node),
                             KP_CONST(tc, korb_intern(tc->c->vm, "ARGF", 4), 0, INT32_MIN, INT32_MIN, 0));
@@ -7764,7 +7764,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         return ALLOC_node_backref(tc->na, kind);
       }
       case PM_GLOBAL_VARIABLE_WRITE_NODE: {
-        { NODE *ro = kp_gvar_readonly_write(tc, node, ((const pm_global_variable_write_node_t *)node)->name); if (ro) return ro; }
+        { NODE *ro = kp_gvar_readonly_write(tc, node, ((const pm_global_variable_write_node_t *)node)->name);
+          if (ro) return ALLOC_node_seq(tc->na, transduce(tc, ((const pm_global_variable_write_node_t *)node)->value), ro); }   /* CRuby evaluates the value first */
         { const uint32_t wn = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_write_node_t *)node)->name));
           if (wn == korb_intern(tc->c->vm, "$~", 2)) kp_note_backref(tc);   /* `$~ = v` is frame-local too */
           if (wn == korb_intern(tc->c->vm, "$_", 2)) kp_note_lastline(tc); }
@@ -7784,7 +7785,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return kp_send1(tc, korb_intern(tc->c->vm, "__dot_set", 9), kp_line(tc, node), recv, arg);
         }
         if (strcmp(korb_sym_name(tc->c->vm, name), "$=") == 0)   /* write is warned and dropped */
-            return ALLOC_node_dollar_eq(tc->na, 1, transduce(tc, gw->value));
+            return ALLOC_node_dollar_eq(tc->na, 1, kp_line(tc, node), transduce(tc, gw->value));
         {   /* deprecated separator globals warn (verbose) on a non-nil write */
             static const char *const dep[] = { "$/", "$-0", "$\\", "$,", "$;", "$-F", "$=", NULL };
             const char *const rn = korb_sym_name(tc->c->vm, name);
