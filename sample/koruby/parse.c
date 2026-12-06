@@ -57,6 +57,7 @@ struct kp_frame {
     bool anon_cref_method;    /* a method defined in such a body: its cref is that unnamed class, which only
                                * the frame's method-entry cell can name at runtime */
     bool anon_class_block;    /* a block written in such a body: self (the class) names the cref */
+    bool dyn_base_body;       /* `class expr::C`: C is found by the frame's class, not by name (node_nesting) */
     bool sclass_of_self;      /* `class << self`: Module.nesting shows the enclosing class's singleton (node_nesting) */
     uint32_t method_params;   /* enclosing def's positional param count — for forwarding super */
     bool depth_shift;         /* END { } body: prism resolved its locals against the ENCLOSING scope
@@ -161,6 +162,7 @@ struct kp_ctx {
      * resolve, but a `binding` the source takes must NOT report it as its cref
      * (pry's Object#__binding__ is `class_eval("binding")` on a Class.new). */
     bool seed_cref_is_caller;
+    bool inst_eval_head;      /* instance_eval(String): Module.nesting at the top is headed by the receiver (node_nesting dyn_inner 2) */
     uint32_t seed_class_name;
     const uint32_t *seed_chain;
     uint32_t seed_chain_len;
@@ -714,6 +716,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->anon_cref_method = false;
     f->anon_class_block = false;
     f->sclass_of_self = false;
+    f->dyn_base_body = false;
     f->max_ref_depth = 0;
     f->yield_depth = 0;
     f->loop_depth = 0;
@@ -3548,7 +3551,23 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
           strcmp(kp_cid_cstr(tc, ((const pm_constant_path_node_t *)cn->receiver)->name), "Module") == 0))) {
         uint32_t n;
         const uint32_t *const baked = kp_nesting_baked(tc, &n);
-        return ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n);
+        /* the innermost level a `class expr::C` body: its class comes from self (or the method entry) at run time */
+        uint32_t dyn_inner = 0;
+        for (const struct kp_frame *f = tc->frame; f && !dyn_inner; f = f->prev) {
+            if (f->class_name_sym != 0 || f->sclass_of_self) { dyn_inner = f->dyn_base_body; break; }
+        }
+        if (tc->inst_eval_head) {                         /* instance_eval(String): headed by the receiver, if only blocks lie between */
+            bool top = true;
+            for (const struct kp_frame *f = tc->frame; f && f->prev; f = f->prev)
+                if (f->method_mid != 0 || f->dm_body || f->class_name_sym != 0 || f->sclass_of_self || f->anon_class_body) top = false;
+            if (top) dyn_inner = 2;
+        }
+        NODE *nn = ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n, dyn_inner,
+                                      dyn_inner ? -1 - tc->chain : INT32_MIN,
+                                      dyn_inner && tc->frame->anon_cref_method ? -4 - tc->chain : INT32_MIN);
+        if (dyn_inner) bake_add(tc, &nn->u.node_nesting.self_off);
+        if (dyn_inner && tc->frame->anon_cref_method) bake_add(tc, &nn->u.node_nesting.dc_off);
+        return nn;
     }
 
     /* `recv&.m(...)`.  The operator / aref fast paths below build nodes that
@@ -4567,6 +4586,7 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `class m::X`: which X is per run */
+    tc->frame->dyn_base_body = dyn_base != NULL;
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'c', name_sym);   /* backtrace label; blocks inside read it */
     NODE *body;
     if (cn->body == NULL)
@@ -5061,6 +5081,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;   /* see the class body */
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `module m::X`: which X is per run */
+    tc->frame->dyn_base_body = dyn_base != NULL;
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'm', name_sym);
     NODE *body;
     if (mn->body == NULL)
@@ -8341,7 +8362,9 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
         .seed_chain = cref_chain,
         .seed_chain_len = cref_chain_len,
         .in_eval = in_eval,
+        .inst_eval_head = c->vm->parse_inst_eval,
     };
+    c->vm->parse_inst_eval = false;                  /* this parse only, not an eval the string runs */
     korb_note_source(c->vm, fname, src, len, first_line, in_eval);
     tc.cov_fi = UNLIKELY(c->vm->cov_state != 0) ? korb_cov_attach(c->vm, fname, src, len, first_line, in_eval) : -1;
     tc.tr_ok = fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) != 0;
@@ -8590,7 +8613,8 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
                          .seed_cref_is_caller = cref_is_caller,
                          .in_eval = true, .eval_outer = outer, .eval_outer_cnt = outer_levels,
-                         .eval_trio = c->vm->parse_eval_trio };
+                         .eval_trio = c->vm->parse_eval_trio, .inst_eval_head = c->vm->parse_inst_eval };
+    c->vm->parse_inst_eval = false;                  /* this parse only, not an eval the string runs */
     korb_note_source(c->vm, fname, src, len, first_line, true);
     tc.cov_fi = UNLIKELY(c->vm->cov_state != 0) ? korb_cov_attach(c->vm, fname, src, len, first_line, true) : -1;
     tc.tr_ok = fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) != 0;

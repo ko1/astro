@@ -12324,6 +12324,14 @@ static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value 
     const korb_value ov = korb_klass_override_get(vm, v);
     return (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton) ? ov : KORB_NIL;
 }
+/* The innermost Module.nesting level of an instance_eval(String): the receiver's singleton class (a class's always; an
+ * object's only if it has one already, CRuby does not make one for it), else its class. */
+RESULT korb_eval_nesting_head(CTX *c, korb_value *slots, const korb_value recv)
+{
+    if (KORB_CLASS_P(recv)) return korb_obj_singleton(c, slots, recv);
+    const korb_value own = korb_own_singleton_class(c->vm, recv);
+    return RESULT_OK(KORB_CLASS_P(own) && !VAL2CLASS(own)->eval_only ? own : korb_class_obj_of(c, recv));   /* eval_only: born for this eval */
+}
 /* the class a builtin's own fields name: an Exception's exc_class / etype, a lazy Enumerator; else its tag's */
 static korb_value
 korb_field_klass(struct korb_vm *const vm, const korb_value v)

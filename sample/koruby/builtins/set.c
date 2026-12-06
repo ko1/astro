@@ -3769,6 +3769,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         if (singleton_definee && bind_ptr)
             c->cvar_cref = korb_cvar_self_class_pub(c, VAL2BIND(*bind_ptr)->self);
         RESULT er;
+        c->vm->parse_inst_eval = singleton_definee;      /* taken by the parse; cleared below if it never got there */
         if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = a.p + KORB_FLINK_OFF;
         if (bind_ptr) {                                    /* caller binding → its locals are visible + written back */
             slots[0] = src;
@@ -3779,6 +3780,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
             if (singleton_definee) c->eval_outer_cref = korb_caller_method_cref(c, a.p - 3);
             er = korb_eval_str_self(c, slots, src, KORB_REF_GET(self), fname, line, cref);
         }
+        c->vm->parse_inst_eval = false;
         korb_cref_pop(c);
         korb_refine_pop(c);
         korb_vis_leave(KORB_REF_GET(self), saved_vis);

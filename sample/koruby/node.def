@@ -4565,7 +4565,7 @@ node_undef_dyn(CTX *c, NODE *n, korb_value *slots, korb_value name@child, int32_
 // names (innermost first), resolving each to its live class object.  Names that
 // don't resolve to a class (anonymous / not yet defined) are skipped.
 NODE_DEF @noinline
-node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t name_cnt)
+node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t name_cnt, uint32_t dyn_inner, int32_t self_off, int32_t dc_off)
 {
     (void)n;
     const uint32_t *const ids = (const uint32_t *)(const void *)name_syms;   /* innermost first; UINT32_MAX = `class << self` */
@@ -4582,7 +4582,19 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, const char *name_syms, uint32_t
         prefix[cnt - 1 - i] = nn;                                             /* names up to and including level ids[cnt-1-i] */
     }
     korb_value prev = KORB_NIL;
+    if (dyn_inner == 2) {                                                     /* instance_eval(String) at its top: the receiver (self) heads the nesting */
+        slots[1] = UNWRAP(korb_eval_nesting_head(c, slots + 2, slots[self_off]));
+        CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
+        if (!AROH_IS_GC_OBJECT(slots[self_off])) prev = slots[1];             /* nil / Integer: the seed names that class too, once is enough */
+    }
     for (uint32_t i = 0; i < cnt; i++) {
+        if (i == 0 && dyn_inner == 1) {                                            /* `class expr::C`: no name finds it, the frame's class does */
+            const korb_value self = slots[self_off];
+            const korb_value cls = KORB_CLASS_P(self) ? self : dc_off != INT32_MIN ? korb_body_cref(c, self, slots[dc_off], 0) : KORB_NIL;
+            if (KORB_CLASS_P(cls)) CHECK(korb_ary_push_val(c, slots + 1, arr, cls));
+            prev = KORB_NIL;
+            continue;
+        }
         if (ids[i] == UINT32_MAX) {                                           /* `class << self` in the class one level out */
             const korb_value outer = prefix[i] ? korb_cref_resolve(c->vm, chain, prefix[i], 0) : KORB_NIL;
             if (!KORB_CLASS_P(outer)) continue;

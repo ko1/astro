@@ -48,12 +48,12 @@
   `module X` の入れ先・定数の書きにも広げた（jira-ruby）。残り: トップレベルのブロックと eval のトップレベル（FID_MAIN）の読み、
   defined?（node_defined_const。fb_off のオペランドが無い）、Module.nesting の中身（無名の名前空間で CRuby と違う）。（w19 / w20 10/27）
 - [P2][M] **Thread#name= が native thread の名前（/proc/self/task/<tid>/comm）に出ない**: test_thread の test_thread_name_native / test_thread_name_after_join / test_thread_name_set_before_start。koruby は green thread で、native_thread_id は走っている thread だけ整数を返し（止まっている thread は nil）、名前も pthread_setname_np へ流していない。M:N の設計の帰結で、直すなら「今 native に載った thread の名前を載った時に設定」になる（要設計）。（11/27）
-- [P2][S] **`class (expr)::C` の本体の Module.nesting から C の段が落ちる**: `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
+- [x] [P2][S] **`class (expr)::C` の本体の Module.nesting から C の段が落ちる** — **直した（2026-12-06、本体・本体の中のブロック・メソッド）**。node_nesting に dyn_inner / self_off / dc_off を足し、最内の段が `class expr::C` なら本体の self（メソッドでは entry cell から korb_body_cref）で引く。**残り**: メソッドの中の eval で取った binding の nesting（node_binding の nest）は未着手、`class (expr)::C` の中にさらに `class D` を書いた D の段（名前の鎖で引けない）も落ちる。以下は直す前の記述: `class (expr)::C`（式が基の class）を名前のある本体・メソッドの中に書くと、その本体の Module.nesting から C の段が落ちる
   （`class KzQ; class (Module.new)::C; Module.nesting; end; end` が CRuby `[#<Module>::C, KzQ]`、koruby `[KzQ]`）。メソッドの中の
   eval で同じ形の本体で取った binding も、nesting が `[KzT]`（`@@cvar` を KzT のものとして引くのは 10/28 に直した:
   名前の無い本体で直接取った binding は self を cref にする。repl_type_completor は揃った）。node_nesting / node_binding の nest は段を名前の鎖で引き直していて、その C は名前で
   引けない。トップレベルに書いたものは引ける。フレームのクラス（本体の self）から引けば直る見込み（未着手、10/27）。（w19 / w20 10/27）
-- [P2][S] **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない**: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
+- [P2][S] **instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない** — **一部直した（2026-12-06）**: 文字列の最上段（ブロックの中を含む）では受け手が先頭に出る（クラス受け手は特異クラス、普通のオブジェクトは自前の特異クラスがあればそれ、無ければそのクラス、nil / Integer はそのクラス。CRuby と一致）。parse_inst_eval → tc.inst_eval_head → node_nesting dyn_inner=2。**残り**: 文字列の中の `def` したメソッドの中の Module.nesting（CRuby は特異クラスが先頭、koruby は出ない）、文字列の中の `class Bar; Module.nesting; end`（CRuby `[Bar, 特異クラス]`、koruby `[Bar]`）。以下は直す前の記述: instance_eval(String) の Module.nesting に受け手の特異クラスの段が出ない（CRuby は `[Outer::Ctx, Outer::Proc1]`、koruby は
   `[Outer::Proc1]`。トップレベルで呼ぶと CRuby `[Outer::Proc1]` / koruby `[]`）。定数の探索は 10/27 に直した（sprockets）。
   class_eval(String) は受け手の名前空間（enclosing）も探す（rake の FileUtilsExt のため。CRuby は探さない）。（w19 / w20 10/27）
 - [P2][M] **`Class.method(:new).owner` が Class（CRuby は特異メソッド）**: CRuby master では Class.new・String.new・Array.new・IO.new ほかが特異メソッド（`Class.method(:new).owner` が `#<Class:Class>`、
