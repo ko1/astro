@@ -3872,6 +3872,7 @@ static RESULT korb_m_str_index(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 
 static RESULT korb_m_str_to_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);   /* rb_str_to_i: arity before the radix */
     CHECK(korb_str_need_ascii_compat(c, slots, KORB_REF_GET(self)));
     int base = 10;
     bool have_base = false;
@@ -5212,6 +5213,10 @@ static RESULT korb_tr_bang_two(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(matched ? KORB_REF_GET(self) : KORB_NIL);
 }
 static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len == 0 && KORB_SLICE_LEN(a) == 2)) {   /* tr_trans: args checked, then nil before the frozen check */
+        CHECK(korb_m_str_tr(c, slots, self, a));
+        return RESULT_OK(KORB_NIL);
+    }
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr!");
     if (KORB_SLICE_LEN(a) == 1) {                       /* Ruby 4.1 hash form */
@@ -5230,6 +5235,10 @@ static RESULT korb_m_str_tr_bang(CTX *c, korb_value *slots, korb_ref self, korb_
     return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr);
 }
 static RESULT korb_m_str_tr_s_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len == 0 && KORB_SLICE_LEN(a) == 2)) {   /* tr_trans: args checked, then nil before the frozen check */
+        CHECK(korb_m_str_tr_s(c, slots, self, a));
+        return RESULT_OK(KORB_NIL);
+    }
     KORB_STR_MODIFY(c, slots, self);
     KORB_STR_WIDE_TR("tr_s!");
     return korb_tr_bang_two(c, slots, self, a, korb_m_str_tr_s);

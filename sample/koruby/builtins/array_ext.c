@@ -1544,6 +1544,8 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 const RESULT r = korb_check_funcall(c, slots + 2, &cv, to_ary_id);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (r.value == KORB_TRUE && KORB_ARRAY_P(cv)) { slots[1] = cv; done = true; }
+                else if (UNLIKELY(r.value == KORB_TRUE && cv != KORB_NIL))   /* rb_check_array_type: a non-nil non-Array */
+                    return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[1]), korb_coerce_name(c, slots[1]), korb_coerce_name(c, cv));
             }
             const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
                 ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;

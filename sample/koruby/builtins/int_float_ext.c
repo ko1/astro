@@ -1007,6 +1007,8 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
                 korb_value cv = slots[0];
                 const RESULT cr = korb_check_funcall(c, slots + 1, &cv, korb_intern_lit(c->vm, "to_ary", 6));
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (UNLIKELY(cr.value != KORB_FALSE && !KORB_ARRAY_P(cv)))
+                    return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, cv));
                 slots[0] = cv;
             }
             if (UNLIKELY(!KORB_ARRAY_P(slots[0])))
