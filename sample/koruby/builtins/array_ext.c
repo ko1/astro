@@ -361,6 +361,12 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 if (KORB_FLOAT_P(e) && (korb_float_val(e) >= 0x1p63 || korb_float_val(e) < -0x1p63) && isfinite(korb_float_val(e))) {   /* the Bignum conversion of a huge Float */
                     errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break;
                 }
+                if (KORB_RATIONAL_P(e)) {   /* its truncated Integer, checked as a Bignum is below (no allocation here) */
+                    korb_mp_t rz; korb_mp_init(rz); korb_pack_rat_trunc(e, rz);
+                    const bool fits = korb_mp_fits_slong_p(rz);   /* a fitting one takes the Fixnum path below */
+                    korb_mp_clear(rz);
+                    if (!fits) { errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break; }
+                }
                 if (KORB_BIGNUM_P(e)) {   /* not wrapped to 64 bits; one past `long` fails the conversion first (CRuby) */
                     errtype = KORB_E_RANGE;
                     errmsg = korb_mp_fits_slong_p(VAL2BIG(e)->z) ? "pack(U): value out of range" : "bignum too big to convert into 'long'";
@@ -411,6 +417,15 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                         free(g); korb_mp_clear(fz);
                         continue;
                     }
+                }
+                if (KORB_RATIONAL_P(e)) {                      /* its truncated Integer, at full precision */
+                    korb_mp_t rz; korb_mp_init(rz); korb_pack_rat_trunc(e, rz);
+                    if (korb_mp_sgn(rz) < 0) { korb_mp_clear(rz); errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
+                    size_t n = 0;
+                    uint8_t *const g = korb_mp_groups7(rz, 1, &n);
+                    while (n) { n--; PK_PUT((uint8_t)(g[n] | (n ? 0x80 : 0))); }
+                    free(g); korb_mp_clear(rz);
+                    continue;
                 }
                 if (KORB_BIGNUM_P(e)) {                        /* beyond 64 bits: 7-bit groups off the mpz */
                     if (korb_mp_sgn(VAL2BIG(e)->z) < 0) { errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
