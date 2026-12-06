@@ -179,6 +179,7 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
+- [P3][S] **自分を含む別々の Set 同士の `a == b` が CRuby は false、koruby は true**: (2026-12-06、todoK が見つけた) `a = Set[1]; a << a; b = Set[1]; b << b; a == b`。koruby の Set#== は自分の各要素を相手の表で探し、自分を含む要素の比較が再帰で true になる。CRuby は挿入時の hash で探すので見つからない。todoK の前（master）のバイナリでも true で、今回の退行ではない。
 - [P3][S] **`Math.log(2**2000, 2**1500)` が koruby 10.615384615384615、CRuby 1.3333333333333333**（range_duck_compat_1018.rb の log 行）: 手元・sp3 の両方で同じ。gate は NEW にしていないので、gate が使い回す CRuby 出力も古いか既知扱いの可能性（未確認、2026-12-04）。底が大きな Bignum のときの換算の誤り。
 - [P2][M] **Regexp の `timeout:` が照合を打ち切らない**: `Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)` で `("x"*15 + "B"*10 + "a"*5000).match?(re, 25)` が
   CRuby は 0.01 秒で Regexp::TimeoutError、koruby は 15 秒の上限まで返らない（指数時間のまま）。CRuby の test_string の test_scan_timeout（11/09 の 28da40d217 で追加）で
