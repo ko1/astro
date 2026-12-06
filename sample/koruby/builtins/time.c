@@ -709,7 +709,6 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
          * TypeError), so check the class before asking.  A Complex is one too
          * (its #to_r names the RangeError). */
         if ((korb_obj_is_numeric(c, v) || KORB_COMPLEX_P(v)) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_r", 4))) {
-            tried_r = true;                                /* a wrong-typed #to_r is final (CRuby's num_exact) */
             slots[0] = v;
             RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
