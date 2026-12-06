@@ -1512,7 +1512,7 @@ typedef struct { const char *(*fn)(void); } korb_nogc_re_msg;
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *); } korb_re_exec_fn_t;
 typedef struct { int (*fn)(const char *, size_t, unsigned, unsigned *, unsigned *); } korb_re_handle_fn_t;
 typedef struct { int (*fn)(unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *, const void *); } korb_re_exec_h_fn_t;
-typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *); } korb_re_named_fn_t;
+typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, uint32_t *); } korb_re_named_fn_t;
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;

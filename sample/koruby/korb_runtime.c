@@ -6473,7 +6473,7 @@ static const char *korb_re_error(struct korb_vm *vm) {
  * libkoruby-regex-wasm.a; astrogre internals renamed to avoid symbol
  * clashes).  Same koruby_re_* API the dlsym path resolves. */
 extern int koruby_re_exec(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *);
-extern const char *koruby_re_named(const char *, size_t, unsigned, int, int *);
+extern const char *koruby_re_named(const char *, size_t, unsigned, int, int *, uint32_t *);
 extern int koruby_re_name_groups(const char *, size_t, unsigned, const char *, size_t, int *, int);
 extern int koruby_re_valid(const char *, size_t, unsigned);
 extern void koruby_re_set_stack_floor(const void *);
@@ -22015,17 +22015,17 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         fputs("#<MatchData ", fp);
         for (uint32_t i = 0; 2 * i + 1 < off->len; i++) {
             const long b = FIX2LONG(korb_ary_ptr(off)[2 * i]), e = FIX2LONG(korb_ary_ptr(off)[2 * i + 1]);
-            const char *name = NULL;                      /* a named group shows its name */
+            const char *name = NULL; uint32_t namel = 0;   /* a named group shows its name */
             if (i && nf.fn) {
                 const KorbString *const pat = VAL2STR(VAL2RE(md->regexp)->source);
                 for (int k = 0; ; k++) {
                     int gi = -1;
-                    const char *const gn = nf.fn(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi);
+                    uint32_t gnl = 0; const char *const gn = nf.fn(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi, &gnl);
                     if (gn == NULL) break;
-                    if (gi == (int)i) { name = gn; break; }
+                    if (gi == (int)i) { name = gn; namel = gnl; break; }
                 }
             }
-            if (i && name) fprintf(fp, " %s:", name);
+            if (i && name) { fputc(0x20, fp); fwrite(name, 1, namel, fp); fputc(0x3a, fp); }
             else if (i) fprintf(fp, " %u:", i);
             if (b >= 0) korb_fprint_quoted(fp, korb_md_bytes(md) + b, (uint32_t)(e - b));   /* the text at the match, taken here: not held across korb_re_load / the names lookup */
             else fputs("nil", fp);
