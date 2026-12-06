@@ -343,7 +343,7 @@
   1 反復 1 C フレームになり stack overflow（rexml parse/test_entity_declaration・test_attribute_list_declaration の
   linear_performance）。設計検討中。（09/27）
 - [P2][M][推定] **JSON::ResumableParser が無い**: JSON::ResumableParser は未移植 (json 3.0.2 の純 Ruby 移植 lib/json/ext/parser.rb に無い)。（drop-in 09/26）
-- [P2][S] **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
+- [x] (2026-12-06 直した: generator.rb の gen ↔ array/object の相互再帰を、明示スタックの nested ループ（nested_enter / nested_array_step / nested_object_step）に置き換えた。Array 50,000 段・Hash 10,000 段・混在 8,000 段が通る。CRuby も Hash 50,000 段は SystemStackError。rubyharness t/hand/json_generate_deep_1206.rb) [P2][S] **JSON.generate の深い入れ子で SystemStackError**: JSON.generate の深い入れ子: koruby 4,000〜8,000 段で SystemStackError（CRuby の C 実装は 50,000 段まで）。
   lib/json/ext/generator.rb の gen ↔ array/object が Ruby 再帰。gen が省略可能引数を持つので汎用の引数束縛経路
   （korb_invoke_method）を通り、その C フレームが大きかった（エラーメッセージ用の配列: 936 → 424 byte に縮めて
   2,000〜4,000 段 → 4,000〜8,000 段）。明示スタックの反復に書き直すのが本筋。parse は反復なので 100,000 段でも通る。（drop-in 09/26）
