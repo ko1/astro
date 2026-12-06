@@ -2,8 +2,10 @@
 
 ASTro の code store (`runtime/astro_code_store.c`) は runtime で `SD_<hash>.c` を
 吐き → `make` で `all.so` にリンク → `dlopen` + `dlsym` で dispatcher を差し替える、
-という仕組み。この際に踏んだ罠と暫定対処を残しておく。将来「自前ローダー」
-(todo で検討中の copy & patch 方式) に置き換わるとほとんど不要になる。
+という仕組み。この際に踏んだ罠と暫定対処を残しておく。
+patch SD をコピーで読む自前ローダ (`runtime/astro_loader.c`) は実装済みだが、使うのは opt-in した言語
+(2026-12-06 時点で koruby だけ) の x86-64 Linux だけで、他は dlopen のまま。patch ストアでも名前だけの
+`all.so` は dlopen する ([idea_code_store.md](./idea_code_store.md) §2.2)。
 
 ## 罠 1: `dlopen(3)` はパス名キャッシュ
 
@@ -35,12 +37,11 @@ int main() {
 EOF
 ```
 
-**暫定対処** (`astro_cs_reload`): リロードごとに `all.<N>.so` (`N` は世代
-カウンタ) というユニークなパス名でハードリンク (or cp) してから `dlopen`。
+**暫定対処** (`astro_cs_reload`): リロードごとに `all.<pid>.<N>.so` (`N` は世代
+カウンタ、pid は同時に動く別プロセスとの衝突よけ) というユニークなパス名でハードリンク
+(別ファイルシステムなら cp) してから `dlopen` し、すぐ unlink する。dlopen 中は inode が残るので
+動いているコードは壊れず、ディレクトリには何も残らない。
 古いハンドルは dlclose しない — 既存ノードが関数ポインタを持っている。
-
-副作用: `all.<N>.so` がプロセス寿命中累積する。起動時 (`astro_cs_init`) に
-`all.[0-9]*.so` を掃除して持ち越さない。
 
 ## 罠 2: `all.so` を上書き中に読まれる可能性
 
@@ -53,8 +54,8 @@ EOF
 
 ## 罠 3: ノードは古い dlopen ハンドルを参照し続ける
 
-`swap_dispatcher` で AST ノードの `dispatcher` を書き換えた後、そのポインタは
-特定の `all.<N>.so` の内部を指している。その .so を dlclose してしまうと
+`astro_cs_load` などで AST ノードの `dispatcher` を書き換えた後、そのポインタは
+特定の `all.<pid>.<N>.so` の内部を指している。その .so を dlclose してしまうと
 ノードの次回 EVAL が無効ポインタ呼び出しになる。
 
 **暫定対処**: dlclose しない。マップは process 終了まで残す。`all.<N>.so`
@@ -99,9 +100,10 @@ koruby の実装は `main.c` の `ensure_preload` / `bake_code_store`、
 - dlclose できない → ページ単位で個別に mmap しておけば不要部分だけ
   munmap できる
 
-todo (sample/abruby/docs/todo.md §ノードフィールドのロード時解決) にある
-"copy & patch + ELF relocation" 方式はこれらを一掃するので、ASTro として
-中長期的にはそちら。それまでは本メモの暫定対処で運用する。
+"copy & patch + ELF relocation" 方式のローダは 2026-09 から `runtime/astro_loader.c` にある
+(x86-64 Linux、`ASTRO_NODEHEAD_POOL` で opt-in した言語だけ。設計は
+[idea_code_store.md](./idea_code_store.md) 第 2 章)。plain / pool の SD は今も dlopen なので、
+本メモの暫定対処はそのまま要る。
 
 ## 参考
 

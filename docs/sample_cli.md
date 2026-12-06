@@ -104,7 +104,7 @@ Everything else runs: a plain invocation by default, and `--pg-compile` /
 tables below show every combination.
 
 > Canonical behaviour = the "naruby pattern" below.  A few samples still
-> always-run on `--aot-compile` (the older "koruby pattern", no bake-only
+> always-run on `--aot-compile` (the older "koruby pattern", named after koruby's earlier behaviour — koruby itself now follows the run convention; no bake-only
 > mode) — deviations to be aligned, see [Part 3](#part-3--per-sample-status).
 
 **Runtime mode** (no `--build` — bakes into / auto-loads `code_store/`;
@@ -428,10 +428,10 @@ including the run convention.
 |---|---|---|
 | calc | ✅ done | `--no-compile` → `--plain`.  [main.c](../sample/calc/main.c). |
 | naruby | ✅ done | Canonical run convention (`--aot-compile` bakes only; `--run` to also run).  Old `-i`/`-c`/`-p`/`--aot`/`--aot-compile-first`/`--pg` removed; sample-only `--ccs`/`-s`/`-b`/`-j` kept.  [main.c](../sample/naruby/main.c). |
-| koruby | ✅ done | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  [main.c](../sample/coruby/backup/koruby/main.c)（旧 koruby、2026-12-05 に退避）. |
+| coruby/backup/koruby (old koruby, libgc) | ✅ done (archived) | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  Moved out of `sample/koruby/` on 2026-12-05; its build has not been checked since.  [main.c](../sample/coruby/backup/koruby/main.c). |
 | baruby | ⏳ pending | naruby fork — same flag set / mapping as naruby. |
 | baruby_precise | ✅ done | naruby-pattern (canonical run convention).  [main.c](../sample/baruby_precise/main.c). |
-| koruby | ✅ done | Canonical run convention (`--aot-compile` bakes without running — the code repo is populated at *parse* time, so the no-run bake is still complete; `--run` to also run).  `--build` unsupported (M0).  [main.c](../sample/koruby/main.c). |
+| koruby | ✅ done | Canonical run convention (`--aot-compile` bakes without running — the code repo is populated at *parse* time, so the no-run bake is still complete; `--run` to also run).  `--build OUT` is implemented in main.c (bake + emit + link a standalone executable; checked in the code on 2026-12-06, not run).  Renamed from koruby_precise on 2026-12-05.  [main.c](../sample/koruby/main.c). |
 | **ascheme** | ⚠️ **deviates** | "koruby pattern" — AOT always implies run.  To align to the `--run` convention.  [main.c](../sample/ascheme/main.c). |
 | **ascheme_precise** | ⚠️ **deviates** | "koruby pattern" — AOT always implies run.  To align to the `--run` convention.  [main.c](../sample/ascheme_precise/main.c). |
 | abruby | n/a | CRuby C extension (ships its own standalone `--compiled-only`). |

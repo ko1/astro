@@ -55,7 +55,7 @@ JIT の予備評価 (PPL2026) は [idea_jit.md](./idea_jit.md) §7 を参照。
 |---|---|
 | `calc` | 6 ノードの最小チュートリアル |
 | `abruby` | CRuby C 拡張版 Ruby サブセット (VALUE / Prism / GC を流用) |
-| `koruby` | スタンドアロン Ruby、**optcarrot 完走** |
+| `koruby` | スタンドアロン Ruby (precise moving GC、CRuby drop-in が目標)。optcarrot は CRuby と checksum 一致。2026-12-05 に koruby_precise から改名 (旧 libgc 版は `sample/coruby/backup/koruby/`) |
 | `luastro` / `jstro` / `pystro` | Lua 5.4 / JS ES2023 / Python 3 サブセット |
 | `ascheme` / `astocaml` / `asom` | R5RS Scheme / OCaml サブセット / SOM Smalltalk |
 | `pascalast` / `castro` | Pascal / C サブセット (静的型) |

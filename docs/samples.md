@@ -15,6 +15,15 @@ JSON Schema の `arjsv`、CEL の `arcel`)。サンプルのうち 3 つ
 最後の §8 で、これだけサンプルが揃ったところで見えてきた
 **ASTro フレームワーク自身の Pros / Cons** をまとめる。
 
+> **2026-12-06 の注**: 本文は 2026-05 末の 27 サンプル時点のもの。その後:
+> - `sample/koruby` は 2026-12-05 に koruby_precise を改名したもの (slots ABI の v2 + precise moving GC)。
+>   §3 以降の `koruby` の記述 (libgc・node 数 119・CLI・optcarrot の数字など) は **旧 koruby** の話で、
+>   旧 koruby は `sample/coruby/backup/koruby/` に退避した。§1 / §2 の `koruby` の行だけ今のものに直した。
+> - 本書に無い sample: `ascheme_precise` (ascheme を precise GC framework に移したもの。§1 / §2 に行を足した)、
+>   `coruby` (計画中 2026-12-05: koruby を保守的 GC で作り、正確な GC と比べる)。
+> - precise GC の backend は 15 個 (`copy_gen_inc` と `copy_scramble` は廃止。[gc_runtime.md](./gc_runtime.md))。
+> - 今のサンプル一覧はリポジトリ直下の `CLAUDE.md`。
+
 ---
 
 ## 1. 言語ラインナップ
@@ -28,11 +37,12 @@ JSON Schema の `arjsv`、CEL の `arcel`)。サンプルのうち 3 つ
 | `pascalast` | Pascal | 命令型, 静的 | 静 | int+real+set | record / 1D・2D 配列 / file I/O / try/except / OOP |
 | `naruby` | Ruby サブセット | 命令型, 動的 | 動 (整数のみ) | int64 | **論文評価用** — 1 バイナリで 4 モード切替 |
 | `baruby` | Ruby サブセット | 命令型, 動的 | 動 | int64 + Array + String | naruby fork + libgc、 **統一 GC framework testbed の最初の対象** (LSB-tagged VALUE / parse-time method desugar) |
-| `baruby_precise` | Ruby サブセット | 命令型, 動的 | 動 | int64 + Array + String | baruby fork + **precise rooting (sp[] spill)** + framework GC `runtime/precise_gc/` の **16 種類の backend** を `make GC=<name>` で切替えて比較する testbed (iter 74 で sample から framework に extract) |
+| `baruby_precise` | Ruby サブセット | 命令型, 動的 | 動 | int64 + Array + String | baruby fork + **precise rooting (sp[] spill)** + framework GC `runtime/precise_gc/` の **15 種類の backend** を `make GC=<name>` で切替えて比較する testbed (iter 74 で sample から framework に extract) |
 | `abruby` | Ruby サブセット | OO, 動的 | 動 | CRuby 互換 | **CRuby C 拡張** (VALUE / Prism / GC を流用) |
-| `koruby` | Ruby サブセット | OO, 動的 | 動 | int + GMP bignum + float | スタンドアロン全機能 Ruby、**optcarrot 完走** |
+| `koruby` | Ruby | OO, 動的 | 動 | CRuby 互換 | 2026-12-05 に koruby_precise から改名。slots ABI (v2) + **precise moving GC** (既定 `copy_gen`)、CRuby drop-in が目標。optcarrot は CRuby と checksum 一致 (`sample/koruby/README.md`)。旧 koruby (libgc) は `sample/coruby/backup/koruby/` |
 | `aforth` | Forth | スタックマシン, 静的 | 動 (cell 単位) | int64 | **すべての word (組み込み + ユーザ定義) が AST NODE** — 伝統的な threaded code を使わず ASTro 流に AST で表現 |
 | `ascheme` | R5RS Scheme | 関数型 | 動 | 完全数値タワー (GMP 含む) | call/cc, multi-value, port, 完全な末尾呼出最適化 |
+| `ascheme_precise` | R5RS Scheme | 関数型 | 動 | (ascheme と同じ) | ascheme fork、libgc → precise GC framework (`runtime/precise_gc/`) に移したもの |
 | `asom` | SOM (Smalltalk) | 純 OO, 動的 | 動 | int+double+bignum | AreWeFastYet 16 本完走 / SOM TestSuite 100% |
 | `astocaml` | OCaml サブセット | 関数型, 静的 | 静 | int+float | variant / record / class / module / lazy / 末尾呼出最適化 |
 | `asml` | Standard ML サブセット | 関数型, 静的 | 静 | int+real | **HM full** (Algorithm W + value restriction) / datatype / record / pattern match / **型駆動 dispatcher 特殊化** / SML/NJ v110.79 比 fib AOT 1.8×, strcat 2.7× 速 |
@@ -64,15 +74,15 @@ JSON Schema の `arjsv`、CEL の `arcel`)。サンプルのうち 3 つ
 Ruby サブセット系には階層がある:
 - `naruby` (32 nodes, 整数のみ) ← 論文評価ベース
 - `baruby` (52 nodes, +Array/String/libgc) ← GC testbed の最初の対象
-- `baruby_precise` (52 nodes, +precise rooting + 16 種類の framework GC (runtime/precise_gc/)) ← GC algorithm 比較 testbed
+- `baruby_precise` (52 nodes, +precise rooting + 15 種類の framework GC (runtime/precise_gc/)) ← GC algorithm 比較 testbed
 - `abruby` (107 nodes) ← CRuby C 拡張、CRuby のサブセット
-- `koruby` (119 nodes) ← スタンドアロンで optcarrot を走らせる
+- `koruby` (180 nodes、2026-12-06) ← precise GC で CRuby drop-in を目指す主力。旧 koruby (libgc、120 nodes) は `sample/coruby/backup/koruby/`
 
 `baruby` / `baruby_precise` は GC framework 試作のために naruby から
 派生したペア。 言語仕様 (`spec.md`) と AST レイアウト (`node.def`) は同一で、
 **ランタイムが触れない部分 (GC backend / rooting / WB / sp threading) のみ
 が違う**。 `baruby` が conservative libgc、 `baruby_precise` が precise +
-moving + 14-way GC switch、 という pair-of-testbeds 構造。
+moving + 15-way GC switch、 という pair-of-testbeds 構造。
 
 直交する軸として **型システム** で切ると:
 - **静的型** (parser-time に型確定 / または HM 推論): `pascalast` / `castro` / `astocaml` / `asml` / `ancaml` / `wastro` / `anpy`
@@ -108,6 +118,7 @@ ASTro が想定外でも嵌まる例になっている。
 | `baruby_precise` |  52 |   768 |
 | `astrogre`       |  53 | 1,612 |
 | `ascheme`        |  54 |   778 |
+| `ascheme_precise` |  56 | 1,206 |
 | `arcel`          |  57 |   761 |
 | `aforth`         |  68 |   639 |
 | `luastro`        |  74 | 1,448 |
@@ -119,14 +130,16 @@ ASTro が想定外でも嵌まる例になっている。
 | `jstro`          | 101 | 1,991 |
 | `abruby`         | 107 | 3,910 |
 | `arawk`          | 115 | 1,447 |
-| `koruby`         | 119 | 2,803 |
 | `pascalast`      | 159 | 1,968 |
+| `koruby`         | 180 | 5,407 |
 | `nuq`            | 209 | 2,763 |
 | `wastro`         | 212 | 2,032 |
 
 (C コード行数とテスト/ベンチ件数はサンプルごとに発展しているので
 ここでは追わない — `sample/<lang>/docs/` を見るのが正確。
-node.def 数値だけ保守する。)
+node.def 数値だけ保守する。`koruby` / `ascheme_precise` の行は 2026-12-06 に
+`grep -c '^NODE_DEF' node.def` と `wc -l node.def` で取った。他の行は 2026-05 末の値のまま。
+旧 koruby (`sample/coruby/backup/koruby/node.def`) は同じ数え方で 120 / 2,847。)
 
 観察:
 - **「ノード数 ≒ 言語の表現力」ではない**。動的言語は call/算術を 1 つに
@@ -464,7 +477,7 @@ promote** する。AST 解釈なのにスタックマシン JIT 風の速度が�
 | `abc` | **任意精度十進** (GMP `mpz_t` 仮数 + scale)、LSB-tag fixnum 即値 (scale 0 / 62bit) で GMP・GC 回避 | Boehm libgc (GMP limb も GC atomic に差し替え) | 自前 tokenizer + 再帰下降 | `scale` 伝播規則、`ibase`/`obase` 基数変換 (>16 は空白桁グループ)、bc 互換 68 桁行折り返し、動的スコープ関数 (退避/復元) |
 | `naruby` | `int64_t` | leak | Prism (CRuby パーサ) | **L0/L1/L2 JIT デーモン** |
 | `baruby` | LSB-tagged `int64` (1-bit fixnum tag) | Boehm libgc (conservative) | Prism (`./prism → ../naruby/prism`) | parse-time method desugar (OO machinery なし)、 `binary_trees` / `list_alloc` / `string_concat` / `gc_combined` / `substr_churn` / `fib_pair` の **6 つの違う GC lifecycle bench** を装備 |
-| `baruby_precise` | LSB-tagged `int64` (1-bit fixnum tag) | **16 種類の GC を build-time switch** (`make GC=<name>`) — `none` / `mark` / `mark_gen` / `mark_gen_inc` / `copy` (default) / `copy_gen` / `copy_gen_inc` / `mark_compact` / `mark_compact_gen` / `bump` / `mark_bump_gen` / `mark_freelist` / `immix` / `immix_gen` / `mark_bitmap_gen` / `mark_card_gen`。 backend 実装は `runtime/precise_gc/` に framework 化済 (iter 74)、 sample 側は context.h で `ASTRO_GC_SCAN_EDGES` macro + AroGcKind 拡張値を提供する contract | Prism (baruby と共有) | **precise rooting (`sp[]` spill)** + WB + 必要なら moving (Cheney / Immix-gen / Compact)、 backend × bench の matrix runner (`bench/matrix.rb`)、 `mark_seconds` / `reclaim_seconds` / pause histogram の per-collector 計装 |
+| `baruby_precise` | LSB-tagged `int64` (1-bit fixnum tag) | **15 種類の GC を build-time switch** (`make GC=<name>`) — `none` / `mark` / `mark_gen` / `mark_gen_inc` / `copy` (default) / `copy_gen` / `mark_compact` / `mark_compact_gen` / `bump` / `mark_bump_gen` / `mark_freelist` / `immix` / `immix_gen` / `mark_bitmap_gen` / `mark_card_gen`。 backend 実装は `runtime/precise_gc/` に framework 化済 (iter 74)、 sample 側は context.h で `ASTRO_GC_SCAN_EDGES` macro + AroGcKind 拡張値を提供する contract | Prism (baruby と共有) | **precise rooting (`sp[]` spill)** + WB + 必要なら moving (Cheney / Immix-gen / Compact)、 backend × bench の matrix runner (`bench/matrix.rb`)、 `mark_seconds` / `reclaim_seconds` / pause histogram の per-collector 計装 |
 | `abruby` | CRuby `VALUE` | CRuby GC (Ruby 拡張) | Prism (lib/abruby.rb) | Fiber / require / 完全ライブラリ |
 | `koruby` | CRuby 互換 (FIXNUM/FLONUM/SYMBOL) | libgc (Boehm) | Prism | state-propagation 例外, 共有 fp closure |
 | `astr` | tagged `int64` (low-bit fixnum) | libgc | 自前再帰下降パーサ | ベクタ broadcast |
@@ -498,7 +511,7 @@ promote** する。AST 解釈なのにスタックマシン JIT 風の速度が�
   逃したい" 構造を持つ言語で、自前にする動機が立つ。 **自前 Cheney コピー** は
   nuq のみ (per-run arena で短命オブジェクトをまとめてリセット)。
   **ホスト GC を借りる** のは abruby / arjsv の CRuby C 拡張勢。
-  **framework GC を 16 種類まとめて build-time switch** している外れ値が
+  **framework GC を 15 種類まとめて build-time switch** している外れ値が
   `baruby_precise` で、 これは「GC algorithm 比較 testbed」 そのもの (§7.5
   で別途扱う)。 iter 74 で GC 本体が `runtime/precise_gc/` に extract され、
   baruby_precise は context.h で contract macro (`ASTRO_GC_SCAN_EDGES` +
@@ -963,7 +976,7 @@ toolchain 系は `ASTRO_BUILD_OPTS` 環境変数に分離。なお framework 共
 | DSL (JSON フィルタ / Schema / predicate) | **◎** | nuq が jq を全域 2.6–5.0×、arjsv は Rust+RapidJSON FFI を 4–86×、arcel は cel-cpp を geomean 14× / K8s policy 22.4×。スキーマ / フィルタ / policy 式が SD 1 個に焼き切れる類は ASTro と相性が良い |
 | ホスト言語の C 拡張 | **○** | abruby / arjsv が CRuby ext として成立。ホスト VALUE / GC / Parser を借りて初期実装コストを大幅短縮 (代償は §8.2: hot path に host cfunc が残ること) |
 | イベント駆動 / async | **未検証** | サンプル無し |
-| GC の精度が要る (precise GC) | **△ → ◎** | jstro/luastro が自前 mark-sweep を書いており、 そこは依然 sample 側。 一方 **`runtime/precise_gc/` に 16 種類の precise GC framework を本体化 (iter 74)**、 `baruby_precise` は context.h の contract macro (= `ASTRO_GC_SCAN_EDGES` + `AroGcKind` 拡張) でその framework を呼ぶ形に。 移動 GC 化に必要な抽象 (`AstroGc` instance / edges/visit protocol / rooting protocol) は `docs/gc_design.md` で成文化済、 他 sample が活用可能 |
+| GC の精度が要る (precise GC) | **△ → ◎** | jstro/luastro が自前 mark-sweep を書いており、 そこは依然 sample 側。 一方 **`runtime/precise_gc/` に 15 種類の precise GC framework を本体化 (iter 74)**、 `baruby_precise` は context.h の contract macro (= `ASTRO_GC_SCAN_EDGES` + `AroGcKind` 拡張) でその framework を呼ぶ形に。 移動 GC 化に必要な抽象 (`AstroGc` instance / edges/visit protocol / rooting protocol) は `docs/gc_design.md` で成文化済、 他 sample が活用可能 |
 | 短命スクリプト (CLI ツール) | **△** | bake コストと dlopen キャッシュの初期化が見える。プレ bake 推奨 |
 
 ### 8.4 まとめ
