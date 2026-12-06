@@ -68,7 +68,7 @@ static kre_cache_ent *kre_get_ent(const char *pat, size_t patlen, unsigned flags
         e->gen = ge + 1; e2->gen = ge2 + 1;             /* both slots changed: handles into them go stale */
         return e;
     }
-    astrogre_pattern *np = astrogre_parse(pat, patlen, flags);
+    astrogre_pattern *np = astrogre_parse(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT);
     if (np == NULL) return NULL;
     if (e2->p) { astrogre_pattern_free(e2->p); free(e2->pat); }   /* evict the older → fully released (astrogre owns the AST) */
     free(e2->warn);
