@@ -478,11 +478,16 @@ class IO
   end
 
   # An each_char Enumerator has no size; a closed stream raises when iterated.
+  # One getc at a time: a break must leave the rest of the stream unread (CRuby).
   alias_method :__each_char_raw, :each_char
   private :__each_char_raw
   def each_char(&blk)
     return to_enum(:each_char) { nil } unless blk
-    __each_char_raw(&blk)
+    raise IOError, "closed stream" if closed?
+    while (ch = getc)
+      blk.call(ch)
+    end
+    self
   end
 end
 
