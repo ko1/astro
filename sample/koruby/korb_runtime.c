@@ -869,6 +869,7 @@ static RESULT korb_eval_run(CTX *c, korb_value *slots, NODE *ast, korb_value *cu
 static const char *korb_recv_desc(CTX *c, korb_value *slots, korb_value v, char *buf, size_t bufsz);   /* fwd: "an instance of Foo" */
 static RESULT korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_val, const char *fname, int32_t line, korb_value cref);   /* defined below — for instance/class_eval(String) in set.c */
 static RESULT korb_caller_ary(CTX *c, korb_value *slots, uint32_t d, uint32_t start, uint32_t len);   /* fwd: Thread#backtrace renders another thread's snapshot */
+static RESULT korb_m_bind_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (Binding#eval) */
 static RESULT korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_value *bind_slot,
                                      const char *fname, int32_t eline, korb_value *self_slot, korb_value cref,
                                      bool soft_definee);   /* eval with caller binding (set.c uses it too) */
@@ -20304,6 +20305,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_BINDING, "local_variable_set", korb_m_bind_lvset, 2);
     korb_def_cmethod(c, KORB_C_BINDING, "local_variable_defined?", korb_m_bind_lvdefined, 1);
     korb_def_cmethod(c, KORB_C_BINDING, "local_variables", korb_m_bind_lvars, 0);
+    korb_def_cmethod(c, KORB_C_BINDING, "eval", korb_m_bind_eval, -1);
     korb_def_cmethod(c, KORB_C_BINDING, "__lvars_own", korb_m_bind_lvars_own, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "__it_flags", korb_m_bind_it_flags, 0);
     korb_def_cmethod(c, KORB_C_BINDING, "receiver", korb_m_bind_recv, 0);
@@ -26172,6 +26174,7 @@ static RESULT korb_binding_at_frame(CTX *c, korb_value *slots, korb_value *fbase
 static RESULT korb_binding_at_frame0(CTX *c, korb_value *slots, korb_value *fbase, korb_value self, uint32_t bfile, uint32_t bline);   /* fwd */
 void korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase);   /* fwd */
 static RESULT korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args);   /* fwd */
+static RESULT korb_m_bind_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 static void korb_refine_push(CTX *c);
 static void korb_refine_pop(CTX *c);
 static RESULT korb_bi_eval_b(CTX *c, korb_value *slots, korb_slice args, const bool one) {
@@ -26207,6 +26210,31 @@ korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
     return r;
 }
 static RESULT korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args);   /* below */
+/* Binding#eval(str [, file [, line]]): a C method as in CRuby (no Ruby frame of its own in a backtrace); the
+ * default file names the CALL's line.  The window grows in place to [str, binding, file...]. */
+static RESULT
+korb_m_bind_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    const uint32_t given = KORB_SLICE_LEN(a);
+    if (UNLIKELY(given < 1 || given > 3))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)", given);
+    korb_value *const w = (korb_value *)(uintptr_t)a.p;
+    uint32_t n = given + 1;
+    for (uint32_t i = given; i > 1; i--) w[i] = w[i - 1];
+    w[1] = KORB_REF_GET(self);
+    if (given == 1) {
+        uint32_t fs = 0, ln = 0;
+        char buf[512];
+        if (korb_caller_pos(c, a.p - 3, &fs, &ln) && fs != 0) {
+            const int len = snprintf(buf, sizeof buf, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
+            if (len > 0 && (size_t)len < sizeof buf) {
+                w[2] = UNWRAP(korb_str_new(c, w + 3, buf, (uint32_t)len));
+                n = 3;
+            }
+        }
+    }
+    return korb_bi_eval_body(c, w + n, KORB_SLICE_MAKE(w, n));
+}
 /* eval(src, b, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (its __FILE__ keeps it, CRuby) */
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)

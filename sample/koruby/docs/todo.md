@@ -397,7 +397,7 @@
   名前のファイルを読むので当たらない（Rails のエラー画面でテンプレートの行に下線が付かない。CRuby は付く）。正確にするには
   呼び出し地点ごとの node id を frame link か側表で持つ設計が要る。（Track A 09/29〜）
 - [P2][S] **`Array.new(n, default) { }` の警告: サブクラスの `super(a, b)` から呼ぶと位置が無い**: 11/21 に確かめると、直接の呼び出しは CRuby と同じく呼び出しごとに file:line 付き。Array のサブクラスの initialize の `super(a, b) { }` から呼ぶと、koruby は位置なし（korb_warn_caller の link が super の経路で置かれていない。11/21 調べ: ブロック付きの super（node_super_blk）は引数を Array にまとめて渡すので、組み込みの引数の並びの手前に呼び出し元の印が無い）。11/23 調べ: `super(a, b, &bl)`（node_super_blkproc）も同じ。super から C のメソッドに入る korb_super_cfunc は引数を呼び出し側の slots のまま slice にするので args.p[-3] に link が無い。置くには引数を写し直して link を積む（super で C に入る毎回の書き込み、railsbench の SafeBuffer → String が通る）ので保留。（trials/2026-11-21-koruby-todo-small/fx/w2.rb、Track A 09/29〜）
-- [P2][S] **同じ行に raise が 2 つあるときの error_highlight の下線**: (2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
+- [x] [P2][S] **同じ行に raise が 2 つあるときの error_highlight の下線**: **2026-12-06 修正**（lib/ruby/koruby/backtrace_node.rb: ヒントが無く同じ行に `raise` が 2 つ以上あるとき、引数の定数名か文字列リテラルが例外のクラス名・メッセージと一致する 1 つを選ぶ。捕まえた例外の経路には何も足さない。回帰 rubyharness t/hand/error_highlight_two_raises_1206.rb）。原因は行だけで引き、候補のうち最小の 1 つ目を取っていたこと。(2026-11-20) **同じ行に `raise` が 2 つあるとき、full_message / 捕まえない例外の表示の下線（error_highlight）が 1 つ目の `raise` に付く**
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
 
@@ -417,14 +417,19 @@
 - [P2][M][推定] **c_like のメソッド: Enumerator の fiber の中の c_call :each が出ない**: CRuby で C の method を prelude の Ruby で書いたもの（c_like。Enumerator#next など）の c_call / c_return は 10/28 から
   korb_dispatch_method の ISEQ の枝で出す（:c_call を追う間は KORB_TRACE_C_KIND_P が c_like をキャッシュから外す）。CRuby が
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
-- [P2][S] **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
+- [x] 2026-12-06 Binding#eval を C のメソッド（korb_m_bind_eval）にして prelude の Ruby 版を消した: backtrace は CRuby と同じ 3 段、既定の "(eval at FILE:LINE)" は呼び出しの行（Kernel#eval(str, binding) の既定名は今も binding を取った行 — 下の新 todo）。
+  [P2][S] **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
 - [P2][S] **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
 - [P2][M] **rbs の読み込みの :call の回数が CRuby と違うメソッドがある**: rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
   Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。（10/25、power_assert）
 - [P2][L][推定] **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
   `[:putobject, re]` として入れる（2026-10-26、net-imap の test_regexps の 45 本）。syntax_tree の Index の ISeqBackend は
   defineclass などの命令を辿るので、index_test の 22 本は空のまま。YARV の命令列は作らない方針。（10/25）
-- [P2][S] **env の無いトップレベルの binding で eval したブロックの binding に外の変数が出ない**: eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。
+- [P2][S] **Kernel#eval(str, binding) の既定の名前 "(eval at FILE:LINE)" が binding を取った行になる**: CRuby は eval の呼び出しの行。Binding#eval は 12/06 に直した（korb_m_bind_eval）。korb_eval_binding_core の名前の既定は binding の src 位置のまま。（12/06 todoR）
+- [P2][S] **env の無いトップレベルの binding で eval したブロックの binding に外の変数が出ない**
+  12/06 todoR の切り分け: 再現するのは「まだ呼んでいない lambda の Proc#binding」だけ（`->(){ items }` を作って .binding、TOPLEVEL_BINDING / env 無し）。
+  呼んだ後や中で `binding` を取る形は CRuby と一致。Proc#binding は korb_proc_binding_tbl で env 鎖の eval レベルの名前を eval_locals（その string の parse が持つ局所変数 = 参照した名前だけ）から取るので、
+  string が触れていない外の名前（l, b, r）が入らない。直すには eval フレームに元の binding の名前を持たせる必要（slot の無い名前は値を読めない）。未着手。: eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。
   残り: env の無いトップレベルの binding で eval したとき、その中のブロックの binding に外のトップレベルの変数が出ない
   （`eval("items = [1]\n->() { items }", binding).binding.local_variables` が CRuby は [:items, :b, :l, …]、koruby は [:items]。
   env の無い binding の名前は eval のフレームの自前の局所変数として写すので、外の段へ鎖が続かない）。（w19 / w20 10/27）
