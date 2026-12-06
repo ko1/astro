@@ -4854,6 +4854,34 @@ korb_block_bref_home(CTX *c, const korb_value *const base)
     const korb_value *const fb = korb_ep_home_base(c->vm, h);
     return fb == c->slots ? fb : NULL;
 }
+/* The slots base the returned METHOD home of the block at `base` had (its env keeps `loc` after closing), NULL if unknown */
+const korb_value *
+korb_bref_returned_home_loc(const CTX *const c, const korb_value *const base)
+{
+    (void)c;
+    korb_value h = korb_ep_get(base);
+    if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    for (int d = 0; d < 64 && h != 0 && (h & 1u) == 0; d++) {
+        const KorbEnv *const e = VAL2ENV(h);
+        if ((e->id & 7u) == KORB_FID_METHOD) return e->loc;
+        h = e->prev;
+    }
+    return NULL;
+}
+/* The lowest method entry that parked a `$~` for a frame at or above g - 4 (the caller of a method based at g sits just below
+ * it; its own entry is below that).  Heuristic: g - 4 allows for the call's arguments that put g above a sibling callee's base. */
+uint32_t
+korb_bref_entry_from(const CTX *const c, const korb_value *const g)
+{
+    uint32_t k = UINT32_MAX;
+    for (uint32_t i = c->bref_n; i-- > 0; ) {
+        const uintptr_t eb = (uintptr_t)c->bref_base[i];
+        if (eb & 1u) continue;
+        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) < g - 4) break;
+        k = i;
+    }
+    return k;
+}
 /* node_bref_block for a block whose home frame has returned: `$~` / `$_` start at nil and leave the caller's alone */
 RESULT
 korb_bref_block_isolated(CTX *c, const korb_value *const base, NODE *const body, korb_value *const slots)

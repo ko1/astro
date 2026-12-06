@@ -4478,20 +4478,29 @@ node_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t params_cnt, 
 // (the home's value then sits parked in the bref stack, in the first entry above
 // the home frame), run the body on the home's value and put it back afterwards.
 NODE_DEF
-node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_size)
+node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_size, uint32_t caller_home)
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
     const korb_value *hb = korb_block_bref_home(c, base);
+    uint32_t k;
     if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
-        hb = korb_bref_isolated_outer(c, base);
-        if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-    }
-    const uint32_t k = korb_bref_home_index(c, hb);
+        if (caller_home) {   /* the home was a C-like method (CRuby's ifunc): `$~` is its caller's, parked by the first entry above it */
+            hb = korb_bref_returned_home_loc(c, base);
+            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
+            k = korb_bref_entry_from(c, hb);
+        } else {
+            hb = korb_bref_isolated_outer(c, base);
+            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
+            k = korb_bref_home_index(c, hb);
+        }
+    } else k = korb_bref_home_index(c, hb);
     if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
     korb_value *cell = korb_re_tilde_cell(c);
-    const uint32_t kl = korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
-    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
+    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
+    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
     *cell = c->bref_saved[k];
     if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
     const RESULT r = EVAL_ARG(c, body);

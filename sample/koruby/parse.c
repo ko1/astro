@@ -738,6 +738,12 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
  * the method frame, so only such a method has to save/restore the caller's —
  * everything else cannot clobber it.  Blocks belong to their enclosing method
  * (CRuby shares the frame), which is why the walk goes out to it. */
+/* the enclosing method keeps no `$~` of its own (`__caller_backref`): a block of it that outlives it sets whoever runs it */
+static bool kp_home_caller_backref(const struct kp_ctx *tc) {
+    const struct kp_frame *mf = tc->frame;
+    while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) mf = mf->prev;
+    return mf && mf->caller_backref;
+}
 static void kp_note_backref(struct kp_ctx *tc) {
     struct kp_frame *mf = tc->frame;
     while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) { mf->block_backref = true; mf = mf->prev; }
@@ -2799,10 +2805,11 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
     }
     if (tc->cur_node) kp_trace_body(tc, body, KORB_TR_BCALL, tc->cur_node);
     void *const linfo = build_locals_info(tc);      /* before pop_frame: it frees the frame */
-    const bool bref_blk = tc->frame->block_backref;
+    const uint32_t bref_chome = kp_home_caller_backref(tc);   /* a block of a C-like method runs matching calls on the caller's `$~` */
+    const bool bref_blk = tc->frame->block_backref || bref_chome;
     const bool blk_has_def = tc->frame->has_def;
     uint32_t frame_size = pop_frame(tc);    /* block locals (+2 if the block yields) */
-    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size);   /* `$~` here is the home method's */
+    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size, bref_chome);   /* `$~` here is the home method's */
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *entry = ALLOC_node_entry(tc->na, body, bparams, frame_size, destructure_n, destructure_spec, destr_len, cap_depth, cap_ns, cap_yield, rest_slot, opt_defaults, req_cnt, kw_info, build_param_info(tc, blk_params), linfo, blk_param_slot, post_cnt, -1, 0, 0, blk_label, blk_top, 0);
@@ -5800,9 +5807,10 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
     }
     kp_trace_body(tc, body, KORB_TR_BCALL, (const pm_node_t *)fn);
     void *const linfo = build_locals_info(tc);
-    const bool bref_blk = tc->frame->block_backref;
+    const uint32_t bref_chome = kp_home_caller_backref(tc);   /* a block of a C-like method runs matching calls on the caller's `$~` */
+    const bool bref_blk = tc->frame->block_backref || bref_chome;
     const uint32_t frame_size = pop_frame(tc);
-    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size);
+    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size, bref_chome);
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *const entry = ALLOC_node_entry(tc->na, body, nt, frame_size, 0, NULL, 0, cap_depth, cap_ns, cap_yield, -1, NULL, nt, NULL,
