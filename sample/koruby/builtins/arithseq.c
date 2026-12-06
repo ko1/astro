@@ -176,6 +176,18 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
         }
+        if (lv == KORB_NIL && (korb_aseq_generic_p(bv) || korb_aseq_generic_p(sv))) {   /* endless Rational / ...: begin + i * step, streamed */
+            for (korb_sword_t i = 0;; i++) {
+                korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);   /* the block may have moved them */
+                slots[1] = sv; slots[2] = LONG2FIX(i);
+                slots[1] = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "*", 1), 0, 1));
+                korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
+                slots[2] = slots[1]; slots[1] = bv;
+                slots[0] = UNWRAP(korb_send(c, slots + 3, korb_intern_lit(c->vm, "+", 1), 0, 1));
+                const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
     }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));     /* materialize (rooted) */
     korb_ref arr = KORB_REF_AT(&slots[0]);

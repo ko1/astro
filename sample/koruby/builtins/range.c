@@ -1770,7 +1770,9 @@ static RESULT korb_m_range_group_by(CTX *c, korb_value *slots, korb_ref self, ko
     (void)a;
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "group_by", 8)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_sword_t lo, hi;
-    if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+    if (SELF_RANGE->rend == KORB_NIL && FIXNUM_P(SELF_RANGE->rbegin)) {   /* (1..): streams until the block breaks (CRuby) */
+        lo = FIX2LONG(SELF_RANGE->rbegin); hi = FIXNUM_MAX;
+    } else if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         slots[0] = UNWRAP(korb_m_range_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_group_by(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }

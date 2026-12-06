@@ -1459,7 +1459,7 @@ static RESULT korb_m_ary_uniq_bang(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = ur.value;                                    /* the deduped array (rooted) */
     KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));    /* frozen by the block / #hash / #eql? (CRuby) */
     const uint32_t after = VAL2ARY(slots[0])->len;
-    if (after == before) return RESULT_OK(KORB_NIL);        /* no dups removed */
+    if (after == before || after == SELF_ARY->len) return RESULT_OK(KORB_NIL);   /* no dups removed; against the length the block left (CRuby) */
     KorbArray *const ary = SELF_ARY;                        /* re-read after uniq's allocs */
     const KorbArray *const u = VAL2ARY(slots[0]);
     for (uint32_t i = 0; i < after; i++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[i], korb_ary_ptr(u)[i]);
