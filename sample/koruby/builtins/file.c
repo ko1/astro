@@ -1399,6 +1399,10 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
         if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
         if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
     }
+    /* CRuby's validate_enc_binmode (a "BOM|" prefix does not exempt it) */
+    if (UNLIKELY(o->enc >= 0 && o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
+                 (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL) && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc)))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
     return RESULT_OK(KORB_NIL);
 }
 

@@ -2785,6 +2785,10 @@ static RESULT korb_m_io_writable_p(CTX *c, korb_value *slots, korb_ref self, kor
     (void)slots; (void)a;
     return RESULT_OK((korb_io_rw(c, KORB_REF_GET(self)) & 2) ? KORB_TRUE : KORB_FALSE);
 }
+static RESULT korb_m_io_readable_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)slots; (void)a;
+    return RESULT_OK((korb_io_rw(c, KORB_REF_GET(self)) & 1) ? KORB_TRUE : KORB_FALSE);
+}
 
 /* A Ruby mode string ("r", "w+", "ab", …) → open(2) flags.  false = not a mode
  * string koruby understands. */
@@ -4385,7 +4389,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("binmode?", binmode_p, 0);   IOM("__io_binmode_raw?", binmode_raw_p, 0);
     IOM("__io_enc_reset", enc_reset, 0);
     IOM("__io_bom_encoding", set_enc_by_bom, 0);
-    IOM("__io_writable?", writable_p, 0);
+    IOM("__io_writable?", writable_p, 0);   IOM("__io_readable?", readable_p, 0);
     IOM("reopen", reopen, -1);       IOM("pid", pid, 0);
     IOM("dup", dup, 0);              IOM("clone", clone, -1);
     IOM("__init_fd", init_fd, -1);

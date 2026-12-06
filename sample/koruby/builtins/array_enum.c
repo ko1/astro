@@ -328,27 +328,29 @@ static RESULT korb_m_ary_transpose(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_ary_minmax_pair_blk(CTX *c, korb_value *slots, korb_ref self,
                                        NODE *block, korb_value *def_env, korb_value *cself) {
 #define A(idx) (korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[(idx)])
-    uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
-    if (n == 0) { slots[0] = KORB_NIL; slots[1] = KORB_NIL; return RESULT_OK(KORB_NIL); }
-    if (n == 1) { slots[0] = A(0); slots[1] = A(0); return RESULT_OK(KORB_NIL); }
+    /* CRuby's minmax_ii: an equal pair keeps its first element for both; the length is re-read
+     * each step (the block may shrink the array).  slots[2] = pending / larger, slots[3] = smaller */
+    slots[0] = KORB_NIL; slots[1] = KORB_NIL;
+    bool init = false, pend = false;
     int cmp;
-    CHECK(korb_cmp_block(c, slots + 2, A(0), A(1), block, def_env, cself, &cmp));
-    if (cmp <= 0) { slots[0] = A(0); slots[1] = A(1); } else { slots[0] = A(1); slots[1] = A(0); }
-    uint32_t i = 2;
-    while (i + 1 < n) {
-        CHECK(korb_cmp_block(c, slots + 2, A(i), A(i + 1), block, def_env, cself, &cmp));
-        uint32_t lo = (cmp <= 0) ? i : i + 1, hi = (cmp <= 0) ? i + 1 : i;
-        CHECK(korb_cmp_block(c, slots + 2, A(lo), slots[0], block, def_env, cself, &cmp));
-        if (cmp < 0) slots[0] = A(lo);
-        CHECK(korb_cmp_block(c, slots + 2, A(hi), slots[1], block, def_env, cself, &cmp));
-        if (cmp > 0) slots[1] = A(hi);
-        i += 2;
+    for (uint32_t k = 0; k < VAL2ARY(KORB_REF_GET(self))->len; k++) {
+        if (!pend) { slots[2] = A(k); pend = true; continue; }
+        slots[3] = A(k); pend = false;
+        CHECK(korb_cmp_block(c, slots + 4, slots[2], slots[3], block, def_env, cself, &cmp));
+        if (cmp == 0) slots[3] = slots[2];
+        else if (cmp < 0) { const korb_value t = slots[2]; slots[2] = slots[3]; slots[3] = t; }
+        if (!init) { slots[0] = slots[3]; slots[1] = slots[2]; init = true; continue; }
+        CHECK(korb_cmp_block(c, slots + 4, slots[3], slots[0], block, def_env, cself, &cmp));
+        if (cmp < 0) slots[0] = slots[3];
+        CHECK(korb_cmp_block(c, slots + 4, slots[2], slots[1], block, def_env, cself, &cmp));
+        if (cmp > 0) slots[1] = slots[2];
     }
-    if (i < n) {                                              /* odd leftover element */
-        CHECK(korb_cmp_block(c, slots + 2, A(i), slots[0], block, def_env, cself, &cmp));
-        if (cmp < 0) slots[0] = A(i);
-        CHECK(korb_cmp_block(c, slots + 2, A(i), slots[1], block, def_env, cself, &cmp));
-        if (cmp > 0) slots[1] = A(i);
+    if (pend) {                                               /* odd leftover element */
+        if (!init) { slots[0] = slots[1] = slots[2]; return RESULT_OK(KORB_NIL); }
+        CHECK(korb_cmp_block(c, slots + 4, slots[2], slots[0], block, def_env, cself, &cmp));
+        if (cmp < 0) slots[0] = slots[2];
+        CHECK(korb_cmp_block(c, slots + 4, slots[2], slots[1], block, def_env, cself, &cmp));
+        if (cmp > 0) slots[1] = slots[2];
     }
     return RESULT_OK(KORB_NIL);
 #undef A
