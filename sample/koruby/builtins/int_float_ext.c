@@ -690,7 +690,12 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         slots[1] = (korb_value)nre;
         CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
         gen_done = true;
-        slots[2] = KORB_REF_GET(self);                    /* CRuby calls #initialize_copy(orig) after copying */
+        if (sub) {   /* a Regexp subclass: its #initialize_copy must see the class */
+            const korb_value dk = korb_copy_klass(c, slots[0], KORB_REF_GET(self));
+            if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); }
+            klass_done = true;
+        }
+        slots[2] = KORB_REF_GET(self);                   /* CRuby calls #initialize_copy(orig) after copying */
         RESULT icr = korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done);
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE) {   /* Range → fresh (unfrozen) copy (literals/Range.new are frozen) */

@@ -16351,12 +16351,12 @@ korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_v
             if (k == 9) fputs("guard clause does not return true", ms);
             else {
                 if (k == 8) fputs("rest of ", ms);
-                korb_fprint_inspect_s(c, slots, ms, c->pat_fail_a);
+                korb_fprint_rb_inspect(c, slots, ms, c->pat_fail_a);
                 if (k == 1 || k == 3)
                     fprintf(ms, " length mismatch (given %u, expected %u%s)", c->pat_fail_given, c->pat_fail_expected, k == 3 ? "+" : "");
                 else if (k == 2) {
                     fputs(" === ", ms);
-                    korb_fprint_inspect_s(c, slots, ms, c->pat_fail_b);
+                    korb_fprint_rb_inspect(c, slots, ms, c->pat_fail_b);
                     fputs(" does not return true", ms);
                 }
                 else if (k == 4) fputs(" does not respond to #deconstruct", ms);
@@ -21668,6 +21668,20 @@ static RESULT korb_inspect_take_exc(CTX *c) {
     const korb_value e = c->inspect_exc;
     c->inspect_exc = KORB_NIL;
     return RESULT_RAISE_(e);
+}
+
+/* rb_inspect for an error message: a heap object's own #inspect (Time, Data, ivars);
+ * if it raises or returns a non-String, the built-in form.  Clobbers slots[0..]. */
+void
+korb_fprint_rb_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
+{
+    if (AROH_IS_GC_OBJECT(v) && !KORB_STRING_P(v) && !KORB_FLOAT_P(v)) {
+        slots[0] = v;
+        const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+        if (r.state == KORB_NORMAL && KORB_STRING_P(r.value)) { korb_fwrite_inspected(c, fp, r.value); return; }
+        v = slots[0];                                   /* the send can GC */
+    }
+    korb_fprint_inspect_s(c, slots, fp, v);
 }
 
 /* A Complex with a part of some other Numeric (BigDecimal): Complex's own #to_s /
