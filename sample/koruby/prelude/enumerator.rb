@@ -887,7 +887,9 @@ class Enumerator
     return off.to_i if off.is_a?(Float)
     raise TypeError, "no implicit conversion of #{off.class} into Integer" unless off.respond_to?(:to_int)
     n = off.to_int
-    raise TypeError, "no implicit conversion of #{off.class} into Integer" unless n.is_a?(Integer)
+    unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{off.class} into Integer (#{off.class}#to_int gives #{n.nil? || n == true || n == false ? n.inspect : n.class})"
+    end
     n
   end
 
