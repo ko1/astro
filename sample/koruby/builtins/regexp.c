@@ -973,11 +973,29 @@ static bool korb_md_key_enc_ok(CTX *c, korb_value mdv, korb_value k) {
     const korb_value re = VAL2MD(mdv)->regexp;
     return !KORB_REGEXP_P(re) || KORB_STR_ENC(k) == KORB_STR_ENC(VAL2RE(re)->source);
 }
+/* IndexError for an unknown group name; a NUL in the name shows as `\0` (CRuby) */
+static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint32_t nl);
+static RESULT korb_idx_name_err_k(CTX *c, korb_value *slots, const char *nm, uint32_t nl, const korb_value key) {
+    /* a key in a non-ASCII-compatible encoding (UTF-16 "a" is bytes a\0): CRuby shows its characters, which for ASCII
+     * names are the bytes without the NULs */
+    if (KORB_STRING_P(key) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(key))) {
+        char buf[256]; uint32_t o = 0;
+        for (uint32_t i = 0; i < nl && o < sizeof buf; i++) if (nm[i] != '\0') buf[o++] = nm[i];
+        return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
+    }
+    return korb_idx_name_err(c, slots, nm, nl);
+}
+static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint32_t nl) {
+    char buf[1024]; size_t o = 0;
+    for (uint32_t i = 0; i < nl && o + 2 < sizeof buf; i++) {
+        if (nm[i] == '\0') { buf[o++] = '\\'; buf[o++] = '0'; } else buf[o++] = nm[i];
+    }
+    return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
+}
 /* resolve a named group in md's regexp → group number, or -1. */
 static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t nlen) {
     KorbMatchData *md = VAL2MD(mdv);
     if (!KORB_REGEXP_P(md->regexp)) return -1;
-    if (memchr(name, 0, nlen) != NULL) return -1;          /* no group name holds a NUL (the C lookups would stop there) */
     korb_re_named_fn_t nf = c->vm->re_named_fn;
     if (nf.fn == NULL) return -1;
     const KorbString *pat = VAL2STR(VAL2RE(md->regexp)->source);
@@ -992,9 +1010,9 @@ static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t n
     }
     for (int k = 0; ; k++) {
         int gi = -1;
-        const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (gn == NULL) break;
-        if (strlen(gn) == nlen && memcmp(gn, name, nlen) == 0) {
+        if (gnl == nlen && memcmp(gn, name, nlen) == 0) {
             last_defined = gi;
             if (korb_md_off(md, gi, 0) >= 0) best = gi;
         }
@@ -1042,7 +1060,7 @@ static RESULT korb_m_md_aref(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (SYMBOL_P(k)) { nm = korb_sym_name(c->vm, SYM2ID(k)); nl = c->vm->sym_lens[SYM2ID(k)]; }
         else { nm = korb_str_ptr(VAL2STR(k)); nl = VAL2STR(k)->len; }
         int gi = korb_md_key_enc_ok(c, mdv, k) ? korb_md_name_idx(c, mdv, nm, nl) : -1;
-        if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+        if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, k);
         return korb_md_group(c, slots, mdv, gi);
     }
     const int n = korb_md_ngroups(VAL2MD(mdv));
@@ -1138,7 +1156,7 @@ static RESULT korb_m_md_values_at(CTX *c, korb_value *slots, korb_ref self, korb
             if (SYMBOL_P(arg)) { nm = korb_sym_name(c->vm, SYM2ID(arg)); nl = c->vm->sym_lens[SYM2ID(arg)]; }
             else { nm = korb_str_ptr(VAL2STR(arg)); nl = VAL2STR(arg)->len; }
             const int gi = korb_md_key_enc_ok(c, slots[0], arg) ? korb_md_name_idx(c, slots[0], nm, nl) : -1;
-            if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+            if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, arg);
             g = UNWRAP(korb_md_group(c, slots + 2, slots[0], gi));
         } else {                                          /* Integer index, or #to_int (out-of-range → nil) */
             if (!korb_to_index(arg, &i)) {
@@ -1178,7 +1196,7 @@ static RESULT korb_md_arg_gi(CTX *c, korb_value *slots, korb_value mdv, korb_val
         if (SYMBOL_P(arg)) { nm = korb_sym_name(c->vm, SYM2ID(arg)); nl = c->vm->sym_lens[SYM2ID(arg)]; }
         else { nm = korb_str_ptr(VAL2STR(arg)); nl = VAL2STR(arg)->len; }
         int gi = korb_md_key_enc_ok(c, mdv, arg) ? korb_md_name_idx(c, mdv, nm, nl) : -1;
-        if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+        if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, arg);
         *gi_out = gi; return RESULT_OK(KORB_TRUE);
     }
     korb_sword_t i = 0;
@@ -1277,7 +1295,7 @@ static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, kor
         if (SYMBOL_P(k)) { nm = korb_sym_name(c->vm, SYM2ID(k)); nl = c->vm->sym_lens[SYM2ID(k)]; }
         else { nm = korb_str_ptr(VAL2STR(k)); nl = VAL2STR(k)->len; }
         const int gi = korb_md_name_idx(c, KORB_REF_GET(self), nm, nl);
-        if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+        if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, k);
         nth = gi;
     }
     else {                                             /* CRuby spells the value itself here; its class is close enough */
@@ -1321,9 +1339,9 @@ static RESULT korb_md_names_into(CTX *c, korb_value *slots, korb_value mdv_or_re
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(slots[0])->source);   /* re-fetch (korb_str_new below moves GC) */
         const uint32_t flags = VAL2RE(slots[0])->flags;
-        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (!gn) break;
-        const uint32_t gnl = (uint32_t)strlen(gn);
+        
         bool dup = false;                                /* each name only once */
         const KorbArray *da = VAL2ARY(KORB_REF_GET(dst_ary));
         for (uint32_t j = 0; j < da->len; j++) { const KorbString *e = VAL2STR(korb_ary_ptr(da)[j]); if (e->len == gnl && memcmp(korb_str_ptr(e), gn, gnl) == 0) { dup = true; break; } }
@@ -1369,12 +1387,12 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
              * and the moving GC can relocate the Regexp's source string. */
             const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);
             const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-            int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
+            int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
             if (!gn) break;
             /* duplicate names → the value of the last group that participated */
-            const int best = korb_md_name_idx(c, slots[0], gn, (uint32_t)strlen(gn));
-            if (symkeys) slots[2] = ID2SYM(korb_intern(c->vm, gn, (uint32_t)strlen(gn)));
-            else slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, (uint32_t)strlen(gn)));
+            const int best = korb_md_name_idx(c, slots[0], gn, gnl);
+            if (symkeys) slots[2] = ID2SYM(korb_intern(c->vm, gn, gnl));
+            else slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl));
             slots[3] = UNWRAP(korb_md_group(c, slots + 3, slots[0], best));
             CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]));
         }
@@ -1425,14 +1443,14 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
         for (int k = 0; ; k++) {
             const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);
             const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-            int gi = -1; if (!nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi)) break;
+            int gi = -1; if (!nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, NULL)) break;
             ng++;
         }
         if (klen > ng) return RESULT_OK(slots[1]);
         for (uint32_t i = 0; i < klen; i++) {
             const korb_value kv = korb_ary_ptr(VAL2ARY(KORB_SLICE_GET(a, 0)))[i];   /* re-fetch (moving GC) */
             if (!SYMBOL_P(kv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Symbol)", korb_coerce_name(c, kv));
-            const char *nm = korb_sym_name(c->vm, SYM2ID(kv)); const uint32_t nl = (uint32_t)strlen(nm);
+            const char *nm = korb_sym_name(c->vm, SYM2ID(kv)); const uint32_t nl = c->vm->sym_lens[SYM2ID(kv)];
             const int gi = korb_md_name_idx(c, slots[0], nm, nl);
             if (gi < 0) break;                            /* unknown key → stop (partial match) */
             slots[2] = kv;
@@ -1444,10 +1462,10 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(VAL2MD(slots[0])->regexp)->source);   /* re-fetch (GC-moving) */
         const uint32_t flags = VAL2RE(VAL2MD(slots[0])->regexp)->flags;
-        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (!gn) break;
-        const int best = korb_md_name_idx(c, slots[0], gn, (uint32_t)strlen(gn));
-        slots[2] = ID2SYM(korb_intern(c->vm, gn, (uint32_t)strlen(gn)));
+        const int best = korb_md_name_idx(c, slots[0], gn, gnl);
+        slots[2] = ID2SYM(korb_intern(c->vm, gn, gnl));
         slots[3] = UNWRAP(korb_md_group(c, slots + 3, slots[0], best));
         CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]));
     }
@@ -1894,9 +1912,9 @@ static RESULT korb_m_re_named_captures(CTX *c, korb_value *slots, korb_ref self,
     for (int k = 0; ; k++) {
         const KorbString *pat = VAL2STR(VAL2RE(slots[0])->source);   /* re-fetch (GC-moving) */
         const uint32_t flags = VAL2RE(slots[0])->flags;
-        int gi = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi);
+        int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (!gn) break;
-        slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, (uint32_t)strlen(gn)));   /* name key */
+        slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl));   /* name key */
         int32_t idx = korb_hash_find(VAL2HASH(slots[1]), slots[2]);
         if (idx >= 0) slots[3] = korb_hash_pairs(VAL2HASH(slots[1]))[2 * idx + 1];     /* existing array */
         else { slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 1)); CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3])); }
@@ -2489,7 +2507,7 @@ static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep
     if (KORB_REGEXP_P(re) && c->vm->re_named_fn.fn != NULL) {
         for (uint32_t k = 0; k + 1 < rn; k++) if (rep[k] == '\\' && rep[k + 1] >= '1' && rep[k + 1] <= '9') {
             const korb_re_named_fn_t nf0 = c->vm->re_named_fn; const KorbString *const pat0 = VAL2STR(VAL2RE(re)->source); int idx0 = -1;
-            named = nf0.fn(korb_str_ptr(pat0), pat0->len, VAL2RE(re)->flags, 0, &idx0) != NULL;
+            named = nf0.fn(korb_str_ptr(pat0), pat0->len, VAL2RE(re)->flags, 0, &idx0, NULL) != NULL;
             break;
         }
     }
@@ -2513,8 +2531,8 @@ static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep
                      * the one that took part is the answer, last match winning —
                      * same rule MatchData#[name] follows.  Stopping at the first
                      * name match emitted the empty unmatched alternative. */
-                    for (int k = 0; ; k++) { int idx = -1; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, fl, k, &idx); if (!gn) break;
-                        if (strlen(gn) != j - (i + 3) || memcmp(gn, rep + i + 3, j - (i + 3)) != 0) continue;
+                    for (int k = 0; ; k++) { int idx = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, fl, k, &idx, &gnl); if (!gn) break;
+                        if (gnl != j - (i + 3) || memcmp(gn, rep + i + 3, j - (i + 3)) != 0) continue;
                         if (idx <= m->n_groups && m->starts[idx] >= 0) gi = idx;   /* participated */
                         else if (gi < 0) gi = idx; } }
                 if (gi < 0) { *bad_at = i + 3; *bad_len = j - (i + 3); return 1; }   /* no group of that name (a String pattern has none) */
@@ -2695,7 +2713,7 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
                     if (bad == 1) memcpy(nm, rep + bad_at, nl);
                     free(src); free(rep); korb_bb_free(ms);
                     if (bad == 2) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid group name reference format");
-                    return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+                    return korb_idx_name_err(c, slots, nm, nl);
                 }
             }
         }
@@ -2819,7 +2837,7 @@ RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re,
             const char *nm; uint32_t nl;
             if (SYMBOL_P(slots[2])) { nm = korb_sym_name(c->vm, SYM2ID(slots[2])); nl = c->vm->sym_lens[SYM2ID(slots[2])]; } else { nm = korb_str_ptr(VAL2STR(slots[2])); nl = VAL2STR(slots[2])->len; }
             gi = korb_md_name_idx(c, slots[3], nm, nl);
-            if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+            if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, slots[2]);
         } else {
             korb_value gv = slots[2];
             const char *const on = korb_coerce_name(c, gv);
@@ -2860,7 +2878,7 @@ RESULT korb_re_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_value re,
             const char *nm; uint32_t nl;
             if (SYMBOL_P(slots[2])) { nm = korb_sym_name(c->vm, SYM2ID(slots[2])); nl = c->vm->sym_lens[SYM2ID(slots[2])]; } else { nm = korb_str_ptr(VAL2STR(slots[2])); nl = VAL2STR(slots[2])->len; }
             gi = korb_md_name_idx(c, slots[3], nm, nl);
-            if (gi < 0) return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+            if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, slots[2]);
         } else {
             korb_sword_t g = 0;
             if (!korb_to_index(slots[2], &g)) {          /* #to_int coercion; nil/other → TypeError */
@@ -3501,7 +3519,7 @@ static RESULT korb_m_re_last_match(CTX *c, korb_value *slots, korb_ref self, kor
         if (SYMBOL_P(k)) { nm = korb_sym_name(c->vm, SYM2ID(k)); nl = c->vm->sym_lens[SYM2ID(k)]; }
         else { nm = korb_str_ptr(VAL2STR(k)); nl = VAL2STR(k)->len; }
         const int gi = korb_md_name_idx(c, slots[0], nm, nl);
-        if (gi < 0) return korb_raise(c, slots + 1, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)nl, nm);
+        if (gi < 0) return korb_idx_name_err_k(c, slots + 1, nm, nl, k);
         return korb_md_group(c, slots + 1, slots[0], gi);
     }
     slots[1] = k;

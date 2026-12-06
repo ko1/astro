@@ -57,6 +57,7 @@ struct kp_frame {
     bool anon_cref_method;    /* a method defined in such a body: its cref is that unnamed class, which only
                                * the frame's method-entry cell can name at runtime */
     bool anon_class_block;    /* a block written in such a body: self (the class) names the cref */
+    bool dyn_base_body;       /* `class expr::C`: C is found by the frame's class, not by name (node_nesting) */
     bool sclass_of_self;      /* `class << self`: Module.nesting shows the enclosing class's singleton (node_nesting) */
     uint32_t method_params;   /* enclosing def's positional param count — for forwarding super */
     bool depth_shift;         /* END { } body: prism resolved its locals against the ENCLOSING scope
@@ -161,6 +162,7 @@ struct kp_ctx {
      * resolve, but a `binding` the source takes must NOT report it as its cref
      * (pry's Object#__binding__ is `class_eval("binding")` on a Class.new). */
     bool seed_cref_is_caller;
+    bool inst_eval_head;      /* instance_eval(String): Module.nesting at the top is headed by the receiver (node_nesting dyn_inner 2) */
     uint32_t seed_class_name;
     const uint32_t *seed_chain;
     uint32_t seed_chain_len;
@@ -714,6 +716,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->anon_cref_method = false;
     f->anon_class_block = false;
     f->sclass_of_self = false;
+    f->dyn_base_body = false;
     f->max_ref_depth = 0;
     f->yield_depth = 0;
     f->loop_depth = 0;
@@ -735,6 +738,12 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
  * the method frame, so only such a method has to save/restore the caller's —
  * everything else cannot clobber it.  Blocks belong to their enclosing method
  * (CRuby shares the frame), which is why the walk goes out to it. */
+/* the enclosing method keeps no `$~` of its own (`__caller_backref`): a block of it that outlives it sets whoever runs it */
+static bool kp_home_caller_backref(const struct kp_ctx *tc) {
+    const struct kp_frame *mf = tc->frame;
+    while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) mf = mf->prev;
+    return mf && mf->caller_backref;
+}
 static void kp_note_backref(struct kp_ctx *tc) {
     struct kp_frame *mf = tc->frame;
     while (mf && mf->method_mid == 0 && !mf->dm_body && mf->prev) { mf->block_backref = true; mf = mf->prev; }
@@ -2796,10 +2805,11 @@ transduce_block_parts(struct kp_ctx *tc, const pm_constant_id_list_t *blk_locals
     }
     if (tc->cur_node) kp_trace_body(tc, body, KORB_TR_BCALL, tc->cur_node);
     void *const linfo = build_locals_info(tc);      /* before pop_frame: it frees the frame */
-    const bool bref_blk = tc->frame->block_backref;
+    const uint32_t bref_chome = kp_home_caller_backref(tc);   /* a block of a C-like method runs matching calls on the caller's `$~` */
+    const bool bref_blk = tc->frame->block_backref || bref_chome;
     const bool blk_has_def = tc->frame->has_def;
     uint32_t frame_size = pop_frame(tc);    /* block locals (+2 if the block yields) */
-    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size);   /* `$~` here is the home method's */
+    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size, bref_chome);   /* `$~` here is the home method's */
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *entry = ALLOC_node_entry(tc->na, body, bparams, frame_size, destructure_n, destructure_spec, destr_len, cap_depth, cap_ns, cap_yield, rest_slot, opt_defaults, req_cnt, kw_info, build_param_info(tc, blk_params), linfo, blk_param_slot, post_cnt, -1, 0, 0, blk_label, blk_top, 0);
@@ -3548,7 +3558,23 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
           strcmp(kp_cid_cstr(tc, ((const pm_constant_path_node_t *)cn->receiver)->name), "Module") == 0))) {
         uint32_t n;
         const uint32_t *const baked = kp_nesting_baked(tc, &n);
-        return ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n);
+        /* the innermost level a `class expr::C` body: its class comes from self (or the method entry) at run time */
+        uint32_t dyn_inner = 0;
+        for (const struct kp_frame *f = tc->frame; f && !dyn_inner; f = f->prev) {
+            if (f->class_name_sym != 0 || f->sclass_of_self) { dyn_inner = f->dyn_base_body; break; }
+        }
+        if (tc->inst_eval_head) {                         /* instance_eval(String): headed by the receiver, if only blocks lie between */
+            bool top = true;
+            for (const struct kp_frame *f = tc->frame; f && f->prev; f = f->prev)
+                if (f->method_mid != 0 || f->dm_body || f->class_name_sym != 0 || f->sclass_of_self || f->anon_class_body) top = false;
+            if (top) dyn_inner = 2;
+        }
+        NODE *nn = ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n, dyn_inner,
+                                      dyn_inner ? -1 - tc->chain : INT32_MIN,
+                                      dyn_inner && tc->frame->anon_cref_method ? -4 - tc->chain : INT32_MIN);
+        if (dyn_inner) bake_add(tc, &nn->u.node_nesting.self_off);
+        if (dyn_inner && tc->frame->anon_cref_method) bake_add(tc, &nn->u.node_nesting.dc_off);
+        return nn;
     }
 
     /* `recv&.m(...)`.  The operator / aref fast paths below build nodes that
@@ -4567,6 +4593,7 @@ transduce_class(struct kp_ctx *tc, const pm_class_node_t *cn)
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `class m::X`: which X is per run */
+    tc->frame->dyn_base_body = dyn_base != NULL;
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'c', name_sym);   /* backtrace label; blocks inside read it */
     NODE *body;
     if (cn->body == NULL)
@@ -5061,6 +5088,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     if (kp_enclosing_body_anon(tc)) tc->frame->anon_class_body = true;   /* `class << obj; class X`: X's name is per run */
     if (tc->in_eval && ((tc->seed_class_name == 0 && !tc->c->vm->parse_cref_top) || tc->seed_cref_is_caller)) tc->frame->anon_class_body = true;   /* see the class body */
     if (dyn_base != NULL) tc->frame->anon_class_body = true;   /* `module m::X`: which X is per run */
+    tc->frame->dyn_base_body = dyn_base != NULL;
     const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 'm', name_sym);
     NODE *body;
     if (mn->body == NULL)
@@ -5401,6 +5429,18 @@ kp_re_forced_flags(pm_node_flags_t flags)
     if (flags & PM_REGULAR_EXPRESSION_FLAGS_FORCED_BINARY_ENCODING) return PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT;
     if (flags & PM_REGULAR_EXPRESSION_FLAGS_FORCED_UTF8_ENCODING)   return PM_REGULAR_EXPRESSION_FLAGS_UTF_8;
     return 0;
+}
+
+/* a `\p` / `\P` escape in a regexp literal's source */
+static bool
+kp_re_literal_has_prop(const char *const bytes, const uint32_t len)
+{
+    for (uint32_t i = 0; i + 1 < len; i++) {
+        if (bytes[i] != '\\') continue;
+        if (bytes[i + 1] == 'p' || bytes[i + 1] == 'P') return true;
+        i++;
+    }
+    return false;
 }
 
 /* rb_reg_check_preprocess on a regexp literal (or one literal piece of an
@@ -5767,9 +5807,10 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
     }
     kp_trace_body(tc, body, KORB_TR_BCALL, (const pm_node_t *)fn);
     void *const linfo = build_locals_info(tc);
-    const bool bref_blk = tc->frame->block_backref;
+    const uint32_t bref_chome = kp_home_caller_backref(tc);   /* a block of a C-like method runs matching calls on the caller's `$~` */
+    const bool bref_blk = tc->frame->block_backref || bref_chome;
     const uint32_t frame_size = pop_frame(tc);
-    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size);
+    if (bref_blk) body = ALLOC_node_bref_block(tc->na, body, frame_size, bref_chome);
     uint32_t blk_top = 0;
     const uint32_t blk_label = kp_block_label(tc, &blk_top);
     NODE *const entry = ALLOC_node_entry(tc->na, body, nt, frame_size, 0, NULL, 0, cap_depth, cap_ns, cap_yield, -1, NULL, nt, NULL,
@@ -6079,6 +6120,14 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 derived = korb_re_literal_derived(bytes, len, flags);
             }
         }
+        if (UNLIKELY(tc->src_enc == KORB_ENC_USASCII || tc->src_enc == KORB_ENC_BINARY) &&
+            !(rn->base.flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                                PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) &&
+            kp_re_literal_has_prop(bytes, len) && !korb_re_literal_uesc(bytes, len)) {
+            /* a `\p` in a US-ASCII / binary file's literal fixes it to BINARY (not /n, not UTF-8; CRuby) */
+            flags = (flags & ~(uint32_t)PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT) | KORB_RE_SRCENC | ((uint32_t)KORB_ENC_BINARY << 24);
+            derived = korb_re_literal_derived(bytes, len, flags);
+        }
         if (UNLIKELY(tc->src_enc == KORB_ENC_BINARY) && !(flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
                                                                    PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) &&
             korb_re_literal_high(bytes, len) && !korb_re_literal_uesc(bytes, len)) {
@@ -6208,9 +6257,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_SOURCE_FILE_NODE: {                                    /* __FILE__ */
         const uint32_t fl = (uint32_t)strlen(tc->fname);
         const uint32_t fe = tc->c->vm->load_fname_enc;               /* a require by a non-UTF-8 name: its encoding (CRuby) */
-        bool hi = false;
+        bool hi = (fe & KORB_FNAME_ENC_EVAL) != 0;                   /* eval's fname keeps its encoding even when ASCII only */
         for (uint32_t i = 0; i < fl && !hi; i++) hi = (unsigned char)tc->fname[i] >= 0x80;
-        if (UNLIKELY(fe != 0) && hi) return ALLOC_node_str_enc(tc->na, tc->fname, fl, fe - 1, 0);
+        if (UNLIKELY(fe != 0) && hi) return ALLOC_node_str_enc(tc->na, tc->fname, fl, (fe & ~KORB_FNAME_ENC_EVAL) - 1, 0);
         return ALLOC_node_str(tc->na, tc->fname, fl);
       }
       case PM_POST_EXECUTION_NODE: {     /* END { } — an at_exit handler over the current scope */
@@ -8341,7 +8390,9 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
         .seed_chain = cref_chain,
         .seed_chain_len = cref_chain_len,
         .in_eval = in_eval,
+        .inst_eval_head = c->vm->parse_inst_eval,
     };
+    c->vm->parse_inst_eval = false;                  /* this parse only, not an eval the string runs */
     korb_note_source(c->vm, fname, src, len, first_line, in_eval);
     tc.cov_fi = UNLIKELY(c->vm->cov_state != 0) ? korb_cov_attach(c->vm, fname, src, len, first_line, in_eval) : -1;
     tc.tr_ok = fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) != 0;
@@ -8590,7 +8641,8 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
                          .seed_cref_is_caller = cref_is_caller,
                          .in_eval = true, .eval_outer = outer, .eval_outer_cnt = outer_levels,
-                         .eval_trio = c->vm->parse_eval_trio };
+                         .eval_trio = c->vm->parse_eval_trio, .inst_eval_head = c->vm->parse_inst_eval };
+    c->vm->parse_inst_eval = false;                  /* this parse only, not an eval the string runs */
     korb_note_source(c->vm, fname, src, len, first_line, true);
     tc.cov_fi = UNLIKELY(c->vm->cov_state != 0) ? korb_cov_attach(c->vm, fname, src, len, first_line, true) : -1;
     tc.tr_ok = fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) != 0;

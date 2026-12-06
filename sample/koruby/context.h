@@ -925,6 +925,7 @@ typedef struct KorbClass {
                                       * __marshal_fast_dump may then write this class's instances itself */
     uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special */
     uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
+    uint8_t  exc_builtin;            /* a builtin exception class (the table in korb_runtime.c), etype or not: a user #initialize on it is sent by korb_raise */
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
@@ -1512,7 +1513,7 @@ typedef struct { const char *(*fn)(void); } korb_nogc_re_msg;
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *); } korb_re_exec_fn_t;
 typedef struct { int (*fn)(const char *, size_t, unsigned, unsigned *, unsigned *); } korb_re_handle_fn_t;
 typedef struct { int (*fn)(unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *, const void *); } korb_re_exec_h_fn_t;
-typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *); } korb_re_named_fn_t;
+typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, uint32_t *); } korb_re_named_fn_t;
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
@@ -1609,7 +1610,8 @@ struct korb_vm {
     uint32_t refine_cross_cnt, refine_cross_cap;
     uint32_t boot_sym_cnt;        /* sym_cnt when the prelude finished: an @__x named before it is koruby's own */
     uint32_t boot_repo_from, boot_repo_end;   /* code repo the boot registered (rubygems, -r): a PG bake makes them no PGSD */
-    bool parse_anon_cref;         /* the eval(String) being parsed runs under an unnamed class (class_eval) */
+    bool parse_inst_eval;         /* the eval(String) being parsed is instance_eval's: its Module.nesting is headed by the receiver */
+    bool parse_anon_cref;        /* the eval(String) being parsed runs under an unnamed class (class_eval) */
     bool parse_cref_top;          /* … or under the top-level cref (Kernel#eval of a top-level binding) */
     int32_t parse_eval_trio;      /* … in a method keeping its block: that block trio's frame offset (-1: none) */
     struct korb_file_locals { uint32_t fsym; const struct korb_locals_info *li; } *file_locals;   /* a file's top-level local names (Proc#binding) */
@@ -1623,6 +1625,7 @@ struct korb_vm {
     bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
     bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */
     bool exc_set_backtrace_redefined;   /* … or #set_backtrace: the captured backtrace is handed to it (setup_exception) */
+    bool exc_initialize_redefined;   /* #initialize defined on a builtin exception class: korb_raise sends it (rb_class_new_instance) */
     bool class_new_redefined;   /* Class#new defined again or in a refinement of Class: traced, `X.new` is Class#new's c_call */
     bool str_freeze_redefined;      /* String#freeze reopened: "lit".freeze sends it (opt_str_freeze) */
     bool str_uminus_redefined;      /* String#-@ reopened: -"lit" sends it (opt_str_uminus) */
@@ -1787,7 +1790,8 @@ struct korb_vm {
     uint32_t fiber_stacks_live;        /* fibers holding stacks (taken in korb_fiber_new, given back on release / destroy) */
     uint32_t hw_check;                 /* KORUBY_HW_CHECK=N: every GC, abort on a non-zero slot in [high water, +N) */
     uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
-    uint32_t load_fname_enc;           /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
+#define KORB_FNAME_ENC_EVAL 0x80000000u   /* load_fname_enc flag: set by eval and friends (an ASCII-only name keeps the encoding) */
+    uint32_t load_fname_enc;         /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
@@ -1966,6 +1970,9 @@ struct korb_vm {
     uint32_t  *pack_ptr_lens;
     uint32_t   pack_ptr_count;
     uint32_t   pack_ptr_cap;
+    uint64_t  *pack_ptr_oids;    /* object_id of the String each slot came from (the same String packs to the same index) */
+    uint32_t  *pack_ptr_ht;      /* open-addressing oid -> index+1 (0 = empty) */
+    uint32_t   pack_ptr_htcap;   /* power of two, 0 until first use */
 
     /* Reusable open_memstream for String#% / format / sprintf.  Opening a fresh
      * memstream per call mallocs + zeroes a stdio buffer every time (~35% of a

@@ -3769,6 +3769,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         if (singleton_definee && bind_ptr)
             c->cvar_cref = korb_cvar_self_class_pub(c, VAL2BIND(*bind_ptr)->self);
         RESULT er;
+        c->vm->parse_inst_eval = singleton_definee;      /* taken by the parse; cleared below if it never got there */
         if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) c->eval_link = a.p + KORB_FLINK_OFF;
         if (bind_ptr) {                                    /* caller binding → its locals are visible + written back */
             slots[0] = src;
@@ -3779,6 +3780,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
             if (singleton_definee) c->eval_outer_cref = korb_caller_method_cref(c, a.p - 3);
             er = korb_eval_str_self(c, slots, src, KORB_REF_GET(self), fname, line, cref);
         }
+        c->vm->parse_inst_eval = false;
         korb_cref_pop(c);
         korb_refine_pop(c);
         korb_vis_leave(KORB_REF_GET(self), saved_vis);
@@ -3840,10 +3842,11 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
 
 /* instance_eval / class_eval(src, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (__FILE__ keeps it, CRuby) */
 static RESULT korb_obj_eval_fenc(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool inst) {
-    if (LIKELY(block != NULL || KORB_SLICE_LEN(a) < 2 || !KORB_STRING_P(KORB_SLICE_GET(a, 1)) || KORB_STR_ENC(KORB_SLICE_GET(a, 1)) == KORB_ENC_UTF8))
+    const bool enc_name = KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1)) && KORB_STR_ENC(KORB_SLICE_GET(a, 1)) != KORB_ENC_UTF8;
+    if (LIKELY(block != NULL || (!enc_name && c->vm->load_fname_enc == 0)))
         return korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, inst);
-    const uint32_t saved = c->vm->load_fname_enc;
-    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(a, 1)) + 1;
+    const uint32_t saved = c->vm->load_fname_enc;   /* a nested eval must not inherit the outer name's encoding */
+    c->vm->load_fname_enc = enc_name ? (KORB_STR_ENC(KORB_SLICE_GET(a, 1)) + 1) | KORB_FNAME_ENC_EVAL : 0;
     const RESULT r = korb_obj_eval_impl(c, slots, self, a, block, def_env, cself, inst);
     c->vm->load_fname_enc = saved;
     return r;

@@ -1151,15 +1151,21 @@ static RESULT korb_m_rat_neg(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return korb_rat_new_v(c, slots + 3, slots[2], slots[1]);
 }
 /* abs / -@ / ** of a Rational subclass answer that subclass (CRuby f_rational_new2(CLASS_OF(self), ...)) */
-static RESULT korb_rat_keep_class(CTX *c, const korb_ref self, const RESULT r) {
-    if (LIKELY(KORB_PLAIN_BUILTIN(KORB_REF_GET(self))) || r.state != KORB_NORMAL || !KORB_RATIONAL_P(r.value)) return r;
-    const korb_value k = korb_class_obj_of(c, KORB_REF_GET(self));
+static RESULT korb_rat_keep_class_v(CTX *c, const korb_value src, const RESULT r) {
+    if (LIKELY(KORB_PLAIN_BUILTIN(src)) || r.state != KORB_NORMAL || !KORB_RATIONAL_P(r.value)) return r;
+    const korb_value k = korb_class_obj_of(c, src);
     if (k != korb_class_obj_of(c, r.value)) korb_klass_override_set(c, r.value, k);
     return r;
 }
+static RESULT korb_rat_keep_class(CTX *c, const korb_ref self, const RESULT r) { return korb_rat_keep_class_v(c, KORB_REF_GET(self), r); }
 static RESULT korb_m_rat_abs_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_abs(c, slots, self, a)); }
 static RESULT korb_m_rat_neg_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_neg(c, slots, self, a)); }
 static RESULT korb_m_rat_pow_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_pow(c, slots, self, a)); }
+/* floor / ceil / round / truncate with ndigits > 0 answer the subclass too (CRuby f_round_common) */
+static RESULT korb_m_rat_floor_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_floor(c, slots, self, a)); }
+static RESULT korb_m_rat_ceil_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_ceil(c, slots, self, a)); }
+static RESULT korb_m_rat_round_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_round(c, slots, self, a)); }
+static RESULT korb_m_rat_truncate_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_truncate(c, slots, self, a)); }
 static RESULT korb_m_rat_add(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 0); }
 static RESULT korb_m_rat_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_rat_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
@@ -2264,10 +2270,7 @@ korb_raise_nested(CTX *c, korb_value *slots, const char *owner, const char *name
         if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
     }
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
-    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-    return r;
+    return korb_raise_as(c, slots + 1, slots[0], 0, "%s", msg);
 }
 /* Encoding::CompatibilityError, which lives in the prelude (nested in Encoding). */
 /* raise Encoding::CompatibilityError (a prelude class) with `msg` */
@@ -2281,10 +2284,7 @@ korb_raise_enc_compat_msg(CTX *c, korb_value *slots, const char *msg)
         if (ix != UINT32_MAX) cls = c->vm->const_vals[ix];
     }
     slots[0] = KORB_CLASS_P(cls) ? cls : KORB_NIL;
-    RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", msg);
-    if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-        korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-    return r;
+    return korb_raise_as(c, slots + 1, slots[0], 0, "%s", msg);
 }
 RESULT
 korb_raise_enc_compat(CTX *c, korb_value *slots, uint32_t ea, uint32_t eb)
@@ -4854,6 +4854,34 @@ korb_block_bref_home(CTX *c, const korb_value *const base)
     const korb_value *const fb = korb_ep_home_base(c->vm, h);
     return fb == c->slots ? fb : NULL;
 }
+/* The slots base the returned METHOD home of the block at `base` had (its env keeps `loc` after closing), NULL if unknown */
+const korb_value *
+korb_bref_returned_home_loc(const CTX *const c, const korb_value *const base)
+{
+    (void)c;
+    korb_value h = korb_ep_get(base);
+    if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
+    for (int d = 0; d < 64 && h != 0 && (h & 1u) == 0; d++) {
+        const KorbEnv *const e = VAL2ENV(h);
+        if ((e->id & 7u) == KORB_FID_METHOD) return e->loc;
+        h = e->prev;
+    }
+    return NULL;
+}
+/* The lowest method entry that parked a `$~` for a frame at or above g - 4 (the caller of a method based at g sits just below
+ * it; its own entry is below that).  Heuristic: g - 4 allows for the call's arguments that put g above a sibling callee's base. */
+uint32_t
+korb_bref_entry_from(const CTX *const c, const korb_value *const g)
+{
+    uint32_t k = UINT32_MAX;
+    for (uint32_t i = c->bref_n; i-- > 0; ) {
+        const uintptr_t eb = (uintptr_t)c->bref_base[i];
+        if (eb & 1u) continue;
+        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) < g - 4) break;
+        k = i;
+    }
+    return k;
+}
 /* node_bref_block for a block whose home frame has returned: `$~` / `$_` start at nil and leave the caller's alone */
 RESULT
 korb_bref_block_isolated(CTX *c, const korb_value *const base, NODE *const body, korb_value *const slots)
@@ -6473,7 +6501,7 @@ static const char *korb_re_error(struct korb_vm *vm) {
  * libkoruby-regex-wasm.a; astrogre internals renamed to avoid symbol
  * clashes).  Same koruby_re_* API the dlsym path resolves. */
 extern int koruby_re_exec(const char *, size_t, unsigned, const char *, size_t, size_t, struct korb_re_match *);
-extern const char *koruby_re_named(const char *, size_t, unsigned, int, int *);
+extern const char *koruby_re_named(const char *, size_t, unsigned, int, int *, uint32_t *);
 extern int koruby_re_name_groups(const char *, size_t, unsigned, const char *, size_t, int *, int);
 extern int koruby_re_valid(const char *, size_t, unsigned);
 extern void koruby_re_set_stack_floor(const void *);
@@ -9078,6 +9106,9 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
             ? korb_ivar_get(c, klass, ID2SYM(korb_intern_lit(vm, "@__refine_target", 16))) : klass;   /* a refinement: its target */
         if (tgt == cls) vm->class_new_redefined = true;
     }
+    if (!vm->exc_initialize_redefined && vm->boot_done && mid == korb_intern_lit(vm, "initialize", 10) && KORB_CLASS_P(klass) &&
+        VAL2CLASS(klass)->exc_builtin)    /* a builtin exception class: korb_raise builds those without .new */
+        vm->exc_initialize_redefined = true;
     if (!vm->exc_set_backtrace_redefined && vm->boot_done && mid == korb_intern_lit(vm, "set_backtrace", 13) && KORB_CLASS_P(klass) &&
         korb_class_has_ancestor(klass, korb_builtin_class_obj(vm, KORB_C_EXCEPTION)))
         vm->exc_set_backtrace_redefined = true;
@@ -10028,6 +10059,20 @@ korb_perf_warn_flush(CTX *c, korb_value *slots, bool at_def)
     c->vm->warn_category = "performance";
     if (at) korb_warn_at(c, slots, korb_sym_name(c->vm, fs), ln, "%s", msg);
     else korb_warn(c, slots, "%s", msg);
+}
+
+/* `def` of a basic op: CRuby warns before the method table changes (the warning text itself may call the op,
+ * e.g. Array#[]).  Notes the op here so the later korb_check_basic_op_redef finds it already warned. */
+void
+korb_perf_warn_predef(CTX *c, korb_value *slots, const korb_value *base, const korb_value definee, const uint32_t mid, const struct Node *body)
+{
+    if (LIKELY(!c->vm->boot_done)) return;
+    korb_perf_bop_note(c->vm, definee, mid);
+    if (LIKELY(c->vm->perf_warn_mid == 0)) return;
+    uint32_t fs = 0, ln = 0;
+    korb_get_srcloc(c->vm, body, &fs, &ln);
+    korb_flink_stage_at(c, base, ln);
+    korb_perf_warn_flush(c, slots, true);
 }
 
 /* … positioned by `link` (a C method's caller link cell: define_method / remove_method) */
@@ -12324,6 +12369,14 @@ static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value 
     const korb_value ov = korb_klass_override_get(vm, v);
     return (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton) ? ov : KORB_NIL;
 }
+/* The innermost Module.nesting level of an instance_eval(String): the receiver's singleton class (a class's always; an
+ * object's only if it has one already, CRuby does not make one for it), else its class. */
+RESULT korb_eval_nesting_head(CTX *c, korb_value *slots, const korb_value recv)
+{
+    if (KORB_CLASS_P(recv)) return korb_obj_singleton(c, slots, recv);
+    const korb_value own = korb_own_singleton_class(c->vm, recv);
+    return RESULT_OK(KORB_CLASS_P(own) && !VAL2CLASS(own)->eval_only ? own : korb_class_obj_of(c, recv));   /* eval_only: born for this eval */
+}
 /* the class a builtin's own fields name: an Exception's exc_class / etype, a lazy Enumerator; else its tag's */
 static korb_value
 korb_field_klass(struct korb_vm *const vm, const korb_value v)
@@ -13121,6 +13174,7 @@ korb_init_exception_classes(CTX *c, korb_value *slots)
             : KORB_NIL;
         korb_value cls = korb_class_new(c, slots, name_sym, super).value;   /* never raises */
         VAL2CLASS(cls)->exc_etype = defs[i].etype;
+        VAL2CLASS(cls)->exc_builtin = 1;
         korb_const_define(c, name_sym, cls);
         if (defs[i].etype >= 0) vm->exc_name[defs[i].etype] = name_sym;
     }
@@ -16074,18 +16128,53 @@ korb_capture_backtrace_core(CTX *c, korb_value *slots, const korb_value *fbase, 
     return RESULT_OK(KORB_NIL);
 }
 
+/* CRuby's rb_raise makes the exception with .new, so a user's #initialize on a builtin exception class runs; here only after one was defined. */
+static RESULT
+korb_raise_run_initialize(CTX *c, korb_value *slots, const korb_ref eref, const korb_value msg, const uint32_t line)
+{
+    const uint32_t imid = korb_intern_lit(c->vm, "initialize", 10);
+    const korb_value ex = KORB_REF_GET(eref);
+    const struct korb_method *const m = korb_class_find_method(korb_dispatch_class(c, ex), imid, NULL);
+    if (m == NULL || m->kind == KORB_METHOD_CFUNC) return RESULT_OK(KORB_NIL);
+    SLOTS_PUSH(slots, ex);
+    SLOTS_PUSH(slots, msg);
+    const RESULT r = korb_send(c, slots, imid, line, 1);
+    return r.state != KORB_NORMAL ? r : RESULT_OK(KORB_NIL);
+}
+
+static RESULT korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_value cls, const char *fmt, va_list ap) __attribute__((format(printf, 6, 0)));
+
 RESULT
 korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
            const char *fmt, ...)
 {
+    va_list ap;
+    va_start(ap, fmt);
+    const RESULT r = korb_vraise(c, slots, etype, line, KORB_NIL, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+/* raise an instance of `cls` (a builtin exception class without its own etype): its user #initialize sees the right class */
+RESULT
+korb_raise_as(CTX *c, korb_value *slots, const korb_value cls, const uint32_t line, const char *const fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const RESULT r = korb_vraise(c, slots, KORB_E_RUNTIME, line, cls, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+static RESULT
+korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_value cls, const char *fmt, va_list ap)
+{
     char sbuf[512];
     char *buf = sbuf;                      /* a longer message (a prism snippet) goes to the heap: never truncate */
     size_t cap = sizeof sbuf;
-    va_list ap, ap2;
-    va_start(ap, fmt);
+    va_list ap2;
     va_copy(ap2, ap);
     const int need = vsnprintf(sbuf, cap, fmt, ap);
-    va_end(ap);
     if (UNLIKELY(need >= 0 && (size_t)need + 256 > cap)) {   /* +256: room for the pattern-match suffixes below */
         cap = (size_t)need + 256;
         buf = malloc(cap);
@@ -16152,10 +16241,17 @@ korb_raise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line,
     KorbException *e = korb_alloc(c, slots, sizeof(KorbException), KORB_OBJ_EXCEPTION);
     e->etype = etype;
     e->line = line;
-    korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
+    if (UNLIKELY(KORB_CLASS_P(cls))) korb_exc_class_set(c, e, cls);
+    else korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     ARO_STORE(c, e, &e->msg, KORB_REF_GET(msg));
     const korb_value cause_v = korb_errinfo_top(c);                /* $! at raise time → #cause */
     if (cause_v != KORB_NIL && cause_v != (korb_value)e) ARO_STORE(c, e, &e->cause, cause_v);
+    if (UNLIKELY(c->vm->exc_initialize_redefined)) {
+        korb_ref xref = SLOTS_PUSH(slots, (korb_value)e);
+        const RESULT ir = korb_raise_run_initialize(c, slots, xref, KORB_REF_GET(msg), line);
+        if (ir.state != KORB_NORMAL) return ir;
+        e = VAL2EXC(KORB_REF_GET(xref));
+    }
     if (UNLIKELY(pk_mid != 0)) {                              /* NoMatchingPatternKeyError#key / #matchee */
         korb_ref eref = SLOTS_PUSH(slots, (korb_value)e);
         korb_exc_ivar_set(c, slots, eref, ID2SYM(korb_intern_lit(c->vm, "@__key", 6)), ID2SYM(pk_mid));
@@ -19838,7 +19934,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "intersect?", korb_m_ary_intersect_q, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "+", korb_m_ary_plus, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "*", korb_m_ary_mul, 1);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "index", korb_m_ary_find_index, -1);   /* #index is a true alias of #find_index */
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "index", korb_m_ary_index, -1);   /* an alias of #find_index to Method#== (korb_rbfn_canon) */
     korb_def_cmethod(c, KORB_C_ARRAY, "assoc", korb_m_ary_assoc, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "rassoc", korb_m_ary_rassoc, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "count", korb_m_ary_count, -1);
@@ -20772,10 +20868,10 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_i", korb_m_rat_to_i, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_int", korb_m_rat_to_i, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_c", korb_m_num_to_c, 0);   /* Rational#to_c → Complex(self, 0) */
-    korb_def_cmethod(c, KORB_C_RATIONAL, "truncate", korb_m_rat_truncate, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "floor", korb_m_rat_floor, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "ceil", korb_m_rat_ceil, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "round", korb_m_rat_round, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "truncate", korb_m_rat_truncate_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "floor", korb_m_rat_floor_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "ceil", korb_m_rat_ceil_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "round", korb_m_rat_round_k, -1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "zero?", korb_m_rat_zero, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "integer?", korb_m_rat_integerp, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "div", korb_m_rat_divfloor, 1);
@@ -22015,17 +22111,17 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         fputs("#<MatchData ", fp);
         for (uint32_t i = 0; 2 * i + 1 < off->len; i++) {
             const long b = FIX2LONG(korb_ary_ptr(off)[2 * i]), e = FIX2LONG(korb_ary_ptr(off)[2 * i + 1]);
-            const char *name = NULL;                      /* a named group shows its name */
+            const char *name = NULL; uint32_t namel = 0;   /* a named group shows its name */
             if (i && nf.fn) {
                 const KorbString *const pat = VAL2STR(VAL2RE(md->regexp)->source);
                 for (int k = 0; ; k++) {
                     int gi = -1;
-                    const char *const gn = nf.fn(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi);
+                    uint32_t gnl = 0; const char *const gn = nf.fn(korb_str_ptr(pat), pat->len, VAL2RE(md->regexp)->flags, k, &gi, &gnl);
                     if (gn == NULL) break;
-                    if (gi == (int)i) { name = gn; break; }
+                    if (gi == (int)i) { name = gn; namel = gnl; break; }
                 }
             }
-            if (i && name) fprintf(fp, " %s:", name);
+            if (i && name) { fputc(0x20, fp); fwrite(name, 1, namel, fp); fputc(0x3a, fp); }
             else if (i) fprintf(fp, " %u:", i);
             if (b >= 0) korb_fprint_quoted(fp, korb_md_bytes(md) + b, (uint32_t)(e - b));   /* the text at the match, taken here: not held across korb_re_load / the names lookup */
             else fputs("nil", fp);
@@ -24872,8 +24968,18 @@ static RESULT korb_rat_arg_raise(CTX *c, korb_value *slots, const int st) {
     if (st == -KORB_EXP10_BIG) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
     return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", st == -10 ? "NaN" : st == -12 ? "-Infinity" : "Infinity");
 }
+static RESULT korb_bi_rational_core(CTX *c, korb_value *slots, korb_slice args);
+/* a Rational subclass first operand makes the result that subclass (CRuby: Rational(r, 2) is r / 2) */
 static RESULT
 korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
+{
+    const RESULT r = korb_bi_rational_core(c, slots, args);
+    const korb_value v = KORB_SLICE_LEN(args) ? KORB_SLICE_GET(args, 0) : KORB_NIL;
+    if (KORB_RATIONAL_P(v) && !KORB_PLAIN_BUILTIN(v)) return korb_rat_keep_class_v(c, v, r);
+    return r;
+}
+static RESULT
+korb_bi_rational_core(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     bool exc = true;                                          /* trailing exception: kwarg */
@@ -26091,10 +26197,11 @@ static RESULT korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args); 
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (LIKELY(KORB_SLICE_LEN(args) < 3 || !KORB_STRING_P(KORB_SLICE_GET(args, 2)) || KORB_STR_ENC(KORB_SLICE_GET(args, 2)) == KORB_ENC_UTF8))
+    const bool enc_name = KORB_SLICE_LEN(args) >= 3 && KORB_STRING_P(KORB_SLICE_GET(args, 2)) && KORB_STR_ENC(KORB_SLICE_GET(args, 2)) != KORB_ENC_UTF8;
+    if (LIKELY(!enc_name && c->vm->load_fname_enc == 0))
         return korb_bi_eval_body_in(c, slots, args);
-    const uint32_t saved = c->vm->load_fname_enc;
-    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1;
+    const uint32_t saved = c->vm->load_fname_enc;   /* a nested eval must not inherit the outer name's encoding */
+    c->vm->load_fname_enc = enc_name ? (KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1) | KORB_FNAME_ENC_EVAL : 0;
     const RESULT r = korb_bi_eval_body_in(c, slots, args);
     c->vm->load_fname_enc = saved;
     return r;
