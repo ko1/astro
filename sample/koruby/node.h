@@ -406,6 +406,7 @@ uint32_t korb_gvar_resolve_slow(const struct korb_vm *vm, uint32_t id);
 static inline uint32_t korb_gvar_resolve(const struct korb_vm *vm, uint32_t id) { return __builtin_expect(vm->gvar_alias_cnt == 0, 1) ? id : korb_gvar_resolve_slow(vm, id); }
 void korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old);
 bool korb_gvar_readonly_p(const char *name);
+bool korb_gvar_builtin_p(const char *name);
 RESULT korb_gvar_assign(CTX *c, korb_value *slots, uint32_t name_sym, korb_value val);
 uint32_t korb_const_index(const struct korb_vm *vm, uint32_t name_sym);  /* UINT32_MAX if absent */
 uint32_t korb_const_index_owned(const struct korb_vm *vm, uint32_t name_sym, korb_value owner);   /* (name, owner) — owner-aware scoped read */

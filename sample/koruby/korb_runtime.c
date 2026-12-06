@@ -4787,7 +4787,7 @@ korb_eval_miss_ns(const CTX *const c)
     if (!KORB_CLASS_P(k)) return KORB_NIL;
     if (VAL2CLASS(k)->is_singleton && !KORB_CLASS_P(korb_singleton_attached_vm(c->vm, k))) {
         while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton && !VAL2CLASS(k)->is_main) k = VAL2CLASS(k)->superclass;
-        if (!KORB_CLASS_P(k)) return KORB_NIL;
+        if (!KORB_CLASS_P(k) || VAL2CLASS(k)->is_main) return KORB_NIL;   /* main's singleton reads as Object */
     }
     return k;
 }
@@ -24498,6 +24498,12 @@ static const char *const korb_builtin_gvars[] = {
     "$*", "$@", "$;", "$-F", "$-l", "$-p", "$-a", "$?", "$$", "$VERBOSE", "$-v", "$:", "$-I", "$LOAD_PATH",
     "$&", "$`", "$'", "$+", "$=", "$DEBUG", "$\"", "$LOADED_FEATURES", "$-W", "$-d", "$0", "$-w", "$_",
     "$~", "$!", "$stdout", NULL };
+bool
+korb_gvar_builtin_p(const char *const name)   /* defined? of a built-in (hooked) global is always "global-variable" */
+{
+    for (uint32_t i = 0; korb_builtin_gvars[i]; i++) if (strcmp(name, korb_builtin_gvars[i]) == 0) return true;
+    return false;
+}
 static RESULT korb_bi_global_variables(CTX *c, korb_value *slots, korb_slice args) {
     (void)args;
     struct korb_vm *const vm = c->vm;

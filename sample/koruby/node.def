@@ -2984,7 +2984,9 @@ node_defined(CTX *c, NODE *n, korb_value *slots, uint32_t kind, uint32_t id@sym,
             const char *const rn = korb_sym_name(vm, rid);
             if (rn[0] == '$' && rn[1] && !rn[2] && (rn[1] == '!' || rn[1] == '@' || rn[1] == '~')) { res = "global-variable"; break; }
         }
-        uint32_t i = korb_const_index(vm, rid); if (i != UINT32_MAX) res = "global-variable"; break; }   /* a global assigned nil is still defined */
+        uint32_t i = korb_const_index(vm, rid);   /* a global assigned nil is still defined */
+        if (i != UINT32_MAX || korb_gvar_builtin_p(korb_sym_name(vm, rid))) res = "global-variable";
+        break; }
       case 4: res = "local-variable"; break;
       case 5: res = "expression"; break;
       case 6: res = "self"; break;

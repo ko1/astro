@@ -488,6 +488,7 @@ class IO
   def each_char(&blk)
     return to_enum(:each_char) { nil } unless blk
     raise IOError, "closed stream" if closed?
+    return __each_char_raw(&blk) if internal_encoding   # transcoding: getc does not apply invalid:/undef: yet (todo)
     while (ch = getc)
       blk.call(ch)
     end
