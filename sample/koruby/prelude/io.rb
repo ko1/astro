@@ -394,7 +394,7 @@ class IO
 
   private def __apply_open_opts(opts, path_open = false)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    if opts.key?(:autoclose) && !is_a?(File)   # File.open opens its own fd: CRuby ignores autoclose: there
+    if opts.key?(:autoclose) && !path_open   # a path open makes its own fd: CRuby ignores autoclose: there (File.open(fd) honors it)
       @autoclose = opts[:autoclose] ? true : false
       __keep_fd(!@autoclose)
     end
@@ -437,7 +437,7 @@ class IO
                  Encoding.default_external, Encoding.default_internal)
       # CRuby's validate_enc_binmode: a readable text stream cannot read an ASCII-incompatible encoding
       e = @__enc
-      if e && !e.ascii_compatible? && !@__enc2 && !__io_binmode_raw? && __io_readable?
+      if path_open != :pipe && e && !e.ascii_compatible? && !@__enc2 && !__io_binmode_raw? && __io_readable?
         close
         raise ArgumentError, "ASCII incompatible encoding needs binmode"
       end

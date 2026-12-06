@@ -210,10 +210,13 @@ class Enumerator
     raise ArgumentError, "unknown keywords: #{opts.keys.join(', ')}" unless opts.empty?
     raise ArgumentError, "wrong number of arguments" if args.size > 1
     Enumerator.new(size) do |y|
-      cur = args.empty? ? block.call(nil) : args[0]
-      loop do
-        y << cur
-        cur = block.call(cur)
+      begin   # CRuby rescues StopIteration around the whole body, including the first block.call
+        cur = args.empty? ? block.call(nil) : args[0]
+        loop do
+          y << cur
+          cur = block.call(cur)
+        end
+      rescue StopIteration
       end
     end
   end

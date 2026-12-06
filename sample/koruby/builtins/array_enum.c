@@ -783,6 +783,7 @@ static RESULT korb_m_ary_minmax_by(CTX *c, korb_value *slots, korb_ref self, kor
     /* slots: 0 min 1 min_key 2 max 3 max_key 4 held 5 held_key 6 lo 7 lo_key 8 hi 9 hi_key */
     bool have = false, held = false;
     int cmp;
+    slots[0] = slots[2] = KORB_NIL;   /* an empty array yields [nil, nil] */
     for (uint32_t i = 0; ; i++) {
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         if (i >= ary->len) break;

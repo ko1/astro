@@ -1293,7 +1293,8 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (has_opts) {
             slots[3] = slots[1];
             slots[4] = KORB_SLICE_GET(a, an - 1);
-            const RESULT or_ = korb_send(c, slots + 5, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1);
+            slots[5] = ID2SYM(korb_intern_lit(c->vm, "pipe", 4));   /* IO.pipe does not validate the encoding against binmode (CRuby) */
+            const RESULT or_ = korb_send(c, slots + 6, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 2);
             if (UNLIKELY(or_.state != KORB_NORMAL)) return or_;
             /* autoclose: is not a pipe option; both ends still close their descriptor (CRuby) */
             CHECK(korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)), KORB_TRUE));
