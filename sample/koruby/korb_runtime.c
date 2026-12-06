@@ -8756,7 +8756,8 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     /* the default visibility is the CALLING scope's: a bare `private` in the body reaches a
      * define_method written there, not one run from inside a method (parslet's `rule`) */
     uint8_t scope_vis = korb_define_method_scope_vis(c, a.p - 3, VAL2CLASS(klass)->cur_visibility);
-    if (scope_vis == 0 && VAL2CLASS(klass)->cur_visibility != 0 && VAL2CLASS(klass)->cur_vis_frame != 0) {
+    if (scope_vis == 0 && VAL2CLASS(klass)->cur_visibility != 0 && VAL2CLASS(klass)->cur_vis_frame != 0 &&
+        (VAL2CLASS(klass)->cur_vis_frame & 7u) != KORB_FID_METHOD) {   /* a `private` inside a method has no effect (CRuby) */
         /* the frame that said `private` calling define_method itself (a Class.new block run inside a method) */
         if (korb_vis_setter_frame_p(c, korb_link_base(c, a.p + KORB_FLINK_OFF), VAL2CLASS(klass)->cur_vis_frame))
             scope_vis = VAL2CLASS(klass)->cur_visibility;
@@ -8831,7 +8832,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
                      !korb_class_has_ancestor(slots[0], owner)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't bind singleton method to a different class");
         if (UNLIKELY(KORB_CLASS_P(owner) && !owner_mod && !korb_class_has_ancestor(slots[0], owner))) {
-            char onm[192]; korb_class_qname_into(c, owner, onm, sizeof onm);   /* name the CLASS, not "Class" */
+            char onm[192]; korb_cvar_class_name(c, owner, onm, sizeof onm);   /* name the CLASS, not "Class"; an anonymous one as #to_s */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be a subclass of %s", onm);
         }
         struct korb_method tmp = *src;                   /* src may dangle once the slot array grows (the warnings run Ruby): snapshot first */
@@ -26547,7 +26548,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_RATIONAL_P(a0))                                /* Integer(Rational) → truncate toward zero */
         return korb_rat_intdiv(c, slots, VAL2RAT(a0)->num, VAL2RAT(a0)->den, 2);
     if (KORB_COMPLEX_P(a0)) {                               /* a real Complex converts; an imaginary one is a RangeError */
-        if (UNLIKELY(!korb_value_eq(VAL2CPX(a0)->im, LONG2FIX(0)))) {
+        if (UNLIKELY(KORB_FLOAT_P(VAL2CPX(a0)->im) || !korb_value_eq(VAL2CPX(a0)->im, LONG2FIX(0)))) {   /* only an exact zero imaginary part (k_exact_zero_p) */
             char *ib = NULL; size_t il = 0;
             FILE *ims = open_memstream(&ib, &il);
             if (ims) { korb_fprint_to_s(c, ims, a0); fclose(ims); }   /* CRuby names it with #to_s (no parens) */

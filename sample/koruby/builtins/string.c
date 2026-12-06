@@ -4367,19 +4367,19 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (KORB_SLICE_LEN(a) >= 2) {
         korb_value lv = KORB_SLICE_GET(a, 1);
         if (UNLIKELY(lv == KORB_NIL))                        /* an explicit nil limit is a TypeError */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion from nil to integer");
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Integer");
         if (!korb_to_index(lv, &limit)) {                    /* coerce a non-Integer limit via #to_int */
             const bool big = KORB_BIGNUM_P(lv);
             RESULT cr = korb_coerce_to_int(c, slots, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(lv, &limit))                  /* Bignum → RangeError; anything else → TypeError */
-                return big ? korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int")
+                return big ? korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'")
                            : korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
                                         korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
         }
     }
-    if ((limit > 0 && limit > INT32_MAX) || (limit < 0 && limit < INT32_MIN))
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer overflow: limit too big for int");
+    if (limit > INT32_MAX || limit < INT32_MIN)
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)limit, limit > 0 ? "big" : "small");
     {                                                         /* re-read: the limit's #to_int may have moved the separator */
         sepv = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
         if (sepv == KORB_NIL) {
@@ -4412,8 +4412,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 else sepv = slots[0];                        /* the send may have moved it */
             }
             if (UNLIKELY(!KORB_STRING_P(sepv)))
-                return SYMBOL_P(sepv) ? korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type Symbol (expected Regexp)")
-                                      : korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sepv));
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, sepv));
         }
         {   /* receiver and separator must share an encoding (CRuby's rb_enc_check) */
             uint32_t renc;
