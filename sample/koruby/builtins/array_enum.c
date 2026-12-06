@@ -755,15 +755,54 @@ static RESULT korb_m_ary_max_by(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) return korb_ary_minmax_by_n(c, slots, self, KORB_SLICE_GET(a, 0), block, def_env, cself, true);
     return korb_ary_minmax_by(c, slots, self, block, def_env, cself,  1);
 }
+/* OPTIMIZED_CMP(a, b): a nil `<=>` raises naming (a, b). */
+static RESULT korb_mmb_cmp(CTX *c, korb_value *slots, const korb_value a, const korb_value b, int *out) {
+    int cmp = korb_cmp_full(c, a, b);
+    if (LIKELY(cmp != 2)) { *out = cmp; return RESULT_OK(KORB_NIL); }
+    slots[0] = slots[2] = a; slots[1] = slots[3] = b;   /* 2, 3 keep the pair for the message */
+    RESULT r = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(r.value == KORB_NIL)) return korb_raise_cmperr(c, slots + 4, 0, slots[2], slots[3], false);
+    return korb_cmpint_slots(c, slots + 4, r.value, out);
+}
+/* minmax_by_i_update: slots[6,7] is the pair's low (elem, key), slots[8,9] its high. */
+static RESULT korb_mmb_update(CTX *c, korb_value *slots, bool *have) {
+    int cmp;
+    if (!*have) { slots[0] = slots[6]; slots[1] = slots[7]; slots[2] = slots[8]; slots[3] = slots[9]; *have = true; return RESULT_OK(KORB_NIL); }
+    CHECK(korb_mmb_cmp(c, slots + 10, slots[7], slots[1], &cmp));
+    if (cmp < 0) { slots[0] = slots[6]; slots[1] = slots[7]; }
+    CHECK(korb_mmb_cmp(c, slots + 10, slots[9], slots[3], &cmp));
+    if (cmp > 0) { slots[2] = slots[8]; slots[3] = slots[9]; }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_ary_minmax_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (block == NULL) return korb_ary_to_enum(c, slots, self, "minmax_by");
-    slots[0] = UNWRAP(korb_ary_minmax_by(c, slots, self, block, def_env, cself, -1));
-    slots[1] = UNWRAP(korb_ary_minmax_by(c, slots + 1, self, block, def_env, cself, 1));
-    slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
-    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
-    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
-    return RESULT_OK(KORB_REF_GET(KORB_REF_AT(&slots[2])));
+    /* One yield per element, elements taken in pairs as enum.c minmax_by_i does
+     * (the comparison order shows in "comparison of X with Y failed"). */
+    /* slots: 0 min 1 min_key 2 max 3 max_key 4 held 5 held_key 6 lo 7 lo_key 8 hi 9 hi_key */
+    bool have = false, held = false;
+    int cmp;
+    for (uint32_t i = 0; ; i++) {
+        const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
+        if (i >= ary->len) break;
+        slots[8] = korb_ary_ptr(ary)[i];
+        RESULT r = korb_block_yield(c, slots + 10, block, def_env, &slots[8], 1, cself);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        slots[9] = r.value;
+        if (!held) { slots[4] = slots[8]; slots[5] = slots[9]; held = true; continue; }
+        held = false;
+        CHECK(korb_mmb_cmp(c, slots + 10, slots[5], slots[9], &cmp));   /* held <=> new */
+        if (cmp == 0) { slots[6] = slots[8] = slots[4]; slots[7] = slots[9] = slots[5]; }
+        else if (cmp < 0) { slots[6] = slots[4]; slots[7] = slots[5]; }
+        else { slots[6] = slots[8]; slots[7] = slots[9]; slots[8] = slots[4]; slots[9] = slots[5]; }
+        CHECK(korb_mmb_update(c, slots, &have));
+    }
+    if (held) { slots[6] = slots[8] = slots[4]; slots[7] = slots[9] = slots[5]; CHECK(korb_mmb_update(c, slots, &have)); }
+    slots[4] = UNWRAP(korb_ary_new(c, slots + 4, 2));
+    CHECK(korb_ary_push_val(c, slots + 5, KORB_REF_AT(&slots[4]), slots[0]));
+    CHECK(korb_ary_push_val(c, slots + 5, KORB_REF_AT(&slots[4]), slots[2]));
+    return RESULT_OK(slots[4]);
 }
 /* filter_map: collect block results that are truthy. */
 static RESULT korb_m_ary_filter_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {

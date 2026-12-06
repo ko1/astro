@@ -238,8 +238,8 @@ module Enumerable
     buf = buf.sort(&blk)
     rev ? buf.reverse : buf
   end
-  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; return sort_by(&blk).first(n) if n; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
-  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; return sort_by(&blk).last(n).reverse if n; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).first(n)) if n; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
+  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).last(n).reverse) if n; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
   private def __by_extreme_fb(want, blk)
     best = nil; bk = nil; f = true
     each { |*w|
@@ -439,19 +439,33 @@ module Enumerable
   def minmax_by(&blk)
     return __to_enum_sized(:minmax_by) unless blk
     sp = __fb_spread?(blk)
-    mn = mx = mnk = mxk = nil; f = true
+    mn = mx = mnk = mxk = hx = hk = nil; f = true; held = false
+    # elements go in pairs as enum.c minmax_by_i does (the order shows in the comparison error)
+    upd = ->(lo, lok, hi, hik) {
+      if f
+        mn = lo; mnk = lok; mx = hi; mxk = hik; f = false
+      else
+        c = (lok <=> mnk); ::Kernel.__cmperr(lok, mnk) if c.nil?
+        (mn = lo; mnk = lok) if c < 0
+        c = (hik <=> mxk); ::Kernel.__cmperr(hik, mxk) if c.nil?
+        (mx = hi; mxk = hik) if c > 0
+      end
+    }
     each { |*w|
       x = w.size <= 1 ? w[0] : w
       k = sp ? __fbc(blk, w) : (w.size != 1 && (w.empty? || blk.arity < 0)) ? yield(*w) : yield(x)                # the block runs once per element
-      if f
-        mn = mx = x; mnk = mxk = k; f = false
+      if held
+        held = false
+        c = (hk <=> k); ::Kernel.__cmperr(hk, k) if c.nil?
+        if c == 0 then upd.(hx, hk, hx, hk)
+        elsif c < 0 then upd.(hx, hk, x, k)
+        else upd.(x, k, hx, hk)
+        end
       else
-        c = (k <=> mnk); ::Kernel.__cmperr(mnk, k) if c.nil?
-        (mn = x; mnk = k) if c < 0
-        c = (k <=> mxk); ::Kernel.__cmperr(mxk, k) if c.nil?
-        (mx = x; mxk = k) if c > 0
+        hx = x; hk = k; held = true
       end
     }
+    upd.(hx, hk, hx, hk) if held
     [mn, mx]
   end
   def find_index(*v, &blk); raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1)" if v.size > 1; return __to_enum_sized(:find_index) if !blk && v.empty?; i = 0; if blk && v.empty?; idx = nil; each { |*ar| if blk.call(*ar); idx = i; break; end; i += 1 }; return idx; else; warn("given block not used", uplevel: 1) if blk; t = v[0]; __each_el { |x| return i if x == t; i += 1 }; end; nil; end

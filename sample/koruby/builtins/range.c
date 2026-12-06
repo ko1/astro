@@ -53,9 +53,19 @@ static const char *korb_range_iter_name(CTX *c, korb_value v, char *buf, size_t 
 static RESULT korb_range_count_arg(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_TRUE);
     if (KORB_BIGNUM_P(v) && korb_big_over_long(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (KORB_FLOAT_P(v)) {                               /* rb_num2long: a Float out of long's range is a RangeError */
+        const double d = korb_float_val(v);
+        if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) { *out = (korb_sword_t)d; return RESULT_OK(KORB_TRUE); }
+        char buf[64];
+        if (isnan(d)) snprintf(buf, sizeof buf, "NaN");
+        else if (isinf(d)) snprintf(buf, sizeof buf, d > 0 ? "Inf" : "-Inf");
+        else snprintf(buf, sizeof buf, "%-.10g", d);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", buf);
+    }
     slots[0] = v; slots[1] = v;                          /* the original stays in slots[0] for the message */
     RESULT cr = korb_coerce_to_int(c, slots + 2, &slots[1]);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+    if (cr.value == KORB_TRUE && KORB_BIGNUM_P(slots[1])) return korb_raise(c, slots + 2, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (cr.value != KORB_TRUE || !korb_to_index(slots[1], out))
         return korb_raise_no_int(c, slots + 2, slots[0]);
     return RESULT_OK(KORB_TRUE);
@@ -463,14 +473,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_sword_t lo, hi;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* min(n) → first n ascending */
         korb_sword_t n;
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce via #to_int */
-            korb_value nv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int_pub(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                                  korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        }
+        CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));   /* NUM2LONG */
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
         CHECK(korb_count_alloc_check(c, slots, n));
         r = SELF_RANGE;                                   /* #to_int on n may have moved it */
@@ -551,14 +554,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         if (FIXNUM_P(r->rend)) {                          /* max(n) → [end, end-1, ...] */
             korb_sword_t n;
-            if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce via #to_int */
-            korb_value nv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int_pub(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                                  korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        }
+            CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));   /* NUM2LONG */
             r = SELF_RANGE;                               /* #to_int on n may have moved it */
             if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
             const korb_sword_t top = FIX2LONG(r->rend) - (r->exclude_end ? 1 : 0);
@@ -611,14 +607,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* max(n) → last n descending */
         korb_sword_t n;
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* coerce via #to_int */
-            korb_value nv = KORB_SLICE_GET(a, 0);
-            RESULT cr = korb_coerce_to_int_pub(c, slots, &nv);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                                  korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        }
+        CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));   /* NUM2LONG */
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_max */
         r = SELF_RANGE;                                   /* #to_int on n may have moved it */
         if (!korb_range_int_bounds(r, &lo, &hi)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate");
