@@ -23233,7 +23233,7 @@ static RESULT
 korb_load_path_arg(CTX *c, korb_value *slots, korb_value *v)
 {
     if (LIKELY(KORB_STRING_P(*v))) return RESULT_OK(KORB_TRUE);
-    const char *const cls = korb_type_name(*v);              /* capture before dispatch */
+    const char *const cls = korb_coerce_name(c, *v);          /* nil is "nil" (CRuby); capture before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
     static const uint32_t convlen[2] = { 7, 6 };
     for (int i = 0; i < 2; i++) {

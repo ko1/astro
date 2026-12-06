@@ -992,6 +992,13 @@ static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint3
     }
     return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
 }
+/* a non-Integer/Symbol/String key: CRuby spells its #to_s (nil is empty, 1.5 is 1.5) */
+static RESULT korb_idx_name_err_v(CTX *c, korb_value *slots, const korb_value key) {
+    korb_ref pref = SLOTS_PUSH(slots, key);
+    korb_ref eref = SLOTS_PUSH(slots, UNWRAP(korb_str_new(c, slots, "", 0)));
+    const korb_value ps = UNWRAP(korb_str_interp(c, slots, eref, KORB_REF_GET(pref), 2));
+    return korb_idx_name_err(c, slots, korb_str_ptr(VAL2STR(ps)), VAL2STR(ps)->len);
+}
 /* resolve a named group in md's regexp → group number, or -1. */
 static int korb_md_name_idx(CTX *c, korb_value mdv, const char *name, uint32_t nlen) {
     KorbMatchData *md = VAL2MD(mdv);
@@ -1276,7 +1283,7 @@ static bool korb_md_int_parsable(const char *const restrict d, const uint32_t le
     const char ch = d[i];
     const int dig = (ch >= '0' && ch <= '9') ? ch - '0'
                   : ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') ? (ch | 0x20) - 'a' + 10 : 99;
-    return dig < base;
+    return dig < base || i > 0;                        /* CRuby: a bad digit after space/sign/prefix is 0, with nothing consumed it is nil */
 }
 static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t argc = KORB_SLICE_LEN(a);
@@ -1299,7 +1306,7 @@ static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, kor
         nth = gi;
     }
     else {                                             /* CRuby spells the value itself here; its class is close enough */
-        return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %s", korb_coerce_name(c, k));
+        return korb_idx_name_err_v(c, slots, k);
     }
     korb_sword_t base = 10;
     if (argc == 2) {
