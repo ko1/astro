@@ -904,7 +904,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
             continue;
         }
         if (cv == KORB_NIL) {                                /* nil year is a TypeError; later nils keep the default */
-            if (i == 0) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion from nil to integer");
+            if (i == 0) return korb_raise_no_int(c, slots + 1, cv);
             continue;
         }
         if (FIXNUM_P(cv)) { comp[i] = FIX2LONG(cv); continue; }
@@ -920,7 +920,7 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
-                if (KORB_FLOAT_P(r.value)) { comp[i] = (korb_sword_t)korb_float_val(r.value); continue; }
+                if (KORB_FLOAT_P(r.value)) return korb_raise_conv_mismatch(c, slots + 2, slots[1], r.value, "Integer", "to_int");
                 if (i == 0 && KORB_BIGNUM_P(r.value)) {
                     if (!korb_int_to_i128(r.value, &year)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "year too big");
                     year_wide = true; continue;

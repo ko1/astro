@@ -262,7 +262,7 @@ class Module
     n = name.is_a?(Symbol) ? name : name.to_str.to_sym
     raise NameError, "autoload must be constant name: #{n}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
     unless path.is_a?(String) || path.respond_to?(:to_path) || path.respond_to?(:to_str)
-      raise TypeError, "no implicit conversion of #{path.class} into String"
+      raise TypeError, "no implicit conversion of #{path.nil? || path == true || path == false ? path.inspect : path.class} into String"
     end
     path = path.respond_to?(:to_path) ? path.to_path : (path.is_a?(String) ? path : path.to_str)
     raise ArgumentError, "empty feature name" if path.empty?
