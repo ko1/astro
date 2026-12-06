@@ -2139,6 +2139,9 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_value selfv = KORB_REF_GET(self);
     korb_value limv = limv0;
     korb_value stepv = (stepv0 == KORB_NIL) ? LONG2FIX(1) : stepv0;   /* nil step ⇒ 1 for iteration */
+    if (UNLIKELY(KORB_FLOAT_P(limv) && FIXNUM_P(selfv) && FIXNUM_P(stepv) && isinf(korb_float_val(limv)) &&
+                 (korb_float_val(limv) > 0) == (FIX2LONG(stepv) > 0)))
+        limv = KORB_NIL;                              /* num_step: an infinite limit in the step's direction is an endless Integer loop */
     bool use_float = KORB_FLOAT_P(selfv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     const bool collect = (block == NULL);             /* no block → materialize into an Enumerator */
     korb_ref dst = {0};
@@ -2182,6 +2185,11 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
          * CRuby's comparison ArgumentError — FIX2LONG on a String pointer used
          * to make `1.step("a") { }` spin instead of raising. */
         const bool endless = (limv == KORB_NIL);
+        if (UNLIKELY(KORB_COMPLEX_P(limv))) {         /* the loop's own `limit < i` test is sent to the Complex: NoMethodError */
+            slots[0] = limv; slots[1] = selfv;
+            const RESULT cr = korb_send(c, slots + 2, korb_intern_lit(c->vm, FIXNUM_P(stepv) && FIX2LONG(stepv) < 0 ? "<" : ">", 1), 0, 1);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        }
         if (!endless && !FIXNUM_P(limv) && !KORB_BIGNUM_P(limv))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                               "comparison of %s with %s failed: coercion was not possible",
