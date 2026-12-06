@@ -3032,9 +3032,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         slots[0] = name;
         const RESULT r = korb_send(c, slots + 1, to_str, 0, 0);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
-        if (UNLIKELY(!KORB_STRING_P(r.value)))            /* #to_str that is not a String */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+        if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");   /* nil too */
         name = r.value;
     }
     const char *nm; uint32_t nlen;

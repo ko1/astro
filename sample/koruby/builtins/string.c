@@ -2080,7 +2080,10 @@ static RESULT korb_str_transform_bang(CTX *c, korb_value *slots, korb_ref self, 
         memcpy(korb_str_ptr_w(s), tmp, len); free(tmp);
         return RESULT_OK(KORB_REF_GET(self));
     }
-    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
+    const uint32_t be_ = KORB_STR_ENC(KORB_REF_GET(self));
+    if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, be_) ||   /* Latin-1 & co. too, as #upcase: the byte mapper would write UTF-8 */
+                 (KORB_ENC_SB(c->vm, be_) && be_ != KORB_ENC_BINARY && be_ != KORB_ENC_USASCII && mode != 1 &&
+                  !korb_str_bytes_ascii(KORB_REF_GET(self))))) {
         const RESULT wr = korb_str_case_wide(c, slots, self, op, mode);
         if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
         if (wr.value != KORB_NIL) {

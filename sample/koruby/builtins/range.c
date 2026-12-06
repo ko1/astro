@@ -533,6 +533,14 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
     /* An exclusive numeric range needs end-1, which only exists for an Integer end. */
     if (UNLIKELY(r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
+    if (UNLIKELY(r->exclude_end && KORB_INTEGER_P(r->rend) && r->rbegin != KORB_NIL && !KORB_INTEGER_P(r->rbegin)
+                 && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) && korb_range_num_p(c, r->rbegin))) {
+        int cmp; RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);   /* (1.0...3).max: CRuby range_max */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cmp == 1 || cmp == 0) return RESULT_OK(KORB_NIL);
+        if (cmp != 2) return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude end value with non Integer begin value");
+        r = SELF_RANGE;
+    }
     if (KORB_SLICE_LEN(a) >= 1 && FIXNUM_P(KORB_SLICE_GET(a, 0)) && FIX2LONG(KORB_SLICE_GET(a, 0)) < 0)   /* any range, before Enumerable#max's wording */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
     { korb_sword_t cn; if (KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &cn)) CHECK(korb_count_alloc_check(c, slots, cn)); }

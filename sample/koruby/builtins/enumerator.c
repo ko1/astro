@@ -333,9 +333,9 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
     RESULT br = korb_send_impl(c, slots + 7, korb_intern_lit(vm, "call", 4), 0, 1, NULL, NULL, NULL);
     if (br.state == KORB_RAISE && KORB_EXC_P(br.value) && VAL2EXC(br.value)->etype == KORB_E_STOP_ITERATION) {
         /* another (outer) generator's bound passes through this drive */
-        if (VAL2EXC(br.value)->gen_bound &&
-            korb_exc_ivar_get(br.value, ID2SYM(korb_intern_lit(vm, "@__gen_owner", 12))) != slots[3]) return br;
-        return RESULT_OK(slots[2]);                           /* hit the bound (or natural end) → collector */
+        if (!VAL2EXC(br.value)->gen_bound) return br;         /* the body's own StopIteration propagates (CRuby) */
+        if (korb_exc_ivar_get(br.value, ID2SYM(korb_intern_lit(vm, "@__gen_owner", 12))) != slots[3]) return br;
+        return RESULT_OK(slots[2]);                           /* hit the bound → collector */
     }
     /* A break the consumer's block raised is not this drive's to swallow — it
      * has to reach the call site that wrote the literal block.  Only a `break`

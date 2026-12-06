@@ -6105,8 +6105,8 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                 slots[0] = first;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-                first = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* nil: the arg, which the send may have moved */
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");   /* nil too (rb_str_to_str) */
+                first = sr.value;
             }
         }
         if (KORB_STRING_P(first)) {
@@ -6169,7 +6169,12 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         if (UNLIKELY(!SYMBOL_P(sym)))                         /* member must be a Symbol/String */
             return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));
         {   const char *const mn = korb_sym_name(vm, SYM2ID(sym)); const size_t ml = strlen(mn);
-            if (ml > 1 && mn[ml - 1] == '=' && mn[ml - 2] != '=' && mn[ml - 2] != '!' && mn[ml - 2] != '<' && mn[ml - 2] != '>')
+            static const char *const ops[] = {"+", "-", "*", "/", "%", "**", "==", "!=", "===", "=~", "!~", "<=>", "<", "<=", ">", ">=",
+                                              "<<", ">>", "&", "|", "^", "~", "!", "+@", "-@", "`"};
+            for (size_t k = 0; k < sizeof ops / sizeof ops[0]; k++)   /* rb_id_attrset: [] / []= are the only operators it maps */
+                if (strcmp(mn, ops[k]) == 0)
+                    return korb_raise(c, slots, KORB_E_NAME, 0, "cannot make operator ID :%s attrset", mn);
+            if (ml > 1 && mn[ml - 1] == '=' && strcmp(mn, "[]=") != 0)
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid struct member: %s", mn);   /* an attrset id (CRuby) */
         }
         {   /* duplicate member → ArgumentError */
