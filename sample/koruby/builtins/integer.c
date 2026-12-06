@@ -448,6 +448,10 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 0);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.div(b) */
+        if (KORB_COMPLEX_P(bv)) {                         /* CRuby coerces, then calls Complex#div (undefined): NoMethodError */
+            slots[0] = bv; slots[1] = KORB_REF_GET(self);
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "div", 3), 0, 1);
+        }
         if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "div", 0, &h); if (h) return cr; }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }

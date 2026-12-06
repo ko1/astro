@@ -233,6 +233,44 @@ class Float
   alias angle arg
   alias phase arg
   def polar; [abs, arg]; end
+  # the C rationalize's slow path (eps not a plain real, NaN/Inf eps, or p/q past int64): CRuby's rational.c steps
+  def __rationalize_prec(prec)   # rb_flt_rationalize_with_prec
+    e = prec.abs
+    a = self - e
+    b = self + e
+    return to_r if a == b
+    __rationalize_internal(a, b)
+  end
+  def __rationalize_noarg        # rb_flt_rationalize
+    fr, n = Math.frexp(self)
+    f = Math.ldexp(fr, 53).to_i
+    n -= 53
+    return Rational(f << n, 1) if f == 0 || n >= 0
+    den = 2**(1 - n)
+    a = 2 * f - 1
+    b = 2 * f + 1
+    return to_r if a == b
+    __rationalize_internal(Rational(a, den), Rational(b, den))
+  end
+  private :__rationalize_prec, :__rationalize_noarg
+end
+class Numeric
+  def __rationalize_internal(a, b)   # nurat_rationalize_internal
+    p0, p1, q0, q1 = 0, 1, 1, 0
+    while true
+      c = a.ceil
+      break if c < b
+      k = c - 1
+      p2 = k * p1 + p0
+      q2 = k * q1 + q0
+      t = 1.quo(b - k)
+      b = 1.quo(a - k)
+      a = t
+      p0, q0, p1, q1 = p1, q1, p2, q2
+    end
+    Rational(c * p1 + p0, c * q1 + q0)
+  end
+  private :__rationalize_internal
 end
 
 # Rational sign predicates: a reduced Rational keeps den > 0, so the sign is the
@@ -244,6 +282,17 @@ class << Rational; undef_method :allocate; end
 class << Complex; undef_method :allocate; end
 
 class Rational
+  def __rationalize_prec(prec)   # nurat_rationalize (the C path's slow side)
+    e = prec.abs
+    neg = numerator < 0
+    rat = neg ? -self : self
+    a = e.equal?(0) ? rat : rat - e
+    b = e.equal?(0) ? rat : rat + e
+    return self if a == b
+    r = __rationalize_internal(a, b)
+    neg ? -r : r
+  end
+  private :__rationalize_prec
   # CRuby nurat_fdiv: the exact quotient, then to_f ((5/3r).fdiv(5) is 1/3.to_f, (0/1r).fdiv(-3) is 0.0)
   def fdiv(other)
     return self / 0.0 if other.is_a?(Numeric) && other.zero? && !other.is_a?(Float)
