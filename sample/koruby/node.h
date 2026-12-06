@@ -572,6 +572,7 @@ enum korb_class korb_class_of(korb_value v);
 bool korb_autoload_in_ancestry_p(CTX *c, korb_value cls, uint32_t sym);   /* defined?(A) of a superclass's autoload */
 bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
 RESULT korb_eval_nesting_head(CTX *c, korb_value *slots, korb_value recv);   /* instance_eval(String)'s innermost Module.nesting level */
+korb_value korb_cref_step_out(const struct korb_vm *vm, korb_value o, uint32_t e);   /* o's lexical outer class when e names o */
 korb_value korb_class_obj_of(CTX *c, korb_value self);   /* the class object of a value (NilClass for nil, etc.) */
 const char *korb_class_name(enum korb_class cls);
 void   korb_def_cmethod(CTX *c, enum korb_class cls, const char *name,

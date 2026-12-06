@@ -129,6 +129,9 @@ void astrogre_set_stack_floor(uintptr_t floor);
  * stderr).  Caller frees the returned pattern with
  * astrogre_pattern_free. */
 astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags);
+/* Extra `flags` bit (above prism's PR_FLAGS_*): reject what Onigmo rejects but `are` accepts as an extension
+ * (variable-length look-behind).  Set only by koruby's regex_bridge.c. */
+#define ASTROGRE_PARSE_RUBY_STRICT (1u << 30)
 /* Why the last astrogre_parse returned NULL (NULL if none).  astrogre_parse does
  * not print: the caller decides (are prints it; koruby raises RegexpError). */
 const char *astrogre_last_error(void);
