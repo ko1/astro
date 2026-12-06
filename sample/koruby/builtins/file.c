@@ -3238,11 +3238,25 @@ static RESULT korb_glob_brace(struct korb_glob *g, korb_value *slots, const char
     return korb_glob_one(g, slots, pat);
 }
 
+/* A glob pattern / base: that is not a String: #to_path, else #to_str (slots[0] = v). */
+static RESULT korb_glob_path_conv(CTX *c, korb_value *slots, const korb_value v) {
+    const uint32_t to_path = korb_intern_lit(c->vm, "to_path", 7);
+    const bool via_path = korb_responds_to(c, v, to_path);
+    const uint32_t mid = via_path ? to_path : korb_intern_lit(c->vm, "to_str", 6);
+    if (!korb_responds_to(c, v, mid))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
+    const RESULT r = korb_send(c, slots + 1, mid, 0, 0);
+    if (UNLIKELY(r.state != KORB_NORMAL) || KORB_STRING_P(r.value)) return r;
+    if (via_path)
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, r.value));
+    const char *const on = korb_coerce_name(c, slots[0]);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", on, on, korb_coerce_name(c, r.value));
+}
+
 /* Dir.glob(pattern | [patterns] [, flags] [, base:, sort:, flags:]) [ { |p| } ]
- * / Dir[...] → the matching paths. */
-static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
-                              struct Node *block, korb_value *def_env, korb_value *captured_self) {
-    (void)self;
+ * / Dir[*patterns] → the matching paths. */
+static RESULT korb_dir_glob_impl(CTX *c, korb_value *slots, korb_slice a, const bool is_glob,
+                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
     uint32_t na = KORB_SLICE_LEN(a);
     long rflags = 0;
     char basebuf[PATH_MAX]; basebuf[0] = '\0';
@@ -3255,9 +3269,12 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 const char *const kn = SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : NULL;
                 if (kn && (strcmp(kn, "base") == 0 || strcmp(kn, "sort") == 0 || strcmp(kn, "flags") == 0)) continue;
                 ucnt++;
+                char *ib = NULL; size_t il = 0;          /* a non-Symbol key is shown inspected (CRuby) */
+                if (!kn) { FILE *const ms = open_memstream(&ib, &il); if (ms) { korb_fprint_inspect_s(c, slots, ms, key); fclose(ms); } }
                 if (ulen < sizeof ubuf - 1)
                     ulen += (size_t)snprintf(ubuf + ulen, sizeof ubuf - ulen, "%s%s%s", ucnt > 1 ? ", " : "",
-                                             kn ? ":" : "", kn ? kn : korb_type_name(key));
+                                             kn ? ":" : "", kn ? kn : (ib ? ib : ""));
+                free(ib);
             }
             if (UNLIKELY(ucnt > 0))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ucnt > 1 ? "s" : "", ubuf);
@@ -3278,7 +3295,9 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (ix >= 0) {
             const korb_value fv = korb_hash_pairs(h)[2 * ix + 1];
             if (FIXNUM_P(fv)) rflags = FIX2LONG(fv);
-        } else if (na >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1))) {
+            else if (!korb_responds_to(c, fv, korb_intern_lit(c->vm, "to_int", 6)))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, fv));
+        } else if (is_glob && na >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1))) {
             rflags = FIX2LONG(KORB_SLICE_GET(a, 1));
         }
         ix = korb_hash_find(h, ID2SYM(korb_intern_lit(c->vm, "base", 4)));
@@ -3287,22 +3306,14 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (bv != KORB_NIL) {
                 if (!KORB_STRING_P(bv)) {
                     slots[0] = bv;
-                    const uint32_t to_path = korb_intern_lit(c->vm, "to_path", 7);
-                    const uint32_t mid = korb_responds_to(c, bv, to_path) ? to_path : korb_intern_lit(c->vm, "to_str", 6);
-                    if (!korb_responds_to(c, bv, mid))
-                        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, bv));
-                    const RESULT br = korb_send(c, slots + 1, mid, 0, 0);
-                    if (UNLIKELY(br.state != KORB_NORMAL)) return br;
-                    bv = br.value;
-                    if (!KORB_STRING_P(bv))
-                        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+                    bv = UNWRAP(korb_glob_path_conv(c, slots, bv));
                 }
                 if (VAL2STR(bv)->len > 0)
                     snprintf(basebuf, sizeof basebuf, "%.*s", (int)VAL2STR(bv)->len, korb_str_ptr(VAL2STR(bv)));
             }
         }
         na--;
-    } else if (na >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1))) {
+    } else if (is_glob && na >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1))) {
         rflags = FIX2LONG(KORB_SLICE_GET(a, 1));
     }
     /* a base: that is not a directory matches nothing */
@@ -3311,34 +3322,19 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
     slots[0] = UNWRAP(korb_ary_new(c, slots, 8));
     struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
-    if (rflags & 8) g.fnm |= FNM_CASEFOLD;
+    /* FNM_CASEFOLD (8) does not reach glob on Linux: CRuby honours only FNM_SYSCASE (0 here) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;            /* no FNM_DOTMATCH → '*' skips a leading '.' */
 
     /* the patterns: every positional argument (Dir[] takes *patterns), each a
      * String, an Array of them, or anything with #to_path.  A Fixnum is
      * Dir.glob's flags argument, not a pattern. */
-    for (uint32_t ai = 0; ai < na; ai++) {
-    if (ai > 0) {   /* Dir.glob's 2nd positional is the flags argument, whatever it is */
-        const korb_value av = KORB_SLICE_GET(a, ai);
-        if (!KORB_STRING_P(av) && !KORB_ARRAY_P(av) &&
-            !(KORB_OBJECT_P(av) && (korb_responds_to(c, av, korb_intern_lit(c->vm, "to_path", 7)) ||
-                                    korb_responds_to(c, av, korb_intern_lit(c->vm, "to_str", 6)))))
-            continue;
-    }
+    for (uint32_t ai = 0; ai < (is_glob ? 1u : na); ai++) {   /* Dir.glob's 2nd positional is flags; Dir[] takes *patterns */
     slots[1] = KORB_SLICE_GET(a, ai);
     for (uint32_t i = 0; i < (KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u); i++) {   /* re-read: a #to_path may shrink it */
         korb_value pv = KORB_ARRAY_P(slots[1]) ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : slots[1];
         if (!KORB_STRING_P(pv)) {
             slots[2] = pv;
-            const uint32_t to_path = korb_intern_lit(c->vm, "to_path", 7);
-            const uint32_t mid = korb_responds_to(c, pv, to_path) ? to_path : korb_intern_lit(c->vm, "to_str", 6);
-            if (!korb_responds_to(c, pv, mid))
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
-            const RESULT pr = korb_send(c, slots + 3, mid, 0, 0);
-            if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
-            pv = pr.value;
-            if (!KORB_STRING_P(pv))
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion into String");
+            pv = UNWRAP(korb_glob_path_conv(c, slots + 2, pv));
         }
         /* CRuby reads the pattern as bytes, so a stateful/wide encoding cannot
          * be a pattern at all, and the hits carry the pattern's encoding */
@@ -3373,6 +3369,25 @@ static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return RESULT_OK(KORB_NIL);
     }
     return RESULT_OK(slots[0]);
+}
+static RESULT korb_m_dir_glob(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                              struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    (void)self;
+    const uint32_t na = KORB_SLICE_LEN(a);
+    const uint32_t npos = na - (na >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1)) ? 1u : 0u);
+    if (UNLIKELY(npos < 1 || npos > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", npos);
+    if (npos == 2) {
+        const korb_value fv = KORB_SLICE_GET(a, 1);
+        if (UNLIKELY(!FIXNUM_P(fv) && !korb_responds_to(c, fv, korb_intern_lit(c->vm, "to_int", 6))))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, fv));
+    }
+    return korb_dir_glob_impl(c, slots, a, true, block, def_env, captured_self);
+}
+static RESULT korb_m_dir_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                              struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    (void)self;
+    return korb_dir_glob_impl(c, slots, a, false, block, def_env, captured_self);
 }
 /* Dir.chdir(path) [ { ... } ] — with a block, restores the old cwd after. */
 static RESULT korb_m_dir_chdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
@@ -3528,7 +3543,7 @@ void korb_init_file(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[3], "entries",  korb_m_dir_entries,  -1);
     korb_class_def_cfn(c, slots[3], "children", korb_m_dir_children, -1);
     korb_class_def_cfn_blk(c, slots[3], "glob", korb_m_dir_glob, -1);
-    korb_class_def_cfn_blk(c, slots[3], "[]",   korb_m_dir_glob, -1);
+    korb_class_def_cfn_blk(c, slots[3], "[]",   korb_m_dir_aref, -1);
     korb_class_def_cfn_blk(c, slots[3], "__chdir", korb_m_dir_chdir, -1);   /* the prelude wraps it to default to Dir.home */
     korb_class_def_cfn_blk(c, slots[3], "fchdir", korb_m_dir_fchdir, -1);
     korb_class_def_cfn(c, slots[3], "chroot",    korb_m_dir_chroot,    1);

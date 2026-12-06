@@ -4076,6 +4076,13 @@ static RESULT korb_file_open_yield(CTX *c, korb_value *slots, korb_ref io,
     return RESULT_OK(slots[1]);               /* success → the block's (possibly moved) value */
 }
 
+/* perm / flags: nil or an Integer; anything else is CRuby's NUM2INT TypeError. */
+static RESULT korb_file_int_opt_check(CTX *c, korb_value *slots, const korb_value v) {
+    if (LIKELY(v == KORB_NIL || FIXNUM_P(v)) || korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
+        return RESULT_OK(KORB_NIL);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
+}
+
 static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                struct Node *block, korb_value *def_env, korb_value *captured_self) {
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
@@ -4117,8 +4124,12 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(fopts))[2 * fi + 1];
             if (FIXNUM_P(fv)) extra_flags = (int)FIX2LONG(fv);
+            else CHECK(korb_file_int_opt_check(c, slots, fv));
         }
+        const int32_t pi = korb_hash_find(VAL2HASH(fopts), ID2SYM(korb_intern_lit(c->vm, "perm", 4)));
+        if (pi >= 0) CHECK(korb_file_int_opt_check(c, slots, korb_hash_pairs(VAL2HASH(fopts))[2 * pi + 1]));
     }
+    if (npos >= 3) CHECK(korb_file_int_opt_check(c, slots, KORB_SLICE_GET(a, 2)));
     /* Settle the mode ONCE, here.  CRuby asks a non-String, non-Integer mode for
      * #to_str and treats a wrong-typed answer as an error; koruby used to ignore
      * such a mode and open "r" silently.  The result is snapshotted into C
@@ -4165,6 +4176,14 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     {   /* binmode:/textmode: must not restate what the mode string already says */
         CHECK(korb_io_check_bt_opts(c, slots + 2, modestr, fopts_idx >= 0 ? KORB_SLICE_GET(a, fopts_idx) : KORB_NIL));   /* re-read: the mode coercion may GC */
+    }
+    if (have_modestr && fopts_idx >= 0 && strchr(modestr, ':') != NULL) {   /* "r:utf-8" plus encoding: (CRuby) */
+        const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
+        static const struct { const char *nm; uint32_t len; } ek[] = {
+            { "encoding", 8 }, { "external_encoding", 17 }, { "internal_encoding", 17 } };
+        for (size_t k = 0; k < 3; k++)
+            if (korb_hash_find(oh, ID2SYM(korb_intern(c->vm, ek[k].nm, ek[k].len))) >= 0)
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "encoding specified twice");
     }
     pv = slots[0];                                         /* the checks may GC: the rooted copy */
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
@@ -4230,7 +4249,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
         korb_io_rep(c, KORB_REF_GET(io))->univ = korb_mode_univ(modestr);
-        if (strchr(modestr, ':') != NULL && !korb_modestr_has_bom(modestr)) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open) */
+        if (strchr(modestr, ':') != NULL) {   /* "r:UTF-16BE" / "r:bom|utf-16le" need binmode (CRuby checks at open) */
             slots[1] = KORB_REF_GET(io);
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
         }
@@ -4246,7 +4265,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (fopts_idx >= 0) {                                /* encoding: / autoclose: → the prelude */
         slots[1] = KORB_REF_GET(io);
         slots[2] = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* re-read: the slice is rooted, the C local was not */
-        CHECK(korb_send(c, slots + 3, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1));
+        slots[3] = KORB_TRUE;                            /* a path open: autoclose: is not an option here (CRuby) */
+        CHECK(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 2));
     }
     if (block == NULL) return RESULT_OK(KORB_REF_GET(io));
     return korb_file_open_yield(c, slots, io, block, def_env, captured_self);

@@ -392,9 +392,9 @@ class IO
     end
   end
 
-  private def __apply_open_opts(opts)
+  private def __apply_open_opts(opts, path_open = false)
     return self unless opts.is_a?(Hash) && !opts.empty?
-    if opts.key?(:autoclose)
+    if opts.key?(:autoclose) && !path_open
       @autoclose = opts[:autoclose] ? true : false
       __keep_fd(!@autoclose)
     end
