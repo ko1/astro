@@ -2860,6 +2860,11 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
              * flat table finds the FIRST module with that short name, so with a
              * Test::Unit::Color loaded, a miss inside FFaker::Color fired
              * Test::Unit::Color.const_missing (ffaker). */
+            if (self_off != INT32_MIN) {   /* a singleton cref (`class << self` body / its methods) is the namespace CRuby names */
+                const korb_value sc = (dc_off != INT32_MIN) ? korb_const_cref_at(c->vm, slots[self_off], &slots[dc_off])
+                                                            : (KORB_CLASS_P(slots[self_off]) ? slots[self_off] : KORB_NIL);
+                if (KORB_CLASS_P(sc) && VAL2CLASS(sc)->is_singleton) miss_cref = sc;
+            }
             const korb_value owner_cls = KORB_CLASS_P(miss_cref) ? miss_cref : korb_const_get(vm, owner_name);
             if (KORB_CLASS_P(owner_cls)) {
                 slots[0] = owner_cls;
@@ -2878,7 +2883,8 @@ korb_const_read_slow(CTX *c, NODE *n, korb_value *slots)
         {   /* Top-level miss: CRuby fires Object.const_missing(:Name) here too —
              * that is how a top-level `autoload` gets its chance to require the
              * file.  The prelude default re-raises the same NameError. */
-            const korb_value objc = korb_const_get(vm, korb_intern_lit(vm, "Object", 6));
+            const korb_value evns = UNLIKELY(c->eval_cref != KORB_NIL) ? korb_eval_miss_ns(c) : KORB_NIL;
+            const korb_value objc = KORB_CLASS_P(evns) ? evns : korb_const_get(vm, korb_intern_lit(vm, "Object", 6));
             if (KORB_CLASS_P(objc)) {
                 slots[0] = objc;
                 slots[1] = ID2SYM(name_sym);

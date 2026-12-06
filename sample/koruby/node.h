@@ -965,6 +965,7 @@ RESULT korb_rescue_splat_list(CTX *c, korb_value *slots, korb_value *listslot);
 bool korb_defined_call_p(CTX *c, korb_value *slots, uint32_t mid, int32_t self_off);
 korb_value korb_cvar_cref(korb_value self, korb_value entry_cell);
 korb_value korb_cvar_self_class_pub(CTX *c, korb_value self);   /* @@var fallback scope for a rebound self */
+korb_value korb_eval_miss_ns(const CTX *c);   /* the class a NameError names for a constant missed in an eval(String) */
 korb_value korb_eval_body_ns(const CTX *c, korb_value self);   /* instance_eval(String) on a module: its singleton, not self */
 korb_value korb_const_cref(const struct korb_vm *vm, korb_value self, korb_value entry_cell);
 korb_value korb_def_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* `def`'s: a class_exec'd block's self */
