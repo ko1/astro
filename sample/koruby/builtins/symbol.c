@@ -424,6 +424,22 @@ static RESULT korb_obj_rtm(CTX *c, korb_value *slots, const korb_ref self, const
     return korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
 }
 /* Object#method(:sym) → bound Method. */
+/* The class a #method NameError names: a class receiver's metaclass is "#<Class:Integer>"; a module
+ * that never got a singleton class (CRuby makes one only for singleton methods) names Module. */
+static void korb_meth_err_owner(CTX *c, const korb_value recv, char *const out, const size_t outsz) {
+    const korb_value dc = korb_dispatch_class(c, recv);
+    if (!KORB_CLASS_P(recv)) { korb_class_desc_into(c, dc, out, outsz); return; }
+    if (VAL2CLASS(recv)->is_module && !(KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton && VAL2CLASS(dc)->method_cnt > 0)) {
+        snprintf(out, outsz, "Module"); return;
+    }
+    char *buf = NULL; size_t sz = 0;
+    FILE *const ms = open_memstream(&buf, &sz);
+    if (!ms) { korb_class_desc_into(c, dc, out, outsz); return; }
+    fputs("#<Class:", ms); korb_fprint_class_tostr(c, ms, recv); fputc('>', ms);
+    fclose(ms);
+    snprintf(out, outsz, "%s", buf ? buf : "");
+    free(buf);
+}
 static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t mid;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_arg_to_mid(c, slots, KORB_SLICE_GET(a, 0), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
@@ -436,7 +452,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!defined && !KORB_TRUTHY(UNWRAP(korb_obj_rtm(c, slots, self, mid)))) {
         /* the probe above can run #respond_to_missing?: name the class from the
          * rooted self cell, not from a C local read before it */
-        char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), cnm, sizeof cnm);
+        char cnm[192]; korb_meth_err_owner(c, KORB_REF_GET(self), cnm, sizeof cnm);
         const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
                                      korb_sym_name(c->vm, mid), cnm);
         return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
@@ -468,7 +484,7 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (!KORB_TRUTHY(rr.value)) {
             /* the probe ran Ruby: name the class from the rooted self cell */
-            char cnm[192]; korb_class_desc_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), cnm, sizeof cnm);
+            char cnm[192]; korb_meth_err_owner(c, KORB_REF_GET(self), cnm, sizeof cnm);
             const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
                                          korb_sym_name(c->vm, mid), cnm);
             return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));

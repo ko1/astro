@@ -495,9 +495,15 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             korb_sword_t w;
             if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
                 slots[1] = wv;                              /* a `*` width may be any #to_int object */
+                const char *const wnm = korb_coerce_name(c, slots[1]);   /* interned: outlives the dispatch */
                 RESULT wr = korb_send_impl(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(wr.state != KORB_NORMAL)) { coerce_err = wr; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS();
+                if (UNLIKELY(!KORB_INTEGER_P(wr.value))) {   /* rb_to_int names the converter */
+                    coerce_err = korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
+                                            wnm, wnm, korb_coerce_name(c, wr.value));
+                    has_coerce_err = true; err = true; break;
+                }
                 wv = wr.value;
             }
             if (!korb_to_index(wv, &w)) {
@@ -519,6 +525,9 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             while (i < flen && isdigit((unsigned char)fmt[i])) { if (wv < 100000000000LL) wv = wv * 10 + (fmt[i] - '0'); if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
             if (wv > 2147483647LL) { err = true; errmsg = "width too big"; break; }
             if (saw_width_digits && i < flen && fmt[i] == '*') { err = true; errmsg = "width given twice"; break; }   /* %5*d */
+            if (saw_width_digits && i < flen && fmt[i] == '$' && (has_named || explicit_idx >= 0)) {   /* %<a>1$d / %1$2$d */
+                snprintf(mixmsg, sizeof mixmsg, "value given twice - %lld$", wv); errmsg = mixmsg; err = true; break;
+            }
         }
         if (i < flen && fmt[i] != '\0' && strchr("-+ 0#", fmt[i])) { err = true; errmsg = "flag after width"; break; }   /* CRuby's CHECK_FOR_FLAGS */
         TRY_NAMED(); if (err) break;                       /* %flagsWIDTH<name>… */
@@ -544,9 +553,15 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 korb_sword_t pl;
                 if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
                     slots[1] = pv;                          /* a `*` precision may be any #to_int object, like the width */
+                    const char *const pnm = korb_coerce_name(c, slots[1]);
                     RESULT pr = korb_send_impl(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(pr.state != KORB_NORMAL)) { coerce_err = pr; has_coerce_err = true; err = true; break; }
                     FMT_REREAD_ARGS();
+                    if (UNLIKELY(!KORB_INTEGER_P(pr.value))) {
+                        coerce_err = korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
+                                                pnm, pnm, korb_coerce_name(c, pr.value));
+                        has_coerce_err = true; err = true; break;
+                    }
                     pv = pr.value;
                 }
                 if (!korb_to_index(pv, &pl)) {
@@ -590,7 +605,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
         #undef TRY_NAMED
         if (i >= flen) {
             err = true;
-            errmsg = (si == 1 && explicit_idx < 0) ? "incomplete format specifier; use %% (double %) instead"
+            errmsg = (si == 1 && explicit_idx < 0 && !has_named) ? "incomplete format specifier; use %% (double %) instead"
                   : saw_width_digits                       ? "malformed format string - %*[0-9]"
                                                            : "malformed format string";
             break;
@@ -934,7 +949,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     src_enc = KORB_STR_ENC(arg); src_empty = VAL2STR(arg)->len == 0; src_asc = false;
                 }
                 if (cs->len == 0) { cbytes = ""; cnbytes = 0; }   /* %c of "" → no character (still pads to width) */
-                else { cnbytes = (int)korb_re_char_len(c->vm, KORB_STR_ENC(arg), (const unsigned char *)korb_str_ptr(cs), 0, cs->len);
+                else { cnbytes = KORB_ENC_SB(c->vm, renc) ? 1   /* the result's encoding measures the character (CRuby: "é".b is one byte) */
+                               : (int)korb_re_char_len(c->vm, KORB_STR_ENC(arg), (const unsigned char *)korb_str_ptr(cs), 0, cs->len);
                        cbytes = korb_str_ptr(cs); }
             }
             else if ((KORB_OBJECT_P(arg) || KORB_RATIONAL_P(arg) || KORB_COMPLEX_P(arg)) && fmt_stable) {
@@ -943,21 +959,27 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                  * allocation triggers a moving GC (real bug, hit by mock chains). */
                 slots[1] = arg;
                 const char *const cnm = korb_coerce_name(c, slots[1]);   /* interned: outlives the dispatches below */
-                const uint32_t c_to_str = korb_intern_lit(c->vm, "to_str", 6), c_to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-                uint32_t cm = korb_responds_to_coerce(c, slots + 2, slots[1], c_to_str) ? c_to_str
-                            : korb_responds_to_coerce(c, slots + 2, slots[1], c_to_ary) ? c_to_ary
-                            : korb_responds_to_coerce(c, slots + 2, slots[1], fmt_to_int) ? fmt_to_int : 0;
-                if (!cm) { coerce_err = korb_raise_no_int(c, slots + 2, slots[1]); has_coerce_err = true; err = true; break; }
-                RESULT cr = korb_send_impl(c, slots + 2, cm, 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) { coerce_err = cr; has_coerce_err = true; err = true; break; }
-                FMT_REREAD_ARGS();
-                korb_value cv = cr.value;
-                if (KORB_ARRAY_P(cv)) cv = VAL2ARY(cv)->len > 0 ? korb_ary_ptr(VAL2ARY(cv))[0] : KORB_NIL;
-                if (FIXNUM_P(cv)) {
+                /* CRuby: rb_check_string_type (#to_str, nil = none), else NUM2INT (#to_int); #to_ary is not asked */
+                const uint32_t c_to_str = korb_intern_lit(c->vm, "to_str", 6);
+                uint32_t cm = 0; korb_value cv = KORB_NIL;
+                if (korb_responds_to_coerce(c, slots + 2, slots[1], c_to_str)) {
+                    RESULT cr = korb_send_impl(c, slots + 2, c_to_str, 0, 0, NULL, NULL, NULL);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) { coerce_err = cr; has_coerce_err = true; err = true; break; }
+                    FMT_REREAD_ARGS();
+                    if (cr.value != KORB_NIL) { cm = c_to_str; cv = cr.value; }
+                }
+                if (!cm) {
+                    if (!korb_responds_to_coerce(c, slots + 2, slots[1], fmt_to_int)) { coerce_err = korb_raise_no_int(c, slots + 2, slots[1]); has_coerce_err = true; err = true; break; }
+                    RESULT cr = korb_send_impl(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) { coerce_err = cr; has_coerce_err = true; err = true; break; }
+                    FMT_REREAD_ARGS();
+                    cm = fmt_to_int; cv = cr.value;
+                }
+                if (FIXNUM_P(cv) && cm == fmt_to_int) {
                     cp = FIX2LONG(cv);
                     if (cp < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
                 }
-                else if (KORB_STRING_P(cv)) { slots[1] = cv;  /* root the coerced String */
+                else if (cm == c_to_str && KORB_STRING_P(cv)) { slots[1] = cv;  /* root the coerced String */
                     const KorbString *cs = VAL2STR(slots[1]);
                     if (cs->len == 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "%%c requires a character"); has_coerce_err = true; err = true; break; }
                     cnbytes = (int)korb_utf8_seq_len((const unsigned char *)korb_str_ptr(cs), 0, cs->len); if (cnbytes <= 0) cnbytes = 1;
@@ -1006,6 +1028,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             break;
           }
           default:
+            if (conv == '%' && si == 1 && !saw_prec) { fputc('%', ms); break; }   /* %1$% / %<a>%: no flags, so a plain % (CRuby) */
             if (conv == '%') snprintf(mixmsg, sizeof mixmsg, "invalid format character - %%");   /* flags / width on `%%` (master) */
             else snprintf(mixmsg, sizeof mixmsg, "malformed format string - %%%c", conv);
             errmsg = mixmsg; err = true; break;
