@@ -1970,6 +1970,9 @@ struct korb_vm {
     uint32_t  *pack_ptr_lens;
     uint32_t   pack_ptr_count;
     uint32_t   pack_ptr_cap;
+    uint64_t  *pack_ptr_oids;    /* object_id of the String each slot came from (the same String packs to the same index) */
+    uint32_t  *pack_ptr_ht;      /* open-addressing oid -> index+1 (0 = empty) */
+    uint32_t   pack_ptr_htcap;   /* power of two, 0 until first use */
 
     /* Reusable open_memstream for String#% / format / sprintf.  Opening a fresh
      * memstream per call mallocs + zeroes a stdio buffer every time (~35% of a

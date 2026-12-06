@@ -10061,6 +10061,20 @@ korb_perf_warn_flush(CTX *c, korb_value *slots, bool at_def)
     else korb_warn(c, slots, "%s", msg);
 }
 
+/* `def` of a basic op: CRuby warns before the method table changes (the warning text itself may call the op,
+ * e.g. Array#[]).  Notes the op here so the later korb_check_basic_op_redef finds it already warned. */
+void
+korb_perf_warn_predef(CTX *c, korb_value *slots, const korb_value *base, const korb_value definee, const uint32_t mid, const struct Node *body)
+{
+    if (LIKELY(!c->vm->boot_done)) return;
+    korb_perf_bop_note(c->vm, definee, mid);
+    if (LIKELY(c->vm->perf_warn_mid == 0)) return;
+    uint32_t fs = 0, ln = 0;
+    korb_get_srcloc(c->vm, body, &fs, &ln);
+    korb_flink_stage_at(c, base, ln);
+    korb_perf_warn_flush(c, slots, true);
+}
+
 /* … positioned by `link` (a C method's caller link cell: define_method / remove_method) */
 static void
 korb_perf_warn_flush_link(CTX *c, korb_value *slots, const korb_value *link)

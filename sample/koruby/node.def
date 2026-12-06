@@ -2177,6 +2177,7 @@ node_def(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, NODE *body, NODE 
         if (nested) VAL2CLASS(slots[0])->cur_visibility = 0;
         else if (main_priv) VAL2CLASS(slots[0])->cur_visibility = 1;
         korb_warn_serious_redef_node(c, slots + 1, slots[0], mid, body);   /* redefining __send__ / __id__ / object_id */
+        korb_perf_warn_predef(c, slots + 1, &slots[self_off + 1], slots[0], mid, body);   /* before the table changes (CRuby) */
         struct korb_redef_msg rm;
         korb_warn_method_redef_def(c, &rm, slots[0], mid, body);
         korb_class_def_method(c, slots[0], mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
