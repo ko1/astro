@@ -5,11 +5,13 @@ ASTro でホスト言語を高速化する際にレイヤ横断で再利用で�
 どのサンプル言語で観測したかを明示している。
 
 各言語サンプルの詳細は個別の `sample/<lang>/docs/{done,todo,perf,runtime}.md`
-にある。`perf.md` を持つサンプルは現在 15 種
-(`abruby` / `aforth` / `arjsv` / `ascheme` / `asom` / `astocaml` /
-`astrogre` / `castro` / `jstro` / `koruby` / `naruby` / `nuq` /
-`pascalast` / `pystro` / `wastro`)。`astr` / `calc` / `luastro` は
-本書執筆時点で `perf.md` 未整備 (luastro は `runtime.md` に断片あり)。
+にある。`docs/perf.md` を持つサンプルは 25 種 (2026-12-06 に `ls` で確認:
+`abc` / `abruby` / `aforth` / `ancaml` / `anlox` / `anpy` / `arawk` / `arcel` /
+`arjsv` / `ascheme` / `ascheme_precise` / `asml` / `asom` / `astocaml` /
+`astrogre` / `baruby` / `baruby_precise` / `castro` / `jstro` / `koruby` /
+`naruby` / `nuq` / `pascalast` / `pystro` / `wastro`)。`astr` / `calc` /
+`luastro` / `coruby` は持たない。`koruby` は 2026-12-05 に koruby_precise から改名したもので、
+旧 koruby (libgc) の perf.md は `sample/coruby/backup/koruby/docs/perf.md`。
 本ドキュメントから `castro perf.md §N` のように引用する。
 
 本ドキュメントは **「どのレイヤで何を回せば効くか」** の地図として読むことを
@@ -763,7 +765,7 @@ R5RS Scheme on ASTro の最適化遍歴を **どこで何が効いたか** の�
 ascheme は最初期から R5RS 準拠（数値タワー、tail-call、call/cc、
 delay/force、ports、多値、quasiquote）を抱え込んでいるので、
 最適化対象として現実的なオーバヘッド分布を持つ。chibi-scheme との
-比較は §0 で立てた表（`sample/ascheme/perf.md §17 末尾`）参照。
+比較は §0 で立てた表（`sample/ascheme/docs/perf.md §17 末尾`）参照。
 
 ### 10.1 効いた打ち手（インパクト順）
 

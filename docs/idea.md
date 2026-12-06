@@ -192,8 +192,17 @@ NODE ポインタ（`n->u.node_add.lv` 等）はプロセスを跨げないた�
 | [idea_code_store.md](./idea_code_store.md) | Code Store — 特化コードの保存・ロード機構。第 1 章は**言語が使う API** (API・使い方の流れ・言語側の約束・環境変数)。第 2 章は**実装**: SD の 3 種類 (plain / pool を dlopen、patch をコピー)・ストアの形・名前の引き方 (GNU hash)・**ロード時ノード束縛** (記述子、間接束縛 = pool / パッチ束縛 = patch + ローダ)・織り込む時期・費用と採らなかった案 |
 | [idea_jit.md](./idea_jit.md) | JIT の設計 — L0/L1/L2 階層、通信プロトコル、状態遷移、トリガー条件 |
 | [idea_evaluation.md](./idea_evaluation.md) | 論文評価 — naruby の構成とベンチマーク結果 |
-| [idea_variadic.md](./idea_variadic.md) | 可変長子ノード列 (variadic node) のための ASTroGen 拡張 |
-| [idea_future.md](./idea_future.md) | 既知の課題と今後の方向（独自ローダ、コードサイズ、統一 GC 等） |
+| [idea_variadic.md](./idea_variadic.md) | 可変長子ノード列 (variadic node) のための ASTroGen 拡張の**提案** (未実装) |
+| [idea_future.md](./idea_future.md) | 既知の課題と今後の方向（コードサイズ、C 意味論への踏み込み等） |
 | [usage.md](./usage.md) | ASTroGen + runtime の実践的な利用ガイド |
-| [samples.md](./samples.md) | 全サンプル横断の比較・分析 |
+| [sample_cli.md](./sample_cli.md) | サンプル共通のコマンドライン (`--aot-compile` / `--run` / `--build` / `--compiled-only` 等) と各サンプルの対応状況 |
+| [code_store_quirks.md](./code_store_quirks.md) | Code Store の dlopen まわりの罠と対処 |
+| [gc_design.md](./gc_design.md) | precise GC framework (`runtime/precise_gc/`) の設計: sample が差し込む hook・root と WB の規約・検査の仕組み |
+| [gc_runtime.md](./gc_runtime.md) | precise GC の 15 backend それぞれの中身と環境変数 |
+| [precise_gc_quickstart.md](./precise_gc_quickstart.md) | 既存の sample を precise GC framework に移す手順 |
+| [wb_audit.md](./wb_audit.md) | WB 漏れ検出の設計メモ (2026-05 の提案と、その後の status) |
+| [gc_vs_mmtk.md](./gc_vs_mmtk.md) | ASTro の precise GC と MMTk の違いの表 |
+| [samples.md](./samples.md) | 全サンプル横断の比較・分析 (本文は 2026-05 末時点) |
 | [perf.md](./perf.md) | クロスサンプル性能知見集 |
+| [current_goals.md](./current_goals.md) | 今の目標と優先度 (lead と agent が todo を選ぶ順) |
+| [review_2026-05-21.md](./review_2026-05-21.md)・[ascheme_precise_sp_arg_poc.md](./ascheme_precise_sp_arg_poc.md) | 当時のレビュー・PoC 計画の記録 |

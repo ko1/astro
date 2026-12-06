@@ -2,6 +2,9 @@
 
 (旧称: VLP — Variable Length Parameters)
 
+> **状態 (2026-12-06)**: 提案のまま、未実装。`lib/astrogen.rb` に `VariadicNodeOperand`・`FOR_EACH_NODE_ARG`・
+> `MAX_INLINE_ARITY` は無い (grep で確認)。本文の名前はすべて提案の中のもの。
+
 ## 1. 動機
 
 `call(f, a, b, c)` のように **引数の個数が AST 構築時点で決まる、可変長な子ノード列を持つノード** を、`call1` / `call2` / `call3` ... のように arity ごとに別ノード型として `node.def` に並べたくない。
