@@ -1151,15 +1151,21 @@ static RESULT korb_m_rat_neg(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return korb_rat_new_v(c, slots + 3, slots[2], slots[1]);
 }
 /* abs / -@ / ** of a Rational subclass answer that subclass (CRuby f_rational_new2(CLASS_OF(self), ...)) */
-static RESULT korb_rat_keep_class(CTX *c, const korb_ref self, const RESULT r) {
-    if (LIKELY(KORB_PLAIN_BUILTIN(KORB_REF_GET(self))) || r.state != KORB_NORMAL || !KORB_RATIONAL_P(r.value)) return r;
-    const korb_value k = korb_class_obj_of(c, KORB_REF_GET(self));
+static RESULT korb_rat_keep_class_v(CTX *c, const korb_value src, const RESULT r) {
+    if (LIKELY(KORB_PLAIN_BUILTIN(src)) || r.state != KORB_NORMAL || !KORB_RATIONAL_P(r.value)) return r;
+    const korb_value k = korb_class_obj_of(c, src);
     if (k != korb_class_obj_of(c, r.value)) korb_klass_override_set(c, r.value, k);
     return r;
 }
+static RESULT korb_rat_keep_class(CTX *c, const korb_ref self, const RESULT r) { return korb_rat_keep_class_v(c, KORB_REF_GET(self), r); }
 static RESULT korb_m_rat_abs_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_abs(c, slots, self, a)); }
 static RESULT korb_m_rat_neg_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_neg(c, slots, self, a)); }
 static RESULT korb_m_rat_pow_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_pow(c, slots, self, a)); }
+/* floor / ceil / round / truncate with ndigits > 0 answer the subclass too (CRuby f_round_common) */
+static RESULT korb_m_rat_floor_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_floor(c, slots, self, a)); }
+static RESULT korb_m_rat_ceil_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_ceil(c, slots, self, a)); }
+static RESULT korb_m_rat_round_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_round(c, slots, self, a)); }
+static RESULT korb_m_rat_truncate_k(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_keep_class(c, self, korb_m_rat_truncate(c, slots, self, a)); }
 static RESULT korb_m_rat_add(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 0); }
 static RESULT korb_m_rat_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_rat_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_rat_arith(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
@@ -20780,10 +20786,10 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_i", korb_m_rat_to_i, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_int", korb_m_rat_to_i, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_c", korb_m_num_to_c, 0);   /* Rational#to_c → Complex(self, 0) */
-    korb_def_cmethod(c, KORB_C_RATIONAL, "truncate", korb_m_rat_truncate, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "floor", korb_m_rat_floor, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "ceil", korb_m_rat_ceil, -1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "round", korb_m_rat_round, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "truncate", korb_m_rat_truncate_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "floor", korb_m_rat_floor_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "ceil", korb_m_rat_ceil_k, -1);
+    korb_def_cmethod(c, KORB_C_RATIONAL, "round", korb_m_rat_round_k, -1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "zero?", korb_m_rat_zero, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "integer?", korb_m_rat_integerp, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "div", korb_m_rat_divfloor, 1);
@@ -24880,8 +24886,18 @@ static RESULT korb_rat_arg_raise(CTX *c, korb_value *slots, const int st) {
     if (st == -KORB_EXP10_BIG) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");
     return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", st == -10 ? "NaN" : st == -12 ? "-Infinity" : "Infinity");
 }
+static RESULT korb_bi_rational_core(CTX *c, korb_value *slots, korb_slice args);
+/* a Rational subclass first operand makes the result that subclass (CRuby: Rational(r, 2) is r / 2) */
 static RESULT
 korb_bi_rational(CTX *c, korb_value *slots, korb_slice args)
+{
+    const RESULT r = korb_bi_rational_core(c, slots, args);
+    const korb_value v = KORB_SLICE_LEN(args) ? KORB_SLICE_GET(args, 0) : KORB_NIL;
+    if (KORB_RATIONAL_P(v) && !KORB_PLAIN_BUILTIN(v)) return korb_rat_keep_class_v(c, v, r);
+    return r;
+}
+static RESULT
+korb_bi_rational_core(CTX *c, korb_value *slots, korb_slice args)
 {
     uint32_t n = KORB_SLICE_LEN(args);
     bool exc = true;                                          /* trailing exception: kwarg */
