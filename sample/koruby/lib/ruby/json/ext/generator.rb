@@ -523,10 +523,10 @@ module JSON
                 end
               elsif ::Hash === obj
                 return general(buf, obj, fallback, as_json_called) if fallback && !obj.instance_of?(::Hash)
-                object(buf, obj)
+                nested(buf, obj)
               elsif ::Array === obj
                 return general(buf, obj, fallback, as_json_called) if fallback && !obj.instance_of?(::Array)
-                array(buf, obj)
+                nested(buf, obj)
               elsif ::Float === obj
                 float(buf, obj)
               elsif ::Symbol === obj
@@ -685,100 +685,173 @@ module JSON
             depth
           end
 
-          def object(buf, obj)
-            if @sort_keys
-              obj = @sort_keys.call(obj)
-              raise TypeError, "wrong argument type #{State.__send__(:type_name, obj)} (expected Hash)" unless ::Hash === obj
+          # Hash / Array generation with an explicit stack instead of Ruby
+          # recursion (gen <-> object/array), so 50,000-level nesting works
+          # like CRuby's C generator.  A frame is
+          # [obj_or_pairs, index, depth, first_type, mixed, orig_hash]
+          # (orig_hash is nil for an Array frame).
+          def nested(buf, root)
+            stack = []
+            nested_enter(buf, root, stack)
+            until stack.empty?
+              fr = stack.last
+              if fr[5]
+                nested_object_step(buf, fr, stack)
+              else
+                nested_array_step(buf, fr, stack)
+              end
             end
-            depth = increase_depth
-            if obj.empty?
-              buf << '{}'
-              @depth -= 1
+          end
+
+          # Opens +obj+ (an exact Hash or Array); pushes a frame unless empty.
+          def nested_enter(buf, obj, stack)
+            if ::Hash === obj
+              if @sort_keys
+                obj = @sort_keys.call(obj)
+                raise TypeError, "wrong argument type #{State.__send__(:type_name, obj)} (expected Hash)" unless ::Hash === obj
+              end
+              depth = increase_depth
+              if obj.empty?
+                buf << '{}'
+                @depth -= 1
+                return
+              end
+              buf << '{'
+              stack << [obj.to_a, 0, depth, nil, false, obj]
+            else
+              depth = increase_depth
+              if obj.empty?
+                buf << '[]'
+                @depth -= 1
+                return
+              end
+              buf << '['
+              buf << @array_nl if @array_nl
+              stack << [obj, 0, depth, nil, false, nil]
+            end
+          end
+
+          # Emits +val+; a plain Hash / Array is entered (pushed) instead of
+          # recursing, anything else goes through gen.
+          def nested_value(buf, val, stack)
+            if ::Hash === val && val.instance_of?(::Hash) || ::Array === val && val.instance_of?(::Array)
+              nested_enter(buf, val, stack)
+            else
+              gen(buf, val, true)
+            end
+          end
+
+          def nested_array_step(buf, fr, stack)
+            obj = fr[0]
+            i = fr[1]
+            depth = fr[2]
+            if i < obj.size
+              fr[1] = i + 1
+              array_nl = @array_nl
+              if i > 0
+                buf << ','
+                buf << array_nl if array_nl
+              end
+              buf << @indent * depth if @indent
+              nested_value(buf, obj[i], stack)
+            else
+              stack.pop
+              depth = @depth -= 1
+              if @array_nl
+                buf << @array_nl
+                buf << @indent * depth if @indent
+              end
+              buf << ']'
+            end
+          end
+
+          def nested_object_step(buf, fr, stack)
+            pairs = fr[0]
+            i = fr[1]
+            depth = fr[2]
+            obj = fr[5]
+            object_nl = @object_nl
+            indent = @indent
+            if i >= pairs.size
+              stack.pop
+              depth = @depth -= 1
+              if object_nl
+                buf << object_nl
+                buf << indent * depth if indent
+              end
+              buf << '}'
               return
             end
 
-            buf << '{'
-            object_nl = @object_nl
-            indent = @indent
-            first = true
-            first_type = nil
-            mixed = false
-            obj.each_pair do |key, val|
-              if first
-                first = false
-                first_type = key_type(key)
-              else
-                buf << ','
-              end
-              buf << object_nl if object_nl
-              buf << indent * depth if indent
+            fr[1] = i + 1
+            key, val = pairs[i]
+            if i == 0
+              fr[3] = key_type(key)
+            else
+              buf << ','
+            end
+            first_type = fr[3]
+            buf << object_nl if object_nl
+            buf << indent * depth if indent
 
-              if first_type == :string && key.instance_of?(::String) && valid_string?(key)
-                # common case of the key dispatch below
-                emit_string(buf, key)
-                buf << @space_before if @space_before
-                buf << ':'
-                buf << @space if @space
-                gen(buf, val, true)
-                next
-              end
+            if first_type == :string && key.instance_of?(::String) && valid_string?(key)
+              # common case of the key dispatch below
+              emit_string(buf, key)
+              buf << @space_before if @space_before
+              buf << ':'
+              buf << @space if @space
+              nested_value(buf, val, stack)
+              return
+            end
 
-              as_json_called = false
-              while true
-                if ::String === key
-                  if first_type != :string && !mixed
-                    mixed = true
-                    JSON.send(:on_mixed_keys_hash, obj) unless @allow_duplicate_key
-                  end
-                  if key.instance_of?(::String)
-                    key_str = key
-                  else
-                    key_str = key.to_s
-                    unless ::String === key_str
-                      raise TypeError, "can't convert #{key.class} to String (#{key.class}#to_s gives #{key_str.class})"
-                    end
-                  end
-                elsif ::Symbol === key
-                  if first_type != :symbol && !mixed
-                    mixed = true
-                    JSON.send(:on_mixed_keys_hash, obj) unless @allow_duplicate_key
-                  end
-                  key_str = key.name
-                elsif @strict
-                  if @as_json && !as_json_called
-                    key = @as_json.call(key, true)
-                    as_json_called = true
-                    next
-                  else
-                    generator_error(key, "#{key.class} not allowed as object key in JSON")
-                  end
+            as_json_called = false
+            while true
+              if ::String === key
+                if first_type != :string && !fr[4]
+                  fr[4] = true
+                  JSON.send(:on_mixed_keys_hash, obj) unless @allow_duplicate_key
+                end
+                if key.instance_of?(::String)
+                  key_str = key
                 else
                   key_str = key.to_s
                   unless ::String === key_str
                     raise TypeError, "can't convert #{key.class} to String (#{key.class}#to_s gives #{key_str.class})"
                   end
                 end
-                break
-              end
-
-              key_str = ensure_valid_encoding(key_str, as_json_called, true)
-              if key_str.instance_of?(::String)
-                raw_string(buf, key_str)
+              elsif ::Symbol === key
+                if first_type != :symbol && !fr[4]
+                  fr[4] = true
+                  JSON.send(:on_mixed_keys_hash, obj) unless @allow_duplicate_key
+                end
+                key_str = key.name
+              elsif @strict
+                if @as_json && !as_json_called
+                  key = @as_json.call(key, true)
+                  as_json_called = true
+                  next
+                else
+                  generator_error(key, "#{key.class} not allowed as object key in JSON")
+                end
               else
-                gen(buf, key_str, true)
+                key_str = key.to_s
+                unless ::String === key_str
+                  raise TypeError, "can't convert #{key.class} to String (#{key.class}#to_s gives #{key_str.class})"
+                end
               end
-              buf << @space_before if @space_before
-              buf << ':'
-              buf << @space if @space
-              gen(buf, val, true)
+              break
             end
 
-            depth = @depth -= 1
-            if object_nl
-              buf << object_nl
-              buf << indent * depth if indent
+            key_str = ensure_valid_encoding(key_str, as_json_called, true)
+            if key_str.instance_of?(::String)
+              raw_string(buf, key_str)
+            else
+              gen(buf, key_str, true)
             end
-            buf << '}'
+            buf << @space_before if @space_before
+            buf << ':'
+            buf << @space if @space
+            nested_value(buf, val, stack)
           end
 
           def key_type(key)
@@ -789,38 +862,6 @@ module JSON
             else
               :other
             end
-          end
-
-          def array(buf, obj)
-            depth = increase_depth
-            if obj.empty?
-              buf << '[]'
-              @depth -= 1
-              return
-            end
-
-            buf << '['
-            array_nl = @array_nl
-            indent = @indent
-            buf << array_nl if array_nl
-            i = 0
-            n = obj.size
-            while i < n
-              if i > 0
-                buf << ','
-                buf << array_nl if array_nl
-              end
-              buf << indent * depth if indent
-              gen(buf, obj[i], true)
-              i += 1
-              n = obj.size
-            end
-            depth = @depth -= 1
-            if array_nl
-              buf << array_nl
-              buf << indent * depth if indent
-            end
-            buf << ']'
           end
 
           def float(buf, obj)
