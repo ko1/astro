@@ -3724,8 +3724,8 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
         }
         /* optional 2nd/3rd args: the filename and first line the source is
          * reported as (CRuby uses them for __FILE__ / __LINE__ / backtraces) */
-        char fbuf[256]; const char *fname = "(eval)"; int32_t line = 1;
-        if (KORB_SLICE_LEN(a) >= 2) {
+        const char *fname = "(eval)"; int32_t line = 1;
+        if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {   /* nil → the default name (CRuby) */
             slots[0] = KORB_SLICE_GET(a, 1);
             if (!KORB_STRING_P(slots[0])) {
                 const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -3741,9 +3741,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                 slots[0] = fr.value;
             }
             const KorbString *const fs = VAL2STR(slots[0]);
-            const uint32_t n = fs->len < sizeof fbuf - 1 ? fs->len : (uint32_t)(sizeof fbuf - 1);
-            memcpy(fbuf, korb_str_ptr(fs), n); fbuf[n] = '\0';
-            fname = korb_sym_name(c->vm, korb_intern(c->vm, fbuf, n));   /* interned → outlives this frame, like the AST */
+            fname = korb_sym_name(c->vm, korb_intern(c->vm, korb_str_ptr(fs), fs->len));   /* interned → outlives this frame, like the AST */
         }
         if (KORB_SLICE_LEN(a) >= 3) {
             slots[0] = KORB_SLICE_GET(a, 2);
@@ -3756,6 +3754,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (had_to_int)
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
                                       lnm, lnm, korb_coerce_name(c, slots[0]));
+                if (KORB_BIGNUM_P(slots[0])) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", lnm);
             }
             line = (int32_t)l;

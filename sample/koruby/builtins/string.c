@@ -423,7 +423,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const uint32_t wunit = (!strcmp(ename, "UTF-16LE") || !strcmp(ename, "UTF-16BE")) ? 2u
                          : (!strcmp(ename, "UTF-32LE") || !strcmp(ename, "UTF-32BE")) ? 4u : 0u;
     const bool wbe = wunit && ename[6] == 'B';
-    char repbuf[64]; const char *rep; uint32_t replen;
+    const char *rep; uint32_t replen;
     if (wunit == 2) { rep = wbe ? "\xFF\xFD" : "\xFD\xFF"; replen = 2; }                       /* U+FFFD */
     else if (wunit == 4) { rep = wbe ? "\x00\x00\xFF\xFD" : "\xFD\xFF\x00\x00"; replen = 4; }
     else if (us_ascii || trans != NULL) { rep = "?"; replen = 1; }
@@ -435,8 +435,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = KORB_SLICE_GET(a, 0);
         CHECK(korb_scrub_repl_check(c, slots, enc, wunit != 0));
         const KorbString *const rs = VAL2STR(slots[0]);
-        replen = rs->len < sizeof repbuf ? rs->len : (uint32_t)sizeof repbuf;
-        memcpy(repbuf, korb_str_ptr(rs), replen); rep = repbuf;
+        replen = rs->len; rep = NULL;   /* read from slots[0] at each emit: no allocation runs in the non-block loop */
     }
     const bool use_blk = !use_arg && block != NULL;
     size_t cap = VAL2STR(KORB_REF_GET(self))->len + 4, len = 0;
@@ -496,7 +495,7 @@ static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_sl
             const KorbString *const bs = VAL2STR(slots[0]);
             SCRUB_PUT(korb_str_ptr(bs), bs->len);
         } else {
-            SCRUB_PUT(rep, replen);
+            SCRUB_PUT(use_arg ? korb_str_ptr(VAL2STR(slots[0])) : rep, replen);
         }
         i = bad_end;
     }
@@ -2772,6 +2771,8 @@ static bool korb_charset_bad_range(const char *set, uint32_t n, unsigned char *l
     }
     return false;
 }
+static bool korb_charset_bad_range_cp(const char *s, uint32_t n, uint32_t *lo_out, uint32_t *hi_out, const bool bytes);   /* fwd */
+static RESULT korb_raise_tr_range(CTX *c, korb_value *slots, const uint32_t lo, const uint32_t hi);   /* fwd */
 /* Raise ArgumentError if any set arg in `a` has a descending range. */
 static RESULT korb_str_sets_validate(CTX *c, korb_value *slots, korb_slice a) {
     unsigned char lo, hi;
@@ -2781,7 +2782,11 @@ static RESULT korb_str_sets_validate(CTX *c, korb_value *slots, korb_slice a) {
         /* CRuby decodes the set char by char, so malformed bytes are an error */
         if (UNLIKELY(KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in UTF-8");
-        if (korb_charset_bad_range(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &lo, &hi))
+        if (KORB_STR_ENC(sv) == KORB_ENC_UTF8) {   /* codepoint ranges (a multibyte "ん-ち") */
+            uint32_t clo, chi;
+            if (korb_charset_bad_range_cp(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &clo, &chi, false))
+                return korb_raise_tr_range(c, slots, clo, chi);
+        } else if (korb_charset_bad_range(korb_str_ptr(VAL2STR(sv)), VAL2STR(sv)->len, &lo, &hi))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range \"%c-%c\" in string transliteration", lo, hi);
     }
     return RESULT_OK(KORB_NIL);
