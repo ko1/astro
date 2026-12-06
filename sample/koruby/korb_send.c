@@ -2641,7 +2641,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             if (base == KORB_C_PROC || base == KORB_C_FIBER) {
                 if (UNLIKELY(block == NULL))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line,
-                                      base == KORB_C_FIBER ? "tried to create a Fiber without a block"
+                                      base == KORB_C_FIBER ? "tried to create Proc object without a block"
                                                            : "tried to create Proc object without a block");
                 slots[0] = *recv_slot;                         /* root the subclass (recv) */
                 if (base == KORB_C_PROC && def_env == KORB_BLK_FWD) {

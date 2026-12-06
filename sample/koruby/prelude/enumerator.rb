@@ -237,7 +237,7 @@ class Enumerator
   alias_method :__c_rewind, :rewind
   private :__c_rewind
 
-  def __c_ext? = ((m = __enum_mode) == 0 || m == 2)
+  def __c_ext? = (((m = __enum_mode) == 0 || m == 2) && !@__ext_started)   # a feed moved it onto the Fiber
   private :__c_ext?
 
   # external iteration changes the enumerator's state: a frozen one refuses (rb_check_frozen)
@@ -312,12 +312,20 @@ class Enumerator
   # iteration is a Fiber, so it is simply the next #resume argument.
   def feed(value)
     raise TypeError, "feed value already set" if @__ext_fed
+    __c_to_fiber if __c_ext?
     @__ext_fed = true
     @__ext_feed = value
     nil
   end
 
   private
+
+  # feed needs the Fiber's yield to return the value: replay what the C cursor already handed out
+  def __c_to_fiber
+    n = __enum_cursor
+    __c_rewind
+    n.times { __ext_next_values }
+  end
 
   # The Fiber yields [args] for every element and returns nil when `each` ends,
   # so a nil resume value unambiguously means "exhausted".
@@ -884,7 +892,7 @@ class Enumerator
 
   def with_index(offset = 0, &blk)
     # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
-    return to_enum(:with_index, offset) { size } if !blk && defined?(@__src_recv) && __enum_mode != 2
+    return to_enum(:with_index, offset) { size } if !blk && __enum_mode != 2
     i = __wi_offset(offset)
     if __enum_mode == 3                             # plain generator (may be infinite): stream, never force it
       return to_enum(:with_index, offset) { size } unless blk
