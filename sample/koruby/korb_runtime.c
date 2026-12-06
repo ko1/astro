@@ -6239,6 +6239,9 @@ static bool korb_data_kw_error(const struct korb_vm *vm, const KorbArray *mm, co
     if (missing)
         for (uint32_t k = 0; k < mm->len; k++) {
             if (korb_hash_find(h, korb_ary_ptr(mm)[k]) >= 0) continue;
+            { const char *const mn = korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k])); const size_t ml = strlen(mn); bool sfound = false;   /* a String key naming the member counts */
+              for (uint32_t j = 0; j < h->len && !sfound; j++) { const korb_value sk = korb_hash_pairs(h)[2 * j]; sfound = KORB_STRING_P(sk) && VAL2STR(sk)->len == ml && memcmp(korb_str_ptr(VAL2STR(sk)), mn, ml) == 0; }
+              if (sfound) continue; }
             if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s:%s", n ? ", " : "", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k])));
             n++;
         }
@@ -20375,6 +20378,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FIBER, "to_s", korb_m_fiber_inspect, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage", korb_m_fiber_storage, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage=", korb_m_fiber_storage_set, 1);
+    korb_def_cmethod(c, KORB_C_FIBER, "initialize", korb_m_fiber_initialize, -1);
     {   /* Fiber's class methods as real singleton entries, so respond_to? and
          * singleton_methods see them (they used to be a special case in the
          * dispatch cascade, invisible to reflection). */
@@ -22024,7 +22028,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (km != NULL && km->orig_mid && km->orig_mid != km->mid)   /* aliased → #renamed(original) */
             fprintf(fp, "(%s)", korb_sym_name(c->vm, km->orig_mid));
         /* parameter signature + source location for a Ruby-defined method (CRuby shape) */
-        if (km != NULL && km->kind == KORB_METHOD_ISEQ && !km->c_like) {
+        if (km != NULL && ((km->kind == KORB_METHOD_ISEQ && !km->c_like) || (km->kind == KORB_METHOD_DM && km->param_info != NULL))) {   /* define_method carries its block's params */
             const struct korb_param_info *const pi = (const struct korb_param_info *)km->param_info;
             /* CRuby proc.c method_inspect, the same steps: exactly `*, **, &` is `...`; an anonymous `**` after
              * another param and an anonymous `&` take back the ", " before them */
@@ -22069,7 +22073,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             fwrite(pb, 1, pend >= 0 && (size_t)pend <= pbsz ? (size_t)pend : pbsz, fp);
             free(pb);
             uint32_t fsym, line;
-            if (km->body && korb_get_srcloc(c->vm, km->body, &fsym, &line))
+            const struct Node *const sbody = (km->kind == KORB_METHOD_DM && KORB_PROC_P(km->dm_proc)) ? VAL2PROC(km->dm_proc)->iseq : km->body;
+            if (sbody && korb_get_srcloc(c->vm, sbody, &fsym, &line))
                 fprintf(fp, " %s:%u", korb_sym_name(c->vm, fsym), line);
         } else if (km != NULL) {                        /* C-defined: params are nameless → "_" / "*" (CRuby shape) */
             int32_t nreq = 0; bool rest = false;

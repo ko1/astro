@@ -1960,6 +1960,10 @@ static void korb_str_init_capacity(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t na = KORB_SLICE_LEN(a);
     if (na == 0) return RESULT_OK(KORB_REF_GET(self));
+    if (UNLIKELY(na >= 2)) {                           /* String.new(str, other): at most one positional */
+        const uint32_t npos = na - (KORB_HASH_P(KORB_SLICE_GET(a, na - 1)) ? 1u : 0u);
+        if (UNLIKELY(npos > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", npos);
+    }
     if (KORB_HASH_P(KORB_SLICE_GET(a, 0))) {           /* kwargs-only (encoding:/capacity:) */
         if (VAL2HASH(KORB_SLICE_GET(a, 0))->len > 0) KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, 0));   /* after it: a chilled receiver warns (may GC) */

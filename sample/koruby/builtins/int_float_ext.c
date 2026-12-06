@@ -894,6 +894,8 @@ static RESULT korb_m_obj_dup(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     int fmode = -1;                                       /* -1 preserve, 0 unfreeze, 1 freeze */
     const uint32_t n = KORB_SLICE_LEN(a);
+    if (UNLIKELY(n > 1 || (n == 1 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)))))   /* clone(freeze: nil): no positional */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n - ((n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? 1u : 0u));
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
         const korb_value h = KORB_SLICE_GET(a, n - 1);
         const int32_t fi = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));

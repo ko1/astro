@@ -442,7 +442,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { coerce_err = sr; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS();
                 if (KORB_STRING_P(sr.value)) fwrite(korb_str_ptr(VAL2STR(sr.value)), 1, VAL2STR(sr.value)->len, ms);
-                else korb_fprint_to_s(c, ms, sr.value);
+                else korb_fprint_to_s(c, ms, slots[1]);               /* a #to_s that gives a non-String: rb_any_to_s of the receiver */
             }
             else korb_fprint_to_s(c, ms, named_arg);
             continue;                                      /* for-loop i++ steps past the close */
@@ -485,6 +485,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
               if (wany && i < flen && fmt[i] == '$' && wl == 0) { err = true; errmsg = "invalid index - 0$"; break; }
               if (has_named && wany && i < flen && fmt[i] == '$') { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after named", (int)wl); errmsg = mixmsg; err = true; break; }   /* CRuby's GETPOSARG, before any #to_int */
               if (has_named && !(wany && i < flen && fmt[i] == '$')) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with named", ai + 1); errmsg = mixmsg; err = true; break; }
+              if (wany && i < flen && fmt[i] == '$' && saw_unnumbered) { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after unnumbered(%u)", (int)wl, ai); errmsg = mixmsg; err = true; break; }
               if (wany && i < flen && fmt[i] == '$') { wnum = (int)wl; i++; wmiss = !((uint32_t)(wnum-1) < argn); wv = !wmiss ? args[wnum-1] : KORB_NIL; saw_numbered = true; }
               else {
                   if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
@@ -533,6 +534,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                   if (pany && i < flen && fmt[i] == '$' && pnum == 0) { err = true; errmsg = "invalid index - 0$"; break; }
                   if (has_named && pany && i < flen && fmt[i] == '$') { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after named", pnum); errmsg = mixmsg; err = true; break; }   /* CRuby's GETPOSARG, before any #to_int */
                   if (has_named && !(pany && i < flen && fmt[i] == '$')) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with named", ai + 1); errmsg = mixmsg; err = true; break; }
+                  if (pany && i < flen && fmt[i] == '$' && saw_unnumbered) { snprintf(mixmsg, sizeof mixmsg, "numbered(%d) after unnumbered(%u)", pnum, ai); errmsg = mixmsg; err = true; break; }
                   if (pany && i < flen && fmt[i] == '$') { i++; pmiss = !((uint32_t)(pnum-1) < argn); pv = !pmiss ? args[pnum-1] : KORB_NIL; saw_numbered = true; }
                   else {
                       if (saw_numbered) { snprintf(mixmsg, sizeof mixmsg, "unnumbered(%u) mixed with numbered", ai + 1); errmsg = mixmsg; err = true; break; }
@@ -578,6 +580,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (err) break;
             if (i < flen && fmt[i] == '$') { explicit_idx = num ? num - 1 : -2; i++; }
             else i = save;
+        } else if (explicit_idx >= 0 && i < flen && isdigit((unsigned char)fmt[i])) {   /* a second N$ for the value */
+            const uint32_t save = i; long long num = 0;
+            while (i < flen && isdigit((unsigned char)fmt[i])) { if (num < 100000000000LL) num = num * 10 + (fmt[i] - '0'); i++; }
+            if (i < flen && fmt[i] == '$') { snprintf(mixmsg, sizeof mixmsg, "value given twice - %lld$", num); errmsg = mixmsg; err = true; break; }
+            i = save;
         }
         TRY_NAMED(); if (err) break;                       /* %flagsWIDTH.PREC<name>type */
         #undef TRY_NAMED
@@ -833,7 +840,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 char *tb = NULL; size_t tsz = 0; FILE *tms = open_memstream(&tb, &tsz);
                 if (tms) {
                     if (KORB_STRING_P(sr.value)) fwrite(korb_str_ptr(VAL2STR(sr.value)), 1, VAL2STR(sr.value)->len, tms);
-                    else korb_fprint_to_s(c, tms, sr.value);
+                    else korb_fprint_to_s(c, tms, slots[1]);   /* non-String #to_s: rb_any_to_s */
                     fclose(tms);
                 }
                 KORB_FMT_S_WRITE(ms, spec, tb, tsz); free(tb);

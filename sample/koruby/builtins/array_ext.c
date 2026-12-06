@@ -227,7 +227,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, tv));
     }
     CHECK(korb_str_need_ascii_compat(c, slots + 1, slots[0]));   /* rb_must_asciicompat(fmt) */
-    size_t bufbase = 0;                                  /* bytes already in `buffer:` */
+    size_t bufbase = 0, bufcut = 0;                      /* bytes already in `buffer:`; how many of its tail @ / X dropped */
     /* CRuby rejects a non-String `buffer:` before packing anything, so check it
      * up front rather than after the directives have had a chance to raise. */
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1))) {
@@ -425,14 +425,18 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                    for (uint32_t k = 0; k < emit; k++) PK_PUT(0); }
         } else if (d == 'X') {                            /* back up cnt bytes (X* → 0) */
             size_t back = star ? 0 : (size_t)cnt;
-            if (back > olen) { errtype = KORB_E_ARGUMENT; errmsg = "X outside of string"; break; }
-            olen -= back;
+            if (back > olen) {                            /* past this call's bytes: eat into the `buffer:` String */
+                const size_t extra = back - olen;
+                if (extra > bufbase - bufcut) { errtype = KORB_E_ARGUMENT; errmsg = "X outside of string"; break; }
+                bufcut += extra; olen = 0;
+            } else olen -= back;
         } else if (d == '@') {                            /* absolute output position: NUL-fill or truncate (@* → 0) */
             size_t pos = star ? 0 : (size_t)cnt;
             if (align) {                                  /* `@!N`: round the WHOLE output's length up to N */
-                const size_t abs = bufbase + olen;
-                pos = (abs + (size_t)align - 1) / (size_t)align * (size_t)align - bufbase;
-            }
+                const size_t abs = bufbase - bufcut + olen;
+                pos = (abs + (size_t)align - 1) / (size_t)align * (size_t)align - (bufbase - bufcut);
+            } else if (pos >= bufbase - bufcut) pos -= bufbase - bufcut;   /* @N counts from the start of the `buffer:` String */
+            else { bufcut += (bufbase - bufcut) - pos; pos = 0; olen = 0; }
             if (pos > olen) { PK_RESERVE(pos - olen); memset(ob + olen, 0, pos - olen); }
             olen = pos;
         } else if (d == 'w') {                            /* BER-compressed integer (star/count → all/n) */
@@ -656,6 +660,8 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     if (!m_nowrap) PK_PUT('\n');             /* m0 emits no line break */
                 }
             }
+        } else if (d == '%') {
+            errtype = KORB_E_ARGUMENT; errmsg = "% is not supported"; break;
         } else {
             bad = d; has_bad = true; break;
         }
@@ -681,27 +687,11 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     return korb_raise_frozen(c, slots, slots[1]);   /* CRuby: can't modify frozen String: "x" */
                 }
             }
-            /* A leading `@N` positions the write INSIDE the buffer: keep the
-             * first N bytes (NUL-padded), drop whatever followed them. */
-            size_t skip = 0;
-            { uint32_t k = 0;
-              while (k < t->len && isspace((unsigned char)korb_str_ptr(t)[k])) k++;
-              if (k + 1 < t->len && korb_str_ptr(t)[k] == '@' && korb_str_ptr(t)[k + 1] != '!') {
-                  k++;
-                  size_t n = 0; bool any = false;
-                  if (k < t->len && korb_str_ptr(t)[k] == '*') { k++; any = true; }
-                  else while (k < t->len && isdigit((unsigned char)korb_str_ptr(t)[k])) { n = n * 10 + (size_t)(korb_str_ptr(t)[k] - '0'); k++; any = true; }
-                  (void)any;
-                  skip = n <= olen ? n : olen;
-                  KorbString *const bs = VAL2STR(slots[1]);
-                  if (bs->len > skip) korb_str_set_len(bs, (uint32_t)skip);          /* truncate to the offset */
-                  while (VAL2STR(slots[1])->len < skip) {                 /* … or NUL-pad up to it */
-                      static const char z[64] = { 0 };
-                      const uint32_t need = (uint32_t)skip - VAL2STR(slots[1])->len;
-                      RESULT zr = korb_str_cat(c, slots + 2, KORB_REF_AT(&slots[1]), z, need > 64 ? 64 : need);
-                      if (UNLIKELY(zr.state != KORB_NORMAL)) { free(ob); return zr; }
-                  }
-              } }
+            if (bufcut > 0) {                                     /* @ / X went back into the buffer: drop what they passed over */
+                KorbString *const bs = VAL2STR(slots[1]);
+                if (bs->len > bufbase - bufcut) korb_str_set_len(bs, (uint32_t)(bufbase - bufcut));
+            }
+            const size_t skip = 0;
             RESULT ar = korb_str_cat(c, slots + 2, KORB_REF_AT(&slots[1]), ob ? (const char *)ob + skip : "", (uint32_t)(olen - skip));
             free(ob);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
@@ -744,6 +734,8 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    if (UNLIKELY(na >= 2 && (na > 2 || !KORB_HASH_P(KORB_SLICE_GET(a, 1)))))   /* unpack(fmt, offset: 0): a second positional is an error */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", na);
     slots[0] = KORB_SLICE_GET(a, 0);                    /* template (rooted across the coercion) */
     if (UNLIKELY(!KORB_STRING_P(slots[0]))) {            /* coerce the template via #to_str (as pack does) */
         if (KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
