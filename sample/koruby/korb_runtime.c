@@ -8464,9 +8464,13 @@ static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid
  * + prepended modules). */
 /* `mod` is `anc`, or has it among its own prepends / includes (nested: a module
  * prepended into a prepended module is an ancestor too). */
-static bool korb_module_has(const korb_value mod, const korb_value anc, const int depth) {
+#define KORB_MODHAS_SEEN 512
+struct korb_modhas_seen { korb_value v[KORB_MODHAS_SEEN]; int n; };
+static bool korb_module_has(const korb_value mod, const korb_value anc, const int depth, struct korb_modhas_seen *const seen) {
     if (mod == anc) return true;
-    if (!KORB_CLASS_P(mod) || depth > 32) return false;
+    if (!KORB_CLASS_P(mod) || depth > 256) return false;
+    for (int i = 0; i < seen->n; i++) if (seen->v[i] == mod) return false;   /* diamond/deep include chains: visit once, not exponentially */
+    if (seen->n < KORB_MODHAS_SEEN) seen->v[seen->n++] = mod;
     const korb_value lists[2] = { VAL2CLASS(mod)->prepended, VAL2CLASS(mod)->included };
     for (int l = 0; l < 2; l++) {                    /* the direct members first: the common answer */
         if (lists[l] == KORB_NIL) continue;
@@ -8479,14 +8483,15 @@ static bool korb_module_has(const korb_value mod, const korb_value anc, const in
         for (uint32_t j = 0; j < a->len; j++) {
             const korb_value m = korb_ary_ptr(a)[j];
             if (KORB_CLASS_P(m) && (VAL2CLASS(m)->prepended != KORB_NIL || VAL2CLASS(m)->included != KORB_NIL) &&
-                korb_module_has(m, anc, depth + 1)) return true;
+                korb_module_has(m, anc, depth + 1, seen)) return true;
         }
     }
     return false;
 }
 static bool korb_class_has_ancestor(korb_value klass, korb_value anc) {
+    struct korb_modhas_seen seen = { .n = 0 };
     while (KORB_CLASS_P(klass)) {
-        if (korb_module_has(klass, anc, 0)) return true;
+        if (korb_module_has(klass, anc, 0, &seen)) return true;
         klass = VAL2CLASS(klass)->superclass;
     }
     return false;
@@ -11511,16 +11516,20 @@ korb_class_desc_into(CTX *c, korb_value cls, char *out, size_t outsz)
  * in first (deeper), then the module itself, so the reverse-iterated list yields
  * [mod, mod's includes…] — i.e. C.ancestors gains mod before mod's ancestors. */
 static RESULT
-korb_include_collect(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
+korb_include_collect(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend, const uint32_t from)
 {
     if (UNLIKELY(!KORB_CLASS_P(mod))) return RESULT_OK(KORB_NIL);
+    {   /* already collected in this round: its own includes were too (flattened include lists would otherwise be walked exponentially) */
+        const KorbArray *const dl = VAL2ARY(KORB_REF_GET(dst));
+        for (uint32_t i = from; i < dl->len; i++) if (korb_ary_ptr(dl)[i] == mod) return RESULT_OK(KORB_NIL);
+    }
     slots[0] = mod;                                          /* root mod across recursion/push */
     korb_ref mref = KORB_REF_AT(&slots[0]);
     if (VAL2CLASS(KORB_REF_GET(mref))->included != KORB_NIL) {
         slots[1] = VAL2CLASS(KORB_REF_GET(mref))->included; /* root mod's include list */
         korb_ref list = KORB_REF_AT(&slots[1]);
         for (uint32_t j = 0; j < VAL2ARY(KORB_REF_GET(list))->len; j++)
-            CHECK(korb_include_collect(c, slots + 2, cref, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(list)))[j], prepend));
+            CHECK(korb_include_collect(c, slots + 2, cref, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(list)))[j], prepend, from));
     }
     /* include skips a module already anywhere in the ancestry; prepend only
      * skips one already in THIS class's own prepend list — `B < A` where A
@@ -11948,7 +11957,7 @@ korb_include_apply_raw(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, k
     int32_t at = -1;
     for (uint32_t i = 0; i < before; i++)
         if (korb_ary_ptr(VAL2ARY(KORB_REF_GET(dst)))[i] == mod) { at = (int32_t)i; break; }
-    CHECK(korb_include_collect(c, slots, cref, dst, mod, prepend));
+    CHECK(korb_include_collect(c, slots, cref, dst, mod, prepend, before));
     if (at < 0) return RESULT_OK(KORB_NIL);                  /* fresh include: collect order is already right */
     KorbArray *const arr = VAL2ARY(KORB_REF_GET(dst));      /* no GC below */
     const uint32_t n = arr->len - before;
@@ -12047,7 +12056,7 @@ korb_do_prepend(CTX *c, korb_value *slots, korb_value klass, korb_slice mods)
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
         } else {                                               /* default insertion (init, before Module methods exist) */
             slots[1] = VAL2CLASS(KORB_REF_GET(kref))->prepended;
-            CHECK(korb_include_collect(c, slots + 3, kref, KORB_REF_AT(&slots[1]), slots[2], true));
+            CHECK(korb_include_collect(c, slots + 3, kref, KORB_REF_AT(&slots[1]), slots[2], true, KORB_NIL == slots[1] ? 0 : VAL2ARY(slots[1])->len));
             CHECK(korb_chain_note(c, slots + 3, KORB_REF_GET(kref), slots[2], true));
         }
         if (UNLIKELY(korb_responds_to(c, slots[2], prepended_mid))) {   /* fire Module#prepended(base) hook */
@@ -12191,7 +12200,11 @@ korb_linearize_seg(korb_value klass, korb_value *buf, uint8_t *pre, int n, int m
         for (int32_t j = (int32_t)ia->len - 1; j >= 0; j--) {
             /* what a prepended module INCLUDES is an include like any other (only the prepended one is a fresh iclass);
              * CRuby decides by history (an include present at prepend time comes along fresh), which the lists do not keep */
-            n = korb_linearize_seg(korb_ary_ptr(ia)[j], buf, pre, n, max, depth + 1, 0);
+            const korb_value child = korb_ary_ptr(ia)[j];
+            bool seen = false;   /* flattened lists: a child already expanded here would re-expand its whole subtree (exponential in nesting depth) */
+            for (int i = start; i < n && !seen; i++) seen = (buf[i] == child && !pre[i]);
+            if (seen) continue;
+            n = korb_linearize_seg(child, buf, pre, n, max, depth + 1, 0);
             /* include lists are flattened, so each child re-expands the ones after it: dedup as we
              * go (keep-last composes) or a chain of 8 nested includes fills the buffer */
             n = start + korb_mro_dedup_pre(buf + start, pre + start, n - start);

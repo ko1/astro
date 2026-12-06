@@ -714,18 +714,19 @@ static bool kfnm_helper(const struct kfnm_enc *x, const char *p, const char *pe,
 }
 static bool kfnm_core(const struct kfnm_enc *x, const char *p, const char *pe, const char *s, const char *se, int flags) {
     const bool noesc = flags & KFNM_NOESCAPE, fold = flags & KFNM_CASEFOLD;
+    const char *star_p = NULL, *star_s = NULL;   /* only the last star is retried, so matching stays polynomial */
+    for (;;) {
     while (p < pe) {
         char pc = *p;
         if (pc == '\\' && !noesc && p + 1 == pe) break;   /* a lone trailing backslash is dropped (CRuby) */
         if (pc == '*') {
             while (p < pe && *p == '*') p++;           /* collapse runs of '*' */
             if (p == pe) return true;
-            for (const char *t = s; t <= se; t += (t < se ? kfnm_cl(x, t, se) : 1))
-                if (kfnm_core(x, p, pe, t, se, flags)) return true;
-            return false;
+            star_p = p; star_s = s;
+            continue;
         }
         if (pc == '[') {
-            if (s >= se) return false;
+            if (s >= se) goto fail;
             const char *q = p + 1; bool neg = false;
             if (q < pe && (*q == '!' || *q == '^')) { neg = true; q++; }
             const uint32_t sl = kfnm_cl(x, s, se);
@@ -751,11 +752,11 @@ static bool kfnm_core(const struct kfnm_enc *x, const char *p, const char *pe, c
                 if (fold && hl == 1) fhi[0] = (char)tolower((unsigned char)fhi[0]);
                 if (kfnm_ccmp(sc, sl, flo, ll) >= 0 && kfnm_ccmp(sc, sl, fhi, hl) <= 0) matched = true;
             }
-            if (!closed) return false;                 /* unterminated '[' never matches (CRuby) */
-            if (matched == neg) return false;
+            if (!closed) goto fail;                 /* unterminated '[' never matches (CRuby) */
+            if (matched == neg) goto fail;
             p = r + 1; s += sl; continue;
         }
-        if (s >= se) return false;
+        if (s >= se) goto fail;
         if (pc == '?') { p += kfnm_cl(x, p, pe); s += kfnm_cl(x, s, se); continue; }
         if (pc == '\\' && !noesc && p + 1 < pe) p++;
         {
@@ -763,12 +764,16 @@ static bool kfnm_core(const struct kfnm_enc *x, const char *p, const char *pe, c
             if (pl == 1 && sl == 1) {
                 const char b = fold ? (char)tolower((unsigned char)*s) : *s;
                 const char a2 = fold ? (char)tolower((unsigned char)*p) : *p;
-                if (a2 != b) return false;
-            } else if (pl != sl || memcmp(p, s, pl) != 0) return false;
+                if (a2 != b) goto fail;
+            } else if (pl != sl || memcmp(p, s, pl) != 0) goto fail;
             p += pl; s += sl;
         }
     }
-    return s == se;
+    if (s == se) return true;
+fail:
+    if (!star_p || star_s >= se) return false;
+    star_s += kfnm_cl(x, star_s, se); p = star_p; s = star_s;
+    }
 }
 /* PATHNAME: match '/'-separated segments; a "**\/" pattern segment matches zero
  * or more directories. */
