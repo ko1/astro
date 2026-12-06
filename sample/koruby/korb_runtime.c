@@ -26115,10 +26115,11 @@ static RESULT korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args); 
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (LIKELY(KORB_SLICE_LEN(args) < 3 || !KORB_STRING_P(KORB_SLICE_GET(args, 2)) || KORB_STR_ENC(KORB_SLICE_GET(args, 2)) == KORB_ENC_UTF8))
+    const bool enc_name = KORB_SLICE_LEN(args) >= 3 && KORB_STRING_P(KORB_SLICE_GET(args, 2)) && KORB_STR_ENC(KORB_SLICE_GET(args, 2)) != KORB_ENC_UTF8;
+    if (LIKELY(!enc_name && c->vm->load_fname_enc == 0))
         return korb_bi_eval_body_in(c, slots, args);
-    const uint32_t saved = c->vm->load_fname_enc;
-    c->vm->load_fname_enc = KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1;
+    const uint32_t saved = c->vm->load_fname_enc;   /* a nested eval must not inherit the outer name's encoding */
+    c->vm->load_fname_enc = enc_name ? (KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1) | KORB_FNAME_ENC_EVAL : 0;
     const RESULT r = korb_bi_eval_body_in(c, slots, args);
     c->vm->load_fname_enc = saved;
     return r;

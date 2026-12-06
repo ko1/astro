@@ -1788,7 +1788,8 @@ struct korb_vm {
     uint32_t fiber_stacks_live;        /* fibers holding stacks (taken in korb_fiber_new, given back on release / destroy) */
     uint32_t hw_check;                 /* KORUBY_HW_CHECK=N: every GC, abort on a non-zero slot in [high water, +N) */
     uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
-    uint32_t load_fname_enc;           /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
+#define KORB_FNAME_ENC_EVAL 0x80000000u   /* load_fname_enc flag: set by eval and friends (an ASCII-only name keeps the encoding) */
+    uint32_t load_fname_enc;         /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
