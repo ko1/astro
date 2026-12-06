@@ -3948,14 +3948,14 @@ static RESULT korb_m_io_s_new_fd(CTX *c, korb_value *slots, korb_ref self, korb_
             strchr(mode, 'b') == NULL && strlen(mode) + 1 < sizeof mode)
             strcat(mode, "b");
     }
-    if (fcntl(fd, F_GETFD) < 0) return korb_raise_errno(c, slots + 2, errno, "", "");
+    if (fcntl(fd, F_GETFD) < 0) return korb_raise_errno(c, slots + 2, errno, NULL, NULL);
     { /* the requested mode has to fit the descriptor's own access mode (CRuby) */
       const int fl = fcntl(fd, F_GETFL);
       if (fl >= 0) {
           const int acc = fl & O_ACCMODE;
           const int rw = korb_io_mode_rw(mode);                    /* bit0 = read, bit1 = write */
           if (((rw & 1) && acc == O_WRONLY) || ((rw & 2) && acc == O_RDONLY))
-              return korb_raise_errno(c, slots + 2, EINVAL, "", "");
+              return korb_raise_errno(c, slots + 2, EINVAL, NULL, NULL);
       } }
     /* the IO wraps the caller's descriptor; nothing is duplicated */
     const bool binary = strchr(mode, 'b') != NULL;

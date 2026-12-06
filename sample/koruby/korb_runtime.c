@@ -26632,9 +26632,11 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         /* a wrong-typed #to_int must not raise here: CRuby goes on to #to_str and
          * #to_i (Integer(obj) is 42 when #to_int gives "s" but #to_str gives "42") */
         RESULT ci = korb_coerce_to_int_x(c, slots, &v, false);   /* dispatches #to_int */
-        if (UNLIKELY(ci.state != KORB_NORMAL)) return exc ? ci : RESULT_OK(KORB_NIL);
-        if (ci.value == KORB_TRUE) return RESULT_OK(v);
-        if (KORB_BIGNUM_P(v)) return RESULT_OK(v);          /* #to_int returned a Bignum (out of the index range) */
+        if (UNLIKELY(ci.state != KORB_NORMAL)) {
+            if (ci.state != KORB_RAISE) return exc ? ci : RESULT_OK(KORB_NIL);   /* CRuby's rb_protect drops only the raise; #to_str / #to_i follow */
+        }
+        else if (ci.value == KORB_TRUE) return RESULT_OK(v);
+        else if (KORB_BIGNUM_P(v)) return RESULT_OK(v);     /* #to_int returned a Bignum (out of the index range) */
         }
         slots[0] = KORB_SLICE_GET(args, 0);   /* re-read: #to_int dispatched, so `a0` is stale */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
