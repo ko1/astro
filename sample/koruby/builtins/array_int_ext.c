@@ -254,6 +254,8 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rbegin) < 0 ? "-Infinity" : "Infinity");
         if (KORB_FLOAT_P(rg->rend) && isinf(korb_float_val(rg->rend)))
             return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rend) < 0 ? "-Infinity" : "Infinity");
+        if (UNLIKELY(rg->rbegin == KORB_NIL && rg->rend == KORB_NIL))      /* (nil..nil): CRuby compares the end with 0 */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison of NilClass with 0 failed: unable to compare with zero");
         if (rg->rbegin == KORB_NIL) {                                       /* beginless (..j): result is 0 unless a bit in [0,j] is set */
             /* nz = self has any set bit in positions 0..j (two's-complement).
              * j<0 ⇒ empty range ⇒ 0; endless j ⇒ all bits ⇒ any nonzero self. */
@@ -299,7 +301,7 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
                 int sgn = 0;
                 if (KORB_BIGNUM_P(iv)) sgn = korb_mp_sgn(VAL2BIG(iv)->z);
                 else if (KORB_FLOAT_P(iv) && isfinite(korb_float_val(iv))) sgn = korb_float_val(iv) < 0 ? -1 : 1;
-                else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+                else return korb_raise_no_int(c, slots, iv);
                 if (sgn < 0 || KORB_SLICE_LEN(a) >= 2) return RESULT_OK(LONG2FIX(0));
                 const bool neg = FIXNUM_P(selfv) ? FIX2LONG(selfv) < 0 : korb_mp_sgn(VAL2BIG(selfv)->z) < 0;
                 return RESULT_OK(LONG2FIX(neg ? 1 : 0));

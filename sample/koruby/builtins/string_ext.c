@@ -1316,8 +1316,10 @@ static bool korb_str_bpos_ok(const KorbString *s, uint32_t p) {
     return p >= s->len || ((unsigned char)korb_str_ptr(s)[p] & 0xC0) != 0x80;
 }
 static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(KORB_SLICE_LEN(a) != 2 && KORB_SLICE_LEN(a) != 3 && KORB_SLICE_LEN(a) != 5))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", KORB_SLICE_LEN(a));
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 2 || KORB_SLICE_LEN(a) > 5))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..5)", KORB_SLICE_LEN(a));
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 4))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 4, expected 2, 3, or 5)");
     KORB_STR_MODIFY(c, slots, self);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t bn = s->len;
@@ -1334,7 +1336,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     } else {
         /* 2-arg form requires a Range first argument (an Integer there means the
          * caller forgot the length) */
-        if (UNLIKELY(KORB_SLICE_LEN(a) == 2))
+        if (UNLIKELY(KORB_SLICE_LEN(a) == 2 || (KORB_SLICE_LEN(a) == 3 && !FIXNUM_P(KORB_SLICE_GET(a, 0)) && !KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)))))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)",
                               korb_type_name(KORB_SLICE_GET(a, 0)));
         if (UNLIKELY(KORB_SLICE_LEN(a) < 3 || !korb_to_index(KORB_SLICE_GET(a, 0), &start) || !korb_to_index(KORB_SLICE_GET(a, 1), &dellen))) {
@@ -1353,6 +1355,8 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
      *   2 extra (Int,Int)→ str_index, str_length (index form only). */
     const uint32_t nafter = KORB_SLICE_LEN(a) - (repl_pos + 1);
     const bool src_is_range = (nafter == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, repl_pos + 1)));
+    if (UNLIKELY(nafter == 1 && repl_pos == 1 && !src_is_range))   /* (range, str, X): X must be a Range */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(KORB_SLICE_GET(a, 2)));
     if (UNLIKELY(!(nafter == 0 || src_is_range || (nafter == 2 && repl_pos == 2))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", (unsigned)KORB_SLICE_LEN(a));
     if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length %ld", (long)dellen);   /* str_check_beg_len: before the index */

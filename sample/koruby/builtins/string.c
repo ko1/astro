@@ -2987,6 +2987,11 @@ static bool korb_charset_bad_range_cp(const char *s, uint32_t n, uint32_t *lo_ou
     }
     return false;
 }
+/* CRuby names the range only when both ends are ASCII */
+static RESULT korb_raise_tr_range(CTX *c, korb_value *slots, const uint32_t lo, const uint32_t hi) {
+    if (lo < 128 && hi < 128) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range \"%c-%c\" in string transliteration", (int)lo, (int)hi);
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration");
+}
 /* String#tr(from, to) — byte-level translate; `^` negation, ranges, to-empty
  * deletes, to-shorter repeats its last char.  (UTF-8 chars beyond ASCII pass.) */
 /* tr/tr_s: both sets must be encoding-compatible with self (CompatibilityError). */
@@ -3171,7 +3176,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
       if (korb_str_enc_combine(c->vm, KORB_REF_GET(self), tv, &ce) && ce != res_enc) { res_enc = ce; bytes = KORB_ENC_SB(c->vm, ce); } }
     { uint32_t rlo, rhi;
       if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
-          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration"); }
+          return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
     uint32_t fn = korb_tr_expand_cp(korb_str_ptr(fs) + (neg ? 1 : 0), fs->len - (neg ? 1u : 0u), fromx, 1024, bytes);
@@ -3228,7 +3233,7 @@ static RESULT korb_m_str_tr_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));   /* binary / Latin-1: tr works on bytes */
     { uint32_t rlo, rhi;
       if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
-          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid range in string transliteration"); }
+          return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
     uint32_t fn = korb_tr_expand_cp(korb_str_ptr(fs) + (neg ? 1 : 0), fs->len - (neg ? 1u : 0u), fromx, 1024, bytes);
