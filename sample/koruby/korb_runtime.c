@@ -15784,8 +15784,14 @@ static void korb_scope_at_handle(const korb_value h, struct korb_scope_level *co
     else korb_scope_at_base(e->loc, lv);
 }
 
-/* Step out one lexical level; false at a method / file barrier or chain end. */
-static bool korb_scope_outer(const struct korb_scope_level *const lv, struct korb_scope_level *const out) {
+static bool korb_frame_on_chain(const CTX *c, const korb_value *const from, const korb_value *const target);   /* fwd */
+/* Step out one lexical level of a walk from the live frame `fbase`; false at a
+ * method / file barrier, chain end, or a frame no longer on the call chain (a raw
+ * link of a class body's block that captured nothing names a returned frame). */
+static bool
+korb_scope_outer_live(const CTX *c, const korb_value *const fbase, const struct korb_scope_level *const lv,
+                      struct korb_scope_level *const out)
+{
     const bool ev = (lv->id & 7u) != KORB_FID_BLOCK;
     if (ev && !KORB_FID_EVAL_P(lv->id)) return false;
     korb_value h = lv->env ? lv->env->prev : korb_ep_get(lv->loc);
@@ -15795,8 +15801,9 @@ static bool korb_scope_outer(const struct korb_scope_level *const lv, struct kor
         if (!e->closed && e->loc == lv->loc) h = e->prev;   /* ... in which case the outer one is its prev */
     }
     if (h == 0) return false;
+    if ((h & 1u) && !korb_frame_on_chain(c, fbase, (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u))) return false;
     korb_scope_at_handle(h, out);
-    return true;
+    return (h & 1u) || out->loc == NULL || korb_frame_on_chain(c, fbase, out->loc);   /* an open env whose frame is gone */
 }
 
 /* A level's local names, from its identity.  NULL for a file / eval top level:
@@ -15829,19 +15836,19 @@ korb_scope_locals(const struct korb_vm *const vm, const struct korb_scope_level 
 
 /* Resolve `sym` to (level, slot), innermost scope first. */
 static bool
-korb_frame_local_find(const struct korb_vm *const vm, korb_value *const fbase, const uint32_t sym,
+korb_frame_local_find(const CTX *const c, korb_value *const fbase, const uint32_t sym,
                       struct korb_scope_level *const out, uint32_t *const out_slot)
 {
     struct korb_scope_level lv;
     korb_scope_at_base(fbase, &lv);
     for (uint32_t d = 0; d < KORB_SCOPE_DEPTH_MAX; d++) {
-        const struct korb_locals_info *const li = korb_scope_locals(vm, &lv);
+        const struct korb_locals_info *const li = korb_scope_locals(c->vm, &lv);
         if (li != NULL) {
             for (uint32_t i = 0; i < li->n; i++)
                 if (li->names[i] == sym) { *out = lv; *out_slot = i; return true; }
         }
         struct korb_scope_level nx;
-        if (!korb_scope_outer(&lv, &nx)) return false;
+        if (!korb_scope_outer_live(c, fbase, &lv, &nx)) return false;
         lv = nx;
     }
     return false;
@@ -15855,7 +15862,7 @@ korb_frame_local_get(CTX *c, const korb_value *base, uint32_t name_sym, korb_val
     struct korb_scope_level lv;
     uint32_t slot;
     korb_value *const b = (korb_value *)(uintptr_t)base;   /* the finder is shared with the setter; this path only reads */
-    if (!korb_frame_local_find(c->vm, b, name_sym, &lv, &slot)) return false;
+    if (!korb_frame_local_find(c, b, name_sym, &lv, &slot)) return false;
     if (lv.env != NULL) {
         if (slot >= lv.env->n) return false;
         *out = korb_items_data((KorbArrayItems *)(uintptr_t)lv.env->vals)[slot];
@@ -15870,7 +15877,7 @@ korb_frame_local_set(CTX *c, korb_value *base, uint32_t name_sym, korb_value v)
 {
     struct korb_scope_level lv;
     uint32_t slot;
-    if (!korb_frame_local_find(c->vm, base, name_sym, &lv, &slot)) return false;
+    if (!korb_frame_local_find(c, base, name_sym, &lv, &slot)) return false;
     if (lv.env != NULL) {
         if (slot >= lv.env->n) return false;
         korb_env_store(c, lv.env, slot, v);
@@ -15900,7 +15907,7 @@ korb_frame_local_names(CTX *c, const korb_value *base, uint32_t *out, uint32_t m
             }
         }
         struct korb_scope_level nx;
-        if (!korb_scope_outer(&lv, &nx)) break;
+        if (!korb_scope_outer_live(c, base, &lv, &nx)) break;
         lv = nx;
     }
     return n;
@@ -27754,7 +27761,7 @@ korb_bi_caller_cref(CTX *c, korb_value *slots, korb_slice args)
         korb_scope_at_base((korb_value *)(uintptr_t)fb, &lv);
         for (uint32_t d = 0; d < KORB_SCOPE_DEPTH_MAX && (lv.id & 7u) == KORB_FID_BLOCK; d++) {
             struct korb_scope_level nx;
-            if (!korb_scope_outer(&lv, &nx)) break;
+            if (!korb_scope_outer_live(c, fb, &lv, &nx)) break;
             lv = nx;
         }
         id = lv.id;
@@ -27874,7 +27881,7 @@ korb_bi_block_given_p(CTX *c, korb_value *slots, korb_slice args)
     if (fbase == NULL) return RESULT_OK(KORB_FALSE);
     struct korb_scope_level lv, nx;
     korb_scope_at_base((korb_value *)(uintptr_t)fbase, &lv);
-    while (korb_scope_outer(&lv, &nx)) lv = nx;      /* block_given? asks about the enclosing METHOD */
+    while (korb_scope_outer_live(c, fbase, &lv, &nx)) lv = nx;   /* block_given? asks about the enclosing METHOD */
     if (lv.loc == NULL || (lv.id & 7u) != KORB_FID_METHOD) return RESULT_OK(KORB_FALSE);
     const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(lv.id & ~(korb_value)7u);
     if (!korb_bt_known_method(c->vm, (uintptr_t)m) || !m->uses_block) return RESULT_OK(KORB_FALSE);
@@ -27951,7 +27958,7 @@ korb_binding_note_exec_definee(CTX *c, KorbBinding *b, korb_value *fbase)
             const korb_value d = korb_exec_definee_of(c, (const void *)(uintptr_t)(lv.id & ~(korb_value)7u));
             if (d != KORB_NIL) { ARO_STORE(c, b, (korb_value *)(uintptr_t)&b->definee, d); return; }
         }
-        if (!korb_scope_outer(&lv, &nx) || (nx.loc != NULL && !korb_frame_on_chain(c, fbase, nx.loc))) return;
+        if (!korb_scope_outer_live(c, fbase, &lv, &nx)) return;
         lv = nx;
     }
 }
@@ -27968,11 +27975,7 @@ korb_binding_at_frame0(CTX *c, korb_value *slots, korb_value *fbase, korb_value 
         outer = lv;                                  /* the last level reached: its cref governs */
         L++;
         struct korb_scope_level nx;
-        if (L >= KORB_SCOPE_DEPTH_MAX || !korb_scope_outer(&lv, &nx)) break;
-        /* A raw outer link can name a frame that has returned (a define_method'd
-         * block that captured nothing): step onto a stack frame only while it is
-         * still on the call chain. */
-        if (nx.loc != NULL && !korb_frame_on_chain(c, fbase, nx.loc)) break;
+        if (L >= KORB_SCOPE_DEPTH_MAX || !korb_scope_outer_live(c, fbase, &lv, &nx)) break;
         lv = nx;
     }
     uint32_t cnt = 0;
