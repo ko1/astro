@@ -2837,7 +2837,7 @@ RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re,
             const char *nm; uint32_t nl;
             if (SYMBOL_P(slots[2])) { nm = korb_sym_name(c->vm, SYM2ID(slots[2])); nl = c->vm->sym_lens[SYM2ID(slots[2])]; } else { nm = korb_str_ptr(VAL2STR(slots[2])); nl = VAL2STR(slots[2])->len; }
             gi = korb_md_name_idx(c, slots[3], nm, nl);
-            if (gi < 0) return korb_idx_name_err(c, slots, nm, nl);
+            if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, slots[2]);
         } else {
             korb_value gv = slots[2];
             const char *const on = korb_coerce_name(c, gv);
@@ -2878,7 +2878,7 @@ RESULT korb_re_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_value re,
             const char *nm; uint32_t nl;
             if (SYMBOL_P(slots[2])) { nm = korb_sym_name(c->vm, SYM2ID(slots[2])); nl = c->vm->sym_lens[SYM2ID(slots[2])]; } else { nm = korb_str_ptr(VAL2STR(slots[2])); nl = VAL2STR(slots[2])->len; }
             gi = korb_md_name_idx(c, slots[3], nm, nl);
-            if (gi < 0) return korb_idx_name_err(c, slots, nm, nl);
+            if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, slots[2]);
         } else {
             korb_sword_t g = 0;
             if (!korb_to_index(slots[2], &g)) {          /* #to_int coercion; nil/other → TypeError */
