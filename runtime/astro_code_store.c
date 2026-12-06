@@ -408,6 +408,8 @@ astro_cs_dlsym(const char *sym)
     return func;
 }
 
+static uint64_t astro_cs_ld_calls, astro_cs_ld_unbaked;   // astro_cs_load outcomes, reported by ASTRO_LD_STATS (loader.c)
+
 #if ASTRO_LOADER_SUPPORTED
 // Arena placement.  Below 4 GB (default) the host is out of rel32 range, so
 // host calls go through a per-instance GOT slot; ASTRO_LD_NEAR=1 puts the arena
@@ -907,6 +909,7 @@ astro_cs_load(NODE *n, const char *file)
 {
     if (!astro_cs.all_handle && !astro_cs.preload_handle
         && astro_cs_static_sd_count() == 0) return false;
+    astro_cs_ld_calls++;   // ASTRO_LD_STATS denominator: nodes offered to the store
 
     // Try PGC first: find a Hopt from the index, dlsym PGSD_<Hopt>.
     if (file) {
@@ -990,6 +993,7 @@ astro_cs_load(NODE *n, const char *file)
     if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher) {
         n->head.dispatcher = n->head.kind->default_dispatcher;
     }
+    astro_cs_ld_unbaked++;   // not in the store: stays on the interpreter (not a weave failure)
     return false;
 }
 

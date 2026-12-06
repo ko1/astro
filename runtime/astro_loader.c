@@ -459,6 +459,53 @@ astro_ld_obj_close(struct astro_ld_obj *const o)
 
 static struct { uint32_t n, failed; size_t bytes; } astro_ld_stats;
 
+// Per-reason weave statistics (ASTRO_LD_STATS=1 prints a table at exit).
+// astro_cs_instantiate wraps the real work: every call is one attempt and ends
+// as exactly one of {success, one reason}, so the sum is checked structurally.
+enum astro_ld_why {
+    ASTRO_LD_OK = 0,
+    ASTRO_LD_W_NOT_SPEC,       // early: null / not is_specialized / no dispatcher_name
+    ASTRO_LD_W_ALREADY,        // early: already woven (dispatcher inside the arena)
+    ASTRO_LD_W_NAME,           // early: name is not SD_ / PGSD_
+    ASTRO_LD_W_OBJ_OPEN,       // 1 op/<SD>.o missing or not ELF
+    ASTRO_LD_W_VALUES,         // 2 hole values unavailable (no descriptor / malloc)
+    ASTRO_LD_W_WRITABLE,       // 3 writable section
+    ASTRO_LD_W_ALIGN,          // 3 bad align
+    ASTRO_LD_W_SIZE,           // 3 size overflow
+    ASTRO_LD_W_RELA_FORM,      // 3 malformed relocation table
+    ASTRO_LD_W_MALLOC,         // 4 place / cold malloc
+    ASTRO_LD_W_ARENA,          // 4 arena alloc (hot)
+    ASTRO_LD_W_ARENA_COLD,     // 4 arena alloc (cold)
+    ASTRO_LD_W_RELOC_TYPE,     // 5 unsupported reloc type / out of section / bad symbol
+    ASTRO_LD_W_HOLE_GOT,       // 6 hole with GOT-shaped reloc
+    ASTRO_LD_W_HOLE_ADDEND,    // 6 hole addend beyond pool
+    ASTRO_LD_W_HOLE_RANGE,     // 6 hole value does not fit the immediate
+    ASTRO_LD_W_SYM_DLSYM,      // 7 dlsym failed
+    ASTRO_LD_W_SYM_SECTION,    // 7 undefined / out-of-range section symbol
+    ASTRO_LD_W_SYM_STUB,       // 7 far-call stub could not be made
+    ASTRO_LD_W_SYM_GOT,        // 7 GOT full
+    ASTRO_LD_W_SYM_APPLY,      // 7 reloc apply failed (pc-rel out of reach etc.)
+    ASTRO_LD_W_NO_ENTRY,       // 8 entry symbol not found
+    ASTRO_LD_W__N
+};
+static const char *const astro_ld_why_name[ASTRO_LD_W__N] = {
+    "success", "not_specialized", "already_woven", "name_not_SD",
+    "1_obj_open", "2_values", "3_writable", "3_align", "3_size", "3_rela_form",
+    "4_malloc", "4_arena", "4_arena_cold", "5_reloc_type", "6_hole_got",
+    "6_hole_addend", "6_hole_range", "7_dlsym", "7_sym_section", "7_sym_stub",
+    "7_got_full", "7_apply_fail", "8_no_entry",
+};
+#define ASTRO_LD_EX 3
+static struct {
+    uint64_t attempts, success;
+    uint64_t cnt[ASTRO_LD_W__N];
+    struct { char sd[48]; unsigned rtype; long long val; char sym[40]; } ex[ASTRO_LD_W__N][ASTRO_LD_EX];
+} astro_ld_st;
+// Set by the failure site, consumed by the wrapper.
+static struct { enum astro_ld_why why; unsigned rtype; long long val; const char *sym; } astro_ld_cur;
+#define ASTRO_LD_FAIL(w) (astro_ld_cur.why = (w))
+#define ASTRO_LD_FAILR(w, t, v, s) (astro_ld_cur.why = (w), astro_ld_cur.rtype = (t), astro_ld_cur.val = (long long)(v), astro_ld_cur.sym = (s))
+
 // Values for the holes.  Normally the pool path already built them on this node;
 // if it did not (a policy that weaves at bind time need not keep a pool at all),
 // run the same generated filler into a scratch buffer — same traversal, same
@@ -511,46 +558,46 @@ astro_ld_values_get(NODE *n, const struct astro_ld_obj *const o, struct astro_ld
     return true;
 }
 
-bool
-astro_cs_instantiate(NODE *n)
+static bool
+astro_ld_instantiate(NODE *n)
 {
-    if (!n || !n->head.flags.is_specialized || !n->head.dispatcher_name) return false;
+    if (!n || !n->head.flags.is_specialized || !n->head.dispatcher_name) { ASTRO_LD_FAIL(ASTRO_LD_W_NOT_SPEC); return false; }
     // Instances are immortal (an activation may still be running in one), so a
     // node is woven at most once: a second call would leak a chunk.
     if (astro_ld_arena.x && (char *)n->head.dispatcher >= astro_ld_arena.x
-        && (char *)n->head.dispatcher < astro_ld_arena.x + astro_ld_arena.size) return false;
+        && (char *)n->head.dispatcher < astro_ld_arena.x + astro_ld_arena.size) { ASTRO_LD_FAIL(ASTRO_LD_W_ALREADY); return false; }
     const char *const name = n->head.dispatcher_name;
-    if (strncmp(name, "SD_", 3) != 0 && strncmp(name, "PGSD_", 5) != 0) return false;
+    if (strncmp(name, "SD_", 3) != 0 && strncmp(name, "PGSD_", 5) != 0) { ASTRO_LD_FAIL(ASTRO_LD_W_NAME); return false; }
     struct astro_ld_obj obj;
     struct astro_ld_obj *const o = &obj;
-    if (!astro_ld_obj_open(o, name)) { astro_ld_stats.failed++; return false; }
+    if (!astro_ld_obj_open(o, name)) { ASTRO_LD_FAIL(ASTRO_LD_W_OBJ_OPEN); astro_ld_stats.failed++; return false; }
     struct astro_ld_values hv;
     if (!astro_ld_values_get(n, o, &hv)) {
-        astro_ld_obj_close(o); astro_ld_stats.failed++; return false;
+        astro_ld_obj_close(o); ASTRO_LD_FAIL(ASTRO_LD_W_VALUES); astro_ld_stats.failed++; return false;
     }
 #define ASTRO_LD_RETURN(v) do { free(hv.owned); astro_ld_obj_close(o); return (v); } while (0)
 
     const unsigned shnum = o->eh->e_shnum;
     // Layout: every SHF_ALLOC section (text / rodata; nothing writable).
     int64_t *place = calloc(shnum, sizeof(*place));
-    if (!place) ASTRO_LD_RETURN(false);
+    if (!place) { ASTRO_LD_FAIL(ASTRO_LD_W_MALLOC); ASTRO_LD_RETURN(false); }
     size_t total = 0, maxalign = 16, ctotal = 0, cmaxalign = 16;
     const bool split = astro_ld_cold_split();
     bool *const cold = calloc(shnum, sizeof(*cold));
-    if (!cold) { free(place); ASTRO_LD_RETURN(false); }
+    if (!cold) { free(place); ASTRO_LD_FAIL(ASTRO_LD_W_MALLOC); ASTRO_LD_RETURN(false); }
     for (unsigned i = 0; i < shnum; i++) {
         const Elf64_Shdr *const s = &o->sh[i];
         place[i] = -1;
         if (!(s->sh_flags & SHF_ALLOC)) continue;
         if (s->sh_type != SHT_PROGBITS && s->sh_type != SHT_NOBITS) continue;
         if (astro_ld_is_desc(o, s)) continue;
-        if ((s->sh_flags & SHF_WRITE) && s->sh_size > 0) { free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
+        if ((s->sh_flags & SHF_WRITE) && s->sh_size > 0) { free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_WRITABLE); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
         if (s->sh_size == 0) continue;
         const size_t align = s->sh_addralign > 1 ? s->sh_addralign : 1;
         // The arena is page-aligned, so aligning the offset aligns the address
         // only while the requirement is <= a page; and a power of two is what
         // the masking below assumes.  Anything else: leave the node on pool.
-        if ((align & (align - 1)) != 0 || align > 4096) { free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
+        if ((align & (align - 1)) != 0 || align > 4096) { free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_ALIGN); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
         if (split && s->sh_name < o->sh[o->eh->e_shstrndx].sh_size && astro_ld_is_cold(o->shstr + s->sh_name)) {
             if (align > cmaxalign) cmaxalign = align;
             ctotal = (ctotal + align - 1) & ~(align - 1);
@@ -559,7 +606,7 @@ astro_cs_instantiate(NODE *n)
             continue;
         }
         if (align > maxalign) maxalign = align;   // the chunk carries the strictest one
-        if (s->sh_size > SIZE_MAX - total - align) { free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
+        if (s->sh_size > SIZE_MAX - total - align) { free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_SIZE); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
         total = (total + align - 1) & ~(align - 1);
         place[i] = (int64_t)total;
         total += s->sh_size;
@@ -569,18 +616,18 @@ astro_cs_instantiate(NODE *n)
         const Elf64_Shdr *const s = &o->sh[i];
         if (s->sh_type != SHT_RELA || s->sh_info >= shnum || place[s->sh_info] < 0) continue;
         if (s->sh_entsize != sizeof(Elf64_Rela) || s->sh_size % sizeof(Elf64_Rela)) {
-            free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false);
+            free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_RELA_FORM); astro_ld_stats.failed++; ASTRO_LD_RETURN(false);
         }
     }
     total = (total + 7) & ~(size_t)7;
 
     char *xbase = NULL;
     char *const base = astro_ld_alloc(total, maxalign, &xbase);   // base: write view, xbase: exec view
-    if (!base) { free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
+    if (!base) { free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_ARENA); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
     if (ctotal) {
         // Cold chunk above the hot one in the same arena: one offset serves both views.
         const size_t coff = astro_ld_alloc_cold(ctotal, cmaxalign);
-        if (!coff) { astro_ld_unalloc(base, total); free(place); free(cold); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
+        if (!coff) { astro_ld_unalloc(base, total); free(place); free(cold); ASTRO_LD_FAIL(ASTRO_LD_W_ARENA_COLD); astro_ld_stats.failed++; ASTRO_LD_RETURN(false); }
         const int64_t delta = (int64_t)coff - (int64_t)(base - astro_ld_arena.w);
         for (unsigned i = 0; i < shnum; i++) if (cold[i]) place[i] += delta;
     }
@@ -607,9 +654,9 @@ astro_cs_instantiate(NODE *n)
             // whether the type is supported at all) is the backend's answer.
             const size_t rw = astro_arch_reloc_width(t);
             if (rw == 0 || si >= o->nsym || r->r_offset > tgt->sh_size
-                || tgt->sh_size - r->r_offset < rw) { ok = false; break; }
+                || tgt->sh_size - r->r_offset < rw) { ASTRO_LD_FAILR(ASTRO_LD_W_RELOC_TYPE, t, r->r_offset, ""); ok = false; break; }
             const Elf64_Sym *const sym = &o->sym[si];
-            if (sym->st_name >= o->strsz) { ok = false; break; }
+            if (sym->st_name >= o->strsz) { ASTRO_LD_FAILR(ASTRO_LD_W_RELOC_TYPE, t, si, "(bad st_name)"); ok = false; break; }
             const char *const sname = o->str + sym->st_name;
             char *const where = base + place[s->sh_info] + r->r_offset;         // store here
             const uintptr_t wherex = (uintptr_t)(xbase + place[s->sh_info] + r->r_offset);  // runs here
@@ -623,19 +670,19 @@ astro_cs_instantiate(NODE *n)
                 // not an address to indirect through), so a GOT-shaped hole
                 // relocation must fail rather than reach the backend with a
                 // null slot.
-                if (astro_arch_reloc_needs_got(t)) { ok = false; break; }
-                if (A < 0 || (uint32_t)A >= hv.n) { ok = false; break; }
+                if (astro_arch_reloc_needs_got(t)) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_GOT, t, A, "_astro_hole_base"); ok = false; break; }
+                if (A < 0 || (uint32_t)A >= hv.n) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_ADDEND, t, A, "_astro_hole_base"); ok = false; break; }
                 // The hole's value IS the symbol value here: the addend picked
                 // the slot, so the backend writes it with addend 0.
                 ok = astro_arch_reloc_apply(t, where, wherex,
                                             (uintptr_t)hv.v[A], 0, NULL, 0);
-                if (!ok) break;
+                if (!ok) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_RANGE, t, (uintptr_t)hv.v[A], "_astro_hole_base"); break; }
                 continue;
             }
             uintptr_t S;
             if (sym->st_shndx == SHN_UNDEF) {
                 void *const p = dlsym(RTLD_DEFAULT, sname);
-                if (!p) { ok = false; break; }
+                if (!p) { ASTRO_LD_FAILR(ASTRO_LD_W_SYM_DLSYM, t, 0, sname); ok = false; break; }
                 S = (uintptr_t)p;
             } else if (sym->st_shndx == SHN_ABS) {
                 S = (uintptr_t)sym->st_value;
@@ -643,21 +690,22 @@ astro_cs_instantiate(NODE *n)
                        && sym->st_value <= o->sh[sym->st_shndx].sh_size) {
                 S = (uintptr_t)(xbase + place[sym->st_shndx] + sym->st_value);
             } else {
-                ok = false; break;
+                ASTRO_LD_FAILR(ASTRO_LD_W_SYM_SECTION, t, sym->st_shndx, sname); ok = false; break;
             }
 #if ASTRO_ARCH_STUB_SIZE
             // Out of rel32 reach (a libc entry point, say): route the call
             // through a trampoline in the arena instead of failing.
             if (astro_arch_reloc_is_pcrel32(t) && !astro_arch_reloc_pcrel32_fits(S, A, wherex)) {
                 S = astro_ld_stub_for(S);
-                if (!S) { ok = false; break; }
+                if (!S) { ASTRO_LD_FAILR(ASTRO_LD_W_SYM_STUB, t, 0, sname); ok = false; break; }
             }
 #endif
             char *slot = NULL; uintptr_t slotx = 0;
             if (astro_arch_reloc_needs_got(t) && !astro_ld_got_for(S, &slot, &slotx)) {
-                ok = false; break;
+                ASTRO_LD_FAILR(ASTRO_LD_W_SYM_GOT, t, S, sname); ok = false; break;
             }
             ok = astro_arch_reloc_apply(t, where, wherex, S, A, slot, slotx);
+            if (!ok) ASTRO_LD_FAILR(ASTRO_LD_W_SYM_APPLY, t, S, sname);
         }
     }
 
@@ -674,6 +722,7 @@ astro_cs_instantiate(NODE *n)
     }
     free(place); free(cold);
     if (!ok || !entry) {
+        if (ok) ASTRO_LD_FAIL(ASTRO_LD_W_NO_ENTRY);   // else the reloc site already said why
         astro_ld_unalloc(base, total);
         if (ctotal) astro_ld_arena.cold_lo = astro_ld_arena.prev_cold_lo;
         astro_ld_stats.failed++; ASTRO_LD_RETURN(false);
@@ -698,6 +747,57 @@ astro_cs_instantiate(NODE *n)
     astro_ld_stats.bytes += total + ctotal;
     ASTRO_LD_RETURN(true);
 #undef ASTRO_LD_RETURN
+}
+
+static void
+astro_ld_stats_report(void)
+{
+    uint64_t sum = astro_ld_st.success;
+    for (int i = 1; i < ASTRO_LD_W__N; i++) sum += astro_ld_st.cnt[i];
+    fprintf(stderr, "astro_ld: astro_cs_load calls=%llu bound=%llu not_baked(stay interpreter, not a weave failure)=%llu\n",
+            (unsigned long long)astro_cs_ld_calls, (unsigned long long)(astro_cs_ld_calls - astro_cs_ld_unbaked),
+            (unsigned long long)astro_cs_ld_unbaked);
+    fprintf(stderr, "astro_ld: weave attempts=%llu success=%llu failed=%llu\n",
+            (unsigned long long)astro_ld_st.attempts, (unsigned long long)astro_ld_st.success,
+            (unsigned long long)(astro_ld_st.attempts - astro_ld_st.success));
+    for (int i = 1; i < ASTRO_LD_W__N; i++) {
+        if (!astro_ld_st.cnt[i]) continue;
+        fprintf(stderr, "astro_ld:   fail %-16s %llu\n", astro_ld_why_name[i], (unsigned long long)astro_ld_st.cnt[i]);
+        for (int k = 0; k < ASTRO_LD_EX && k < (int)astro_ld_st.cnt[i]; k++)
+            fprintf(stderr, "astro_ld:     e.g. %s reloc=%u val=%lld sym=%s\n", astro_ld_st.ex[i][k].sd,
+                    astro_ld_st.ex[i][k].rtype, astro_ld_st.ex[i][k].val, astro_ld_st.ex[i][k].sym);
+    }
+    fprintf(stderr, "astro_ld: sum check: success+reasons=%llu attempts=%llu legacy(n=%u failed=%u)\n",
+            (unsigned long long)sum, (unsigned long long)astro_ld_st.attempts, astro_ld_stats.n, astro_ld_stats.failed);
+    if (sum != astro_ld_st.attempts || astro_ld_st.success != astro_ld_stats.n) {
+        fprintf(stderr, "astro_ld: STATS MISMATCH\n");
+        abort();
+    }
+}
+
+bool
+astro_cs_instantiate(NODE *n)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *const e = getenv("ASTRO_LD_STATS");
+        on = (e && *e && strcmp(e, "0")) ? 1 : 0;
+        if (on) atexit(astro_ld_stats_report);
+    }
+    astro_ld_cur.why = ASTRO_LD_OK; astro_ld_cur.rtype = 0; astro_ld_cur.val = 0; astro_ld_cur.sym = "";
+    const bool ok = astro_ld_instantiate(n);
+    if (!on) return ok;
+    astro_ld_st.attempts++;
+    if (ok) { astro_ld_st.success++; return true; }
+    const enum astro_ld_why w = astro_ld_cur.why ? astro_ld_cur.why : ASTRO_LD_W_NO_ENTRY;   // never silently dropped
+    const uint64_t k = astro_ld_st.cnt[w]++;
+    if (k < ASTRO_LD_EX) {
+        snprintf(astro_ld_st.ex[w][k].sd, sizeof(astro_ld_st.ex[w][k].sd), "%s", n && n->head.dispatcher_name ? n->head.dispatcher_name : "?");
+        astro_ld_st.ex[w][k].rtype = astro_ld_cur.rtype;
+        astro_ld_st.ex[w][k].val = astro_ld_cur.val;
+        snprintf(astro_ld_st.ex[w][k].sym, sizeof(astro_ld_st.ex[w][k].sym), "%s", astro_ld_cur.sym ? astro_ld_cur.sym : "");
+    }
+    return false;
 }
 
 void
