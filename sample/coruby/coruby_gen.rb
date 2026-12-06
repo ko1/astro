@@ -321,7 +321,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       body_args = comma_operands(@operands.map do |op|
         if op.child?
           if op.type == 'korb_ref'
-            "KORB_REF_AT(&_c_#{op.name})"
+            "_c_#{op.name}"
           else
             "_c_#{op.name}"
           end
@@ -690,6 +690,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # body sees only the count; the values live in `slots`.
       def eval_param
         return "uint32_t #{name}_cnt" if children?
+        return "korb_value #{name}" if child? && @type == 'korb_ref'   # coruby: in a register; the cell stays reserved
         super
       end
 
@@ -797,7 +798,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # would pass the bare cell expression).
         if child? && @type == 'korb_ref'
           cn = "    SPECIALIZE(fp, n->u.#{name}.#{self.name});"
-          arg = "    fprintf(fp, \"        KORB_REF_AT(&_c_#{self.name})\");"
+          arg = "    fprintf(fp, \"        _c_#{self.name}\");"
           return cn, arg
         end
         case @type
