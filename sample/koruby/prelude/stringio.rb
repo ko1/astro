@@ -462,7 +462,7 @@ class StringIO
     if length
       raise ArgumentError, "negative length #{length} given" if length < 0
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
-        outbuf&.replace("")
+        outbuf&.clear                                  # clear keeps the buffer's encoding (replace("") would take UTF-8)
         return length == 0 ? (outbuf || +"") : nil
       end
       if outbuf                                      # straight into the buffer: no String per read (zip_kit)
