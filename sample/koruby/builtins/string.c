@@ -605,10 +605,7 @@ static RESULT korb_raise_sym_enc_at(CTX *c, korb_value *slots, korb_value sv, co
         char msg[192];
         snprintf(msg, sizeof msg, "invalid symbol in encoding %s :\"%s\"", korb_enc_name_of(c->vm, enc), esc);
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "EncodingError", 13));
-        RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, line, "%s", msg);
-        if (KORB_CLASS_P(slots[0]) && KORB_EXC_P(r.value))
-            korb_exc_class_set(c, VAL2EXC(r.value), slots[0]);
-        return r;
+        return korb_raise_as(c, slots + 1, slots[0], line, "%s", msg);
     }
 }
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value sv) { return korb_raise_sym_enc_at(c, slots, sv, 0); }
