@@ -1560,8 +1560,8 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
             {
                 char cn[256];                                 /* the class as inspect shows it ("#<Class:0x…>" when anonymous) */
                 slots[2] = KORB_SLICE_GET(a, j);
-                const RESULT kr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "class", 5), 0, 0, NULL, NULL, NULL);
-                if (kr.state == KORB_NORMAL && KORB_CLASS_P(kr.value)) korb_class_desc_into(c, kr.value, cn, sizeof cn);
+                const korb_value kc = korb_class_obj_of(c, slots[2]);   /* not a send: a BasicObject has no #class */
+                if (KORB_CLASS_P(kc)) korb_class_desc_into(c, kc, cn, sizeof cn);
                 else snprintf(cn, sizeof cn, "%s", korb_type_name(KORB_SLICE_GET(a, j)));
                 return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", cn);
             }

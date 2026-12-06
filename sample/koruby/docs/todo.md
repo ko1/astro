@@ -184,6 +184,9 @@
 
 ## 組み込みクラス・標準ライブラリ（String / Encoding / Regexp / Hash / Array / Enumerator / Time / IO の変換ほか）
 
+- [P3][S] **todoD3_p3batch_1206.rb（rubyharness t/hand）は直し無しでテストだけ commit されている**: (2026-12-06、gate314 で既知失敗) 止められた agent の仕事。失敗は 16 行: Complex の `<`（fc_cpx_lt / fc_cpx_lt_bad / ic_cpx_lt）、Float() / Integer() の Complex 受け渡し（fcoerce_cpx・fcoerce_cpx2・icoerce_cpx・icoerce_cpx0）、`to_f` が非 Float を返すときの文言（fcoerce_tof_bad / _nil・icoerce_tof_bad）、sb_incomparable2、hd_to_int ほか。直しの patch は ~/ruby/src/trials/2026-12-05-koruby-todo-sonnet/archive_1206_stopped/
+- [P3][S] **cov_convrepl_1206.rb（rubyharness t/hand）は直し無しでテストだけ commit されている**: (2026-12-06、gate314 で既知失敗) 失敗は 1 行: `putback:-1`（CRuby の期待は [:exc, ArgumentError, "negative string size (or size too big)"]、koruby の出力は未確認）。止められた仕事の patch は ~/ruby/src/trials/2026-12-05-koruby-todo-sonnet/archive_1206_stopped/
+
 - [P3][S] **自分を含む別々の Set 同士の `a == b` が CRuby は false、koruby は true**: (2026-12-06、todoK が見つけた) `a = Set[1]; a << a; b = Set[1]; b << b; a == b`。koruby の Set#== は自分の各要素を相手の表で探し、自分を含む要素の比較が再帰で true になる。CRuby は挿入時の hash で探すので見つからない。todoK の前（master）のバイナリでも true で、今回の退行ではない。
 - [P3][S] **`Math.log(2**2000, 2**1500)` が koruby 10.615384615384615、CRuby 1.3333333333333333**（range_duck_compat_1018.rb の log 行）: 手元・sp3 の両方で同じ。gate は NEW にしていないので、gate が使い回す CRuby 出力も古いか既知扱いの可能性（未確認、2026-12-04）。底が大きな Bignum のときの換算の誤り。
 - [P2][M] **Regexp の `timeout:` が照合を打ち切らない**: `Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)` で `("x"*15 + "B"*10 + "a"*5000).match?(re, 25)` が
