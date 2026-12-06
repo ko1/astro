@@ -536,8 +536,10 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_fprint_to_s_s(c, slots, ms, v);            /* containers dispatch element #inspect (may GC) */
     }
     fclose(ms);
+    const bool numeric_ascii = KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self));   /* before the alloc: a moving GC */
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     free(buf);
+    if (LIKELY(r.state == KORB_NORMAL) && numeric_ascii) KORB_STR_ENC_SET(r.value, KORB_ENC_USASCII);   /* CRuby: US-ASCII */
     return r;
 }
 /* Kernel#to_s / #inspect reached for a core value whose class has its own (String#inspect …): only bind_call,
@@ -587,12 +589,14 @@ static bool korb_sym_shows_raw(const struct korb_vm *vm, const char *nm, uint32_
 static bool korb_sym_label_bare_enc(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static uint32_t korb_inspect_resenc(const struct korb_vm *vm);   /* fwd */
 static bool korb_sym_label_bare(const char *nm);                                                         /* fwd */
+static bool korb_sym_inspect_bare(const char *nm);                                                       /* fwd */
 /* CRuby gives a container's #inspect its FIRST element's result encoding (rb_enc_copy):
  * 1 = a String's (text), 0 = US-ASCII, -1 = not known here. */
 static int korb_inspect_first_text(const struct korb_vm *const vm, korb_value v, const int depth) {
     for (int d = depth; d < 32; d++) {
         if (KORB_STRING_P(v)) return 1;
-        if (FIXNUM_P(v) || SYMBOL_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) ||
+        if (SYMBOL_P(v)) return korb_sym_inspect_bare(korb_sym_name(vm, SYM2ID(v))) ? 0 : 1;   /* :"a b" is UTF-8, :a US-ASCII */
+        if (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) ||
             v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE) return 0;
         if (!AROH_IS_GC_OBJECT(v) || (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS)) return -1;
         if (KORB_ARRAY_P(v)) {
