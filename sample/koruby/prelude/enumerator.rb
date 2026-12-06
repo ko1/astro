@@ -943,7 +943,7 @@ class Enumerator
   alias_method :__each_cons_c, :each_cons
   private :__each_slice_c, :__each_cons_c
   def each_slice(n, &b)
-    return __each_slice_c(n, &b) unless __enum_mode == 3
+    return __each_slice_c(n, &b) unless (m = __enum_mode) == 3 || m == 2   # a generator or a cycle may be infinite
     n = __as_int(n)
     raise ArgumentError, "invalid slice size" unless n > 0
     return to_enum(:each_slice, n) { (s = size).is_a?(Integer) ? (s + n - 1) / n : s } unless b
@@ -953,7 +953,7 @@ class Enumerator
     self
   end
   def each_cons(n, &b)
-    return __each_cons_c(n, &b) unless __enum_mode == 3
+    return __each_cons_c(n, &b) unless (m = __enum_mode) == 3 || m == 2   # a generator or a cycle may be infinite
     n = __as_int(n)
     raise ArgumentError, "invalid size" unless n > 0
     return to_enum(:each_cons, n) { (s = size).is_a?(Integer) ? [s - n + 1, 0].max : s } unless b

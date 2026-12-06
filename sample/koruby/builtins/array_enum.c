@@ -1409,7 +1409,11 @@ static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_sl
             } else if (lr.state == KORB_NORMAL) {
                 VAL2ENUM(lr.value)->size = LONG2FIX(0);
             }
-            return lr;
+            if (UNLIKELY(lr.state != KORB_NORMAL)) return lr;
+            slots[0] = lr.value;
+            slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "cycle"));   /* "#<Enumerator: [1, 2]:cycle>" */
+            ARO_STORE(c, VAL2ENUM(slots[0]), (korb_value *)(uintptr_t)&VAL2ENUM(slots[0])->desc, slots[1]);
+            return RESULT_OK(slots[0]);
         }
     }
     if (bounded && n <= 0) return RESULT_OK(KORB_NIL);
