@@ -25717,6 +25717,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     c->vm->parse_anon_cref = KORB_CLASS_P(cref) && ((cref_name == 0 && !VAL2CLASS(cref)->is_singleton) || seeded_sing);   /* class_eval on an unnamed class */
     const uint32_t repo_before = code_repo_count();
     code_repo_window(c->vm->node_arena, true);
+    c->vm->parse_wide_call = false;
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, line, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(str)), cref_name,
                                        nencl ? encl : NULL, nencl, true);   /* immortal AST; no GC */
@@ -25731,6 +25732,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
      * methods, compiled ERB views) ran on the interpreter: 16% of railsbench's AOT instructions */
     korb_load_time_specialize(c, ast, repo_before, fname);
     code_repo_window(c->vm->node_arena, false);
+    if (UNLIKELY(c->vm->parse_wide_call)) { c->vm->parse_wide_call = false; return korb_raise(c, slots + 3, KORB_E_SYSSTACK, 0, "stack level too deep"); }
     const uint32_t locals = koruby_toplevel_locals_cnt;
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_SCRIPT_COMPILED)) {   /* the hook is Ruby: scratch above the parked cells */
         CHECK(korb_trace_script_compiled(c, slots + 3, slots[0]));
@@ -26155,6 +26157,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->vm->parse_eval_trio = korb_bind_eval_trio(c->vm, b0, outer_levels);
     const uint32_t repo_before = code_repo_count();
     code_repo_window(c->vm->node_arena, true);
+    c->vm->parse_wide_call = false;
     NODE *entry = koruby_parse_binding_eval(c, korb_str_ptr(s), s->len, fname, eline,
                                             korb_enc_name_of(c->vm, KORB_STR_ENC(*src_slot)), decl, dn,
                                             outer_names, outer_cnt, outer_levels,
@@ -26173,6 +26176,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
 #endif
     korb_load_time_specialize(c, NULL, repo_before, fname);   /* EXPERIMENT EVALAOT: the blocks / methods the string defines (a template's Proc) */
     code_repo_window(c->vm->node_arena, false);
+    if (UNLIKELY(c->vm->parse_wide_call)) { c->vm->parse_wide_call = false; return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep"); }
     const uint32_t L = koruby_toplevel_locals_cnt;
     const uint32_t ncnt = koruby_toplevel_local_cnt;
     const uint32_t *const nsyms = koruby_toplevel_local_syms;   /* stable malloc'd array; capture before EVAL */
@@ -27953,6 +27957,25 @@ korb_bi_frame_locals(CTX *c, korb_value *slots, korb_slice args)
         UNWRAP(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(syms[i])));
     return RESULT_OK(slots[0]);
 }
+/* NameError#initialize: the names in scope at the program's frame that made the error (CRuby keeps that frame's iseq);
+ * up through C frames (Class#new) and the prelude's own (NoMethodError#initialize calling super). */
+static RESULT
+korb_bi_caller_lvars(CTX *c, korb_value *slots, korb_slice args)
+{
+    uint32_t syms[256];
+    const korb_value *fb = korb_link_base(c, args.p - 3);                 /* the prelude method */
+    for (int k = 0; k < 16 && fb != NULL; k++) {
+        fb = korb_link_base(c, fb + KORB_FLINK_OFF);
+        if (fb == NULL || (korb_id_get(fb) & 7u) == KORB_FID_CFUNC) continue;
+        const struct korb_method *const hm = korb_frame_home_method_thru_eval(c, fb);
+        if (hm == NULL || !hm->core) break;
+    }
+    const uint32_t n = fb ? korb_frame_local_names(c, (korb_value *)(uintptr_t)fb, syms, 256) : 0;
+    slots[0] = UNWRAP(korb_ary_new(c, slots, n));
+    for (uint32_t i = 0; i < n; i++)
+        UNWRAP(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(syms[i])));
+    return RESULT_OK(slots[0]);
+}
 /* Kernel#binding reached as a METHOD — `send(:binding)`, `obj.send(:binding)`,
  * `Kernel.binding`.  A bare `binding` never gets here: parse.c lowers it to
  * node_binding with its scope table baked at the call site.  Here the site is a
@@ -28807,6 +28830,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__method__", korb_bi_method_name, 0);
     korb_builtin_define(c, "block_given?", korb_bi_block_given_p, 0);
     korb_builtin_define(c, "__korb_caller_cref", korb_bi_caller_cref, 0);
+    korb_builtin_define(c, "__korb_caller_lvars", korb_bi_caller_lvars, 0);
     korb_builtin_define(c, "__erb_html_escape", korb_bi_erb_html_escape, 1);
     korb_builtin_define(c, "__gc_collectable?", korb_bi_gc_collectable_p, 1);
     korb_builtin_define(c, "__cgi_html_escape", korb_bi_cgi_html_escape, 1);
