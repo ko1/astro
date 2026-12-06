@@ -11007,7 +11007,7 @@ korb_raise_argc(CTX *c, const uint32_t n, const uint32_t lo, const uint32_t hi)
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (lo == hi) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u)", n, lo));
     return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", n, lo, hi));
-}/* CORUBY-LEGACY(m3): left:d)(c, body, slots),  | d)(c, body, slots), } */
+}
 
 __attribute__((noinline)) RESULT
 korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
