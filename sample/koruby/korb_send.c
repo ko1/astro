@@ -2307,6 +2307,9 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                             bool member = false;
                             for (uint32_t m2 = 0; m2 < mm->len; m2++) if (korb_ary_ptr(mm)[m2] == slots[2]) { member = true; break; }
                             if (!member) {
+                                char kb[512];                      /* CRuby reports the unset members before an unknown key */
+                                if (korb_data_kw_error(vm, mm, VAL2HASH(slots[0]), kb, sizeof kb, true) && strncmp(kb, "missing", 7) == 0)
+                                    return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", kb);
                                 char ib[256]; korb_desc_inspect(c, k, ib, sizeof ib);
                                 return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s", ib);
                             }
@@ -2523,7 +2526,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 const uint32_t m_each = korb_intern_lit(vm, "each", 4);
                 const uint32_t m_toa = korb_intern_lit(vm, "to_a", 4);
                 const bool has_ee = korb_responds_to(c, arg, m_ee);
-                if (UNLIKELY(!has_ee && !korb_responds_to(c, arg, m_toa) && !korb_responds_to(c, arg, m_each)))
+                if (UNLIKELY(!has_ee && !korb_responds_to(c, arg, m_each)))   /* #to_a alone is not enumerable */
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "value must be enumerable");
                 slots[0] = arg;
                 const uint32_t drive = has_ee ? m_ee : (korb_responds_to(c, arg, m_toa) ? m_toa : m_each);

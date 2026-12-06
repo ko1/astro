@@ -720,6 +720,27 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
                           "Fiber storage can only be accessed from the Fiber it belongs to");
     return korb_fiber_storage_of(c, slots, rep, false);
 }
+/* Fiber#initialize(blocking:, storage:): reached by a subclass's `super(**k, &b)`; Fiber.new already built the fiber, so only storage: is applied */
+static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    uint32_t n = KORB_SLICE_LEN(a);
+    korb_value sv = KORB_NIL;
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+        const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, n - 1));
+        for (uint32_t k = 0; k < kh->len; k++) {
+            const korb_value kk = korb_hash_pairs(kh)[2 * k];
+            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) sv = korb_hash_pairs(kh)[2 * k + 1];
+            else if (kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
+        }
+        n--;
+    }
+    if (UNLIKELY(n > 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+    if (sv != KORB_NIL) {
+        CHECK(korb_fiber_check_storage(c, slots, sv));
+        VAL2FIBER(KORB_REF_GET(self))->rep->storage = sv;
+    }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
     CHECK(korb_fiber_check_storage(c, slots, h));
