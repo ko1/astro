@@ -996,7 +996,7 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
 /* product(other, ...) → cartesian product as an array of rows. */
 static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t na = KORB_SLICE_LEN(a);
-    if (na > 15) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Array#product with >16 arrays is not supported");
+    if (na > 63) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "Array#product with >64 arrays is not supported");
     /* collect [self, *args] into a rooted array, coercing each arg via #to_ary. */
     korb_ref cargs = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, na + 1)));
     CHECK(korb_ary_push_val(c, slots, cargs, KORB_REF_GET(self)));
@@ -1016,7 +1016,7 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     uint32_t k = na + 1;                                  /* self + args */
     #define ARR_J(j) (VAL2ARY(korb_ary_ptr(VAL2ARY(KORB_REF_GET(cargs)))[(j)]))
-    uint32_t lens[16];
+    uint32_t lens[64];
     uint64_t total = 1;
     for (uint32_t j = 0; j < k; j++) {
         lens[j] = ARR_J(j)->len;
@@ -1024,7 +1024,12 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
          * array sizes are uint32, so cap at INT32_MAX (also avoids uint64 overflow
          * silently wrapping and then looping to exhaustion). */
         if (lens[j] != 0 && total > (uint64_t)0x7fffffff / lens[j]) {
-            if (block == NULL) return korb_raise(c, slots, KORB_E_RANGE, 0, "too big to product");
+            if (block == NULL) {   /* CRuby: RangeError only when the count overflows a long; otherwise the allocation fails */
+                uint64_t t = 1; bool ovf = false;
+                for (uint32_t r = 0; r < k && !ovf; r++) { const uint64_t l = ARR_J(r)->len; if (l != 0 && t > (uint64_t)INT64_MAX / l) ovf = true; else t *= l; }
+                if (ovf) return korb_raise(c, slots, KORB_E_RANGE, 0, "too big to product");
+                return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+            }
             total = UINT64_MAX;                       /* with a block nothing is collected: just iterate (CRuby) */
             for (uint32_t r = j; r < k; r++) { lens[r] = ARR_J(r)->len; if (lens[r] == 0) total = 0; }
             break;
@@ -1034,7 +1039,7 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
     /* with a block: yield each combination, return self (no result array) */
     if (block != NULL) {
         if (total == 0) return RESULT_OK(KORB_REF_GET(self));
-        uint32_t bidx[16] = {0};
+        uint32_t bidx[64] = {0};
         for (uint64_t t = 0; t < total; t++) {
             slots[0] = UNWRAP(korb_ary_new(c, slots + 1, k));   /* row at slots[0] */
             korb_ref row = KORB_REF_AT(&slots[0]);
@@ -1048,7 +1053,7 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
     uint32_t capa = total > 0 && total < 0x40000000ull ? (uint32_t)total : 4;
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, capa)));
     if (total == 0) return RESULT_OK(KORB_REF_GET(dst));
-    uint32_t idx[16] = {0};
+    uint32_t idx[64] = {0};
     for (uint64_t t = 0; t < total; t++) {
         slots[0] = UNWRAP(korb_ary_new(c, slots, k));    /* row, rooted at slots[0] */
         korb_ref row = KORB_REF_AT(&slots[0]);
