@@ -210,7 +210,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     const korb_value s = KORB_REF_GET(self);
     KORB_CHECK_FROZEN(c, slots, s);          /* chilled → warn and carry on, frozen → raise */
     korb_value enc = KORB_SLICE_GET(a, 0);
-    if (KORB_OBJECT_P(enc) && VAL2OBJ(enc)->klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8))) {
+    if (KORB_OBJECT_P(enc) && korb_obj_real_klass(enc) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8))) {
         /* EXPERIMENT FENC: an Encoding itself (rb_to_encoding asks no #to_str) under a core name: no probe, no name copy */
         const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
         if (LIKELY(KORB_STRING_P(nm))) {
@@ -226,7 +226,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
     char nbuf[64] = {0};
     if (!KORB_STRING_P(enc) && KORB_OBJECT_P(enc)) {   /* EXPERIMENT FENCOBJ: an Encoding is taken as one before any #to_str probe (CRuby's rb_to_encoding) */
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
-        if (KORB_CLASS_P(encm) && korb_hdr_klass(enc) == encm) {
+        if (KORB_CLASS_P(encm) && korb_obj_real_klass(enc) == encm) {
             const korb_value nm = korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5)));
             if (KORB_STRING_P(nm)) enc = nm;
         }
@@ -241,7 +241,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
             enc = sr.value;
         } else {
             const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
-            const bool is_enc = KORB_OBJECT_P(enc) && (!KORB_CLASS_P(encm) || korb_hdr_klass(enc) == encm);   /* any other @name holder is not one */
+            const bool is_enc = KORB_OBJECT_P(enc) && (!KORB_CLASS_P(encm) || korb_obj_real_klass(enc) == encm);   /* any other @name holder is not one */
             const korb_value nm = is_enc ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
             if (!KORB_STRING_P(nm)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, enc));
             enc = nm;
