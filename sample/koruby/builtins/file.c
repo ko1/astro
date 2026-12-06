@@ -345,6 +345,11 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
     uint32_t penc = KORB_STR_ENC(pv);                  /* the result keeps the path's encoding (CRuby) */
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
     if (tilde && plen > 0 && path[0] == '~') penc = KORB_ENC_UTF8;   /* a home directory is in the filesystem's */
+    else if ((plen == 0 || path[0] != '/') && KORB_STRING_P(slots[1]) && VAL2STR(slots[1])->len > 0 && korb_str_ptr(VAL2STR(slots[1]))[0] == '/') {
+        /* CRuby fs_enc_check(base, path): an ASCII-only path takes the absolute base's encoding */
+        const uint32_t benc = KORB_STR_ENC(slots[1]);
+        if (benc != KORB_ENC_USASCII && korb_enc_ascii_compat_idx(c->vm, benc) && korb_str_ascii_only_p(c->vm, pv)) penc = benc;
+    }
 
     /* heap buffers sized from the inputs (no fixed path limit): the path, the base, HOME or a pw_dir (clamped), a cwd */
     const char *const home_env = getenv("HOME");
@@ -370,7 +375,7 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
         size_t nl = 1;
         while (nl < plen && path[nl] != '/') nl++;
         char user[256];
-        if (nl - 1 >= sizeof user) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user name too long");
+        if (nl - 1 >= sizeof user) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %.*s doesn't exist", (int)(nl - 1), path + 1);   /* longer than any login name */
         memcpy(user, path + 1, nl - 1); user[nl - 1] = '\0';
         const struct passwd *const pw = getpwnam(user);
         if (!pw) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %s doesn't exist", user);
@@ -396,7 +401,7 @@ static RESULT korb_file_expand(CTX *c, korb_value *slots, korb_slice a, bool til
                 size_t nl = 1;
                 while (nl < blen && base[nl] != '/') nl++;
                 char user[256];
-                if (nl - 1 >= sizeof user) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user name too long");
+                if (nl - 1 >= sizeof user) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %.*s doesn't exist", (int)(nl - 1), base + 1);
                 memcpy(user, base + 1, nl - 1); user[nl - 1] = '\0';
                 const struct passwd *const pw = getpwnam(user);
                 if (!pw) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "user %s doesn't exist", user);

@@ -172,6 +172,8 @@ korb_time_zone_arg(CTX *c, korb_value *slots, korb_value zv, korb_value recv, do
     slots[0] = KORB_NIL;                                   /* timezone object */
     slots[1] = KORB_NIL;                                   /* exact offset     */
     *utcish = false;
+    if (KORB_STRING_P(zv) && memchr(korb_str_ptr(VAL2STR(zv)), '\0', VAL2STR(zv)->len))   /* StringValueCStr comes first (CRuby) */
+        return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "string contains null byte");
     if (KORB_STRING_P(zv) && !korb_str_ascii_compat(c->vm, zv))
         return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "string should have ASCII compatible encoding");
     if (KORB_FLOAT_P(zv) && korb_float_val(zv) != trunc(korb_float_val(zv))) {   /* 7245.5: exact, as its Rational (CRuby) */

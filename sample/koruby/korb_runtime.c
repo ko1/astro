@@ -19676,7 +19676,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_INTEGER, "chr", korb_m_int_chr, -1);
     korb_def_cmethod(c, KORB_C_INTEGER, "__mbcput", korb_m_int_mbcput, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "**", korb_m_int_pow, 1);
-    korb_def_cmethod(c, KORB_C_INTEGER, "pow", korb_m_int_pow, -1);
+    korb_def_cmethod(c, KORB_C_INTEGER, "pow", korb_m_int_pow_m, -1);
     korb_def_cmethod(c, KORB_C_INTEGER, "divmod", korb_m_int_divmod, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "div", korb_m_int_div, 1);
     korb_def_cmethod(c, KORB_C_INTEGER, "modulo", korb_m_num_mod, 1);   /* #modulo IS #% (same UnboundMethod) */
@@ -26888,7 +26888,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         if (!buf) { fprintf(stderr, "koruby: out of memory (Float())\n"); abort(); }
         #define FLT_FREE() do { if (buf != sbuf) free(buf); } while (0)
         for (uint32_t k = 0; k < s->len; k++)                                /* an embedded NUL is invalid (CRuby raises) */
-            if (korb_str_ptr(s)[k] == '\0') { FLT_FREE(); FLT_FAIL(KORB_E_ARGUMENT, 0, "string contains null byte"); }
+            if (korb_str_ptr(s)[k] == '\0') { FLT_FREE(); FLT_FAIL(KORB_E_ARGUMENT, 0, "string for Float contains null byte"); }
         /* Copy, dropping a Ruby-legal `_` between two digits (decimal digits for
          * a decimal float, hex digits for a 0x float — `0x1_0`, `0x1_0p10`);
          * leading/trailing/double `_` and `_` adjacent to a non-digit stay so
@@ -26937,7 +26937,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
     }
     if (KORB_COMPLEX_P(a0)) {                                                 /* real-only Complex → its real part; else RangeError */
         const korb_value im = VAL2CPX(a0)->im;
-        if (im == LONG2FIX(0) || (KORB_FLOAT_P(im) && korb_float_val(im) == 0.0)) {
+        if (im == LONG2FIX(0)) {                                  /* a Float 0.0 imaginary still raises (CRuby) */
             double d; (void)korb_num_to_d(VAL2CPX(a0)->re, &d); return korb_float_new(c, slots, d);
         }
         char *cb = NULL; size_t cl = 0;
@@ -26951,7 +26951,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
         slots[0] = a0;                                        /* rooted: the probe honours respond_to_missing? (Ruby) */
         if (korb_responds_to_coerce(c, slots + 1, a0, to_f)) {   /* honors respond_to_missing? (proxies/mocks) */
-            const char *const cls = korb_type_name(slots[0]);
+            const char *const cls = korb_coerce_name(c, slots[0]);   /* interned; the receiver's own class, not Object */
             RESULT r = korb_send_impl(c, slots + 1, to_f, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return !exc && r.state == KORB_RAISE ? RESULT_OK(KORB_NIL) : r;   /* rb_protect */
             if (UNLIKELY(!KORB_FLOAT_P(r.value))) FLT_FAIL(KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", cls, cls, korb_coerce_name(c, r.value));
