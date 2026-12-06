@@ -8324,6 +8324,16 @@ kp_stash_warnings(CTX *const c, const pm_parser_t *const parser, const char *con
 static void kp_note_argerr(const pm_diagnostic_t *const d, void *const data) {
     if (pm_diagnostic_error_level(d) == PM_ERROR_LEVEL_ARGUMENT) *(bool *)data = true;
 }
+static void kp_note_stackerr(const pm_diagnostic_t *const d, void *const data) {
+    if (pm_diagnostic_error_level(d) == PM_ERROR_LEVEL_STACK) *(bool *)data = true;
+}
+/* prism's recursion stops at cstack_limit too: a Fiber's / Thread's stack is far smaller than the 8MB its depth cap assumes */
+static void
+kp_stack_budget(const CTX *const c, pm_options_t *const options)
+{
+    const char *const sp = KORB_STACK_ADDR();
+    pm_options_stack_budget_set(options, sp > c->cstack_limit ? (size_t)(sp - c->cstack_limit) : 0);
+}
 /* Keep the parser's diagnostics for the SyntaxError the eval path raises, in
  * prism's own wording and layout (what CRuby's message is made of). */
 static void
@@ -8345,6 +8355,9 @@ kp_stash_syntax_msg(CTX *c, const pm_parser_t *parser)
     bool argerr = false;
     pm_parser_errors_each(parser, ARO_NOGC_FN(kp_nogc_diag, kp_note_argerr), &argerr);
     c->vm->last_syntax_argerr = argerr;
+    bool stackerr = false;
+    pm_parser_errors_each(parser, ARO_NOGC_FN(kp_nogc_diag, kp_note_stackerr), &stackerr);
+    c->vm->last_syntax_sysstack = stackerr;   /* SystemStackError, as transduce's own overflow */
 }
 
 /* An explicit `# frozen_string_literal: false` opts the file out of chilled
@@ -8403,6 +8416,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
     else if (OPTION.kcode && c->vm->parsing_main) pm_options_encoding_set(options, OPTION.kcode);   /* -K: the main script's source encoding */
     pm_options_line_set(options, first_line);
 
+    kp_stack_budget(c, options);
     pm_arena_t *const arena = pm_arena_new();
     pm_parser_t *const parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
     pm_node_t *root = pm_parse(parser);
@@ -8422,7 +8436,10 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
         char *rep = NULL; size_t rlen = 0;
         FILE *const rf = open_memstream(&rep, &rlen);
         if (!rf) abort();
-        if (c->vm->last_syntax_msg && c->vm->last_syntax_argerr) {   /* a bad magic comment: CRuby's ArgumentError report */
+        if (c->vm->last_syntax_sysstack) {
+            c->vm->last_syntax_sysstack = false;
+            fprintf(rf, "%s: stack level too deep (SystemStackError)\n", fname);
+        } else if (c->vm->last_syntax_msg && c->vm->last_syntax_argerr) {   /* a bad magic comment: CRuby's ArgumentError report */
             const char *const m = c->vm->last_syntax_msg, *const nl = strchr(m, '\n');
             fprintf(rf, "%s: %.*s (ArgumentError)\n%s\n", fname, (int)(nl ? nl - m : (long)strlen(m)), m, nl ? nl + 1 : "");
         } else {
@@ -8574,6 +8591,7 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
         pm_options_t *const options = pm_options_new();
         if (src_enc) pm_options_encoding_set(options, src_enc);
         pm_options_line_set(options, first_line);
+        kp_stack_budget(c, options);
         pm_arena_t *const arena = pm_arena_new();
         pm_parser_t *const parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
         pm_node_t *const root = pm_parse(parser);
@@ -8668,6 +8686,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
         const char *nm = korb_sym_name(c->vm, name_syms[i]);
         pm_string_init(pm_options_scope_local_mut(scope, i), (const uint8_t *)nm, strlen(nm));
     }
+    kp_stack_budget(c, options);
     pm_arena_t *const arena = pm_arena_new();
     pm_parser_t *const parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
     pm_node_t *root = pm_parse(parser);
