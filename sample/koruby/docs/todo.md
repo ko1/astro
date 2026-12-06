@@ -422,7 +422,8 @@
   Enumerator の fiber の中で出す `c_call :each`（path が空）はまだ出ない。（10/25、power_assert）
 - [x] 2026-12-06 Binding#eval を C のメソッド（korb_m_bind_eval）にして prelude の Ruby 版を消した: backtrace は CRuby と同じ 3 段、既定の "(eval at FILE:LINE)" は呼び出しの行（Kernel#eval(str, binding) の既定名は今も binding を取った行 — 下の新 todo）。
   [P2][S] **binding.eval の中の例外の backtrace**: `b = binding`（1 行目）… `b.eval("raise")`（3 行目）の backtrace が、CRuby は「(eval at f:3):1」と 'Binding#eval' の 3 段、koruby は「(eval at f:1):1」と 'Kernel#eval'（11/22 までは 'Kernel.eval'）の 4 段。koruby の Binding#eval は prelude の Ruby（__keval = Kernel#eval を自分を受け手に呼ぶ）で、その段と、eval の場所が binding を取った行になる。（11/22）
-- [P2][S] **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
+- [x] 2026-12-06 todoAA: Class.new の c_call / c_return :new（owner #<Class:Class>）を出すようにした（tracepoint.c の korb_trace_class_new と korb_send.c の `X.new` 分岐、trace_mask が無いときは何も足さない）。master の CRuby 4.1 では String.new に c_call が出ない（opt_new 相当）ので koruby と一致、todo の String.new の記述は今の CRuby では再現せず。テスト rubyharness t/hand/todoAA_trace_1206.rb。
+  [P2][S] **String.new / Class.new の c_call と owner**: CRuby の String.new / Class.new は特異クラスの C のメソッド（owner #<Class:String> / #<Class:Class>）で、c_call :new と中の c_call :initialize が出る。koruby は汎用の Class#new（owner Class）で、TracePoint の c_call / c_return が 1 つも出ない（Object.new と利用者のクラスの .new は出る）。（11/23）
 - [P2][M] **rbs の読み込みの :call の回数が CRuby と違うメソッドがある**: rbs の読み込みを :call で数えると、CRuby と回数の違うメソッドがある（TypeParam#unchecked? CRuby 612 / koruby 591、
   Namespace#absolute? 35468 / 35349）。koruby の数は毎回同じだが、hook の割り当てを減らすと 602 / 35411 に動く。原因は未調査（10/28）。（10/25、power_assert）
 - [P2][L][推定] **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
@@ -473,7 +474,8 @@
 - [P2][L] **Thread::Backtrace::Location#source_range**: **Thread::Backtrace::Location#source_range**（Ruby 4.1、`Ruby::SourceRange`）: 呼び出し位置の
   桁範囲が要る。koruby のフレームは行番号しか持たない（core/thread/backtrace/location/source_range_spec
   113 例が全部 NoMethodError）。Proc/Method#syntax_tree も同系統。（drop-in 09/26）
-- [P2][S] **define_method のメソッドから super で入った define_method で :call / :return が出ない**: (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
+- [x] 2026-12-06 todoAA: korb_super_slow の define_method 分岐が :call / :return を出すようにした（cold helper korb_super_dm_trace、trace_mask の CALL|RETURN が立つときだけ）。テスト t/hand/todoAA_trace_1206.rb。
+  [P2][S] **define_method のメソッドから super で入った define_method で :call / :return が出ない**: (2026-11-12) **TracePoint の :call / :return が、define_method のメソッドから `super` で入った define_method のメソッドでは出ない**:
   `class DA; define_method(:d1) { |a| a }; end; class DB < DA; define_method(:d1) { |a| super(a) * 10 }; end` を TracePoint(:call, :return) の下で
   `DB.new.d1(2)` すると CRuby は [:call, :d1] を 2 回、koruby は 1 回（trials/2026-11-07-koruby-pgo src/f30_fx.rb の初版、F30 の前の binary でも同じ）。（Track A 09/29〜）
 
