@@ -808,7 +808,7 @@ node_opt_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value
                 return RESULT_OK((korb_value)s);
         }
     }
-    return korb_plus_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_plus_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 NODE_DEF
@@ -831,7 +831,7 @@ node_opt_minus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_valu
                 return RESULT_OK((korb_value)s);
         }
     }
-    return korb_minus_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_minus_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 NODE_DEF
@@ -854,7 +854,7 @@ node_opt_mul(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
                 return RESULT_OK((korb_value)(p | 1));
         }
     }
-    return korb_mul_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_mul_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }/* CORUBY-LEGACY(m3): slots-as-data:KP_DEOPT;slots-as-data:KP_OPD;left:alue *const slots = below + 1 | T(c, flink, slots, korb_send_ */
 
 
@@ -910,13 +910,13 @@ node_opt_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
         KORB_TY_OBSERVE(c, n, l, rhs);
         if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO)) {   /* a uniform Float site keeps that path only */
             if (LIKELY(KORB_FLOAT_P(l) && KORB_FLOAT_P(rhs))) return (KORB_PUBLISH(c, slots), korb_flo(c, korb_float_val(l) / korb_float_val(rhs)));
-            return korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+            return (slots[-1] = KORB_REF_GET(lhs), korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
         } else if (ty == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX)) {
             if (LIKELY(KORB_FLOAT_P(l) && FIXNUM_P(rhs))) return (KORB_PUBLISH(c, slots), korb_flo(c, korb_float_val(l) / (double)FIX2LONG(rhs)));
-            return korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+            return (slots[-1] = KORB_REF_GET(lhs), korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
         } else if (ty == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO)) {
             if (LIKELY(FIXNUM_P(l) && KORB_FLOAT_P(rhs))) return (KORB_PUBLISH(c, slots), korb_flo(c, (double)FIX2LONG(l) / korb_float_val(rhs)));
-            return korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+            return (slots[-1] = KORB_REF_GET(lhs), korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
         }
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             const korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
@@ -931,7 +931,7 @@ node_opt_div(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
         if (KORB_FLOAT_P(l) && FIXNUM_P(rhs)) return (KORB_PUBLISH(c, slots), korb_flo(c, korb_float_val(l) / (double)FIX2LONG(rhs)));
         if (FIXNUM_P(l) && KORB_FLOAT_P(rhs)) return (KORB_PUBLISH(c, slots), korb_flo(c, (double)FIX2LONG(l) / korb_float_val(rhs)));
     }
-    return korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_div_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }/* CORUBY-LEGACY(m3): slots-as-data:KP_DEOPT;slots-as-data:KP_OPD;left:alue *const slots = below + 1 | T(c, flink, slots, korb_send_ */
 
 
@@ -982,7 +982,7 @@ node_opt_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
             }
         }
     }
-    return korb_mod_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_mod_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 #ifndef NODE_SKIP_COLD
@@ -1253,7 +1253,7 @@ node_opt_lt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value r
             return RESULT_OK((korb_sword_t)l < (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
         }
     }
-    return korb_lt_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_lt_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 NODE_DEF
@@ -1268,7 +1268,7 @@ node_opt_le(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value r
             return RESULT_OK((korb_sword_t)l <= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
         }
     }
-    return korb_le_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_le_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 NODE_DEF
@@ -1283,7 +1283,7 @@ node_opt_gt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value r
             return RESULT_OK((korb_sword_t)l > (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
         }
     }
-    return korb_gt_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_gt_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }
 
 NODE_DEF
@@ -1298,7 +1298,7 @@ node_opt_ge(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value r
             return RESULT_OK((korb_sword_t)l >= (korb_sword_t)rhs ? KORB_TRUE : KORB_FALSE);
         }
     }
-    return korb_ge_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink);
+    return (slots[-1] = KORB_REF_GET(lhs), korb_ge_generic(c, slots - 1, KORB_REF_GET(lhs), rhs, flink));   /* coruby: the cell is written on the slow path only */
 }/* CORUBY-LEGACY(m3): calls-core:korb_invoke_entry_ic;slots-as-data:KP_DEOPT;calls-core:korb_send_alt;slots-as-data:korb_flink_self;left:entry_ic(c, slots + 5, ic, 1) | T(c, flink, slots, korb_send_ */
 
 
@@ -2498,7 +2498,7 @@ NODE_DEF @noinline
 node_super_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, NODE *block, int32_t def_env_off, korb_ref args@child, struct korb_supcache *sc@ref)
 {
     (void)n; (void)args; (void)block_dispatcher;
-    const korb_value arr  = slots[-1];                         /* the staged args array */
+    const korb_value arr  = KORB_REF_GET(args);                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
     uint32_t N = VAL2ARY(arr)->len;
@@ -2518,7 +2518,7 @@ node_super_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_
     RESULT pr = (KORB_PUBLISH(c, slots), korb_blockarg_to_proc(c, &slots[proc_off], line));   /* &obj → obj.to_proc */
     if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
     /* read after #to_proc: it may run user code (GC moves; the Array may be the caller's own and change) */
-    const korb_value arr  = slots[-1];                         /* the staged args array */
+    const korb_value arr  = KORB_REF_GET(args);                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
     uint32_t N = VAL2ARY(arr)->len;
@@ -2541,7 +2541,7 @@ NODE_DEF
 node_super_fwd(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t biseq_off, int32_t def_env_off, int32_t cself_off, korb_ref args@child, struct korb_supcache *sc@ref)
 {
     (void)n; (void)args;
-    const korb_value arr  = slots[-1];                         /* the staged args array */
+    const korb_value arr  = KORB_REF_GET(args);                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
     const korb_value bi   = slots[biseq_off];
@@ -2594,7 +2594,7 @@ NODE_DEF
 node_super_fwd_outer(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint32_t line, int32_t self_off, int32_t dc_off, int32_t prev_off, uint32_t depth, int32_t trio_base, korb_ref args@child, struct korb_supcache *sc@ref)
 {
     (void)n; (void)args;
-    const korb_value arr  = slots[-1];                         /* the staged args array */
+    const korb_value arr  = KORB_REF_GET(args);                         /* the staged args array */
     const korb_value dc   = slots[dc_off];
     const korb_value self = slots[self_off];
     korb_value bproc = 0;
@@ -3482,7 +3482,7 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t f
 {
     (void)n; (void)args;
     korb_value self = slots[self_off];
-    korb_value arr = slots[-1];                              /* the staged args array */
+    korb_value arr = KORB_REF_GET(args);                              /* the staged args array */
     uint32_t N = VAL2ARY(arr)->len;
     /* reserve the callee's bottom-header meta cells (base[-4]=identity, base[-3]=link,
      * base[-2]=EP) below self at base[-1]; korb_call's callee = slots+4+N - N = slots+4. */
@@ -3516,7 +3516,7 @@ node_call_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
     const uint32_t line = korb_flink_line(flink);
     (void)n; (void)args; (void)block_dispatcher;
     const korb_value self = slots[self_off];
-    const korb_value arr = slots[-1];                          /* the staged args array */
+    const korb_value arr = KORB_REF_GET(args);                          /* the staged args array */
     uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0;                                         /* base[-4] (identity) */
     slots[1] = flink;                                     /* base[-3] (frame link) */
@@ -3538,7 +3538,7 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
     const korb_value pv = slots[proc_off];
     const korb_value self = slots[self_off];
-    const korb_value arr = slots[-1];
+    const korb_value arr = KORB_REF_GET(args);
     uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0;                                         /* base[-4] (identity) */
     slots[1] = flink;                                     /* base[-3] (frame link) */
@@ -4030,8 +4030,8 @@ NODE_DEF
 node_send_splat(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, korb_ref recv@child, korb_ref args@child, struct korb_inlcache *ic@ref)
 {
     (void)n; (void)recv; (void)args;
-    const korb_value rv = slots[-2];
-    const korb_value arr = slots[-1];
+    const korb_value rv = KORB_REF_GET(recv);
+    const korb_value arr = KORB_REF_GET(args);
     uint32_t N = VAL2ARY(arr)->len;
     /* the callee's bottom header below the receiver, as node_call_splat lays it (parse.c bakes the link's
      * distance from slots[1]): the site's cache then applies — korb_send_vis looked the method up on every
@@ -4061,15 +4061,15 @@ node_send_splat_aset(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint6
     const uint32_t line = korb_flink_line(flink);
     korb_flink_stage(c, flink, slots);   /* no header cells here: hand the link to the dispatch */
     (void)n; (void)recv; (void)args;
-    const korb_value rv = slots[-2];
-    const korb_value arr = slots[-1];
+    const korb_value rv = KORB_REF_GET(recv);
+    const korb_value arr = KORB_REF_GET(args);
     uint32_t N = VAL2ARY(arr)->len;
     slots[0] = rv;
     N = korb_splat_spread(slots + 1, arr, N);
     CHECK(korb_send_sp(c, slots + N + 1, mid, line, N));
-    /* re-read from the staged args array (slots[-1] is scanned, so a GC during
+    /* re-read from the staged args array (KORB_REF_GET(args) is scanned, so a GC during
      * the call forwarded it): its last element is the assigned value */
-    const KorbArray *const a2 = VAL2ARY(slots[-1]);
+    const KorbArray *const a2 = VAL2ARY(KORB_REF_GET(args));
     return RESULT_OK(a2->len ? korb_ary_ptr(a2)[a2->len - 1] : KORB_NIL);
 }
 
@@ -4083,8 +4083,8 @@ node_send_splat_blk(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64
 {
     const uint32_t line = korb_flink_line(flink);
     (void)n; (void)recv; (void)args; (void)block_dispatcher;
-    const korb_value rv = slots[-2];
-    const korb_value arr = slots[-1];
+    const korb_value rv = KORB_REF_GET(recv);
+    const korb_value arr = KORB_REF_GET(args);
     uint32_t N = VAL2ARY(arr)->len;
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;   /* the callee's header, as node_send_splat */
     N = korb_splat_spread(slots + 4, arr, N);
@@ -4107,8 +4107,8 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
     RESULT pr = (KORB_PUBLISH(c, slots), korb_blockarg_to_proc(c, &slots[proc_off], line));   /* &obj → obj.to_proc */
     if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
     const korb_value pv = slots[proc_off];
-    const korb_value rv = slots[-2];
-    const korb_value arr = slots[-1];
+    const korb_value rv = KORB_REF_GET(recv);
+    const korb_value arr = KORB_REF_GET(args);
     uint32_t N = VAL2ARY(arr)->len;
     /* the callee's header, as node_send_splat: through the site's cache — `m(*args, &block)` forwarding
      * looked the method up on every call (railsbench: 85k an iteration, acct60) */
@@ -5051,7 +5051,7 @@ node_yield_splat(CTX *c, NODE *n, korb_value *slots, uint64_t flink, int32_t bis
     const uint32_t line = korb_flink_line(flink);
     korb_flink_stage(c, flink, slots);   /* the block frame links to THIS frame */
     (void)n; (void)args;
-    const korb_value arr = slots[-1];                          /* the staged args array */
+    const korb_value arr = KORB_REF_GET(args);                          /* the staged args array */
     const korb_value biseq = slots[biseq_off];
     const korb_value denv  = slots[def_env_off];
     uint32_t N = VAL2ARY(arr)->len;
@@ -5080,7 +5080,7 @@ NODE_DEF
 node_yield_outer_splat(CTX *c, NODE *n, korb_value *slots, uint32_t line, int32_t prev_off, uint32_t depth, int32_t trio_base, korb_ref args@child)
 {
     (void)n; (void)args;
-    const korb_value arr = slots[-1];
+    const korb_value arr = KORB_REF_GET(args);
     const korb_value *const ep = &slots[prev_off];
     uint32_t N = VAL2ARY(arr)->len;
     for (uint32_t i = 0; i < N; i++) slots[i] = korb_ary_ptr(VAL2ARY(arr))[i];

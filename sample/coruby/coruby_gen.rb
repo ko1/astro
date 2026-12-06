@@ -313,17 +313,15 @@ class KorubyNodeDef < ASTroGen::NodeDef
       stage_stmts = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
         call = "UNWRAP((*#{field}->head.dispatcher)(#{child_dispatch_args(nil, field)}))"
-        if op.type == 'korb_ref'
-          "    #{child_storage_expr(ref_slot[op.name])} = #{call};"
-        else
-          "    korb_value _c_#{op.name} = #{call};"
-        end
+        # coruby: a staged child is not written to its cell (nothing moves, the C stack is scanned); the
+        # cell stays reserved so frame offsets match koruby, and a slow path that needs it writes it.
+        "    korb_value _c_#{op.name} = #{call};"
       end.join("\n")
 
       body_args = comma_operands(@operands.map do |op|
         if op.child?
           if op.type == 'korb_ref'
-            "KORB_REF_AT(&#{child_storage_expr(ref_slot[op.name])})"
+            "KORB_REF_AT(&_c_#{op.name})"
           else
             "_c_#{op.name}"
           end
@@ -582,11 +580,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       setup_emitters = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
-        if op.type == 'korb_ref'
-          lhs = child_storage_expr(ref_slot[op.name])
-        else
-          lhs = "korb_value _c_#{op.name}"
-        end
+        lhs = "korb_value _c_#{op.name}"   # coruby: see build_eval_dispatch
         child_call_emitter(lhs, nil, field, "u.#{@name}.#{op.name}")
       end
       unless slot_area_prologue.empty?
@@ -803,7 +797,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # would pass the bare cell expression).
         if child? && @type == 'korb_ref'
           cn = "    SPECIALIZE(fp, n->u.#{name}.#{self.name});"
-          arg = "    fprintf(fp, \"        KORB_REF_AT(&#{owner.child_storage_expr(sp_slot)})\");"
+          arg = "    fprintf(fp, \"        KORB_REF_AT(&_c_#{self.name})\");"
           return cn, arg
         end
         case @type
