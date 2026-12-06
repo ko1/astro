@@ -1116,6 +1116,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (ix >= 0 || px >= 0) n--;
     }
     const bool has_in = (in_zv != KORB_NIL);
+    if (UNLIKELY(n > 7)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..7)", (unsigned)n);
     if (n == 0 && !has_in) {
         double sec; long ns; korb_time_now_parts(&sec, &ns);
         return korb_time_make_ns(c, slots, KORB_REF_GET(self), sec, ns, false);
