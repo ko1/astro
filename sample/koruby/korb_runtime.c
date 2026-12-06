@@ -11242,12 +11242,14 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
      * (M::C reopens M::C, not a top-level C). */
     korb_value find_owner = KORB_CLASS_P(enclosing) ? enclosing : KORB_NIL;
     uint32_t fidx = korb_const_index_owned(c->vm, name_sym, find_owner);
-    if (fidx == UINT32_MAX && korb_autoload_registered_p(c, find_owner, name_sym) && !korb_autoload_busy_self(c->vm, find_owner, name_sym)) {
+    /* the top level (no class namespace) keeps its autoloads on Object */
+    const korb_value al_owner = KORB_CLASS_P(find_owner) ? find_owner : korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
+    if (fidx == UINT32_MAX && korb_autoload_registered_p(c, al_owner, name_sym) && !korb_autoload_busy_self(c->vm, al_owner, name_sym)) {
         /* reopening a name that is only registered as an autoload: require the
          * file first, then look again — otherwise the body would open a brand
          * new class and the file's definition would be lost. */
         slots[0] = superclass;                        /* park across the require's GC */
-        slots[1] = find_owner;                        /* recv + arg sit just below the cursor */
+        slots[1] = al_owner;                          /* recv + arg sit just below the cursor */
         slots[2] = ID2SYM(name_sym);
         CHECK(korb_send(c, slots + 3, korb_intern_lit(c->vm, "__autoload_open", 15), 0, 1));
         superclass = slots[0];
@@ -23334,7 +23336,7 @@ static RESULT
 korb_load_path_arg(CTX *c, korb_value *slots, korb_value *v)
 {
     if (LIKELY(KORB_STRING_P(*v))) return RESULT_OK(KORB_TRUE);
-    const char *const cls = korb_coerce_name(c, *v);          /* nil is "nil" (CRuby); capture before dispatch */
+    const char *cls = korb_coerce_name(c, *v);                /* nil is "nil" (CRuby); capture before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
     static const uint32_t convlen[2] = { 7, 6 };
     bool sent = false;
@@ -23622,6 +23624,8 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
             if (strcmp(namebuf, provided[i]) == 0 || (strncmp(namebuf, provided[i], strlen(provided[i])) == 0 &&
                                                        (strcmp(namebuf + strlen(provided[i]), ".so") == 0 ||
                                                         strcmp(namebuf + strlen(provided[i]), ".rb") == 0))) {
+                if (i == 0 && strcmp(namebuf, "fiber.rb") == 0)   /* fiber is only fiber.so in CRuby; lib/ruby/fiber.rb is koruby's preload stub */
+                    return korb_raise_load_error(c, slots, namebuf);
                 if (i == 1 && strcmp(namebuf, "monitor.so") != 0 && korb_const_get(c->vm, korb_intern_lit(c->vm, "MonitorMixin", 12)) == KORB_NIL) break;   /* --disable-gems: "monitor" reads lib/monitor.rb (monitor.so is there) */
                 char so[64];
                 snprintf(so, sizeof so, "%s.so", provided[i]);
@@ -23671,6 +23675,14 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
     if ((namebuf[0] == '/' || namebuf[0] == '.') &&
         korb_resolve_load(".", namebuf, abspath, sizeof abspath)) {
         korb_value out; return korb_load_abspath(c, slots, abspath, true, &out, args.p);
+    }
+    if (namebuf[0] == '/') {   /* no file: an absolute entry in $LOADED_FEATURES still answers (CRuby rb_feature_p) */
+        char wrb[4110];
+        const char *const dot = strrchr(namebuf, '.');
+        if (dot == NULL || strchr(dot, '/') != NULL) {
+            snprintf(wrb, sizeof wrb, "%s.rb", namebuf);
+            if (korb_feature_loaded_p(c, wrb)) return RESULT_OK(KORB_FALSE);
+        } else if (korb_feature_loaded_p(c, namebuf)) return RESULT_OK(KORB_FALSE);
     }
     const bool want_so = namelen >= 3 && strcmp(namebuf + namelen - 3, ".so") == 0;
     if (want_so && (namebuf[0] == '/' || namebuf[0] == '.') && korb_resolve_so(".", namebuf, abspath, sizeof abspath))
