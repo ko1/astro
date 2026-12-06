@@ -729,6 +729,8 @@
   korb_unchill（String 扱いで FROZEN を外す）へ行くはず。Float キー・#hash を持つキーで試したが再現しなかった（NOINDEX が立つ条件を詰めていない）。
 
 ## 性能
+- [ ] [P2][L] **PG で呼び先が決まったことを活かす最適化（呼び出しの境界をまたいで型と値を伝える）**（user 12/06「PGO で呼び先が決まっていることを活かした最適化」「先に PGO で十分に効果を出してから、それを静的に再現できるか」）: 案と過去の試みは ~/ruby/src/ideas/idea/koruby-pg-callee-cross-boundary.md。呼び出しの手間を減らすだけの形（本体の展開・直接呼び出し・自明な本体を畳む・PGSITE）は optcarrot・railsbench で cycles が出なかったので、(1) 戻り値の型を呼び出し側へ、(2) 引数の型の組ごとの呼び先の版、(3) ブロックの中身ごとのイテレータ、を狙う。**次の一歩**: PG の走行で上限を数える（地点ごとに戻り値の型が 1 つに決まる割合とその後のガードの実行回数・呼び先ごとの引数の型の組の数・yield の先が決まる地点）、optcarrot・railsbench（ほかに nbody・blurhash）。railsbench で 1% の見込みが無ければ見送る。まだ何も起動していない。
+  - 関連: 静的解析で型ヒントを作る試作（~/ruby/src/trials/2026-12-06-koruby-static-tyhints、ideas/measuring/koruby-static-tyhints.md）は保留。5 本のベンチで PG と同じ命令数、optcarrot の lib 全体の解析は CPU 1.3 s。PG で効く手ができてから、その静的な再現を試す。再開するときは require を追うこと（user 12/06）。
 - [P1][L] **optcarrot の AOT の L1d miss が YJIT の約 3 倍（user 11/23）**: 11/23 に sp4 で裏を取った（1 フレーム koruby 121K〜163K / YJIT 51K〜101K、3 回）。IBS で、ユーザー空間の L1d で外れたロードの 68% が optcarrot 本体の AST ノードの塊（1.6 MB）の中（焼いた SD がノードのオペランド・inline cache を読む）。trials/2026-11-23-koruby-optcarrot-l1d。次はどのフィールドか → 改善案。以下は元の記述: saruby の調査の表（1 フレームあたり、500 フレーム − 200 フレームの差 ÷ 300、bake 済みのコード、ユーザー空間）で koruby AOT は cycles 15641K・instructions 79152K・L1d miss 126K、YJIT は 17631K・74158K・40K（L1i miss は koruby 4K・YJIT 5K）。cycles は koruby が少ないが L1d miss は 3 倍。裏を取る（sp4 で同じ測り方で取り直す、反復とばらつき）→ perf の L1d miss の番地を関数・行に引いて、どのデータ（フレームの slots・IC・オブジェクトのヘッダ・ROM 配列など）か見る → 改善を検討。（user 11/23「ひと段落したら裏を取ってから改善検討」）
 
 > 計算量のサーベイ（11/17）: 280 の操作を N と 4N で CRuby（master）と比べた（trials/2026-11-17-koruby-complexity-survey、`src/cases.rb`・`logs/survey1.tsv`、
