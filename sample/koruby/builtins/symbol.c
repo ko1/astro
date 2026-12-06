@@ -96,9 +96,11 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
     const bool vcall = nid != 0 && nid == c->mm_vcall_mid;
     const bool vis = nid != 0 && nid == c->mm_vis_mid;
     const bool fcall = nid != 0 && nid == c->mm_fcall_mid;
-    c->mm_vcall_mid = 0; c->mm_fcall_mid = 0; c->mm_vis_mid = 0;
+    const bool sup = nid != 0 && nid == c->mm_super_mid;
+    c->mm_vcall_mid = 0; c->mm_fcall_mid = 0; c->mm_vis_mid = 0; c->mm_super_mid = 0;
     RESULT r = vcall ? korb_raise(c, slots, KORB_E_NAME, 0, "undefined local variable or method '%s' for %s", nm, tn)
              : vis   ? korb_raise(c, slots, KORB_E_NOMETHOD, 0, "%s method '%s' called for %s", c->mm_vis == 1 ? "private" : "protected", nm, tn)
+             : sup   ? korb_raise(c, slots, KORB_E_NOMETHOD, 0, "super: no superclass method '%s' for %s", nm, tn)
                      : korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method '%s' for %s", nm, tn);
     if (LIKELY(KORB_EXC_P(r.value))) {                    /* attach #name / #receiver metadata */
         slots[0] = r.value;

@@ -2404,6 +2404,7 @@ struct CTX_struct {
     /* same for a private/protected call routed to a user #method_missing: `super`
      * there reports "private method 'x' called" (ostruct) */
     uint32_t     mm_vis_mid;
+    uint32_t     mm_super_mid;            /* `super` found nothing and handed a user #method_missing the miss */
     uint8_t      mm_vis;                  /* 1 private, 2 protected */
     /* C extensions (builtins/cext.c): the running extension frames and their unwind targets */
     struct korb_cext_frame *cext_top;
