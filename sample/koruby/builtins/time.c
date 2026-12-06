@@ -2124,6 +2124,7 @@ static RESULT korb_m_time_utc_offset(CTX *c, korb_value *slots, korb_ref self, k
 }
 static RESULT korb_m_time_round(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t ndl = 0;
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %ld, expected 0..1)", (long)KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &ndl));   /* ndigits_denominator: NUM2LONG */
     if (UNLIKELY(ndl < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative ndigits given");
     if (UNLIKELY(ndl > (1L << 32))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exponent is too large");   /* 10**ndl past rb_big_pow's BIGLEN_LIMIT (from the source; boundary not run) */
