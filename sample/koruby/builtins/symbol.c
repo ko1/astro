@@ -1181,6 +1181,10 @@ static RESULT korb_m_meth_original_name(CTX *c, korb_value *slots, korb_ref self
     const struct korb_method *const km = korb_meth_resolve(c, m);
     return RESULT_OK(ID2SYM(km && km->orig_mid ? km->orig_mid : m->mid));
 }
+static RESULT korb_m_ary_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd */
+static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd */
+/* CRuby's Array#index is an alias of #find_index; ours is a second cfunc (so the Enumerator can name itself), identified here */
+static korb_method_blk_fn korb_rbfn_canon(const korb_method_blk_fn f) { return f == korb_m_ary_index ? korb_m_ary_find_index : f; }
 /* Method#== / UnboundMethod#==: same kind (bound vs unbound), same receiver/owner,
  * and the SAME underlying definition — so aliases (to_int↔to_i) compare equal. */
 static RESULT korb_m_meth_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1214,7 +1218,7 @@ static RESULT korb_m_meth_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     bool same;
     switch (e1->kind) {
       case KORB_METHOD_ISEQ:    same = e1->body == e2->body; break;
-      case KORB_METHOD_CFUNC:   same = e1->rfn == e2->rfn && e1->rbfn == e2->rbfn; break;
+      case KORB_METHOD_CFUNC:   same = e1->rfn == e2->rfn && korb_rbfn_canon(e1->rbfn) == korb_rbfn_canon(e2->rbfn); break;
       case KORB_METHOD_BUILTIN: same = e1->bfn == e2->bfn; break;
       case KORB_METHOD_ATTR_R:
       case KORB_METHOD_ATTR_W:  same = e1->attr_ivar == e2->attr_ivar; break;
@@ -1591,7 +1595,7 @@ static RESULT korb_m_meth_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
     uintptr_t def_id = (uintptr_t)e;
     if (e != NULL) switch (e->kind) {
         case KORB_METHOD_ISEQ:    def_id = (uintptr_t)e->body; break;
-        case KORB_METHOD_CFUNC:   def_id = (uintptr_t)e->rfn ^ (uintptr_t)e->rbfn; break;
+        case KORB_METHOD_CFUNC:   def_id = (uintptr_t)e->rfn ^ (uintptr_t)korb_rbfn_canon(e->rbfn); break;
         case KORB_METHOD_BUILTIN: def_id = (uintptr_t)e->bfn; break;
         case KORB_METHOD_ATTR_R:
         case KORB_METHOD_ATTR_W:  def_id = (uintptr_t)e->attr_ivar; break;

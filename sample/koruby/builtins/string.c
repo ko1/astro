@@ -1397,6 +1397,374 @@ static uint32_t korb_str_trailing_nl(const struct korb_vm *vm, korb_value sv) {
     }
     return last == '\r' ? u : 0;
 }
+/* GB18030 left_adjust_char_head: Onigmo enc/gb18030.c's backward state machine, ported as is (a cut-short 4-byte character
+ * is one unit for String#chop, which a forward walk cannot reproduce) */
+enum { KGB_C1, KGB_C2, KGB_C4, KGB_CM };
+static int korb_gb18030_class(const unsigned char b) {
+    if (b >= 0x81 && b <= 0xFE) return KGB_CM;
+    if (b >= 0x30 && b <= 0x39) return KGB_C4;
+    if ((b >= 0x40 && b <= 0x7E) || b == 0x80) return KGB_C2;
+    return KGB_C1;
+}
+static bool korb_enc_is_gb18030(const struct korb_vm *vm, uint32_t enc) {
+    if (enc < KORB_ENC_OTHER_MIN || enc >= KORB_STR_ENC_MAX || vm->str_enc_names[enc] == 0) return false;
+    return strcasecmp(korb_sym_name(vm, vm->str_enc_names[enc]), "GB18030") == 0;
+}
+enum korb_gb_state {
+  KGB_S_START,
+  KGB_S_one_C2,
+  KGB_S_one_C4,
+  KGB_S_one_CM,
+
+  KGB_S_odd_CM_one_CX,
+  KGB_S_even_CM_one_CX,
+
+  /* CMC4 : pair of "KGB_CM KGB_C4" */
+  KGB_S_one_CMC4,
+  KGB_S_odd_CMC4,
+  KGB_S_one_C4_odd_CMC4,
+  KGB_S_even_CMC4,
+  KGB_S_one_C4_even_CMC4,
+
+  KGB_S_odd_CM_odd_CMC4,
+  KGB_S_even_CM_odd_CMC4,
+
+  KGB_S_odd_CM_even_CMC4,
+  KGB_S_even_CM_even_CMC4,
+
+  /* C4CM : pair of "KGB_C4 KGB_CM" */
+  KGB_S_odd_C4CM,
+  KGB_S_one_CM_odd_C4CM,
+  KGB_S_even_C4CM,
+  KGB_S_one_CM_even_C4CM,
+
+  KGB_S_even_CM_odd_C4CM,
+  KGB_S_odd_CM_odd_C4CM,
+  KGB_S_even_CM_even_C4CM,
+  KGB_S_odd_CM_even_C4CM
+};
+
+static const unsigned char *korb_gb18030_left_adjust_char_head(const unsigned char *start, const unsigned char *s, const unsigned char *end)
+{
+  const unsigned char *p;
+  enum korb_gb_state state = KGB_S_START;
+
+  if (s >= end) return (const unsigned char *)s;
+  for (p = s; p >= start; p--) {
+    switch (state) {
+    case KGB_S_START:
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+	return (const unsigned char *)s;
+      case KGB_C2:
+	state = KGB_S_one_C2; /* KGB_C2 */
+	break;
+      case KGB_C4:
+	state = KGB_S_one_C4; /* KGB_C4 */
+	break;
+      case KGB_CM:
+	state = KGB_S_one_CM; /* KGB_CM */
+	break;
+      }
+      break;
+    case KGB_S_one_C2: /* KGB_C2 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX; /* KGB_CM KGB_C2 */
+	break;
+      }
+      break;
+    case KGB_S_one_C4: /* KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_one_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_CM: /* KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)s;
+      case KGB_C4:
+	state = KGB_S_odd_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX; /* KGB_CM KGB_CM */
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_one_CX: /* KGB_CM KGB_C2 */ /* KGB_CM KGB_CM */ /* KGB_CM KGB_CM KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CM_one_CX;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_one_CX: /* KGB_CM KGB_CM KGB_C2 */ /* KGB_CM KGB_CM KGB_CM */ /* KGB_CM KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_odd_CM_one_CX;
+	break;
+      }
+      break;
+
+    case KGB_S_one_CMC4: /* KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 1);
+      case KGB_C4:
+	state = KGB_S_one_C4_odd_CMC4; /* KGB_C4 KGB_CM KGB_C4 */
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_one_CX; /* KGB_CM KGB_CM KGB_C4 */
+	break;
+      }
+      break;
+    case KGB_S_odd_CMC4: /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 1);
+      case KGB_C4:
+	state = KGB_S_one_C4_odd_CMC4;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_C4_odd_CMC4: /* KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CMC4; /* KGB_CM KGB_C4 KGB_CM KGB_C4 */
+	break;
+      }
+      break;
+    case KGB_S_even_CMC4: /* KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 3);
+      case KGB_C4:
+	state = KGB_S_one_C4_even_CMC4;
+	break;
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_one_C4_even_CMC4: /* KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_odd_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_odd_CMC4: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_odd_CMC4: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_CM_even_CMC4: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 1);
+      case KGB_CM:
+	state = KGB_S_even_CM_even_CMC4;
+	break;
+      }
+      break;
+    case KGB_S_even_CM_even_CMC4: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 3);
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_CMC4;
+	break;
+      }
+      break;
+
+    case KGB_S_odd_C4CM: /* KGB_C4 KGB_CM */  /* KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM*/
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)s;
+      case KGB_CM:
+	state = KGB_S_one_CM_odd_C4CM; /* KGB_CM KGB_C4 KGB_CM */
+	break;
+      }
+      break;
+    case KGB_S_one_CM_odd_C4CM: /* KGB_CM KGB_C4 KGB_CM */ /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_C4 KGB_CM */
+      case KGB_C4:
+	state = KGB_S_even_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_even_C4CM: /* KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2);  /* KGB_C4|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_one_CM_even_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_one_CM_even_C4CM: /* KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+	return (const unsigned char *)(s - 0);  /*|KGB_CM KGB_C4 KGB_CM KGB_C4|KGB_CM */
+      case KGB_C4:
+	state = KGB_S_odd_C4CM;
+	break;
+      case KGB_CM:
+	state = KGB_S_even_CM_even_C4CM;
+	break;
+      }
+      break;
+
+    case KGB_S_even_CM_odd_C4CM: /* KGB_CM KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 0); /* |KGB_CM KGB_CM|KGB_C4|KGB_CM */
+      case KGB_CM:
+	state = KGB_S_odd_CM_odd_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_odd_CM_odd_C4CM: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_CM|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_even_CM_odd_C4CM;
+	break;
+      }
+      break;
+
+    case KGB_S_even_CM_even_C4CM: /* KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 2); /* |KGB_CM KGB_CM|KGB_C4|KGB_CM KGB_C4 KGB_CM */
+      case KGB_CM:
+	state = KGB_S_odd_CM_even_C4CM;
+	break;
+      }
+      break;
+    case KGB_S_odd_CM_even_C4CM: /* KGB_CM KGB_CM KGB_CM KGB_C4 KGB_CM KGB_C4 KGB_CM */
+      switch (korb_gb18030_class(*p)) {
+      case KGB_C1:
+      case KGB_C2:
+      case KGB_C4:
+	return (const unsigned char *)(s - 0);  /* |KGB_CM KGB_CM|KGB_CM KGB_C4 KGB_CM KGB_C4|KGB_CM */
+      case KGB_CM:
+	state = KGB_S_even_CM_even_C4CM;
+	break;
+      }
+      break;
+    }
+  }
+  switch (state) {
+  case KGB_S_START:             return (const unsigned char *)(s - 0);
+  case KGB_S_one_C2:            return (const unsigned char *)(s - 0);
+  case KGB_S_one_C4:            return (const unsigned char *)(s - 0);
+  case KGB_S_one_CM:            return (const unsigned char *)(s - 0);
+
+  case KGB_S_odd_CM_one_CX:     return (const unsigned char *)(s - 1);
+  case KGB_S_even_CM_one_CX:    return (const unsigned char *)(s - 0);
+
+  case KGB_S_one_CMC4:          return (const unsigned char *)(s - 1);
+  case KGB_S_odd_CMC4:          return (const unsigned char *)(s - 1);
+  case KGB_S_one_C4_odd_CMC4:   return (const unsigned char *)(s - 1);
+  case KGB_S_even_CMC4:         return (const unsigned char *)(s - 3);
+  case KGB_S_one_C4_even_CMC4:  return (const unsigned char *)(s - 3);
+
+  case KGB_S_odd_CM_odd_CMC4:   return (const unsigned char *)(s - 3);
+  case KGB_S_even_CM_odd_CMC4:  return (const unsigned char *)(s - 1);
+
+  case KGB_S_odd_CM_even_CMC4:  return (const unsigned char *)(s - 1);
+  case KGB_S_even_CM_even_CMC4: return (const unsigned char *)(s - 3);
+
+  case KGB_S_odd_C4CM:          return (const unsigned char *)(s - 0);
+  case KGB_S_one_CM_odd_C4CM:   return (const unsigned char *)(s - 2);
+  case KGB_S_even_C4CM:         return (const unsigned char *)(s - 2);
+  case KGB_S_one_CM_even_C4CM:  return (const unsigned char *)(s - 0);
+
+  case KGB_S_even_CM_odd_C4CM:  return (const unsigned char *)(s - 0);
+  case KGB_S_odd_CM_odd_C4CM:   return (const unsigned char *)(s - 2);
+  case KGB_S_even_CM_even_C4CM: return (const unsigned char *)(s - 2);
+  case KGB_S_odd_CM_even_C4CM:  return (const unsigned char *)(s - 0);
+  }
+
+  return (const unsigned char *)s;  /* never come here. (escape warning) */
+}
+
 /* Byte count of the last character (for #chop), \r\n counted as one. */
 static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv) {
     const KorbString *const s = VAL2STR(sv);
@@ -1415,6 +1783,8 @@ static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv
     if (u != 0) return (len % u == 0) ? u : 1;
     const uint32_t enc = KORB_STR_ENC(sv);
     if (KORB_ENC_SB(vm, enc)) return 1;
+    if (korb_enc_is_gb18030(vm, enc))
+        return len - (uint32_t)(korb_gb18030_left_adjust_char_head(p, p + len - 1, p + len) - p);
     if (enc != KORB_ENC_UTF8 && korb_enc_char_steppable(vm, enc)) {
         uint32_t i = 0, last = 0;                   /* EUC-JP / Shift_JIS have no reverse rule: walk forward */
         while (i < len) { last = i; i += korb_str_char_bytes(vm, enc, p, i, len); }
@@ -2816,13 +3186,14 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     char *const buf = cap <= sizeof sbuf ? sbuf : malloc(cap);
     if (!buf) { fprintf(stderr, "koruby: oom (tr)\n"); abort(); }
     size_t sz = 0;
+    bool hit = false;                                       /* no char replaced: the encoding stays the receiver's */
     for (uint32_t i = 0; i < s->len; ) {
         uint32_t cl; const uint32_t cp = korb_str_dec1(korb_str_ptr(s) + i, s->len - i, &cl, bytes);
         int idx = -1;
         for (uint32_t k = 0; k < fn; k++) if (fromx[k] == cp) { idx = (int)k; break; }
         bool match = neg ? (idx < 0) : (idx >= 0);
         if (!match) { memcpy(buf + sz, korb_str_ptr(s) + i, cl); sz += cl; i += cl; continue; }   /* pass through verbatim */
-        i += cl;
+        i += cl; hit = true;
         if (tn == 0) continue;                              /* delete */
         const uint32_t out_cp = neg ? tox[tn - 1] : tox[(uint32_t)idx < tn ? (uint32_t)idx : tn - 1];
         if (bytes) buf[sz++] = (char)(out_cp & 0xFFu);
@@ -2830,7 +3201,7 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     RESULT r = korb_str_new(c, slots, buf, (uint32_t)sz);
     if (buf != sbuf) free(buf);
-    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, res_enc);
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, hit ? res_enc : KORB_STR_ENC(KORB_REF_GET(self)));
     return r;
 }
 /* tr_s: like tr, but runs of *translated* chars that map to the same output are
