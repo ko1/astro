@@ -200,6 +200,10 @@ static RESULT korb_int_shift_arg(CTX *c, korb_value *slots, korb_ref self, korb_
             }
         }
         if (LIKELY(korb_to_index(o, sh_out))) return RESULT_OK(KORB_NIL);   /* Fixnum / Float / ... */
+        if (KORB_FLOAT_P(o) && !isfinite(korb_float_val(o))) {   /* rb_num2long: FloatDomainError, not a failed conversion */
+            const double d = korb_float_val(o);
+            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+        }
         /* otherwise coerce once via #to_int, then re-check (Bignum/Fixnum) */
         const uint32_t mid = korb_intern_lit(c->vm, "to_int", 6);
         if (!KORB_OBJECT_P(o) || !korb_responds_to(c, o, mid))   /* shift keeps the "of X into Integer" wording, nil included (CRuby) */
@@ -248,12 +252,13 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
      * low mask_len bits; mask_len==0 → all bits from the offset (endless/reversed
      * range, or n[i] with no length). */
     korb_sword_t i = 0, mask_len = 0; bool single_bit = false, zero = false;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* int[i..j] */
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
+    if (KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* int[i..j] */
         const KorbRange *rg = VAL2RANGE(KORB_SLICE_GET(a, 0));
-        if (KORB_FLOAT_P(rg->rbegin) && isinf(korb_float_val(rg->rbegin)))   /* an Infinity boundary is out of domain */
-            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rbegin) < 0 ? "-Infinity" : "Infinity");
-        if (KORB_FLOAT_P(rg->rend) && isinf(korb_float_val(rg->rend)))
-            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, korb_float_val(rg->rend) < 0 ? "-Infinity" : "Infinity");
+        if (UNLIKELY((!FIXNUM_P(rg->rbegin) && rg->rbegin != KORB_NIL) || (!FIXNUM_P(rg->rend) && rg->rend != KORB_NIL))) {
+            slots[0] = selfv; slots[1] = KORB_SLICE_GET(a, 0);   /* Float / Bignum / other bounds: prelude's int_aref1 */
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__aref_range", 12), 0, 1);
+        }
         if (UNLIKELY(rg->rbegin == KORB_NIL && rg->rend == KORB_NIL))      /* (nil..nil): CRuby compares the end with 0 */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison of NilClass with 0 failed: unable to compare with zero");
         if (rg->rbegin == KORB_NIL) {                                       /* beginless (..j): result is 0 unless a bit in [0,j] is set */
@@ -311,6 +316,10 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
             korb_sword_t len;
             korb_value lv = KORB_SLICE_GET(a, 1);
             if (UNLIKELY(!korb_to_index(lv, &len))) {
+                if (KORB_BIGNUM_P(lv)) {                                   /* generate_mask: 1 << len */
+                    if (korb_mp_sgn(VAL2BIG(lv)->z) > 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "shift width too big");
+                    lv = LONG2FIX(-1);                                     /* (1 << -big) - 1 == -1: all bits */
+                }
                 RESULT cr = korb_coerce_to_int(c, slots, &lv);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (!korb_to_index(lv, &len)) return korb_raise_no_int(c, slots, lv);

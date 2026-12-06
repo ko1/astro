@@ -293,6 +293,10 @@ static RESULT korb_m_ary_transpose(CTX *c, korb_value *slots, korb_ref self, kor
             if (KORB_CONV_CANDIDATE(slots[0]) && korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_ary)) {
                 RESULT r = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+                if (UNLIKELY(!KORB_ARRAY_P(r.value))) {   /* rb_convert_type */
+                    const char *const on = korb_coerce_name(c, slots[0]);
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", on, on, korb_coerce_name(c, r.value));
+                }
                 slots[0] = r.value;
             }
             if (UNLIKELY(!KORB_ARRAY_P(slots[0]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
@@ -1932,6 +1936,10 @@ static RESULT korb_m_ary_intersect_q(CTX *c, korb_value *slots, korb_ref self, k
             slots[0] = ov;
             RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+            if (UNLIKELY(!KORB_ARRAY_P(ar.value))) {         /* rb_convert_type */
+                const char *const on = korb_coerce_name(c, slots[0]);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", on, on, korb_coerce_name(c, ar.value));
+            }
             ov = ar.value;
         }
         if (UNLIKELY(!KORB_ARRAY_P(ov))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
