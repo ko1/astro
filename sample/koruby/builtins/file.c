@@ -649,7 +649,8 @@ static RESULT korb_m_file_basename(CTX *c, korb_value *slots, korb_ref self, kor
             blen -= sl;
         }
     }
-    char out[8192]; if (blen >= sizeof out) blen = sizeof out - 1;   /* copy off the (movable) source before alloc */
+    char *out __attribute__((cleanup(korb_file_free_charp))) = malloc(blen + 1);   /* copy off the (movable) source before alloc */
+    if (UNLIKELY(!out)) return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
     memcpy(out, base, blen);
     const uint32_t penc = KORB_STR_ENC(pv);
     RESULT r = korb_str_new(c, slots, out, blen);
@@ -671,10 +672,12 @@ static RESULT korb_m_file_extname(CTX *c, korb_value *slots, korb_ref self, korb
     while (st < blen && base[st] == '.') st++;          /* a leading dot run is not an extension */
     size_t dot = (size_t)-1;
     for (size_t i = st; i < blen; i++) if (base[i] == '.') dot = i;
-    char out[512]; uint32_t el = 0;
+    char *out __attribute__((cleanup(korb_file_free_charp))) = malloc(blen + 1);
+    if (UNLIKELY(!out)) return korb_raise_nested(c, slots, "Object", "NoMemoryError", "failed to allocate memory");
+    uint32_t el = 0;
     if (dot == (size_t)-1) el = 0;                                /* no dot after the leading run */
     else if (dot == (size_t)blen - 1) { out[0] = '.'; el = 1; }   /* a trailing dot run collapses to "." */
-    else { el = (uint32_t)(blen - dot); if (el >= sizeof out) el = sizeof out - 1;
+    else { el = (uint32_t)(blen - dot);
            memcpy(out, base + dot, el); }              /* copy off the (movable) source before alloc */
     const uint32_t penc = KORB_STR_ENC(pv);
     RESULT r = korb_str_new(c, slots, out, el);

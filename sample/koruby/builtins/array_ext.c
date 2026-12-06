@@ -1312,13 +1312,8 @@ static RESULT korb_m_ary_sample(CTX *c, korb_value *slots, korb_ref self, korb_s
         return RESULT_OK(korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[idx]);
     }
     korb_sword_t n;
-    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) {   /* count coerces via #to_int */
-        korb_value cv = KORB_SLICE_GET(a, 0);
-        RESULT ci = korb_coerce_to_int(c, slots, &cv);
-        if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
-        if (ci.value != KORB_TRUE || !korb_to_index(cv, &n))
-            return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
-    }
+    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n)))   /* count: NUM2LONG (#to_int, Bignum → RangeError) */
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative sample number");
     const uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;   /* after #to_int, which may resize self */
     if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
