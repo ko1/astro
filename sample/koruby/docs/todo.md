@@ -822,7 +822,8 @@
   `Dir.mkdir(path, parents: true)` が TypeError「no implicit conversion of Hash into Integer」、rmdir は ArgumentError）、新しいファイル test_file_unlink.rb 15E
   （`File.unlink(path, recursive: true)` が TypeError「no implicit conversion of Hash into String」）、test_array の test_rindex 2F（offset、TestArray と TestArraySubclass）。
   test_dir と test_file_unlink のテストは ea058c7b3f・8ad4d1ac5b・dc543d5d69 ほか（author は 9 月、master への commit は 12/02）で入り、11/04 の回の CRuby（e4e11a7147）には無い。
-- [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
+- [x] 2026-12-06 [P1][S] **lookbehind の中の `\K` で gsub が SEGV**: 直した（astrogre の node_re_keep が一致の始点を照合を始めた位置より前に動かしていた。CRuby f5467b99d9 と同じく始点をその位置で止める。始点が前回の終わりより前に戻り gsub の切り出しが負の長さになっていた。rubyharness t/hand/regexp_keep_in_lookbehind_1206.rb）。元の記述:
+  `"aaaa".gsub(/(?<=\Ka)a/, "x")`（CRuby "axxx"）と `"abc".gsub(/(?<=a\Kb)/, "X")`（CRuby "abXc"）が
   `[BUG] Segmentation fault`。`=~` だけなら 1 で CRuby と同じ。CRuby の test_string.rb の test_gsub_keep_in_lookbehind（11/25 の f5467b99d9 で追加）で
   test/ruby の test_string.rb ごと落ちる（37eb5ab59 と 11/30 の c64227956 の両方、2026-12-03 status v80）。
   2026-12-03 追記: これを除いても test_string は test_scan_timeout で止まる（上の「Regexp の `timeout:` が照合を打ち切らない」）。両方を除くと 171e0e772 で

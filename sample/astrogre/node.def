@@ -1766,8 +1766,10 @@ NODE_DEF
 node_re_keep(CTX * restrict c, NODE * restrict n, NODE *next)
 {
     const size_t saved = c->caps[0].start, ks = c->kept_start;
+    const size_t attempt = ks == SIZE_MAX ? saved : ks;
     if (ks == SIZE_MAX) c->kept_start = saved;   /* where the match began: what CRuby's =~ answers */
-    c->caps[0].start = c->pos;
+    /* \K in a lookbehind must not move the start before the attempt, or scan/gsub go backwards (CRuby f5467b99d9) */
+    c->caps[0].start = c->pos < attempt ? attempt : c->pos;
     const VALUE r = EVAL_ARG(c, next);
     if (!r) { c->caps[0].start = saved; c->kept_start = ks; }
     return r;
