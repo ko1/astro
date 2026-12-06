@@ -555,6 +555,7 @@
 
 ## スレッド・Fiber・シグナル・IO・プロセス
 
+- [x] 2026-12-06 修正: Mutex の持ち主 Fiber を rep のアドレスでなく、vm->fiber_serial から振る再利用されない KorbFiberRep.fid（Mutex.owner_fid）で持つようにした（builtins/thread.c・fiber.c・context.h）。regression は rubyharness t/hand/mutex_fiber_aba_1206.rb。
 - [P2][S] **終わった Fiber が lock した Mutex を、新しい Fiber が `owned?` と見る（ABA、11/04 からの退行）**: 1000 個の Fiber でそれぞれ Mutex を lock して終わらせ、
   GC.start の後に新しい Fiber 1000 個で `mutexes.any?(&:owned?)` を数えると CRuby は 0、koruby は 990〜994。持ち主の印が、使い回された Fiber（または Fiber の置き場）と
   一致してしまうと見る。11/20 の efebf55f9「Fiber のスタックをスレッドと同じ置き場で使い回す」が候補（未確認）。新しい Fiber が他人の Mutex を unlock できてしまう恐れがある。

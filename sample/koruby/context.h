@@ -608,6 +608,7 @@ struct korb_ffc {
     uint32_t n;
 };
 typedef struct KorbFiberRep {
+    uint64_t fid;                         /* never reused (vm->fiber_serial): a Mutex names its owner fiber by it, not by the reusable rep address */
     struct korb_ffc ff;
     uint32_t mask_gen, resumer_mask_gen;   /* vm->sigmask_gen when this fiber / its resumer switched out */
     korb_value transfer;                  /* value passed across resume/yield (root) */
@@ -749,7 +750,7 @@ typedef struct KorbMutex {
     AroObjectHeader head;            /* KORB_OBJ_MUTEX */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
     struct korb_thread *owner;       /* NULL = unlocked */
-    struct KorbFiberRep *owner_fiber; /* the fiber of `owner` holding it (NULL = its root): Ruby 3.0+ locks per fiber */
+    uint64_t owner_fid;              /* KorbFiberRep.fid of the fiber of `owner` holding it (never reused): Ruby 3.0+ locks per fiber */
     struct korb_thread *wq_head, *wq_tail;
 } KorbMutex;
 
@@ -1792,6 +1793,7 @@ struct korb_vm {
     uint32_t fiber_pool_max;           /* RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT, 0 = none; UINT32_MAX until read */
 #define KORB_FNAME_ENC_EVAL 0x80000000u   /* load_fname_enc flag: set by eval and friends (an ASCII-only name keeps the encoding) */
     uint32_t load_fname_enc;         /* while require runs: its name's encoding (__FILE__ of the file it parses), else 0 */
+    uint64_t fiber_serial;             /* last KorbFiberRep.fid handed out */
     struct KorbFiberRep *root_fiber;   /* stand-in rep for the main stack (Fiber.current) */
     struct KorbFiberRep *running_fiber;
     struct KorbFiberRep *starting_fiber;
