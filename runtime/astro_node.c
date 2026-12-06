@@ -64,7 +64,8 @@ hash_double(double d)
 {
     union { double d; uint64_t u; } conv;
     conv.d = d;
-    return hash_uint32((uint32_t)(conv.u ^ (conv.u >> 32)));
+    // all 64 bits: the SD bakes the exact double, so a fold would let two literals share an SD
+    return hash_uint64(conv.u);
 }
 
 // Write s to fp quoted as a C string literal, escaping special characters so
