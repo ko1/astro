@@ -4242,7 +4242,7 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const korb_value mod = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_CLASS_P(mod) || !VAL2CLASS(mod)->is_module))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)",
-                          korb_type_name(mod));
+                          korb_coerce_name(c, mod));
     {   /* only main and a module have #using: Kernel has none (CRuby) */
         const korb_value sv = KORB_REF_GET(self);
         if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && KORB_OBJ_MAIN_P(sv))))
@@ -4265,8 +4265,8 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_raise(c, slots, KORB_E_RUNTIME, 0, "Module#using is not called on self");   /* Module.new.send(:using, M) in another body */
         if (caller != NULL && !KORB_CLASS_P(KORB_REF_GET(self)) && (korb_id_get(caller) & 7u) == KORB_FID_BLOCK) {
             const NODE *const e = (const NODE *)(uintptr_t)(korb_id_get(caller) & ~(korb_value)7u);
-            if (korb_bt_known_ptr(c->vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && e->u.node_entry.body_label != 0)
-                return korb_raise(c, slots, KORB_E_RUNTIME, 0, "main.using is permitted only at toplevel");   /* a class / module body */
+            if (korb_bt_known_ptr(c->vm, (uintptr_t)e) && e->head.kind == &kind_node_entry && (e->u.node_entry.body_label != 0 || e->u.node_entry.blk_label != 0))
+                return korb_raise(c, slots, KORB_E_RUNTIME, 0, "main.using is permitted only at toplevel");   /* a class / module body, or a block in one */
         }
     }
     korb_ref mref = SLOTS_PUSH(slots, mod);
