@@ -7829,6 +7829,12 @@ korb_cref_match_step(const struct korb_vm *vm, korb_value *const o, const uint32
         end = beg - 2;
     }
 }
+/* The class lexically around `o` when chain element `e` names it, else nil (node_nesting's levels under `class expr::C`) */
+korb_value
+korb_cref_step_out(const struct korb_vm *vm, korb_value o, const uint32_t e)
+{
+    return korb_cref_match_step(vm, &o, e) ? o : KORB_NIL;
+}
 /* `self` when it is the class the baked lexical owner path names (the short names agree level by level), else nil */
 korb_value
 korb_cref_self_if_named(const struct korb_vm *vm, const korb_value self, const uint32_t path)
@@ -11222,10 +11228,11 @@ korb_sclass_body(CTX *c, korb_value *slots, NODE *body_entry, korb_value recv, k
      * exit — otherwise a `private` here leaks into the `def self.x` that follows. */
     const uint8_t saved_vis = VAL2CLASS(slots[0])->cur_visibility;
     VAL2CLASS(slots[0])->cur_visibility = 0;
+    const korb_value outer_cv = c->cvar_cref;    /* an eval(String) in a method: its frame names no class, the eval's @@ scope does */
     korb_cref_push(c);                           /* the body defines on the singleton, via self */
     korb_refine_push(c);                         /* `using` in a body ends with the body */
     c->def_definee = KORB_NIL;
-    c->cvar_cref = KORB_CLASS_P(slots[1]) ? slots[1] : KORB_FALSE;   /* @@x: the class around the body; false at the top level (raises) */
+    c->cvar_cref = KORB_CLASS_P(slots[1]) ? slots[1] : KORB_CLASS_P(outer_cv) ? outer_cv : KORB_FALSE;   /* @@x: the class around the body; false at the top level (raises) */
     c->carry_base = caller_base; c->carry_line_bits = korb_flink_line_bits(caller_line);   /* the body frame's link (see korb_class_body) */
     const RESULT br = korb_block_yield(c, slots + 1, body_entry, NULL, NULL, 0, &slots[0]);
     VAL2CLASS(slots[0])->cur_visibility = saved_vis;   /* re-read: the body may have moved the singleton */
@@ -25476,7 +25483,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     uint32_t cref_name = KORB_CLASS_P(cref) ? VAL2CLASS(cref)->name_sym : 0;
     korb_value cref_encl = cref_name ? VAL2CLASS(cref)->enclosing : KORB_NIL;
     /* instance_eval: the singleton has no name; a block made here keeps the caller's scope, as its body wrote it */
-    if (cref_name == 0 && KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton &&
+    if (cref_name == 0 && cref != KORB_NIL && (!KORB_CLASS_P(cref) || VAL2CLASS(cref)->is_singleton) &&   /* or 7 / :s: no singleton */
         KORB_CLASS_P(c->eval_outer_cref) && VAL2CLASS(c->eval_outer_cref)->name_sym != 0) {
         const KorbClass *const ok = VAL2CLASS(c->eval_outer_cref);
         cref_name = ok->lex_name ? ok->lex_name : ok->name_sym;
@@ -25880,7 +25887,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         const korb_value at = korb_singleton_attached(c, bcref);
         if (KORB_CLASS_P(at)) bcref = at;
     }
-    if (cref_name == 0 && KORB_CLASS_P(cref) &&
+    if (cref_name == 0 && (KORB_CLASS_P(cref) || (cref != KORB_UNDEF && cref != KORB_NIL)) &&   /* or 7 / :s (no singleton) */
         KORB_CLASS_P(bcref) && VAL2CLASS(bcref)->name_sym != 0) {
         cref_name = VAL2CLASS(bcref)->name_sym;
         cref_encl = VAL2CLASS(bcref)->enclosing;
@@ -25977,7 +25984,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     if (self_slot == NULL) {   /* @@x in eval(str, binding): the binding's class, not an instance_exec around the eval */
         const korb_value bv = VAL2BIND(*bind_slot)->cvar, bc = VAL2BIND(*bind_slot)->cref;
         c->cvar_cref = bv != 0 ? bv : korb_cvar_cref_or_top(KORB_CLASS_P(bc) ? bc : KORB_NIL);   /* taken in an instance_eval: its @@ class */
-    } else if (KORB_CLASS_P(cref) && VAL2CLASS(cref)->is_singleton) {   /* instance_eval(str): the receiver's singleton is no @@ scope, the caller's class is */
+    } else if (KORB_CLASS_P(cref) && (VAL2CLASS(cref)->is_singleton || cref != *self_slot)) {   /* instance_eval(str) (true / nil: their class): no @@ scope, the caller's class is */
         const korb_value bv = VAL2BIND(*bind_slot)->cvar;   /* called from an eval's code (nested): the class that eval had */
         c->cvar_cref = bv != 0 ? bv : korb_cvar_cref_or_top(KORB_CLASS_P(bcref) ? bcref : KORB_NIL);
     } else if (KORB_CLASS_P(cref)) c->cvar_cref = KORB_NIL;   /* class_eval(str): the class itself, not an enclosing instance_eval's */

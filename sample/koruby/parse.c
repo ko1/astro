@@ -3551,22 +3551,30 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
           strcmp(kp_cid_cstr(tc, ((const pm_constant_path_node_t *)cn->receiver)->name), "Module") == 0))) {
         uint32_t n;
         const uint32_t *const baked = kp_nesting_baked(tc, &n);
-        /* the innermost level a `class expr::C` body: its class comes from self (or the method entry) at run time */
-        uint32_t dyn_inner = 0;
-        for (const struct kp_frame *f = tc->frame; f && !dyn_inner; f = f->prev) {
-            if (f->class_name_sym != 0 || f->sclass_of_self) { dyn_inner = f->dyn_base_body; break; }
+        /* levels no name finds, taken from the frame's class at run time (node_nesting): (k << 2) | 1 = a `class expr::C`
+         * body at level k; (k << 2) | 2 = instance_eval(String)'s receiver, just outside the string's k levels */
+        uint32_t dyn_inner = 0, lv = 0;
+        bool sc = false;
+        for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
+            if (f->class_name_sym == 0 && !f->sclass_of_self) continue;
+            sc |= f->sclass_of_self;
+            if (f->dyn_base_body) { if (!sc) dyn_inner = (lv << 2) | 1u; break; }
+            lv++;
         }
-        if (tc->inst_eval_head) {                         /* instance_eval(String): headed by the receiver, if only blocks lie between */
-            bool top = true;
-            for (const struct kp_frame *f = tc->frame; f && f->prev; f = f->prev)
-                if (f->method_mid != 0 || f->dm_body || f->class_name_sym != 0 || f->sclass_of_self || f->anon_class_body) top = false;
-            if (top) dyn_inner = 2;
+        if (tc->inst_eval_head && dyn_inner == 0) {
+            bool ok = true;
+            lv = 0;
+            for (const struct kp_frame *f = tc->frame; f && f->prev; f = f->prev) {
+                if (f->dm_body || f->sclass_of_self || (f->anon_class_body && f->class_name_sym == 0)) ok = false;
+                if (f->class_name_sym != 0) lv++;
+            }
+            if (ok) dyn_inner = (lv << 2) | 2u;
         }
+        const bool dc = dyn_inner && (tc->frame->anon_cref_method || tc->frame->method_mid != 0);
         NODE *nn = ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n, dyn_inner,
-                                      dyn_inner ? -1 - tc->chain : INT32_MIN,
-                                      dyn_inner && tc->frame->anon_cref_method ? -4 - tc->chain : INT32_MIN);
+                                      dyn_inner ? -1 - tc->chain : INT32_MIN, dc ? -4 - tc->chain : INT32_MIN);
         if (dyn_inner) bake_add(tc, &nn->u.node_nesting.self_off);
-        if (dyn_inner && tc->frame->anon_cref_method) bake_add(tc, &nn->u.node_nesting.dc_off);
+        if (dc) bake_add(tc, &nn->u.node_nesting.dc_off);
         return nn;
     }
 
