@@ -13350,6 +13350,11 @@ korb_coerce_name(CTX *c, korb_value v)
             }
             return korb_sym_name(c->vm, VAL2CLASS(k)->name_sym);
         }
+        if (KORB_CLASS_P(k) && !VAL2CLASS(k)->name_sym) {   /* an anonymous class: its inspect "#<Class:0x…>" (CRuby) */
+            char ab[64];
+            const int al = snprintf(ab, sizeof ab, "#<%s:0x%016lx>", VAL2CLASS(k)->is_module ? "Module" : "Class", korb_inspect_addr(c, k));
+            return korb_sym_name(c->vm, korb_intern(c->vm, ab, (uint32_t)al));
+        }
     }
     return korb_type_name(v);                       /* builtins: String / Integer / ... */
 }

@@ -1424,6 +1424,7 @@ static int korb_file_default_ext_enc(CTX *c, korb_value *slots) {
 }
 
 static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t want, const korb_value buf);   /* builtins/io.c */
+static bool korb_io_mode_to_flags(const char *mode, int *out);   /* builtins/io.c */
 /* positional argument count: a trailing keyword Hash is not one (rb_scan_args "...:") */
 static uint32_t korb_file_pos_argc(const korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
@@ -1437,16 +1438,22 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_value opts = KORB_NIL;
     if (na >= 2 && KORB_HASH_P(KORB_SLICE_GET(a, na - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, na - 1)))
         { opts = KORB_SLICE_GET(a, na - 1); na--; }   /* keyword options, not a positional */
-    if (UNLIKELY(na > 3))                              /* path[, length[, offset]] */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..3)", na);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     slots[0] = pv;                                     /* park: the option walk dispatches */
     struct korb_open_args oa;
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa, a.p + KORB_FLINK_OFF));
-    if (UNLIKELY(!korb_mode_readable(oa.mode)))
+    if (UNLIKELY(!korb_mode_readable(oa.mode))) {      /* CRuby opens first: "w" truncates, then the read fails */
+        int fl;
+        if (korb_io_mode_to_flags(oa.mode, &fl)) {
+            uint32_t wl; const char *const wp = korb_str_cstr_len(slots[0], &wl);
+            const int wfd = open(wp, fl | O_CLOEXEC, 0666);
+            if (wfd < 0) return korb_raise_errno(c, slots + 1, errno, "rb_sysopen", wp);
+            close(wfd);
+        }
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for reading");
+    }
     bool has_len = false, has_off = false;
     korb_sword_t want = 0, off = 0;
     if (na >= 2) CHECK(korb_io_int_arg(c, slots + 1, KORB_SLICE_GET(a, 1), &has_len, &want));
@@ -1467,6 +1474,10 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const int e = errno;
         close(fd);
         return korb_raise_errno(c, slots + 2, e, "rb_io_seek", path);
+    }
+    if (UNLIKELY(na > 3)) {                            /* CRuby's io_read counts the args after the path, once opened */
+        close(fd);
+        return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", na - 1);
     }
     RESULT r;
     if (has_len) {                                                    /* bounded read */
@@ -1493,7 +1504,8 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const char *const bname = korb_io_bom_at(buf, (uint32_t)len, &blen);
         if (bname) { data += blen; len -= blen; enc = (int)korb_enc_index_for_name(c->vm, bname); }
     }
-    const bool univ_after = univ && oa.enc2 >= 0 && oa.enc2 != enc;   /* a transcoded read converts the decoded text */
+    /* CRuby decorates an ASCII-compatible source before transcoding, UTF-16 etc. after */
+    const bool univ_after = univ && oa.enc2 >= 0 && oa.enc2 != enc && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)enc);
     if (univ && !univ_after) { uint8_t skip = 0; len = korb_univ_nl_inplace(data, (uint32_t)len, &skip); }
     r = korb_str_new(c, slots + 1, data, (uint32_t)len);
     free(buf);
@@ -1559,7 +1571,10 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
     slots[1] = KORB_SLICE_GET(a, 1);
     if (!KORB_STRING_P(slots[1])) {                    /* CRuby writes obj.to_s */
-        const RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (UNLIKELY(!KORB_STRING_P(sr.value)) && AROH_IS_GC_OBJECT(slots[1]))   /* rb_obj_as_string: rb_any_to_s */
+            sr = korb_m_obj_to_s(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(slots + 2, 0));
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
             return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 1)));

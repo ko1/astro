@@ -240,12 +240,16 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             enc = sr.value;
         } else {
-            const korb_value nm = KORB_OBJECT_P(enc) ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
+            const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+            const bool is_enc = KORB_OBJECT_P(enc) && (!KORB_CLASS_P(encm) || korb_hdr_klass(enc) == encm);   /* any other @name holder is not one */
+            const korb_value nm = is_enc ? korb_ivar_get(c, enc, ID2SYM(korb_intern_lit(c->vm, "@name", 5))) : KORB_NIL;
             if (!KORB_STRING_P(nm)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, enc));
             enc = nm;
         }
     }
     { const KorbString *es = VAL2STR(enc);
+      if (UNLIKELY(memchr(korb_str_ptr(es), '\0', es->len) != NULL))
+          return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid encoding name (NUL byte)");
       uint32_t l = es->len < sizeof nbuf - 1 ? es->len : (uint32_t)sizeof nbuf - 1;
       memcpy(nbuf, korb_str_ptr(es), l); }
     /* A name no registry knows is an ArgumentError in CRuby, and an alias has to

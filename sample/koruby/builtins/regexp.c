@@ -3415,7 +3415,12 @@ static RESULT korb_m_re_union(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(rr.state != KORB_NORMAL)) { fclose(ms); free(buf); return rr; }
             if (UNLIKELY(!KORB_REGEXP_P(rr.value))) {
                 fclose(ms); free(buf);
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Regexp", korb_coerce_name(c, slots[4]));
+                if (rr.value == KORB_NIL)
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Regexp", korb_coerce_name(c, slots[4]));
+                char on[192], gn[192];
+                korb_class_qname_into(c, korb_class_obj_of(c, slots[4]), on, sizeof on);
+                korb_class_qname_into(c, korb_class_obj_of(c, rr.value), gn, sizeof gn);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Regexp (%s#to_regexp gives %s)", on, on, gn);
             }
             slots[4] = rr.value;
         }
