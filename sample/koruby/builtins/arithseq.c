@@ -192,7 +192,10 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
-    if (want_n) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
+    if (want_n) {
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
+        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
+    }
     const KorbArithSeq *as = VAL2ASEQ(KORB_REF_GET(self));   /* after the #to_int: it may have moved them */
     korb_value beginv, limv, stepv; bool excl;
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);

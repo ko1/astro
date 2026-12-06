@@ -602,6 +602,39 @@ class Rational
 end
 
 class Integer
+  # Integer#[] with a Range whose bounds are not Fixnum / nil (Float, Bignum, other): CRuby's int_aref1
+  private def __aref_range(r)
+    b = r.begin; e = r.end; x = r.exclude_end?
+    if b.nil?
+      return 0 if e < 0
+      e = __aref_bin(e, 1, :+) unless x
+      return 0 if (self & ((1 << e) - 1)) == 0
+      raise ArgumentError, "The beginless range for Integer#[] results in infinity"
+    end
+    c = b <=> e
+    c = c.nil? ? 1 : (c > 0 ? 1 : (c < 0 ? -1 : 0))
+    if !e.nil? && c < 0
+      len = __aref_bin(e, b, :-)
+      len = __aref_bin(len, 1, :+) unless x
+      (self >> b) & ((1 << len) - 1)
+    elsif c == 0
+      x ? 0 : self[b]
+    else
+      self >> b
+    end
+  end
+
+  # rb_int_plus / rb_int_minus: a non-Integer left side goes through y.coerce(x) (rb_num_coerce_bin)
+  private def __aref_bin(x, y, op)
+    return x.__send__(op, y) if Integer === x
+    unless y.respond_to?(:coerce)
+      yd = (nil.equal?(y) || true.equal?(y) || false.equal?(y) || Symbol === y || Float === y || (Integer === y && y.bit_length < 62)) ? y.inspect : y.class
+      raise TypeError, "#{yd} can't be coerced into #{x.class}"
+    end
+    p, q = y.coerce(x)
+    p.__send__(op, q)
+  end
+
   # numeric.rb's upto / downto loop, taken when an Integer operator was redefined: `until from > to`,
   # a nil answer is ArgumentError (rb_cmperr_reason)
   private def __iter_generic(to, up)

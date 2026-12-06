@@ -987,8 +987,15 @@ static RESULT korb_idx_name_err_k(CTX *c, korb_value *slots, const char *nm, uin
 }
 static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint32_t nl) {
     char buf[1024]; size_t o = 0;
-    for (uint32_t i = 0; i < nl && o + 2 < sizeof buf; i++) {
-        if (nm[i] == '\0') { buf[o++] = '\\'; buf[o++] = '0'; } else buf[o++] = nm[i];
+    for (uint32_t i = 0; i < nl && o + 4 < sizeof buf; i++) {
+        const unsigned char b = (unsigned char)nm[i];
+        if (b == '\0') { buf[o++] = '\\'; buf[o++] = '0'; continue; }
+        if (b < 0x80) { buf[o++] = (char)b; continue; }
+        const uint32_t cl = b >= 0xF5 ? 0 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC2 ? 2 : 0;   /* a byte that is not valid UTF-8 shows as \xHH (CRuby) */
+        uint32_t k = 1;
+        while (cl && k < cl && i + k < nl && ((unsigned char)nm[i + k] & 0xC0) == 0x80) k++;
+        if (cl && k == cl && o + cl < sizeof buf) { memcpy(buf + o, nm + i, cl); o += cl; i += cl - 1; }
+        else o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x%02X", b);
     }
     return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
 }

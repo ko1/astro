@@ -1345,10 +1345,11 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
          * caller forgot the length) */
         if (UNLIKELY(KORB_SLICE_LEN(a) == 2 || (KORB_SLICE_LEN(a) == 3 && !FIXNUM_P(KORB_SLICE_GET(a, 0)) && !KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)))))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)",
-                              korb_type_name(KORB_SLICE_GET(a, 0)));
+                              korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* nil / true / false by name (CRuby) */
         if (UNLIKELY(KORB_SLICE_LEN(a) < 3 || !korb_to_index(KORB_SLICE_GET(a, 0), &start) || !korb_to_index(KORB_SLICE_GET(a, 1), &dellen))) {
+            korb_sword_t dummy;
             for (uint32_t k = 0; k < 2 && KORB_SLICE_LEN(a) >= 3; k++)
-                if (KORB_BIGNUM_P(KORB_SLICE_GET(a, k)) && korb_big_over_long(KORB_SLICE_GET(a, k))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                if (!korb_to_index(KORB_SLICE_GET(a, k), &dummy)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, k));
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
         }
         start_arg = start;
@@ -1363,7 +1364,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
     const uint32_t nafter = KORB_SLICE_LEN(a) - (repl_pos + 1);
     const bool src_is_range = (nafter == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, repl_pos + 1)));
     if (UNLIKELY(nafter == 1 && repl_pos == 1 && !src_is_range))   /* (range, str, X): X must be a Range */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_type_name(KORB_SLICE_GET(a, 2)));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Range)", korb_coerce_name(c, KORB_SLICE_GET(a, 2)));
     if (UNLIKELY(!(nafter == 0 || src_is_range || (nafter == 2 && repl_pos == 2))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2, 3, or 5)", (unsigned)KORB_SLICE_LEN(a));
     if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length %ld", (long)dellen);   /* str_check_beg_len: before the index */
@@ -1402,8 +1403,10 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         roff = (uint32_t)si; rn = (uint32_t)sl;
     } else if (nafter == 2) {                              /* 5-arg form: str[str_index, str_length] */
         korb_sword_t si, sl;
-        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, repl_pos + 1), &si) || !korb_to_index(KORB_SLICE_GET(a, repl_pos + 2), &sl)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, repl_pos + 1), &si)))
+            return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, repl_pos + 1));
+        if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, repl_pos + 2), &sl)))
+            return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, repl_pos + 2));
         const korb_sword_t si_arg = si;                    /* CRuby names the index as written */
         if (si < 0) si += rn;
         if (UNLIKELY(si < 0 || si > (korb_sword_t)rn)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)si_arg);
@@ -1428,6 +1431,7 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
      * while both operands still hold their original bytes. */
     uint32_t newenc = KORB_STR_ENC(KORB_REF_GET(self));
     const bool enc_ok = korb_str_enc_combine(c->vm, KORB_REF_GET(self), repl, &newenc);
+    if (UNLIKELY(!enc_ok)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(repl));
     uint32_t sufoff = (uint32_t)(start + dellen), suflen = bn - sufoff;
     uint32_t newlen = (uint32_t)start + rn + suflen;
     if (KORB_SLICE_GET(a, repl_pos) != KORB_REF_GET(self)) {   /* EXPERIMENT BYTESPLICE: in place, only the suffix moves (protoboeuf: the whole buffer twice a submessage) */
