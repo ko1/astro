@@ -8489,7 +8489,8 @@ static bool korb_module_has(const korb_value mod, const korb_value anc, const in
     return false;
 }
 static bool korb_class_has_ancestor(korb_value klass, korb_value anc) {
-    struct korb_modhas_seen seen = { .n = 0 };
+    struct korb_modhas_seen seen;   /* no initializer: it would zero 4 KB on every call (is_a?, protected checks) */
+    seen.n = 0;
     while (KORB_CLASS_P(klass)) {
         if (korb_module_has(klass, anc, 0, &seen)) return true;
         klass = VAL2CLASS(klass)->superclass;
