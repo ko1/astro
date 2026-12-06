@@ -581,11 +581,12 @@ class NameError
   def initialize(msg = nil, name = nil, receiver: UNSET__)
     super(msg)
     @__name = name
+    @__lvars = __korb_caller_lvars
     unless receiver.equal?(UNSET__); @__receiver = receiver; @__has_recv = true; end
   end
   # the local variables in scope where a bare name missed (did_you_mean's
   # VariableNameChecker suggests from them); [] for any other NameError
-  def local_variables = (@__lvars || []).dup
+  def local_variables = @__lvars || []
 end
 class NoMethodError
   def initialize(msg = nil, name = nil, args = nil, priv = false, receiver: NameError::UNSET__)

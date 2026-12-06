@@ -3479,6 +3479,8 @@ kp_note_block_given_ref(struct kp_ctx *const tc, const pm_call_node_t *const cn)
 static NODE *
 transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
 {
+    /* CRuby: such a frame does not fit the 1 MB VM stack (SystemStackError entering it) */
+    if (UNLIKELY(tc->in_eval && cn->arguments != NULL && cn->arguments->arguments.size > 130000)) tc->c->vm->parse_wide_call = true;
     kp_note_block_given_ref(tc, cn);
     if (cn->receiver == NULL) {
         return transduce_func_call(tc, cn);

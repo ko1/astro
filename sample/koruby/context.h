@@ -1613,6 +1613,7 @@ struct korb_vm {
     uint32_t boot_repo_from, boot_repo_end;   /* code repo the boot registered (rubygems, -r): a PG bake makes them no PGSD */
     bool parse_inst_eval;         /* the eval(String) being parsed is instance_eval's: its Module.nesting is headed by the receiver */
     bool parse_anon_cref;        /* the eval(String) being parsed runs under an unnamed class (class_eval) */
+    bool parse_wide_call;         /* the eval'd string has a call with more arguments than CRuby's VM stack holds */
     bool parse_cref_top;          /* … or under the top-level cref (Kernel#eval of a top-level binding) */
     int32_t parse_eval_trio;      /* … in a method keeping its block: that block trio's frame offset (-1: none) */
     struct korb_file_locals { uint32_t fsym; const struct korb_locals_info *li; } *file_locals;   /* a file's top-level local names (Proc#binding) */
