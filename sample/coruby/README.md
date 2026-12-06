@@ -75,7 +75,9 @@ make test STRESS=1 RUBY=...                        # BARUBY_GC_STRESS=1 など�
 `make test`（手元、GC=mark）:
 - 12/06 朝の 2 回目（node の子を slots に積んでいた版）: 通過 745,174・失敗 47,230、ファイルごと落ちた 28、時間切れ 15。その後の修正で、落ちた 28 件のうち 19 件は落ちなくなりました（検査付きのビルドで確認）。残りは、比較の遅い経路（`korb_cmp_rest` → `korb_recv_desc` で解放済みらしいオブジェクトを読む。`1.step(3, "1") {}` で再現し、koruby は正しい）、`Array#pack` 3 件、`` Kernel#` ``、Class の表示名の send 1 件です。
 - node の子を積まない変更（M3b）の途中: koruby（手元、87405786e）に無い失敗 530 行・36 ファイル、落ちた 2（binding の 2 件、前からあるもの）、時間切れ 14。
-- 40362d7f3・999b0fdf8 で `make test` を流した記録はありません。
+- 50040db62（12/06 夕、M3c）: 上の 53 ファイルだけを流し直し、koruby に無い失敗は 79 行・12 ファイル（Digest の lib 取り違えと、legacy の作業欄を普通の C の send が上書きする 2 種を直した）。53 ファイルの外は流していない。残りの内訳は trial README の M3c 節。
+- 40362d7f3・999b0fdf8・50040db62 で全体の `make test` を流した記録はありません。
+- 未記録の注意（docs 作成時に見つけた、未確認）: `regen.sh` は変換元の koruby の commit を固定しない。coruby 用の既知の失敗の一覧（KNOWN_FAIL）はまだ無い。`gc_mark.c` に PURGE が無いので、STRESS の PURGE は効かない。
 - `make test STRESS=1`・`make test-gc`・`make rubyspec` を coruby で流した記録はありません。
 
 分かっている制限:
