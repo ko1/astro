@@ -13501,6 +13501,13 @@ korb_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
         else {
             v = scratch[0];                              /* #name ran Ruby: re-read the (moved) class */
             if (VAL2CLASS(v)->name_sym) { korb_class_qname_into(c, v, nm, sizeof nm); snprintf(buf, sz, "%s %s", kind, nm); }
+            else if (korb_refinement_target(c->vm, v) != KORB_NIL) {   /* "#<refinement:String@#<Module:0x…>>" */
+                char tn[96], on[96];
+                const korb_value own = korb_class_ivar_get(v, ID2SYM(korb_intern_lit(c->vm, "@__refine_owner", 15)));
+                korb_desc_inspect(c, korb_refinement_target(c->vm, v), tn, sizeof tn);
+                korb_desc_inspect(c, own, on, sizeof on);
+                snprintf(buf, sz, "%s #<refinement:%s@%s>", kind, tn, on);
+            }
             else snprintf(buf, sz, "%s #<%s:0x%016zx>", kind, VAL2CLASS(v)->is_module ? "Module" : "Class", korb_inspect_addr(c, v));
         }
         return buf;

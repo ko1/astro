@@ -1444,6 +1444,10 @@ static RESULT korb_param_push2(CTX *c, korb_value *slots, korb_ref res, const ch
     CHECK(korb_ary_push_val(c, slots + 1, sub, ID2SYM(name)));
     return korb_ary_push_val(c, slots + 1, res, KORB_REF_GET(sub));
 }
+static bool korb_ary_first_last_p(struct korb_vm *const vm, const struct korb_method *const km) {
+    if (km->owner != korb_builtin_class_obj(vm, KORB_C_ARRAY)) return false;
+    return km->mid == korb_intern_lit(vm, "first", 5) || km->mid == korb_intern_lit(vm, "last", 4);
+}
 /* Method/UnboundMethod#parameters — C methods are nameless: variadic → [[:rest]],
  * fixed-arity → [[:req]]×n; ISEQ → positional kinds (names not retained). */
 /* Push `km`'s parameter descriptors into `res` — shared by Method#parameters and
@@ -1464,7 +1468,10 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
     }
     if (km->kind == KORB_METHOD_ATTR_R) return RESULT_OK(KORB_REF_GET(res));
     if (km->kind == KORB_METHOD_BUILTIN || km->kind == KORB_METHOD_CFUNC) {
-        if (km->params_cnt < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }
+        if (km->params_cnt < 0 && korb_ary_first_last_p(c->vm, km)) {   /* array.rb in CRuby: first(n = unspecified) */
+            CHECK(korb_param_push2(c, slots + 1, res, "opt", korb_intern_lit(c->vm, "n", 1)));
+        }
+        else if (km->params_cnt < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }
         else for (int32_t i = 0; i < km->params_cnt; i++) CHECK(korb_param_push(c, slots + 1, res, "req"));
         return RESULT_OK(KORB_REF_GET(res));
     }

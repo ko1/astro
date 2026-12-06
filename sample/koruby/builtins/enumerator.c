@@ -333,7 +333,7 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
     RESULT br = korb_send_impl(c, slots + 7, korb_intern_lit(vm, "call", 4), 0, 1, NULL, NULL, NULL);
     if (br.state == KORB_RAISE && KORB_EXC_P(br.value) && VAL2EXC(br.value)->etype == KORB_E_STOP_ITERATION) {
         /* another (outer) generator's bound passes through this drive */
-        if (VAL2EXC(br.value)->gen_bound &&
+        if (!VAL2EXC(br.value)->gen_bound ||   /* a StopIteration the generator body raised propagates (CRuby) */
             korb_exc_ivar_get(br.value, ID2SYM(korb_intern_lit(vm, "@__gen_owner", 12))) != slots[3]) return br;
         return RESULT_OK(slots[2]);                           /* hit the bound (or natural end) → collector */
     }
@@ -349,6 +349,7 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
         const NODE *const gbody = KORB_PROC_P(gp) ? VAL2PROC(gp)->iseq : NULL;
         if (c->break_blk != NULL && c->break_blk != gbody) return br;
         c->break_blk = NULL;
+        return korb_raise(c, slots + 7, KORB_E_LOCALJUMP, 0, "break from proc-closure");   /* the generator's block has no frame to break out of */
     }
     if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
     /* Streaming each (limit -2) wants the generator block's OWN return value —

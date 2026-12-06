@@ -1374,16 +1374,16 @@ user 2026-11-27: 「やることない時の常時 todo としてカバレッジ
 - [P3][S] cov_branch19_1128.rb:ar88（254 行）: a[(1..4).step(o)]（o は to_int を持つ非数値 step）が CRuby TypeError "no implicit conversion of Enumerator into Integer"（ArithmeticSequence にならない）、koruby は ArithmeticSequence 扱いで RangeError "((1..4).step(4)) out of range"。
 - [P3][S] cov_branch19_1128.rb:ml38（294 行）: [1, 2] * o（o.to_int が 2**70）が CRuby RangeError "bignum too big to convert into 'long'"、koruby ArgumentError "argument too big"。
 - [P3][S] cov_branch19_1128.rb:ml67（322 行）: [1, 2] * Rational(3, 2) が CRuby [1, 2]（Numeric#to_int 経由で 1）、koruby TypeError "no implicit conversion of Rational into Integer"。
-- [P3][S] cov_branch19_1128.rb:rf21（408 行）: Module#refine のブロックは CRuby では引数を受け取らない（|x| が nil で x.equal?(self) は false）、koruby は refinement を引数に渡す（true）。
-- [P3][S] cov_branch19_1128.rb:rf28（416 行）: import_methods(Comparable) の ArgumentError が CRuby "…Comparable#between?"、koruby "…Comparable#<"（最初に見つかるメソッドの順が違う）。
-- [P3][S] cov_branch19_1128.rb:rf36/rf37（424-425 行）: refinement の inspect が CRuby "#<refinement:String@#<Module:…>>"、koruby "#<Module:…>"（NoMethodError の文言に出る）。Refinement.instance_methods(false) が CRuby [:target]、koruby [:import_methods, :include, :instance_methods, :prepend, :target]。
-- [P3][S] cov_branch19_1128.rb:en26（459 行）: Enumerator.new { |y| y << 1; break :brk } の to_a が CRuby LocalJumpError "break from proc-closure"、koruby は [1] を返す。
-- [P3][S] cov_branch19_1128.rb:en38（471 行）: ジェネレータの中の raise StopIteration を to_a が、CRuby は StopIteration のまま伝える、koruby は [1] で正常終了として握りつぶす。
-- [P3][S] cov_branch19_1128.rb:pm04（506 行）: [].method(:first).parameters が CRuby [[:opt, :n]]（Ruby で書かれた組み込み）、koruby [[:rest]]。
-- [P3][S] cov_branch19_1128.rb:pm37（563 行）: Method#to_proc.parameters(lambda: false) が CRuby は必須引数も :opt、koruby は :req のまま。
-- [P3][S] cov_branch19_1128.rb:ex31/ex36/ex37/ex79（617, 622, 623, 665 行）: Exception.new("a", "b")・e.exception("a", "b")・SystemExit.new(1, 2, 3) が CRuby ArgumentError "wrong number of arguments (given 2, expected 0..1)"、koruby は受け付ける。e.exception(e).equal?(e) が CRuby true、koruby false。
-- [P3][S] cov_branch19_1128.rb:ex81（667 行）: UncaughtThrowError.new(:t, 1, "m %p").message が CRuby "m :t"、koruby "uncaught throw nil"。
-- [P3][S] cov_branch19_1128.rb:exc1（707 行）: SignalException.new("NOPE") の ArgumentError が CRuby "unsupported signal 'SIGNOPE'"、koruby "unsupported name 'NOPE'"。
+- [x] 2026-12-06 cov_branch19_1128.rb:rf21（408 行）: Module#refine のブロックは CRuby では引数を受け取らない（|x| が nil で x.equal?(self) は false）、koruby は refinement を引数に渡す（true）。 → Module#refine のブロックに引数を渡さない（todoAP）。
+- [P3][S] cov_branch19_1128.rb:rf28（416 行）: import_methods(Comparable) の ArgumentError が CRuby "…Comparable#between?"、koruby "…Comparable#<"（最初に見つかるメソッドの順が違う）。 （2026-12-06 todoAP: 未修正。CRuby の id table の走査順に依存し、再現するには順序の模倣が要るので見送り）
+- [x] 2026-12-06 cov_branch19_1128.rb:rf36/rf37（424-425 行）: refinement の inspect が CRuby "#<refinement:String@#<Module:…>>"、koruby "#<Module:…>"（NoMethodError の文言に出る）。Refinement.instance_methods(false) が CRuby [:target]、koruby [:import_methods, :include, :instance_methods, :prepend, :target]。 → NoMethodError の受け手の文言を refinement の inspect に、Refinement.instance_methods(false) を [:target]、import_methods を private に（todoAP）。
+- [x] 2026-12-06 cov_branch19_1128.rb:en26（459 行）: Enumerator.new { |y| y << 1; break :brk } の to_a が CRuby LocalJumpError "break from proc-closure"、koruby は [1] を返す。 → Enumerator.new のブロックの break は LocalJumpError "break from proc-closure"（todoAP）。
+- [x] 2026-12-06 cov_branch19_1128.rb:en38（471 行）: ジェネレータの中の raise StopIteration を to_a が、CRuby は StopIteration のまま伝える、koruby は [1] で正常終了として握りつぶす。 → ジェネレータの本体が raise した StopIteration は握りつぶさず伝える（todoAP）。
+- [x] 2026-12-06 cov_branch19_1128.rb:pm04（506 行）: [].method(:first).parameters が CRuby [[:opt, :n]]（Ruby で書かれた組み込み）、koruby [[:rest]]。 → Array#first / #last の parameters を [[:opt, :n]] に。他の Ruby 書きの組み込み（sample など）は未対応（todoAP）。
+- [x] 2026-12-06 cov_branch19_1128.rb:pm37（563 行）: Method#to_proc.parameters(lambda: false) が CRuby は必須引数も :opt、koruby は :req のまま。 → 再現せず（todoAF などで修正済み）。
+- [x] 2026-12-06 cov_branch19_1128.rb:ex31/ex36/ex37/ex79（617, 622, 623, 665 行）: Exception.new("a", "b")・e.exception("a", "b")・SystemExit.new(1, 2, 3) が CRuby ArgumentError "wrong number of arguments (given 2, expected 0..1)"、koruby は受け付ける。e.exception(e).equal?(e) が CRuby true、koruby false。 → 再現せず（修正済み）。
+- [x] 2026-12-06 cov_branch19_1128.rb:ex81（667 行）: UncaughtThrowError.new(:t, 1, "m %p").message が CRuby "m :t"、koruby "uncaught throw nil"。 → 再現せず（修正済み）。
+- [x] 2026-12-06 cov_branch19_1128.rb:exc1（707 行）: SignalException.new("NOPE") の ArgumentError が CRuby "unsupported signal 'SIGNOPE'"、koruby "unsupported name 'NOPE'"。 → SignalException.new の未知の名前は "unsupported signal 'SIG…'"（todoAP）。
 - [P3][S] cov_branch20_1128.rb:tr_bad_rng（9 行）: tr("c-a") の ArgumentError が CRuby `invalid range "c-a" in string transliteration`、koruby は範囲の文字列なし。
 - [P3][S] cov_branch20_1128.rb:tr_mb_del（19 行）: "こんにちは".delete("ん-ち") の逆順範囲（ん U+3093 > ち U+3061）が CRuby ArgumentError、koruby は範囲を黙って空にして何も消さない。
 - [P3][S] cov_branch20_1128.rb:tr_sym/tr_type/tr_type2（46-48 行）: tr に Symbol/Integer/nil を渡した TypeError が CRuby "no implicit conversion of Symbol into String" 等、koruby は "no implicit conversion into String"（型名なし）。

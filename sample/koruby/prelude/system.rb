@@ -2257,7 +2257,7 @@ class SignalException < Exception
       raise ArgumentError, "wrong number of arguments (given 2, expected 1)" unless msg.nil?
       nm = sig.to_s.sub(/\ASIG/, "")
       n = Signal.list[nm]
-      raise ArgumentError, "unsupported name '#{sig}'" if n.nil?
+      raise ArgumentError, "unsupported signal 'SIG#{nm}'" if n.nil?
       @signo = n
       @signm = "SIG#{nm}"
     else
