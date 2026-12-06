@@ -1021,6 +1021,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
             if (scalar == KORB_NIL && korb_responds_to_coerce(c, slots + 1, slots[0], to_ary_id)) {   /* #to_ary: Array → recurse */
                 RESULT r = korb_send_impl(c, slots + 1, to_ary_id, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { rr = r; goto done; }
+                if (UNLIKELY(r.value != KORB_NIL && !KORB_ARRAY_P(r.value))) { rr = korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Array", "to_ary"); goto done; }
                 if (KORB_ARRAY_P(r.value)) {
                     /* CRuby detects the recursion on the element itself: a #to_ary that answers a fresh [self] */
                     if (((AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_JOIN_VISITING) { rr = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "recursive array join"); goto done; }
@@ -1092,7 +1093,7 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 slots[0] = sv;
                 const RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");   /* nil too: "gives nil" */
                 sv = sr.value;
             }
             if (UNLIKELY(!KORB_STRING_P(sv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
