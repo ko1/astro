@@ -435,6 +435,7 @@ static RESULT korb_m_set_psubset(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_set_psuperset(CTX *c, korb_value *slots, korb_ref self, korb_slice a){ return korb_set_rel(c, slots, self, a, 3); }
 static RESULT korb_m_set_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
+    if (o == KORB_REF_GET(self)) return RESULT_OK(KORB_TRUE);   /* CRuby's set_i_eq: a set that holds itself is not found by its new hash */
     if (!KORB_SET_P(o)) return RESULT_OK(KORB_FALSE);
     if (SELF_SET->by_identity != VAL2SET(o)->by_identity) return RESULT_OK(KORB_FALSE);   /* compare_by_identity differs */
     if (VAL2ARY(SELF_SET->elems)->len != VAL2ARY(VAL2SET(o)->elems)->len) return RESULT_OK(KORB_FALSE);
