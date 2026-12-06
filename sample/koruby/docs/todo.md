@@ -657,9 +657,16 @@
 
 - [x] [P3][S] **sp3 で codeql/run.sh を流すと borrow-into-gc-call が 3 件出る（手元は 0、同じソース 7c6267730）** — **原因が分かり、閉じた（2026-12-05）**。trace したビルドが libprism.a を作り直すと（prism/build/.koruby_rev が書き直されたとき）prism の本体が DB に入り、koruby が設定しない callback（encoding / lex / shebang / stream）と pm_visit_node の visitor の関数ポインタ呼び出しが「GC しうる」に数えられて pm_parse が may-GC になっていた。手元でも同じ条件で 3 件出ることを確かめた。koruby が渡す visitor は kp_*_visit（AST を辿るだけ）なので 0 件が正しい。run.sh で prism を trace の外でビルドするようにした（codeql/RULES.md）。元の記述: korb_bi_eval_body_in・korb_eval_binding_core・korb_eval_str_self が korb_str_ptr の bytes を koruby_parse_source_at / koruby_parse_binding_eval に渡す所。sp3 では PATH の ruby が古く、koruby_gen.rb が `it` で落ちるので gate の ruby を PATH の先に置いて流した。ビルドの何か（parse 側の構成か、koruby_regex.so の有無で nogc.qll の閉包が変わるか）が手元と違う。どちらの結果が正しいかは未確認（2026-12-04、trials/2026-12-04-codeql-widen/codeql_cq3.log）。
 - [P3][S] **codeql addr_value_after_gc はクラスが動かない前提で、メソッド探索の `out_def`（と cvar の `front_out`）を追わない**: copy / copy_gen（ピン領域あり）では正しい。ピン領域の無い backend ではクラスも動くので、korb_send.c の send 経路（korb_send_cached_full・korb_call_cached_in・korb_send_impl_vis・korb_send_new_cascade・korb_refined_dispatch）が may-GC の呼び出しをまたいで C の局所変数に持つ def_class は古くなりうる（2026-12-04 に 11 か所、trials/2026-12-04-codeql-widen）。その backend を gate で回すようになったら、ここを直すか、その backend をやめる。
-- [P1][S][推定] **ruby-bench の string_malloc_pressure で最大 RSS 59.8 GB（CRuby 0.58 GB）、反復 0.7〜27 s**: run 99（91531c570）は String.new(capacity:) の容量を
+- [x] 2026-12-06 修正（16 KiB 以上の String のバッファを copy_gen の動かない malloc 領域（aro_gc_alloc_byte_pinned_raw）に置き、copy_gen はその確保を major の閾値に数え、生き残った分を live に足す。縮小した再現（64 KiB × 200 × 50 を保持、8 回）で最大 RSS 3.7 GB 超（上限 4G で頭打ち）→ 116 MB、CRuby 53〜62 MB。rubyharness t/hand/str_large_buf_gc_1206.rb）
+  原因: バッファは malloc でなく GC ヒープにあり（GC は数えて回っていた）、コピーのたびに全ページが実メモリになる。加えて copy_gen の 4 領域は使い終わった半分を返さない（下の項目）。
+  [P1][S] **ruby-bench の string_malloc_pressure で最大 RSS 59.8 GB（CRuby 0.58 GB）、反復 0.7〜27 s**: run 99（91531c570）は String.new(capacity:) の容量を
   確保せず 7 ms・0.1 GB。ab06093c2 で容量を確保するようになってから。捨てた String の容量の malloc を GC が数えていない（malloc 圧で GC が走らない）か、
   解放されていないかは未確認。sp4 の status v80（37eb5ab59、trials/2026-12-02-koruby-status-v80/logs/sp4/all-r1/string_malloc_pressure.koruby.log）（2026-12-03）。
+- [P2][M][推定] **copy_gen は使い終わった半分を OS に返さず、若い世代は上限なしに倍々で広がる（RSS = 4 領域それぞれの最大値の合計）**: 若い 2 半分・古い 2 半分とも
+  madvise(DONTNEED) は PURGE のときだけ。生き残りの多い確保が続くと若い世代が 8M→32M→128M→512M と広がり（ARO_GC_YOUNG_LOG）、古い世代は major の閾値（live の 2 倍）まで伸びる。
+  12/06 の修正前、64 KiB の String を 200 × 20 個保持する構築を繰り返すと最大 RSS が 200→318→845→1075→1591→…→2743 MB（14 回、止まらない）、200 × 50 個で 3742 MB（上限 4G で頭打ち）。
+  大きな String は 12/06 に malloc 領域へ移したので、この形はもう出ない。小さいオブジェクト（Array の要素や 16 KiB 未満の String）を大量に保持する形では残るはず（未計測）。
+  返すか上限を付けるかは、再確保のページフォールトとの兼ね合いで性能を測って決める（2026-12-06、todoP）。
 - [P3][S][推定] **rspec-core の「memory leaks」の例で、例の ivar（before_all / after_all の値）が GC の後も残る（gem の回帰検査、11/04 は一致）**:
   rspec-core の spec/rspec/core/example_spec.rb:472（`GC.start(full_mark: true, immediate_sweep: true)` を 20 回してから ObjectSpace で数える）が
   koruby は `["after_all", "before_all"]` が残り、CRuby は `[]`。37eb5ab59・171e0e772 とも毎回。似た形の小さい再現（トップレベルから呼んだメソッドの中で作った proc が
