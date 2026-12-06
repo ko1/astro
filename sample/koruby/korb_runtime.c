@@ -24414,7 +24414,7 @@ korb_gvar_readonly_p(const char *const r)
         return true;
     /* the prelude reaches these through __set_gvar, which bypasses the check */
     static const char *const ro_names[] = { "$-a", "$-l", "$-p", "$LOADED_FEATURES",
-                                            "$LOAD_PATH", "$FILENAME", "$:", "$-I", NULL };
+                                            "$LOAD_PATH", "$FILENAME", "$:", "$-I", "$*", NULL };
     for (uint32_t i = 0; ro_names[i]; i++) if (strcmp(r, ro_names[i]) == 0) return true;
     return false;
 }

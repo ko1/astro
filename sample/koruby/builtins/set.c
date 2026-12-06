@@ -3348,7 +3348,8 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
     { const RESULT dr = korb_autoload_unregister(c, slots, KORB_REF_GET(self), id);   /* no value yet: drop the registration */
       if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
       if (dr.value != KORB_NIL) { vm->const_serial++; return RESULT_OK(KORB_NIL); } }
-    return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s not defined", korb_sym_name(vm, id));
+    { char qn[256]; korb_class_desc_into(c, KORB_REF_GET(self), qn, sizeof qn);
+      return korb_raise(c, slots, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(vm, id)); }
 }
 /* Module#const_defined?(sym|str) — flat table membership. */
 /* Module#private_constant(*names) / #public_constant(*names). */
@@ -3445,10 +3446,11 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
         const uint32_t whole_len = s->len;                /* "", "A::", "::" name the whole string in the error */
         /* scoped name "A::B::C" / leading "::Top": each segment is resolved in
          * the namespace the previous one named, exactly like `A::B::C` would. */
-        if (len >= 2 && p[0] == ':' && p[1] == ':') { p += 2; len -= 2; }
+        bool top = false;
+        if (len >= 2 && p[0] == ':' && p[1] == ':') { p += 2; len -= 2; top = true; }
         if (len == 0 || (len >= 2 && p[len - 2] == ':' && p[len - 1] == ':'))   /* checked before any lookup (CRuby) */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len);
-        slots[0] = KORB_REF_GET(self);                   /* the current namespace (rooted) */
+        slots[0] = top ? korb_builtin_class_obj(vm, KORB_C_OBJECT) : KORB_REF_GET(self);   /* the current namespace (rooted); a leading :: starts at Object */
         uint32_t seg = 0;
         for (uint32_t i = 0; i <= len; i++) {
             if (i != len && !(i + 1 < len && p[i] == ':' && p[i + 1] == ':')) continue;

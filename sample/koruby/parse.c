@@ -262,7 +262,7 @@ static NODE *build_const_set(struct kp_ctx *tc, uint32_t name_cid, NODE *val);
 /* A few globals normalize what they store. */
 static NODE *kp_gvar_coerce_wrap(struct kp_ctx *tc, const uint32_t name, NODE *const val) {
     const char *const rn = korb_sym_name(tc->c->vm, name);
-    if (strcmp(rn, "$VERBOSE") == 0 || strcmp(rn, "$DEBUG") == 0) return ALLOC_node_gvar_coerce(tc->na, 0, val);
+    if (strcmp(rn, "$VERBOSE") == 0) return ALLOC_node_gvar_coerce(tc->na, 0, val);
     if (strcmp(rn, "$.") == 0) return ALLOC_node_gvar_coerce(tc->na, 1, val);
     if (strcmp(rn, "$0") == 0) return ALLOC_node_gvar_coerce(tc->na, 2, val);
     return val;
