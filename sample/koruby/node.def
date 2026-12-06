@@ -3229,6 +3229,8 @@ korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown
     if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
                           korb_coerce_name(c, val));
+    if (strcmp(gn, "$-i") == 0 && val != KORB_NIL && !KORB_STRING_P(val))   /* the in-place suffix: a String or nil */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, val));
     if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
     if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
