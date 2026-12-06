@@ -1544,6 +1544,8 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 const RESULT r = korb_check_funcall(c, slots + 2, &cv, to_ary_id);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (r.value == KORB_TRUE && KORB_ARRAY_P(cv)) { slots[1] = cv; done = true; }
+                else if (UNLIKELY(r.value == KORB_TRUE && cv != KORB_NIL && cv != slots[1]))   /* #to_ary gave a non-Array */
+                    return korb_raise_conv_mismatch(c, slots + 2, slots[1], cv, "Array", "to_ary");
             }
             const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
                 ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;
@@ -1560,14 +1562,21 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
             }
             if (UNLIKELY(!done))                              /* neither Array-like nor iterable */
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", KORB_OBJECT_P(KORB_SLICE_GET(a, j)) ? korb_coerce_name(c, KORB_SLICE_GET(a, j)) : korb_type_name(KORB_SLICE_GET(a, j)));
+            {
+                char cn[256];                                 /* the class as inspect shows it ("#<Class:0x…>" when anonymous) */
+                slots[2] = KORB_SLICE_GET(a, j);
+                const RESULT kr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "class", 5), 0, 0, NULL, NULL, NULL);
+                if (kr.state == KORB_NORMAL && KORB_CLASS_P(kr.value)) korb_class_desc_into(c, kr.value, cn, sizeof cn);
+                else snprintf(cn, sizeof cn, "%s", korb_type_name(KORB_SLICE_GET(a, j)));
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (must respond to :each)", cn);
+            }
         }
         CHECK(korb_ary_push_val(c, slots + 2, cargs, slots[1]));
     }
     const uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
     slots[1] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots + 2, n)) : KORB_NIL;   /* dst */
     korb_ref dst = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n && i < VAL2ARY(KORB_REF_GET(self))->len; i++) {   /* the block may shrink self (CRuby stops) */
         slots[2] = UNWRAP(korb_ary_new(c, slots + 3, k + 1));              /* row at slots[2] */
         korb_ref row = KORB_REF_AT(&slots[2]);
         CHECK(korb_ary_push_val(c, slots + 3, row, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
@@ -1576,6 +1585,10 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (block != NULL) {
             const KorbArray *const ra = VAL2ARY(slots[2]);
             RESULT r;
+            if (UNLIKELY(ra->len > 8 && def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && korb_entry_params_cnt(block) >= 2 &&
+                         !korb_entry_has_rest(block) && korb_entry_opt_defaults(block) == NULL &&
+                         (uint32_t)korb_entry_params_cnt(block) != ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
+                return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)korb_entry_params_cnt(block));
             if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
                          korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
                          korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */

@@ -1464,8 +1464,12 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self
               continue;
           }
           if (nm && strcmp(nm, "allocate") == 0) continue; }   /* no equivalent body to install */
+        char cnm[256];   /* the singleton: "#<Class:V3>" (CRuby) */
+        { const korb_value att = korb_singleton_attached_vm(c->vm, slots[0]);
+          if (KORB_CLASS_P(att)) { char an[200]; korb_class_desc_into(c, att, an, sizeof an); snprintf(cnm, sizeof cnm, "#<Class:%s>", an); }
+          else korb_class_desc_into(c, slots[0], cnm, sizeof cnm); }
         return korb_raise(c, slots + 2, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
-                          korb_sym_name(c->vm, mid), korb_type_name(KORB_REF_GET(self)));
+                          korb_sym_name(c->vm, mid), cnm);
     }
     korb_caches_flush(c->vm);                                /* invalidate call caches */
     return RESULT_OK(KORB_REF_GET(self));
@@ -2659,7 +2663,7 @@ static RESULT korb_cvar_name_check(CTX *c, korb_value *slots, uint32_t id, korb_
 static korb_value korb_cvar_front(CTX *c, const korb_value cls) {
     if (!KORB_CLASS_P(cls) || !VAL2CLASS(cls)->is_singleton) return cls;
     const korb_value att = korb_singleton_attached_vm(c->vm, cls);
-    return KORB_CLASS_P(att) ? att : cls;
+    return (KORB_CLASS_P(att) && !VAL2CLASS(att)->is_singleton) ? att : cls;   /* a singleton of a singleton has no front (CRuby: []) */
 }
 /* Module#class_variable_get(name) — name is :@@x / "@@x" (koruby keys cvars by
  * the full @@-prefixed symbol); searches self + ancestors, NameError if absent. */
@@ -3208,7 +3212,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         RESULT sr = korb_send(c, slots + 1, korb_intern_lit(vm, "to_str", 6), 0, 0);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
         name = sr.value;
     }
     if (KORB_STRING_P(name) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(name), KORB_STR_ENC(name)))) return korb_raise_sym_enc(c, slots, name);
@@ -3240,6 +3244,8 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (is_sym) q = end;                                             /* atomic: whole Symbol is one component */
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
+        if (UNLIKELY(!is_sym && !(q < end && q + 2 >= end) && !korb_valid_const_name(vm, p, clen, nenc)))   /* a bad component is named alone (CRuby) */
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen);
         if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc) || (q < end && q + 2 >= end)))   /* `String::`: nothing after the last `::` */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len);   /* len: a NUL stays in the name */
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */

@@ -5611,13 +5611,10 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
                     msym = ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(sr.value)), VAL2STR(sr.value)->len, KORB_STR_ENC(sr.value)));
                     outkey = sr.value;
                 }
-                else return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
-                                       knm, knm, korb_coerce_name(c, sr.value));
+                else { (void)knm; return korb_raise_not_sym(c, slots + 6, slots[5]); }   /* #to_str gave nil: CRuby inspects the key */
             } else {
-                char db[64];                                   /* kv, not key: the respond_to? probe may GC */
-                if (FIXNUM_P(kv)) snprintf(db, sizeof db, "%lld", (long long)FIX2LONG(kv));
-                else              snprintf(db, sizeof db, "%s", korb_type_name(kv));
-                return korb_raise(c, slots + 5, KORB_E_TYPE, 0, "%s is not a symbol nor a string", db);
+                slots[5] = kv;                                 /* kv, not key: the respond_to? probe may GC */
+                return korb_raise_not_sym(c, slots + 6, slots[5]);
             }
         }
         else if (FIXNUM_P(key)) {
@@ -5633,7 +5630,8 @@ static RESULT korb_m_struct_deconstruct_keys(CTX *c, korb_value *slots, korb_ref
             RESULT cr = korb_coerce_to_int(c, slots + 5, &kv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             korb_sword_t idx;
-            if (UNLIKELY(!korb_to_index(kv, &idx))) {   /* CRuby names #to_int only when it was actually called */
+            if (UNLIKELY(!korb_to_index(kv, &idx))) {   /* a bignum: NUM2LONG's RangeError (via korb_raise_no_int); CRuby names #to_int only when it was actually called */
+                if (KORB_BIGNUM_P(kv)) return korb_raise_no_int(c, slots, kv);
                 if (had_to_int)
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
                                       knm, knm, korb_coerce_name(c, kv));
@@ -27509,7 +27507,7 @@ korb_exc_build(CTX *c, korb_value *slots, korb_slice args)
             }
         }
         slots[1] = r.value;                          /* root the exception */
-        if (VAL2CLASS(slots[0])->exc_etype < 0)      /* user subclass → tag the instance with it */
+        if (VAL2CLASS(slots[0])->exc_etype < 0 || !VAL2CLASS(slots[0])->exc_builtin)   /* user subclass, or a dup of a builtin → tag the instance with it */
             korb_exc_class_set(c, VAL2EXC(slots[1]), slots[0]);
         /* A user-defined #initialize runs so its `super` can set a custom
          * message (the default msg above is the fallback / class name). */
