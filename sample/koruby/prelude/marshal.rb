@@ -650,6 +650,7 @@ module Marshal
     unless data.is_a?(String) || data.respond_to?(:to_str) || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
       raise TypeError, "instance of IO needed"
     end
+    data = String.try_convert(data) if !data.is_a?(String) && data.respond_to?(:to_str)   # CRuby's rb_check_string_type comes before the IO test
     if data.respond_to?(:read) && !data.is_a?(String)
       from_io = true
       data.binmode if data.respond_to?(:binmode)   # CRuby switches the stream to bytes first
@@ -886,6 +887,7 @@ module Marshal
     re
   end
 
+  HASH_ALLOC_MAX__ = 1 << 27                          # entries; a bigger declared size fails to allocate in CRuby (approximation)
   def self._read0(st)
     _need(st, 1)
     t = st[:s].getbyte(st[:i])
@@ -961,11 +963,16 @@ module Marshal
           end
       _reg(st, v)
     when 0x5b                                            # '[' array
-      n = _rlong(st); a = []; _reg(st, a)
+      n = _rlong(st)
+      raise ArgumentError, "negative length" if n < 0
+      a = []; _reg(st, a)
       _elems(st, n, 1) { a << _read(st) }
       a
     when 0x7b, 0x7d                                      # '{' hash / '}' hash-with-default
-      n = _rlong(st); h = {}; _reg(st, h)
+      n = _rlong(st)
+      raise ArgumentError, "negative length" if n < 0
+      raise NoMemoryError, "failed to allocate memory" if n > HASH_ALLOC_MAX__   # CRuby sizes the table up front
+      h = {}; _reg(st, h)
       h.compare_by_identity if st.delete(:cbi)          # before the entries: equal keys stay apart
       _elems(st, n, 2) { k = _read(st); h[k] = _read(st) }
       h.default = _read(st) if t == 0x7d
@@ -1048,13 +1055,17 @@ module Marshal
       ri = Regexp === v ? st.delete(:regexp_idx) : nil
       st[:objs][ri] = PENDING__ if ri
       ni.times do
-        name = _read0(st); val = _read(st)              # ivar name is structural; value is data
+        i0 = st[:i]; name = _read0(st)
+        _bad_symbol(st, i0) unless Symbol === name
+        val = _read(st)                                 # ivar name is structural; value is data
         tgt = (Regexp === v) ? v.source : v             # a Regexp keeps its encoding on its source
         if name == :E                                   # encoding marker, not a user ivar
           if Symbol === v
             v = self.__resym(st, v, val ? "UTF-8" : "US-ASCII")
           elsif tgt.respond_to?(:force_encoding)
             (tgt.force_encoding(val ? "UTF-8" : "US-ASCII") rescue nil)
+          else
+            raise ArgumentError, "#{v} is not enc_capable"
           end
           next
         end
@@ -1067,7 +1078,8 @@ module Marshal
             v = self.__resym(st, v, val)
             next
           end
-          (tgt.force_encoding(val) rescue nil) if tgt.respond_to?(:force_encoding)
+          raise ArgumentError, "#{v} is not enc_capable" unless tgt.respond_to?(:force_encoding)
+          (tgt.force_encoding(val) rescue nil)
           next
         end
         next if Symbol === v                            # a Symbol takes only its encoding (r_symreal)
@@ -1130,6 +1142,7 @@ module Marshal
       idx = st[:objs].size; st[:objs] << nil
       cls = _read0(st)
       klass = cls == :Range ? Range : _const(cls)
+      raise ArgumentError, "#{cls} does not refer to class" unless Class === klass
       if klass.is_a?(Class) && klass <= Range           # allocated first: an end may be the range itself (cyclic)
         obj = st[:objs][idx] = ALLOC.bind_call(klass)
         st[:partial][obj] = true
@@ -1155,7 +1168,9 @@ module Marshal
         st[:partial][obj] = true                         # unfinished: a self-link neither freezes nor fires the proc
         __marshal_mark_plain(obj)                        # the C loader may take this class next time
         _rlong(st).times do
-          name = _read0(st); val = _read(st)
+          i0 = st[:i]; name = _read0(st)
+          _bad_symbol(st, i0) unless Symbol === name
+          val = _read(st)
           IVAR_SET.bind_call(obj, name, val) if name.start_with?("@")   # CRuby keeps any other name as a hidden ivar
         end
         return obj
@@ -1277,7 +1292,13 @@ module Marshal
     end
   end
 
+  # An ivar / member name that is not a symbol record: CRuby's r_symbol names the type byte.
+  def self._bad_symbol(st, at)
+    raise ArgumentError, "dump format error for symbol(0x#{st[:s].getbyte(at).to_s(16)})"
+  end
+
   def self._bytes(st, n)
+    raise ArgumentError, "negative string size (or size too big)" if n < 0
     _need(st, n, true)
     r = st[:s].byteslice(st[:i], n)
     # a truncated stream is a data error, not a nil payload
@@ -1305,7 +1326,7 @@ module Marshal
   end
   # CRuby's Marshal exposes only dump / load / restore; the rest is machinery.
   private_class_method(*%i[
-    __resym _anon_label _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
+    __resym _bad_symbol _anon_label _bignum _byte _bytes _check_o_type _class_name _const _dump _dump0 _dump_array
     _dump_class _dump_data _dump_exception _dump_generic _dump_hash _dump_ivars _dump_named
     _dump_regexp _dump_string _dump_struct _dump_udump _dump_udump0 _dump_umarshal _dump_val _enc_marker
     _exc_with_cause _float_str _klass _long _need _raise_if_undumpable _undump_verdict _responds? _read _read0 _read_body _read_body1 _extend _apply_ext
