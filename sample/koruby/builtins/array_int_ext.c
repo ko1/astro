@@ -76,7 +76,9 @@ static RESULT korb_ary_assoc(CTX *c, korb_value *slots, korb_ref self, korb_valu
             if (!KORB_CONV_CANDIDATE(slots[1]) || !korb_responds_to_coerce(c, slots + 2, slots[1], to_ary)) continue;
             RESULT cr = korb_send_impl(c, slots + 2, to_ary, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!KORB_ARRAY_P(cr.value)) continue;
+            if (cr.value == KORB_NIL) continue;
+            if (UNLIKELY(!KORB_ARRAY_P(cr.value)))           /* rb_check_array_type: a non-nil non-Array is a TypeError */
+                return korb_raise_conv_mismatch(c, slots + 2, slots[1], cr.value, "Array", "to_ary");
             slots[1] = cr.value;
         }
         if (VAL2ARY(slots[1])->len <= idx) continue;

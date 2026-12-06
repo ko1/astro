@@ -706,8 +706,9 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     } else if (!korb_epoch_parts_w(v, &sec, &nsec, &rn, &rd)) {               /* try #to_r, then #to_int, else TypeError */
         bool got = false, asked_to_r = false;
         /* CRuby only takes #to_r from a Numeric (a bare object with #to_r is a
-         * TypeError), so check the class before asking. */
-        if (korb_obj_is_numeric(c, v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_r", 4))) {
+         * TypeError), so check the class before asking.  A Complex is one too
+         * (its #to_r names the RangeError). */
+        if ((korb_obj_is_numeric(c, v) || KORB_COMPLEX_P(v)) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_r", 4))) {
             slots[0] = v;
             RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
@@ -799,6 +800,11 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             __int128 q = tot / 1000000000, r = tot % 1000000000;
             if (r < 0) { q -= 1; r += 1000000000; }
             sec = q; nsec = (long)r;
+        } else if (KORB_BIGNUM_P(sv2) && korb_int_to_i128(sv2, &t2) && t2 < ((__int128)1 << 120) && t2 > -((__int128)1 << 120)) {
+            const int64_t per = 1000000000 / per_ns_i;           /* a huge subsec: split it in its own unit, no ns overflow */
+            __int128 q = t2 / per, r = t2 % per;
+            if (r < 0) { q -= 1; r += per; }
+            sec += q; nsec += (long)(r * per_ns_i);
         } else nsec += (long)(subv * per_ns);
     }
     sec += nsec / 1000000000; nsec %= 1000000000;                /* carry overflow into seconds */

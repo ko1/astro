@@ -863,27 +863,36 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_SLICE_LEN(a) >= 3) {                     /* the flags are NUM2INT: #to_int only */
         korb_value fv = KORB_SLICE_GET(a, 2);
         if (!FIXNUM_P(fv)) {
-            const char *const cls = korb_type_name(fv);
+            if (KORB_BIGNUM_P(fv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             const uint32_t toi = korb_intern_lit(c->vm, "to_int", 6);
             if (!korb_responds_to_coerce_p(c, slots, &fv, toi))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, fv));
             slots[0] = fv;
             const RESULT cr = korb_send_impl(c, slots + 1, toi, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (KORB_BIGNUM_P(cr.value)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
             if (!FIXNUM_P(cr.value))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)",
+                                  korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, cr.value));
             fv = cr.value;
         }
         rf = FIX2LONG(fv);
+        if (UNLIKELY(rf > INT_MAX || rf < INT_MIN))           /* NUM2INT */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", rf, rf < 0 ? "small" : "big");
     }
     const KorbString *const pat = VAL2STR(KORB_SLICE_GET(a, 0));
     const KorbString *const str = VAL2STR(KORB_SLICE_GET(a, 1));
-    char pbuf[4096], sbuf[4096];
-    if (UNLIKELY(pat->len >= sizeof pbuf || str->len >= sizeof sbuf)) return RESULT_OK(KORB_FALSE);
+    char pst[4096], sst[4096];                         /* long operands go to the heap (CRuby has no length cap) */
+    char *const pbuf = pat->len < sizeof pst ? pst : malloc(pat->len);
+    char *const sbuf = str->len < sizeof sst ? sst : malloc(str->len);
+    if (UNLIKELY(pbuf == NULL || sbuf == NULL)) abort();
     memcpy(pbuf, korb_str_ptr(pat), pat->len);
     memcpy(sbuf, korb_str_ptr(str), str->len);
     const struct kfnm_enc x = { c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)) };
-    return RESULT_OK(kfnm_match(&x, pbuf, pat->len, sbuf, str->len, (int)rf, 0) ? KORB_TRUE : KORB_FALSE);
+    const bool m = kfnm_match(&x, pbuf, pat->len, sbuf, str->len, (int)rf, 0);
+    if (pbuf != pst) free(pbuf);
+    if (sbuf != sst) free(sbuf);
+    return RESULT_OK(m ? KORB_TRUE : KORB_FALSE);
 }
 
 /* stat-based File predicates.  The path pointer is used before any allocation,
@@ -1390,6 +1399,10 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
         if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
         if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
     }
+    /* CRuby's validate_enc_binmode (a "BOM|" prefix does not exempt it) */
+    if (UNLIKELY(o->enc >= 0 && o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
+                 (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL) && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc)))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2992,10 +3005,14 @@ static int korb_glob_dsel(const struct dirent *d) { (void)d; return 1; }
 
 /* Append the separator that precedes segment `si` (the run of '/' written after
  * segment si-1 in the pattern).  Returns the new length. */
-static size_t korb_glob_sep(char *rel, size_t rlen, const uint8_t *slashed, int si)
+static bool korb_glob_rec_p(const char *const seg);
+static size_t korb_glob_sep(char *rel, size_t rlen, char *const *segs, const uint8_t *slashed, int si, bool at_base)
 {
     if (rlen == 0) return rlen;
     uint32_t n = (si > 0) ? slashed[si - 1] : 1;
+    /* after `**` the pattern's run is dropped (CRuby): a level it walked into
+     * gets one '/', and zero levels keep the run written before the `**` */
+    if (si > 0 && slashed[si - 1] && korb_glob_rec_p(segs[si - 1])) n = !at_base ? 1 : si > 1 ? slashed[si - 2] : 1;
     if (n == 0) n = 1;
     while (n-- && rlen + 1 < PATH_MAX) rel[rlen++] = '/';
     rel[rlen] = '\0';
@@ -3043,13 +3060,14 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
         const size_t nl = strlen(seg);
         if (rlen + nl + 2 >= PATH_MAX) return RESULT_OK(KORB_NIL);
         const size_t save = rlen;
-        rlen = korb_glob_sep(rel, rlen, slashed, si);
+        rlen = korb_glob_sep(rel, rlen, segs, slashed, si, at_base);
         memcpy(rel + rlen, seg, nl); rlen += nl; rel[rlen] = '\0';
         char lp[PATH_MAX]; korb_glob_fspath(g, rel, lp, sizeof lp);
         struct stat lst;
         RESULT lr = RESULT_OK(KORB_NIL);
         if (lstat(lp, &lst) == 0 && (si + 1 == nseg || korb_glob_isdir(g, rel)))
             lr = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
+        else if (errno == ENAMETOOLONG) lr = korb_raise_errno(g->c, slots, errno, NULL, lp);   /* CRuby raises, not skips */
         else if (errno != 0) lr = korb_glob_stat_warn(g, slots, dir_only && si + 1 == nseg ? "do_stat" : "do_lstat", rel, errno);   /* `x/` is stat'ed; a raise in Warning.warn is the result */
         rlen = save; rel[rlen] = '\0';
         return lr;
@@ -3105,7 +3123,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             const size_t save = rlen;
             /* the pattern's separator run applies once, entering `**`; the levels
              * `**` then walks are plain single slashes */
-            rlen = korb_glob_sep(rel, rlen, slashed, at_base ? si : 0);
+            rlen = korb_glob_sep(rel, rlen, segs, slashed, at_base ? si : 0, at_base);
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             /* CRuby lists "." only for the level the pattern names, never for a
              * directory `**` walked into */
@@ -3139,7 +3157,7 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
             const size_t nl = strlen(nm);
             if (rlen + nl + 2 >= PATH_MAX) continue;
             const size_t save = rlen;
-            rlen = korb_glob_sep(rel, rlen, slashed, si);
+            rlen = korb_glob_sep(rel, rlen, segs, slashed, si, at_base);
             memcpy(rel + rlen, nm, nl); rlen += nl; rel[rlen] = '\0';
             if (si + 1 == nseg || korb_glob_isdir(g, rel))                  /* only a dir can carry more */
                 r = korb_glob_walk(g, slots, rel, rlen, segs, slashed, nseg, si + 1, dir_only, at_base, false, anc);
@@ -3173,7 +3191,7 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
     for (char *q = p; *q && nseg < 256; ) {
         char *sl = q;                                  /* the next '/' outside a closed [...] ("[abc/def]" is one class) */
         while (*sl && *sl != '/') {
-            if (*sl == '\\' && sl[1]) { sl += 2; continue; }
+            if (*sl == '\\' && sl[1] && sl[1] != '/') { sl += 2; continue; }   /* "\\/" is a separator */
             if (*sl == '[') { char *const cb = strchr(sl + 1, ']'); if (cb) { sl = cb + 1; continue; } }
             sl++;
         }
@@ -3206,7 +3224,10 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
         }
         nseg = w;
     }
-    if (nseg == 0) return RESULT_OK(KORB_NIL);
+    if (nseg == 0) {   /* "/" and "//" name the root itself (CRuby) */
+        if (absolute && *p == '\0') CHECK(korb_glob_emit(g, slots, segbuf, false));
+        return RESULT_OK(KORB_NIL);
+    }
     char rel[PATH_MAX]; rel[0] = '\0';
     RESULT r = korb_glob_walk(&gl, slots, rel, 0, segs, slashed, nseg, 0, dir_only, true, false, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
