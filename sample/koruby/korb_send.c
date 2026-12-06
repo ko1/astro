@@ -2919,6 +2919,9 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
             RESULT hr = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_hash", 7), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
             if (KORB_HASH_P(hr.value)) base[0] = hr.value;
+            else if (UNLIKELY(hr.value != KORB_NIL))
+                return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
+                                  korb_coerce_name(c, base[0]), korb_coerce_name(c, base[0]), korb_coerce_name(c, hr.value));
         }
         if (argc == 1 && !KORB_HASH_P(base[0]) && !KORB_ARRAY_P(base[0]) && KORB_OBJECT_P(base[0]) &&
             korb_responds_to_coerce(c, slots + 2, base[0], korb_intern_lit(vm, "to_ary", 6))) {  /* Hash[obj] → obj.to_ary */
@@ -2926,6 +2929,9 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
             RESULT ar = korb_send_impl(c, slots + 2, korb_intern_lit(vm, "to_ary", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
             if (KORB_ARRAY_P(ar.value)) base[0] = ar.value;
+            else if (UNLIKELY(ar.value != KORB_NIL))
+                return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Array (%s#to_ary gives %s)",
+                                  korb_coerce_name(c, base[0]), korb_coerce_name(c, base[0]), korb_coerce_name(c, ar.value));
         }
         if (argc == 1 && KORB_HASH_P(base[0])) {                          /* copy an existing Hash */
             const uint32_t n = VAL2HASH(base[0])->len;
@@ -2995,6 +3001,9 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
                 const RESULT cr = korb_send_impl(c, slots + 3, conv, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 if (KORB_HASH_P(cr.value) || KORB_ARRAY_P(cr.value)) abase[0] = cr.value;
+                else if (UNLIKELY(cr.value != KORB_NIL))
+                    return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into %s (%s#%s gives %s)", korb_coerce_name(c, abase[0]),
+                                      conv == to_hash ? "Hash" : "Array", korb_coerce_name(c, abase[0]), conv == to_hash ? "to_hash" : "to_ary", korb_coerce_name(c, cr.value));
             }
         }
         if (argc == 1 && KORB_HASH_P(abase[0])) {          /* copy an existing Hash */

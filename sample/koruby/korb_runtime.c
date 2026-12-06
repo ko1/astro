@@ -29252,6 +29252,12 @@ korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t line, in
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(!KORB_CLASS_P(slots[0]))) {           /* `13::X` — CRuby names the korb_value, not its class */
+        if (AROH_IS_GC_OBJECT(slots[0]) && !KORB_STRING_P(slots[0])) {   /* rb_inspect: ivars / an overridden #inspect show */
+            const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+            if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value))
+                return korb_raise(c, slots + 1, KORB_E_TYPE, line, "%.*s is not a class/module",
+                                  (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
+        }
         char *ib = NULL; size_t iz = 0;
         FILE *const ims = open_memstream(&ib, &iz);
         if (ims) { korb_fprint_inspect_s(c, slots + 1, ims, slots[0]); fclose(ims); }
