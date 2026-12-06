@@ -9339,6 +9339,7 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     }
     d->struct_kwinit = s->struct_kwinit;
     d->exc_etype = s->exc_etype;
+    d->no_new = s->no_new;                            /* Integer.dup.new is still undefined (CRuby copies the singleton's undef) */
     d->cur_visibility = 0;                            /* a fresh body starts public */
     ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->members,   s->members);      /* Struct members never change after definition */
     /* no enclosing: the copy is anonymous until a constant names it, under that constant's owner

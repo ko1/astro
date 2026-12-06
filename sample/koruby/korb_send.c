@@ -2851,6 +2851,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 KORB_NEW_INIT_CHECK(ir, block, def_env);
                 return RESULT_OK(slots[1]);
             }
+            if (UNLIKELY(argc > 1))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0..1)", argc);
             if (argc >= 1)                                 /* default: arg0 is the message (any object; #to_s'd lazily) */
                 ARO_STORE(c, VAL2EXC(slots[1]), &VAL2EXC(slots[1])->msg, slots[-(korb_sword_t)argc]);
             return RESULT_OK(slots[1]);

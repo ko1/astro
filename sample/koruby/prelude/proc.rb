@@ -30,7 +30,7 @@ class Proc
       has_rest = ps.any? { |p| p[0] == :rest }
       max = req + ps.count { |p| p[0] == :opt }
       if n < req || (!has_rest && n > max)
-        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{req})"
+        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{has_rest ? "#{req}+" : max == req ? req : "#{req}..#{max}"})"
       end
     end
     # Always return a curried Proc (arity -1, params [[:rest]]) — even when the
@@ -112,7 +112,7 @@ class Method
       has_rest = ps.any? { |p| p[0] == :rest }
       max = req + ps.count { |p| p[0] == :opt }
       if n < req || (!has_rest && n > max)
-        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{req})"
+        raise ArgumentError, "wrong number of arguments (given #{n}, expected #{has_rest ? "#{req}+" : max == req ? req : "#{req}..#{max}"})"
       end
     end
     to_proc.curry(n)

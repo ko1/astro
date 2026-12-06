@@ -40,6 +40,7 @@ class Numeric
   def arg; self < 0 ? Math::PI : 0; end
   alias angle arg
   alias phase arg
+  def to_c = Complex(self, 0)             # Numeric#to_c (a user Numeric; the builtins have their own)
   def rectangular; [self, 0]; end         # a real's rectangular form (Complex overrides)
   alias rect rectangular
   def polar; [self.abs, self.arg]; end
@@ -69,6 +70,7 @@ class Numeric
   end
   def dup; self; end                      # a Numeric is its own copy
   def clone(freeze: nil)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
     raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
     self
   end
