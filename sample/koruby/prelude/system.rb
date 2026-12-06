@@ -3346,7 +3346,7 @@ class << ENV
       k = k.to_str
       raise TypeError, "no implicit conversion into String" unless k.is_a?(String)
     end
-    raise Errno::EINVAL, "setenv(#{k.inspect})" if k.empty? || k.include?("=")
+    raise Errno::EINVAL, "setenv(#{k})" if k.empty? || k.include?("=")
     k
   end
   private def __env_value(v)
@@ -3405,7 +3405,7 @@ class << ENV
     keys = self.keys
     return self if other.equal?(self)
     h = other.is_a?(Hash) ? other : (other.respond_to?(:to_hash) ? other.to_hash : nil)
-    raise TypeError, "no implicit conversion of #{other.class} into Hash" unless h.is_a?(Hash)
+    raise TypeError, "no implicit conversion of #{other.nil? ? "nil" : other == true ? "true" : other == false ? "false" : other.class} into Hash" unless h.is_a?(Hash)
     h.each do |k, v|
       name = __env_name(k)
       self[name] = v

@@ -340,7 +340,7 @@ static RESULT korb_rand_core_x(CTX *c, korb_value *slots, KorbMT *st, korb_value
             char db[64];
             if (arg0 == KORB_NIL)        db[0] = '\0';
             else if (FIXNUM_P(arg0))     snprintf(db, sizeof db, "%ld", (long)FIX2LONG(arg0));
-            else if (KORB_FLOAT_P(arg0)) snprintf(db, sizeof db, "%g", korb_float_val(arg0));
+            else if (KORB_FLOAT_P(arg0)) korb_float_to_s(korb_float_val(arg0), db);
             else                         snprintf(db, sizeof db, "%s", korb_mp_sgn(VAL2BIG(arg0)->z) < 0 ? "a negative Integer" : "0");
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid argument - %s", db);
         }
