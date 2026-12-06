@@ -4212,14 +4212,14 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
     vm->refinements_active = true;
     korb_caches_flush(vm);   /* every activation: a site cached while no set was active may now be under one */
     RESULT r;
-    slots[2] = KORB_REF_GET(rref);                   /* the block's argument */
+    slots[2] = KORB_REF_GET(rref);                   /* (unused: CRuby passes no block argument) */
     if (block == KORB_BLK_CPROC)
-        r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+        r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 0, cself);
     else if (def_env == KORB_BLK_FWD) {
         slots[3] = VAL2PROC(*cself)->env;
-        r = korb_block_yield(c, slots + 4, block, (korb_value *)(uintptr_t)slots[3], &slots[2], 1, &slots[0]);
+        r = korb_block_yield(c, slots + 4, block, (korb_value *)(uintptr_t)slots[3], &slots[2], 0, &slots[0]);
     } else
-        r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, &slots[0]);
+        r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 0, &slots[0]);
     korb_cref_pop(c);
     korb_refine_pop(c);
     if (UNLIKELY(r.state != KORB_NORMAL && r.state != KORB_BREAK)) return r;

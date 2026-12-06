@@ -404,10 +404,16 @@ class Refinement < Module
     instance_variable_get(:@__refine_target)
   end
 
+  # CRuby lists only #target (import_methods is private; include / prepend are Module's)
+  def self.instance_methods(all = true)
+    all ? super : super - [:instance_methods, :include, :prepend]
+  end
+
   # Copy the OWN Ruby-defined methods of each module into this refinement.
   def import_methods(*mods)
     __refinement_import(self, mods)
   end
+  private :import_methods
 
   # CRuby removed these on Refinement in 3.2 (a refinement cannot gain methods
   # from another module, and it is never itself included/prepended/extended).
