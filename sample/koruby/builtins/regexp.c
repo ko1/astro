@@ -3318,6 +3318,12 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         const char *const why = korb_re_preprocess_check_ex(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed, whybuf, sizeof whybuf);
         if (UNLIKELY(why != NULL)) return korb_re_raise_desc(c, slots, why, slots[0]);
         if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
+        if (fixed == KORB_ENC_UTF8 && KORB_STR_ENC(slots[0]) != KORB_ENC_UTF8 && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) {   /* \u in an EUC-JP etc. source makes it UTF-8 */
+            const RESULT ur = korb_str_dup_pub(c, slots + 1, &slots[0]);
+            if (UNLIKELY(ur.state != KORB_NORMAL)) return ur;
+            slots[0] = ur.value;
+            KORB_STR_ENC_SET(slots[0], KORB_ENC_UTF8);
+        }
     }
     const uint32_t src_enc = KORB_STR_ENC(slots[0]);   /* the error message keeps this, not the US-ASCII retag below */
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
