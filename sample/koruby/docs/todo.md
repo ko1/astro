@@ -866,6 +866,8 @@
 
 ## ビルド・AOT・wasm・harness・ツール
 
+- [P2][M] **user 依頼（2026-12-07）「あと、wasm のほうもたまには見といて」**: wasm32-wasip1 の build（`wasi/`、`--build` の全埋め込み AOT .wasm + ブラウザ demo）は 2026-10-09 から止まっている（CLAUDE.md）。定期の点検に入れる: master で wasm の build が通るか、通らなければ壊した変更と直し方。リテラルの `@serialize`（ピン領域）を入れる前後で 1 回ずつ見る。
+
 - [P2][S] **dev_cmp.sh を新しい DEV_SP3_DIR で使うと astrogre の生成物が無くてビルドが落ちる**: (2026-12-06、Sonnet todoA・todoB が別々に踏んだ) 写し先の木に `sample/astrogre/node_head.h` などが無く、`../astrogre/node.h` の include で build rc=2。dev_cmp は astrogen の生成物を写さない（11/29 の判断）が、写し先で作り直す工程も無い。agent は手で sp3 の木の astrogre を make（PATH に gate-cur の ruby）するか、手元から scp して通した。dev_cmp が初回に astrogre の make を走らせれば直る。
 - [P3][S] **`make test` の objspace_misc_1123o.rb は毎回 TIMEOUT（制限 15 s）**: 単独で 21〜27 s かかる（2c201ddfe とその上の no-GC 型の変更の両方、出力は同じ）。もとから制限を超えるテストで、変更の退行ではない。KNOWN_TIMEOUT に足すか、テストを軽くする（2026-12-02、trials/2026-12-02-koruby-gc-lean-model/nogc）。
 - [P3][S] **`make rubyspec` が core/string/bit_get_spec.rb を退行と出す**: baseline.tsv は ex=6 F=0 E=0、今は ex=18 F=0 E=11（2c201ddfe とその上の変更で同じ）。例の数が増えているので spec の側が新しくなったと見るが未確認。E の中身は todo の bit_get の項（Float・to_int を受けない）と同じかを確かめてから baseline を取り直す（2026-12-02）。
