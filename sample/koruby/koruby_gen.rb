@@ -39,6 +39,21 @@ class KorubyNodeDef < ASTroGen::NodeDef
     func_prefix: "LABEL_",
     kind_field: "node_label_func_t label_func"
 
+  # PROF_<name>: the profile walk of one node (docs/profile_spec.md §7: the names for Hn, the shape, the children in order)
+  register_gen_task :prof,
+    func_typedef: "struct korb_prof_walk; typedef void (*node_prof_func_t)(struct Node *n, struct korb_prof_walk *w);",
+    func_prefix: "PROF_",
+    kind_field: "node_prof_func_t prof_func"
+
+  def build_prof
+    <<~C__
+    // This file is auto-generated from #{@file}.
+    // profile walk (docs/profile_spec.md)
+
+    #{@nodes.map{|name, n| n.build_prof_func}.join("\n")}
+    C__
+  end
+
   def build_label
     <<~C__
     // This file is auto-generated from #{@file}.
@@ -94,6 +109,31 @@ class KorubyNodeDef < ASTroGen::NodeDef
       LABEL_#{name}(FILE *fp, NODE *n, const struct korb_vm *vm)
       {
           (void)fp; (void)n; (void)vm;
+      #{lines.join("\n")}
+      }
+      C
+    end
+
+    # @sym names go into Hn; a packed scope table (node_binding.name_syms) is left out
+    def build_prof_func
+      lines = @operands.filter_map do |op|
+        next if op.storageless?
+        fld = "n->u.#{@name}.#{op.name}"
+        if op.children?
+          "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
+        elsif op.node?
+          "    korb_prof_child(w, #{fld});"
+        elsif op.sym?
+          "    korb_prof_sym(w, #{fld});"
+        elsif (cnt = Operand::SYM_ARRAY_CNT[[@name.to_s, op.name.to_s]])
+          "    korb_prof_syms(w, (const uint32_t *)(const void *)#{fld}, #{cnt});"
+        end
+      end
+      <<~C
+      static void
+      PROF_#{name}(NODE *n, struct korb_prof_walk *w)
+      {
+          (void)n; (void)w;
       #{lines.join("\n")}
       }
       C

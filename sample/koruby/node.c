@@ -403,6 +403,7 @@ korb_node_arena_stats(const struct korb_node_arena *const na, FILE *const f)
 #include "node_hopt.c"
 #include "node_walk.c"
 #include "node_label.c"
+#include "korb_prof.c"
 #include "node_specialize.c"
 #include "node_replace.c"
 #include "node_emit_ast.c"

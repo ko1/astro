@@ -1593,6 +1593,7 @@ bake_at_exit(CTX *c, NODE *ast)
 {
 #ifndef KORUBY_EMBED
     if (OPTION.preload_bake) { bake_preload(); return; }
+    if (c->vm->prof) korb_prof_exit(c->vm, c->vm->prof, ast);
     if (!(OPTION.aot_compile || OPTION.pg_compile)) {
         if (korb_pgcold_mode() == 2) korb_pg_count_report(c, ast);
         return;
@@ -1616,6 +1617,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
 #endif
     if (OPTION.plain) {   /* EXPERIMENT PGCOLD=count: count every user dispatch (the interpreter runs them all) */
         if (korb_pgcold_mode() == 2) korb_pg_count_tree(c->vm, ast, repo_from, file);
+        if (c->vm->prof) korb_prof_install(NULL, repo_from);   /* a loaded file's top runs once: not an entry of P */
         return;
     }
     const bool ty = korb_pgexit_on();
@@ -2913,6 +2915,13 @@ main(int argc, char *argv[])
 
     if (OPTION.plain && korb_pgcold_mode() == 2)   /* EXPERIMENT PGCOLD=count under --plain: the main program too */
         korb_pg_count_tree(c->vm, ast, g_prelude_repo_count, "-main-");
+    {   /* KORUBY_PROFILE: a --plain run collects P (korb_prof.c) */
+        const char *const pf = getenv("KORUBY_PROFILE");
+        if (OPTION.plain && pf && *pf) {
+            c->vm->prof = korb_prof_open(pf, c->vm->script_name);
+            korb_prof_install(ast, g_prelude_repo_count);
+        }
+    }
     if (!OPTION.plain) {
         ensure_preload();                        /* bake (if stale) + dlopen preload.so */
         INIT();                                  /* dlopen code_store/all.so if present */

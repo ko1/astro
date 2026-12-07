@@ -1948,6 +1948,7 @@ struct korb_vm {
     struct korb_bonsai_site *bonsai_sites;
 #endif
     struct Node **ty_nodes; uint32_t ty_n, ty_capa;
+    struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
     struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */
     double pg_emit_s;                                              /* EXPERIMENT PGCOLD: time in astro_cs_compile (C emission) */
     /* set when Integer#[] is redefined: node_opt_aref's Integer bit-test fast path
