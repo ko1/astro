@@ -86,7 +86,6 @@ NODE_DEF @kind_profile(ty)
 node_opt_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
-    ASTRO_KIND_SEE(ty, KORB_TY2(korb_kind_of(l), korb_kind_of(rhs)));   /* 近道の前。interp の観測する版だけ */
     if (LIKELY(!c->basic_op_redefined)) {                                /* 再定義の検査は残る */
         switch (ASTRO_KIND(ty)) {
           case KORB_TY2(KORB_TY_FLO, KORB_TY_FLO):
@@ -96,9 +95,12 @@ node_opt_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value
             if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) { ...あふれなければ return...; }
         }
     }
+    ASTRO_KIND_SEE(ty, KORB_TY2(korb_kind_of(l), korb_kind_of(rhs)));   /* 近道が外れたときだけ伝える */
     return korb_plus_generic(c, slots - 1, lhs, rhs, flink);
 }
 ```
+
+**伝えるのは、選んだ近道が外れたときだけ**（段 0 の計測で決定、2026-12-07）。近道の検査が通ったなら種類は記録どおりなので、書くことが無い。一度も外れない場所は未訪問のまま = 初期値の近道で、実際に通っていた道と同じ。近道の前で毎回伝える形は、interp で命令 +4.1〜14.0% だった（`~/ruby/src/trials/2026-12-07-koruby-interp-kind-ab/`）。外れたときだけにすると、nbody は今より速く（命令 −5.5%）、optcarrot は命令 +1.8%、ほかは +0.6〜1.8% で時間の差は見えない（`…-interp-kind-ab2/`）。
 
 （今の `sample/koruby/node.def` の `node_opt_plus` とほぼ同じ形。違いは、手がかりが `korb_tyhint_t ty` オペランドでなくスロットになること。）
 
