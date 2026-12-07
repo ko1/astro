@@ -1887,24 +1887,56 @@ kp_integer_value(const pm_integer_t *integer, korb_sword_t *out)
     return true;
 }
 
-/* pm_integer → malloc'd decimal string (immortal; for Bignum literals).  Limbs
- * are uint32, least-significant first (prism convention). */
-static char *
-kp_integer_to_decimal(const pm_integer_t *iv)
+/* A numeric literal as korb_lit bytes (docs/literal_serialize.md §3).  prism's limbs are uint32, least significant first. */
+static void
+kp_lit_int(astro_buf *const b, const pm_integer_t *const iv)
 {
-    korb_mp_t z; korb_mp_init(z);
     uint32_t wn;
     const uint32_t *const w = pm_integer_words(iv, &wn);
-    if (wn > 0) korb_mp_import(z, wn, -1, sizeof(uint32_t), 0, 0, w);
-    if (iv->negative) korb_mp_neg(z, z);
-    char *gs = korb_mp_get_str(NULL, 10, z);                 /* GMP-malloc'd */
-    korb_mp_clear(z);
-    size_t len = strlen(gs);
-    char *buf = malloc(len + 1);
-    if (!buf) abort();
-    memcpy(buf, gs, len + 1);
-    korb_mp_strfree(gs, len + 1);          /* backend が確保した文字列 */
-    return buf;
+    astro_buf_put1(b, 'i');
+    astro_buf_put1(b, iv->negative);
+    astro_buf_put_u32(b, wn * 4);
+    for (uint32_t k = 0; k < wn; k++) astro_buf_put_u32(b, w[k]);
+}
+static void
+kp_lit_bytes(astro_buf *const b, const pm_node_t *const node)
+{
+    switch (PM_NODE_TYPE(node)) {
+      case PM_INTEGER_NODE:
+        kp_lit_int(b, &((const pm_integer_node_t *)node)->value);
+        break;
+      case PM_FLOAT_NODE: {
+        union { double d; uint64_t u; } x; x.d = ((const pm_float_node_t *)node)->value;
+        astro_buf_put1(b, 'f');
+        astro_buf_put_u32(b, (uint32_t)x.u);
+        astro_buf_put_u32(b, (uint32_t)(x.u >> 32));
+        break;
+      }
+      case PM_RATIONAL_NODE:
+        astro_buf_put1(b, 'r');
+        kp_lit_int(b, &((const pm_rational_node_t *)node)->numerator);
+        kp_lit_int(b, &((const pm_rational_node_t *)node)->denominator);
+        break;
+      case PM_IMAGINARY_NODE: {   /* Complex(0, numeric) */
+        const pm_integer_t zero = { 0 };
+        astro_buf_put1(b, 'c');
+        kp_lit_int(b, &zero);
+        kp_lit_bytes(b, ((const pm_imaginary_node_t *)node)->numeric);
+        break;
+      }
+      default:
+        abort();
+    }
+}
+/* The parse may not GC, so the cell is registered unfilled; korb_lit_fill builds the object after the parse. */
+static NODE *
+kp_lit_obj(struct kp_ctx *const tc, const pm_node_t *const node)
+{
+    astro_buf b = { 0 };
+    kp_lit_bytes(&b, node);
+    NODE *const n = ALLOC_node_lit_obj(tc->na, korb_lit_cell(tc->c->vm, b.p, b.len));
+    astro_buf_free(&b);
+    return n;
 }
 
 /* malloc-backed copy of a pm_string (NODE operands are immortal) */
@@ -6098,32 +6130,16 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_INTEGER_NODE: {
         const pm_integer_node_t *in = (const pm_integer_node_t *)node;
         korb_sword_t v;
-        if (!kp_integer_value(&in->value, &v)) {       /* beyond Fixnum → bake source digits, rebuild Bignum at eval */
-            const size_t slen = node->location.length;
-            char *buf = korb_node_unit_alloc(tc->na, slen + 1);
-            if (!buf) abort();
-            memcpy(buf, pm_parser_start(tc->parser) + node->location.start, slen);
-            buf[slen] = '\0';
-            return ALLOC_node_bignum(tc->na, buf, (uint32_t)slen);
-        }
+        if (!kp_integer_value(&in->value, &v)) return kp_lit_obj(tc, node);   /* beyond Fixnum */
         return ALLOC_node_lit(tc->na, LONG2FIX(v));
       }
-      case PM_FLOAT_NODE:
-        return ALLOC_node_float(tc->na, ((const pm_float_node_t *)node)->value);
-
-      case PM_RATIONAL_NODE: {     /* `2r` / `1.5r` → Rational */
-        const pm_rational_node_t *rn = (const pm_rational_node_t *)node;
-        korb_sword_t num, den;
-        if (!kp_integer_value(&rn->numerator, &num) || !kp_integer_value(&rn->denominator, &den)) {
-            char *ns = kp_integer_to_decimal(&rn->numerator);     /* beyond Fixnum → bake digit strings */
-            char *ds = kp_integer_to_decimal(&rn->denominator);
-            return ALLOC_node_rational_big(tc->na, ns, (uint32_t)strlen(ns), ds, (uint32_t)strlen(ds));
-        }
-        return ALLOC_node_rational(tc->na, (uint64_t)num, (uint64_t)den);
+      case PM_FLOAT_NODE: {
+        const korb_value imm = korb_d2flo(((const pm_float_node_t *)node)->value);
+        return imm ? ALLOC_node_lit(tc->na, imm) : kp_lit_obj(tc, node);   /* 2.0 / ±0.0 / huge: a boxed Float */
       }
-
-      case PM_IMAGINARY_NODE:      /* `3i` / `1.5i` / `2ri` → Complex(0, numeric) */
-        return ALLOC_node_imaginary(tc->na, transduce(tc, ((const pm_imaginary_node_t *)node)->numeric));
+      case PM_RATIONAL_NODE:       /* `2r` / `1.5r` */
+      case PM_IMAGINARY_NODE:      /* `3i` / `1.5i` / `2ri` */
+        return kp_lit_obj(tc, node);
 
       case PM_IMPLICIT_NODE: {     /* hash shorthand `{x:, y:}` — value = the named local/call */
         const pm_node_t *const iv = ((const pm_implicit_node_t *)node)->value;

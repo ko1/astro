@@ -140,7 +140,7 @@ KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) $(wildcard vendor/mini-gmp
               $(wildcard $(ASTROGRE)/unicode_*.h) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
               $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \
-              $(RUNTIME)/astro_loader.c $(RUNTIME)/astro_hole.h \
+              $(RUNTIME)/astro_loader.c $(RUNTIME)/astro_hole.h $(RUNTIME)/astro_buf.h \
               $(wildcard $(RUNTIME)/loader/*.h) \
               $(RUNTIME)/astro_build.c $(RUNTIME)/astro_build.h $(RUNTIME)/astro_ref_template.h
 KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
