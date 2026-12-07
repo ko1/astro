@@ -241,10 +241,12 @@ enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, K
 void korb_node_walk(struct Node *n, node_walk_fn_t fn, void *a);   /* pre-order; fn returns "descend" */
 /* korb_prof.c: profile P (docs/profile_spec.md), KORUBY_PROFILE */
 struct korb_prof;
-struct korb_prof *korb_prof_open(const char *path, const char *script);
+struct korb_prof *korb_prof_open(const char *path, const char *script, bool collect);
 void korb_prof_install(struct Node *ast, uint32_t from);
 void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *ast);
+int korb_prof_bake_mark(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, uint32_t *ncount);
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
+void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_sym(struct korb_prof_walk *w, uint32_t id);
 void korb_prof_syms(struct korb_prof_walk *w, const uint32_t *ids, uint32_t cnt);
 #if KORB_BONSAI_TRACE

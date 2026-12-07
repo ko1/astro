@@ -121,6 +121,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?
           "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
+        elsif op.node? && op.count_profile?
+          "    korb_prof_count_child(w, #{fld});"
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
         elsif op.sym?
@@ -193,7 +195,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # Same as the base, but the operand-name suffix set also accepts @children
     # (placed before @child so it wins the alternation on "@children").
     def parse_operands(str)
-      suffix_re = /(?:@ref|@children|@child|@sym)?/
+      suffix_re = /(?:@ref|@children|@child|@sym)?(?:@count_profile)?/
       owner = self
       @operands = str.split(',').tap do
         @prefix_args = it.shift(common_param_count)
@@ -703,6 +705,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # reading the staged values from `slots`.  Lets one node cover any arity
       # (replaces the send0..3 family).  Must be the sole staged operand.
       def initialize(type, name)
+        # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
+        @count_profile = name.end_with?('@count_profile')
+        name = name.sub(/@count_profile$/, '') if @count_profile
         @children = name.end_with?('@children')
         name = name.sub(/@children$/, '') if @children
         # `@sym` — a uint32_t operand holding an interned symbol ID.  The ID is
@@ -719,6 +724,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def children? = @children
       def sym? = @sym
+      def count_profile? = @count_profile
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'

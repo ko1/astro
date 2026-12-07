@@ -33,15 +33,20 @@ struct korb_prof_rec {
     uint8_t *stype;
 };
 
+struct korb_prof_set { const NODE **t; uint32_t mask; };
+
 struct korb_prof {
     char *path;
     uint64_t app_key;
+    bool collect;   /* a --plain run: count and write back at exit; otherwise only read for the bake */
     /* P as read at startup (mmap'd, validated); ΔP never goes back into it */
     const uint8_t *map; size_t map_len;
     const struct korb_prof_header *hdr;
+    struct korb_prof_set bake_entries;   /* the bake's entry set (korb_prof_bake_mark) */
 };
 
-struct korb_prof_set { const NODE **t; uint32_t mask; };
+/* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
+enum korb_prof_mode { KORB_PROF_SHAPE, KORB_PROF_INSTALL, KORB_PROF_RECORD, KORB_PROF_MARK };
 
 struct korb_prof_walk {
     const struct korb_vm *vm;
@@ -49,6 +54,9 @@ struct korb_prof_walk {
     const struct korb_prof_set *entries;
     node_hash_t names, shape;
     uint32_t nslots;
+    enum korb_prof_mode mode;
+    uint64_t *slot; uint32_t slot_capa;   /* RECORD */
+    const uint64_t *pslot; uint64_t calls, min, k; uint32_t pnslots, ncold, ncount;   /* MARK: the P record's, the rule */
 };
 
 static uint64_t
@@ -89,7 +97,7 @@ void
 korb_prof_child(struct korb_prof_walk *const w, NODE *const n)
 {
     if (n == NULL) w->shape = hash_merge(w->shape, hash_uint32(0x6e756c6cu));
-    else if (n != w->root && korb_prof_set_has(w->entries, n)) {
+    else if (n != w->root && w->entries && korb_prof_set_has(w->entries, n)) {
         const char *const k = n->head.kind->default_dispatcher_name;
         w->shape = hash_merge(hash_merge(w->shape, hash_uint32(0x656e7472u)), korb_prof_fnv(k, strlen(k)));
     }
@@ -99,6 +107,7 @@ void
 korb_prof_sym(struct korb_prof_walk *const w, const uint32_t id)
 {
     const struct korb_vm *const vm = w->vm;
+    if (!vm) return;   /* INSTALL needs no names */
     const bool ok = id < vm->sym_cnt;
     w->names = hash_merge(w->names, korb_prof_fnv(ok ? vm->sym_names[id] : "", ok ? vm->sym_lens[id] : 0));
 }
@@ -128,11 +137,61 @@ korb_prof_install1(NODE *const n)
         n->head.hash_opt = 0;
     }
 }
+/* the count of a @count_profile child is 2 slots (count, after); UINT64_MAX = not counted (never cold) */
+#define KORB_PROF_UNCOUNTED UINT64_MAX
+static void
+korb_prof_slot_push(struct korb_prof_walk *const w, const uint64_t v)
+{
+    if (w->nslots >= w->slot_capa) {
+        w->slot_capa = w->slot_capa ? w->slot_capa * 2 : 16;
+        w->slot = realloc(w->slot, sizeof(uint64_t) * w->slot_capa);
+        if (!w->slot) abort();
+    }
+    w->slot[w->nslots++] = v;
+}
+/* §5: calls >= min and count * k < calls; k = 0 means "never dispatched" */
+static bool
+korb_prof_cold(const uint64_t cnt, const uint64_t calls, const uint64_t min, const uint64_t k)
+{
+    if (cnt == KORB_PROF_UNCOUNTED || calls == 0 || calls < min) return false;
+    if (k == 0) return cnt == 0;
+    return cnt < calls / k + (calls % k != 0);   /* cnt * k < calls without overflow */
+}
+void
+korb_prof_count_child(struct korb_prof_walk *const w, NODE *const n)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x636e7432u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: w->nslots += 2; break;
+      case KORB_PROF_INSTALL: korb_prof_install1(n); break;
+      case KORB_PROF_RECORD:
+        korb_prof_slot_push(w, n == NULL ? 0 : korb_prof_counted(n) ? n->head.hash_opt : KORB_PROF_UNCOUNTED);
+        korb_prof_slot_push(w, 0);
+        break;
+      case KORB_PROF_MARK:
+        if (n && w->nslots + 1 < w->pnslots) {
+            w->ncount++;
+            if (korb_prof_cold(w->pslot[w->nslots], w->calls, w->min, w->k)) { n->head.flags.pg_cold = true; w->ncold++; }
+        }
+        w->nslots += 2;
+        break;
+    }
+    korb_prof_child(w, n);
+}
+static void
+korb_prof_install_walk(NODE *const e)
+{
+    if (!e) return;
+    korb_prof_install1(e);
+    struct korb_prof_walk w = {0};
+    w.root = e; w.mode = KORB_PROF_INSTALL;
+    korb_prof_visit(&w, e);
+}
 void
 korb_prof_install(NODE *const ast, const uint32_t from)
 {
-    korb_prof_install1(ast);
-    for (uint32_t i = from; i < code_repo_count(); i++) korb_prof_install1(code_repo_body_at(i));
+    korb_prof_install_walk(ast);
+    for (uint32_t i = from; i < code_repo_count(); i++) korb_prof_install_walk(code_repo_body_at(i));
 }
 
 /* ---- the file ---- */
@@ -189,10 +248,11 @@ korb_prof_find(const struct korb_prof *const p, const uint64_t hn)
 }
 
 struct korb_prof *
-korb_prof_open(const char *const path, const char *const script)
+korb_prof_open(const char *const path, const char *const script, const bool collect)
 {
     struct korb_prof *const p = calloc(1, sizeof(*p));
     if (!p) abort();
+    p->collect = collect;
     p->path = strdup(path);
     char *const rp = script ? realpath(script, NULL) : NULL;   /* the app = the main script's real path */
     const char *const a = rp ? rp : script ? script : "-";
@@ -269,7 +329,8 @@ static void
 korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const vm, const struct korb_prof_set *const es, NODE *const e)
 {
     if (!korb_prof_counted(e) || e->head.hash_opt == 0) return;
-    struct korb_prof_walk w = {vm, e, es, 0, 0, 0};
+    struct korb_prof_walk w = {0};
+    w.vm = vm; w.root = e; w.entries = es; w.mode = KORB_PROF_RECORD;
     korb_prof_visit(&w, e);
     struct korb_prof_record r = {0};
     r.h = HASH(e);
@@ -277,8 +338,47 @@ korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const
     r.shape = hash_merge(w.shape, hash_uint32(w.nslots));
     r.calls = e->head.hash_opt;
     r.nslots = w.nslots;
+    uint8_t *const stype = calloc(w.nslots + 1, 1);   /* all counts (no kind slots yet) */
+    if (!stype) abort();
     const uint64_t none = 0;
-    korb_prof_merge_into(rs, &r, &none, NULL);
+    korb_prof_merge_into(rs, &r, w.slot ? w.slot : &none, stype);
+    free(stype); free(w.slot);
+}
+
+/* ---- the bake (a run with KORUBY_PROFILE, not --plain): D from P ---- */
+static uint64_t
+korb_prof_env_u64(const char *const name, const uint64_t dflt)
+{
+    const char *const e = getenv(name);
+    return e && *e ? strtoull(e, NULL, 10) : dflt;
+}
+/* b's record by Hn; when its h and shape match, the cold marks of D (§5) go on its @count_profile children.
+ * Returns the marks, -1 when P has no usable record.  Call for every body before any Hopt is computed. */
+int
+korb_prof_bake_mark(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, uint32_t *const ncount)
+{
+    if (!p->map) return -1;
+    if (!p->bake_entries.t) {
+        const uint32_t cnt = code_repo_count();
+        uint32_t sz = 64;
+        while (sz < (cnt + 1) * 2) sz *= 2;
+        p->bake_entries.t = calloc(sz, sizeof(*p->bake_entries.t)); p->bake_entries.mask = sz - 1;
+        if (!p->bake_entries.t) abort();
+        for (uint32_t i = 0; i < cnt; i++) korb_prof_set_add(&p->bake_entries, code_repo_body_at(i));
+    }
+    struct korb_prof_walk w = {0};
+    w.vm = vm; w.root = b; w.entries = &p->bake_entries; w.mode = KORB_PROF_SHAPE;
+    korb_prof_visit(&w, b);
+    const uint64_t h = HASH(b);
+    const struct korb_prof_record *const r = korb_prof_lookup(p->map, hash_merge(h, w.names));
+    if (!r || r->h != h || r->nslots != w.nslots || r->shape != hash_merge(w.shape, hash_uint32(w.nslots))) return -1;
+    struct korb_prof_walk m = {0};
+    m.vm = vm; m.root = b; m.entries = &p->bake_entries; m.mode = KORB_PROF_MARK;
+    m.pslot = (const uint64_t *)(const void *)(r + 1); m.pnslots = r->nslots; m.calls = r->calls;
+    m.min = korb_prof_env_u64("KORUBY_PROFILE_MIN", 1); m.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
+    korb_prof_visit(&m, b);
+    if (ncount) *ncount += m.ncount;
+    return (int)m.ncold;
 }
 
 static uint32_t korb_prof_rec_size(const struct korb_prof_record *const r) { return (uint32_t)(sizeof(*r) + 8u * r->nslots); }
@@ -335,6 +435,7 @@ korb_prof_dump_text(const char *const out, const struct korb_prof_recs *const rs
 void
 korb_prof_exit(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const ast)
 {
+    if (!p->collect) return;
     const uint32_t cnt = code_repo_count();
     struct korb_prof_set es = {NULL, 0};
     uint32_t sz = 64;

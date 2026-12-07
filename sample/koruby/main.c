@@ -885,7 +885,9 @@ static bool korb_tyhint_on(void) { const char *const e = getenv("KORUBY_TYHINT")
  * user-code dispatches still reach the interpreter. */
 static int korb_pgcold_mode(void) { const char *const e = getenv("KORUBY_PGCOLD"); return !e || !*e || strcmp(e, "0") == 0 ? 0 : strcmp(e, "count") == 0 ? 2 : 1; }
 /* profile-at-exit bake (KORB_TYHINT, PGCOLD): nothing is emitted at load time; the exit bakes with the run's observations */
-static bool korb_pgexit_on(void) { return korb_tyhint_on() || korb_pgcold_mode() != 0; }
+/* KORUBY_PROFILE without --plain: the bake marks D from P, the consuming run binds the PGSDs (korb_prof.c) */
+static bool korb_prof_use_on(void) { const char *const e = getenv("KORUBY_PROFILE"); return e && *e && !OPTION.plain; }
+static bool korb_pgexit_on(void) { return korb_tyhint_on() || korb_pgcold_mode() != 0 || korb_prof_use_on(); }
 static const char *
 korb_body_loc(const struct korb_vm *vm, NODE *b)
 {
@@ -1512,6 +1514,39 @@ korb_pg_count_report(CTX *c, NODE *ast)
     free(r);
 }
 
+/* KORUBY_PROFILE bake: every body is marked from P first (marks change Hopt), then a body with a cold mark bakes as
+ * PGSD_<Hopt> found again by its source location; the rest (no record, or nothing cold) as SD_<Horg>. */
+static void
+bake_code_store_prof(CTX *c, NODE *ast)
+{
+    struct korb_vm *const vm = c->vm;
+    struct korb_prof *const p = korb_prof_open(getenv("KORUBY_PROFILE"), vm->script_name, false);
+    const uint32_t from = bake_from(), cnt = code_repo_count();
+    int *const ncold = calloc(cnt + 1, sizeof(*ncold));
+    if (!ncold) abort();
+    uint32_t nrec = 0, nmarked = 0, ncount = 0, npgsd = 0;
+    uint64_t tcold = 0;
+    for (uint32_t i = from; i < cnt; i++) {
+        if (code_repo_skip_specialize_at(i)) continue;
+        const bool boot = i >= vm->boot_repo_from && i < vm->boot_repo_end;
+        ncold[i] = boot ? -1 : korb_prof_bake_mark(vm, p, code_repo_body_at(i), &ncount);
+        if (ncold[i] >= 0) nrec++;
+        if (ncold[i] > 0) { nmarked++; tcold += (uint64_t)ncold[i]; }
+    }
+    korb_cs_compile(ast, NULL);
+    for (uint32_t i = from; i < cnt; i++) {
+        if (code_repo_skip_specialize_at(i)) continue;
+        NODE *const b = code_repo_body_at(i);
+        const char *const loc = ncold[i] > 0 ? korb_body_loc(vm, b) : NULL;
+        if (loc) npgsd++;
+        korb_cs_compile(b, loc);
+    }
+    if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
+        fprintf(stderr, "koruby: profile bake: bodies %u, with a P record %u, counted children %u, bodies with cold %u (PGSD %u), cold %llu\n",
+                cnt - from, nrec, ncount, nmarked, npgsd, (unsigned long long)tcold);
+    free(ncold);
+}
+
 /* AOT bake: the program AST + every *user* method body (each is its own entry —
  * call sites dispatch through body->head.dispatcher at runtime). */
 static double korb_pg_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
@@ -1525,6 +1560,7 @@ bake_code_store(CTX *c, NODE *ast)
     if (ty && getenv("KORUBY_TYHINT_ZERO"))   /* EXPERIMENT KORB_TYSET control: same PGSD names, no hint */
         for (uint32_t i = 0; i < c->vm->ty_n; i++) c->vm->ty_nodes[i]->head.flags.ty_observed = false;
     if (korb_pgcold_mode()) bake_code_store_pgcold(c, ast);
+    else if (korb_prof_use_on()) bake_code_store_prof(c, ast);
     else {
         korb_cs_compile(ast, NULL);
         for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
@@ -2918,7 +2954,7 @@ main(int argc, char *argv[])
     {   /* KORUBY_PROFILE: a --plain run collects P (korb_prof.c) */
         const char *const pf = getenv("KORUBY_PROFILE");
         if (OPTION.plain && pf && *pf) {
-            c->vm->prof = korb_prof_open(pf, c->vm->script_name);
+            c->vm->prof = korb_prof_open(pf, c->vm->script_name, true);
             korb_prof_install(ast, g_prelude_repo_count);
         }
     }

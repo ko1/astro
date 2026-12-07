@@ -499,7 +499,7 @@ node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, uint32_t l
 // ---- sequencing ------------------------------------------------------------
 
 NODE_DEF @tailcall
-node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b)
+node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b@count_profile)
 {
     (void)n;
     CHECK(EVAL_ARG(c, a));
@@ -1540,7 +1540,7 @@ node_caseeq(CTX *c, NODE *n, korb_value *slots, korb_ref wv@child, korb_value su
 // `other`, the plain when-chain (1.0 / Rational / user objects may still ===).
 // pivot is a korb_sword_t (cast: no signed 64-bit operand type).
 NODE_DEF @nogc
-node_case_split(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, uint64_t pivot, NODE *lo, NODE *hi, NODE *other)
+node_case_split(CTX *c, NODE *n, korb_value *slots, korb_value subj@child, uint64_t pivot, NODE *lo@count_profile, NODE *hi@count_profile, NODE *other@count_profile)
 {
     (void)n;
     if (UNLIKELY(!FIXNUM_P(subj) || c->basic_op_redefined)) return EVAL_ARG(c, other);   /* Integer#=== reopened: the when-chain sends it */
@@ -1576,7 +1576,7 @@ node_nil_guard(CTX *c, NODE *n, korb_value *slots, korb_value cond@child, NODE *
 
 // && / || — rhs is lazy (evaluated only when needed).
 NODE_DEF @nogc
-node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
+node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs@count_profile)
 {
     (void)n;
     if (!KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
@@ -1584,7 +1584,7 @@ node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
 }
 
 NODE_DEF @nogc
-node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
+node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs@count_profile)
 {
     (void)n;
     if (KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
@@ -1596,7 +1596,7 @@ node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
 // Branches are lazy NODE *; the parser supplies node_lit(nil) for a missing
 // else (NODE * operands must never be NULL — dispatcher pre-fetch).
 NODE_DEF @nogc
-node_if(CTX *c, NODE *n, korb_value *slots, korb_value cond@child, NODE *then_b, NODE *else_b)
+node_if(CTX *c, NODE *n, korb_value *slots, korb_value cond@child, NODE *then_b@count_profile, NODE *else_b@count_profile)
 {
     (void)n;
     if (KORB_TRUTHY(cond)) return EVAL_ARG(c, then_b);
@@ -1609,7 +1609,7 @@ node_if(CTX *c, NODE *n, korb_value *slots, korb_value cond@child, NODE *then_b,
 // terminal node_reraise, re-propagates it.  `ensure_b` is lit-nil when absent.
 // (NODE* operands must be non-NULL.)
 NODE_DEF
-node_begin(CTX *c, NODE *n, korb_value *slots, NODE *body, NODE *rescues, NODE *ensure_b, NODE *else_b, uint32_t flags)
+node_begin(CTX *c, NODE *n, korb_value *slots, NODE *body@count_profile, NODE *rescues@count_profile, NODE *ensure_b, NODE *else_b@count_profile, uint32_t flags)
 {
     (void)n;
     RESULT r;
@@ -1656,7 +1656,7 @@ node_begin(CTX *c, NODE *n, korb_value *slots, NODE *body, NODE *rescues, NODE *
 // `next` (the following clause, or node_reraise).  match/body/next are non-NULL.
 // `rescue A, B => e` chains two node_resbody sharing the same body+resc_var.
 NODE_DEF
-node_resbody(CTX *c, NODE *n, korb_value *slots, NODE *match, NODE *body, NODE *next, int32_t resc_var, uint32_t flags, int32_t base_off)
+node_resbody(CTX *c, NODE *n, korb_value *slots, NODE *match, NODE *body@count_profile, NODE *next@count_profile, int32_t resc_var, uint32_t flags, int32_t base_off)
 {
     (void)n;
     /* $! is the in-flight exception while the CLAUSE EXPRESSION runs too, not
@@ -1778,7 +1778,7 @@ node_redo(CTX *c, NODE *n, korb_value *slots)
 // node_post_while — the pre/post split is a parse-time control-flow shape, so
 // it is encoded as the node kind (no runtime `post` discriminator).  Result nil.
 NODE_DEF @nogc
-node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond, NODE *body, uint32_t negate, uint32_t line)
+node_while(CTX *c, NODE *n, korb_value *slots, NODE *cond@count_profile, NODE *body@count_profile, uint32_t negate, uint32_t line)
 {
     (void)n;
     for (;;) {
