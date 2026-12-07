@@ -111,6 +111,13 @@ CRuby 4.0.10 と koruby `--plain` で確かめた（2026-12-07。基準の maste
 - なので枠は pool の中でなく、VM のリテラルの表（GC のルート。今の `once_vals` と同じ扱い）に置き、穴はその枠の番地（`HOLE_PTR`）にするのが素直。表を伸ばしても枠の番地が変わらないよう、表は固定長の塊をつなぐ形にする。読み出しは 1 回（今の `node_regexp` は `rc->idx_plus1` と `once_vals[…]` の 2 回）。
 - この形なら patch 束縛でも、埋めるのは枠の番地なので成り立つ。
 
+### 7.2 parse の最中には object を作れない（2026-12-07、実装の 1 回目で判明）
+
+- koruby の parse は GC を起こしてはいけない区間（`korb_runtime.c:25790` 付近: 動く String の中身を `korb_str_ptr(s)` で渡し、`/* immortal AST; no GC */`、ソースの String を root するのは parse の後）。parse の入口には `slots` も無い。
+- なので「枠の登録」と「object を作る」を分ける。parse は `dump` のバイト列を持つ未充填の枠を登録するだけにし、parse の直後（GC してよい点。今 `korb_flush_parse_warnings_r` を呼んでいる所）に、まとめて `load` で埋める。初回の実行より前に必ず埋まる。
+- parse から来た値も、埋め込みや L2 から来た値も、「バイト列 → `load`」の 1 本の経路になる。`load` は `slots` を受け取る。
+- 埋め忘れた経路があると、未充填の枠が読まれる。未充填の枠には使われたらすぐ分かる値を入れ、テストでは parse の出口で全部埋まっているかを調べる。
+
 ## 8. 経緯（取り下げた案）
 
 - `node_lit_obj(bytes, len, cell@ref)` で初回に作る案: user「pool に登録するタイミングで object を構築しましょう。node lit と body は同じです」で取り下げ。
