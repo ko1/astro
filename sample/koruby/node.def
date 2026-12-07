@@ -321,7 +321,7 @@ node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
     return korb_errinfo_bt_read(c, slots);
 }
 
-// `$@ = v` — set the current exception's backtrace (RuntimeError when `$!` is
+// `$@ = v` — set the current exception's backtrace (ArgumentError "$! not set" when `$!` is
 // nil, exactly as CRuby reports it).
 NODE_DEF @noinline
 node_errinfo_bt_set(CTX *c, NODE *n, korb_value *slots, korb_value val@child)
