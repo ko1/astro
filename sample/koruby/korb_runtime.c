@@ -4875,7 +4875,8 @@ korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uin
         penc = KORB_ENC_BINARY;
     }
     uint32_t pfix, afix = UINT32_MAX;
-    const char *const why = korb_re_preprocess_check(vm, korb_str_ptr(ps), ps->len, penc, (flags & 8u) != 0, &pfix);
+    char whybuf[160];
+    const char *const why = korb_re_preprocess_check_ex(vm, korb_str_ptr(ps), ps->len, penc, (flags & 8u) != 0, &pfix, whybuf, sizeof whybuf);
     if (UNLIKELY(why != NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", why);
     if (pfix != UINT32_MAX) {
         const KorbString *const as = VAL2STR(KORB_REF_GET(aref));

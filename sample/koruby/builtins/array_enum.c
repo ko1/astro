@@ -1254,7 +1254,7 @@ static RESULT korb_m_ary_comb_size(CTX *c, korb_value *slots, korb_ref self, kor
     const korb_sword_t n = (korb_sword_t)SELF_ARY->len;
     const char *const meth = KORB_SLICE_LEN(a) >= 1 && SYMBOL_P(KORB_SLICE_GET(a, 0)) ? korb_sym_name(c->vm, SYM2ID(KORB_SLICE_GET(a, 0))) : "";
     korb_sword_t k = n;
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
+    if (KORB_SLICE_LEN(a) >= 2) {   /* #size does NUM2LONG(args[0]): nil is a TypeError, unlike running it */
         CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 1), &k));
     }
     if (strcmp(meth, "permutation") == 0) return korb_ary_npk(c, slots, n, k, false);
