@@ -947,6 +947,7 @@ uint32_t korb_re_literal_derived(const char *bytes, uint32_t len, uint32_t flags
 bool korb_re_literal_uesc(const char *bytes, uint32_t len);
 bool korb_re_literal_high(const char *bytes, uint32_t len);
 const char *korb_re_preprocess_check(const struct korb_vm *vm, const char *bytes, uint32_t len, uint32_t enc, bool extended, uint32_t *fixed);
+const char *korb_re_preprocess_check_ex(const struct korb_vm *vm, const char *bytes, uint32_t len, uint32_t enc, bool extended, uint32_t *fixed, char *whybuf, size_t whyn);
 korb_value korb_exc_ivar_get_pub(korb_value exc, korb_value name_sym);   /* an Exception's side-hash ivar */
 void korb_const_set_deprecated(CTX *c, korb_value owner, uint32_t sym);
 bool korb_const_deprecated_p(const struct korb_vm *vm, korb_value owner, uint32_t sym);

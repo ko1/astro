@@ -1990,6 +1990,9 @@ koruby_instantiate_report(void)
 #ifndef KORUBY_GC_SRC
 #define KORUBY_GC_SRC ASTRO_RUNTIME_DIR "/precise_gc/gc_copy.c"
 #endif
+/* wasm has no big reservation (gc_copy_gen's mmap fails): wasi/Makefile's GC_NUM = 5 = gc_copy, whatever the native GC is */
+#define KORUBY_WASI_GC 5
+#define KORUBY_WASI_GC_SRC ASTRO_RUNTIME_DIR "/precise_gc/gc_copy.c"
 
 static int
 koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
@@ -2025,9 +2028,9 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
                  "-O2 -w -I%s -I%s/wasi -I%s/prism/include -I%s"
                  " -include %s/wasi/wasi_decls.h"
                  " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID"
-                 " -DKORB_WASI=1 -DKORB_BIGNUM=2 -DBARUBY_GC=%d -DASTRO_DEBUG=0",
+                 " -DKORB_WASI=1 -DKORB_BIGNUM=3 -DBARUBY_GC=%d -DASTRO_DEBUG=0",
                  KORUBY_SRC_DIR, KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR,
-                 KORUBY_SRC_DIR, BARUBY_GC);
+                 KORUBY_SRC_DIR, KORUBY_WASI_GC);
         setenv("CFLAGS", wasi_cflags, 1);
         astro_cs_build_objs(NULL);
     } else {
@@ -2089,11 +2092,11 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
                 "HOSTCFLAGS := -O2 -w -I%s -I%s/wasi -I%s/prism/include -I%s"
                 " -include %s/wasi/wasi_decls.h"
                 " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID"
-                " -DKORB_WASI=1 -DASTRO_DEBUG=0 -DKORB_BIGNUM=2 -DBARUBY_GC=%d"
+                " -DKORB_WASI=1 -DASTRO_DEBUG=0 -DKORB_BIGNUM=3 -DBARUBY_GC=%d"
                 " '-DKORUBY_SRC_DIR=\"/koruby\"' '-DASTRO_RUNTIME_DIR=\"/koruby\"'"
                 " '-DASTRO_PRISM_INC_DIR=\"/koruby\"'\n",
                 KORUBY_SRC_DIR, KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR,
-                KORUBY_SRC_DIR, BARUBY_GC);
+                KORUBY_SRC_DIR, KORUBY_WASI_GC);
         } else {
             fprintf(mf, "HOSTCC := %s\n", bcfg->cc ? bcfg->cc : "cc");
             fprintf(mf,
@@ -2120,7 +2123,8 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
         fprintf(mf, "host/gc_common.o: %s/precise_gc/gc_common.c $(BIN) | host\n"
                     "\t$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@\n", ASTRO_RUNTIME_DIR);
         fprintf(mf, "host/gc_backend.o: %s $(BIN) | host\n"
-                    "\t$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@\n", KORUBY_GC_SRC);
+                    "\t$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@\n",
+                wasi ? KORUBY_WASI_GC_SRC : KORUBY_GC_SRC);
         fprintf(mf, "host/main_embed.o: %s/main.c $(BIN) | host\n"
                     "\t$(HOSTCC) $(HOSTCFLAGS) -DKORUBY_EMBED=1 -c $< -o $@\n",
                 KORUBY_SRC_DIR);
