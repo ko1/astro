@@ -1029,6 +1029,7 @@ astro_emit_ast_c_program_params(FILE *fp, NODE *root,
     // Pools last: the descriptor walks the whole subtree, so every child must
     // exist.  Chunked for the same reason as the builder itself.
     int npools = 0;
+    bool any_pool = false;
     for (int id = 0; id < ctx.next_id; ) {
         fprintf(fp, "static void\n%s_pool%d(void)\n{\n", func_name, npools);
         for (int k = 0; k < ASTRO_EMIT_PART_NODES && id < ctx.next_id; id++) {
@@ -1036,6 +1037,7 @@ astro_emit_ast_c_program_params(FILE *fp, NODE *root,
             const char *sd = n ? astro_emit_lookup_sd(n) : NULL;
             if (!sd) continue;
             k++;
+            any_pool = true;
             fprintf(fp, "    astro_cs_pool_attach(%s[%d], %s_desc);\n", ctx.arr, id, sd);
         }
         fprintf(fp, "}\n\n");
@@ -1047,6 +1049,8 @@ astro_emit_ast_c_program_params(FILE *fp, NODE *root,
     for (int i = 0; i < nparts; i++)
         fprintf(fp, "    %s_part%d(%s);\n", func_name, i, args);
 #ifdef ASTRO_NODEHEAD_POOL
+    // A pool copies its holes' current values: the embedder may fill fields left empty by the ALLOCs first.
+    if (any_pool) fprintf(fp, "#ifdef ASTRO_EMIT_BEFORE_POOLS\n    ASTRO_EMIT_BEFORE_POOLS(%s);\n#endif\n", args);
     for (int i = 0; i < npools; i++) fprintf(fp, "    %s_pool%d();\n", func_name, i);
 #endif
     fprintf(fp, "    return %s[%d];\n", ctx.arr, root_id);
