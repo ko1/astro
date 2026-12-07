@@ -2632,3 +2632,5 @@ coruby（保守的 GC）との比較で「正確・動かさない」の枠に�
   - 未確認: no_inline の子（code_repo の body でないもの）の dispatcher が interpreter のままか。観測点が要る。
   - 未確認: `make test` が loader を通っていない（ASTRO_LD_STATS の出力ファイルが作られなかった）。store を焼いた構成で再度取る。
   - 未確認: 理由 6（穴の値が即値に入らない）・7（dlsym・stub・GOT）の出力経路は、まだ 1 度も走らせていない。
+
+- [ ] [P3][S] **大きい Rational と Float の足し算が CRuby と 1 ulp 違う**（2026-12-07 litser-1 の関門で見つけた。リテラルの変更とは無関係: リテラルなしの式で再現）: `a = Integer("2" + "0" * 30) + Rational(7, 3); a + "0.0".to_f` が CRuby master は 1.9999999999999998e+30、koruby は 2.0e+30。`a.to_f` は両方 1.9999999999999998e+30 なので、Rational + Float が Rational#to_f と別の変換（分子と分母を別々に Float にする等）を通っている。Rational - / * / / Float も同じ道かは未確認。再現: trials/2026-12-07-koruby-lit-serialize/README.md の「見つけたこと」。
