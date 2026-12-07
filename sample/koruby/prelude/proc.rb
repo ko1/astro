@@ -3,6 +3,8 @@ class Proc
   def self.__curry_arity(n)
     i = Integer.try_convert(n)
     raise TypeError, "no implicit conversion of #{n.class} into Integer" if i.nil?
+    raise RangeError, "integer #{i} too big to convert to 'int'" if i > 2**31 - 1
+    raise RangeError, "integer #{i} too small to convert to 'int'" if i < -2**31
     i
   end
   def to_proc; self; end
@@ -28,7 +30,7 @@ class Proc
       req = a < 0 ? -a - 1 : a
       ps = parameters
       has_rest = ps.any? { |p| p[0] == :rest }
-      max = req + ps.count { |p| p[0] == :opt }
+      max = req + ps.count { |p| p[0] == :opt } + (ps.any? { |p| p[0] == :key || p[0] == :keyrest } && ps.none? { |p| p[0] == :keyreq } ? 1 : 0)   # CRuby: optional keywords take one more positional (rb_iseq_min_max_arity)
       if n < req || (!has_rest && n > max)
         raise ArgumentError, "wrong number of arguments (given #{n}, expected #{has_rest ? "#{req}+" : max == req ? req : "#{req}..#{max}"})"
       end

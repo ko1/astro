@@ -998,12 +998,21 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
     return RESULT_OK(KORB_REF_GET(self));
 }
 
+/* A shallow copy of the operand: the block may mutate it, the iteration must not see that (CRuby). */
+static RESULT korb_prod_snap(CTX *c, korb_value *slots, const korb_value src) {
+    slots[0] = src;
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, VAL2ARY(slots[0])->len));
+    korb_ref d = KORB_REF_AT(&slots[1]);
+    for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) CHECK(korb_ary_push_val(c, slots + 2, d, korb_ary_ptr(VAL2ARY(slots[0]))[i]));
+    return RESULT_OK(slots[1]);
+}
 /* product(other, ...) → cartesian product as an array of rows. */
 static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const uint32_t na = KORB_SLICE_LEN(a);
     /* collect [self, *args] into a rooted array, coercing each arg via #to_ary. */
     korb_ref cargs = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, na + 1)));
-    CHECK(korb_ary_push_val(c, slots, cargs, KORB_REF_GET(self)));
+    if (block != NULL) { slots[1] = UNWRAP(korb_prod_snap(c, slots + 1, KORB_REF_GET(self))); CHECK(korb_ary_push_val(c, slots, cargs, slots[1])); }
+    else CHECK(korb_ary_push_val(c, slots, cargs, KORB_REF_GET(self)));
     for (uint32_t j = 0; j < na; j++) {
         slots[0] = KORB_SLICE_GET(a, j);
         if (!KORB_ARRAY_P(slots[0])) {                   /* coerce a #to_ary object to an Array (method_missing-aware) */
@@ -1019,6 +1028,7 @@ static RESULT korb_m_ary_product(CTX *c, korb_value *slots, korb_ref self, korb_
             if (UNLIKELY(!KORB_ARRAY_P(slots[0])))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, j)));
         }
+        if (block != NULL) { slots[1] = UNWRAP(korb_prod_snap(c, slots + 1, slots[0])); slots[0] = slots[1]; }
         CHECK(korb_ary_push_val(c, slots + 1, cargs, slots[0]));
     }
     const uint32_t k = na + 1;                            /* self + args */

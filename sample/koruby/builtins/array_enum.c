@@ -1325,15 +1325,15 @@ done:
 static RESULT korb_m_ary_permutation(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t len = SELF_ARY->len;
     korb_sword_t want = len;
+    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "permutation");   /* CRuby checks the count lazily */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want)); len = SELF_ARY->len;
     }
-    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "permutation");
     return korb_ary_tuples_stream(c, slots, self, want, 1, block, def_env, cself);
 }
 static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t want = 0;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
+    if (KORB_SLICE_LEN(a) >= 1) {                         /* nil is a TypeError here (CRuby) */
         CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
     }
     if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "combination");

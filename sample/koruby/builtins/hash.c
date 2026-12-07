@@ -557,7 +557,7 @@ static __attribute__((noinline, cold)) RESULT
 korb_hash_fetch_miss(CTX *c, korb_value *slots, korb_ref self, const korb_value key) {
     slots[0] = key;                                       /* root across the print */
     char *kb = NULL; size_t ksz = 0; FILE *km = open_memstream(&kb, &ksz);
-    if (km) { korb_fprint_inspect(c, km, key); fclose(km); }
+    if (km) { korb_fprint_rb_inspect(c, slots + 1, km, key); fclose(km); }   /* a user #inspect counts */
     if (kb) {                                             /* rb_str_ellipsize(desc, 65): 62 characters + "..." */
         size_t nch = 0, cut = 0;
         for (size_t i = 0; kb[i]; i++)
