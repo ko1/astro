@@ -867,6 +867,7 @@
 ## ビルド・AOT・wasm・harness・ツール
 
 - [P2][S] **`flink` が構造ハッシュに入っている**（2026-12-07、ノード完全解説 trials/2026-12-07-koruby-node-guide で見つけ、lead が node_hash.c の `hash_uint64(n->u.node_massign.flink)` などで確認）: flink は行番号を含むので、演算子・send など flink を持つノードは、行だけ違う同じ形の部分木で SD を共有できない。`line` は外しているのに flink は外れていない（koruby_gen.rb の hash_call は名前 `line` だけを見る）。SD は flink を穴から読むので、ハッシュから外しても焼き込みは変わらないはず（未確認）。外したときの SD の数・店の大きさ・焼く時間を数える。
+  - 12/07 実施（commit 20189f5bf、記録 ~/ruby/src/trials/2026-12-07-koruby-flink-hash/）: 前提は半分違った。@framehdr の send 系だけが穴で、演算子・massign などの `uint64_t flink` は pool 方式でも定数で焼かれていた。flink を hole? に足して穴にし、pool 方式のときだけハッシュから外した（距離は外側の式の深さとフレームの大きさで決まり、構造ではない。穴なのでコードの形にも効かない）。KORUBY_POOL=0 は従来どおり（定数で焼くので外せない）。prelude の SD は公開 5800→5131・内部 46699→37349、焼き 77→69 s。ただし **optcarrot AOT は fps −2.6%（命令数 +1.1%）**、ほかの 5 本は丸めの範囲。backtrace の行は AOT でも CRuby と一致。残り: optcarrot の遅れの原因（穴の movabs で畳めなくなった所か）を見て、採るか決める。
 - [P3][S] **ノード解説で見つけた未確認の 3 件**（2026-12-07、同上。lead は確かめていない）: (1) `node_while` / `node_post_while` は `@nogc` なのに `korb_interrupts` を呼ぶ（`@nogc` は生成器が読まない宣言だけ）、(2) `node_undef` のコメント「無い名前を undef しても NameError にしない」と CRuby（NameError）の食い違い、実際の動きは未確認、(3) `node_flipflop` は状態をノードに 1 個だけ持つが、`node_flipflop_outer` のコメントは「CRuby はメソッド呼び出しごと」。parse.c がどちらを作るかで再帰のときの結果が違いうる。
 
 - [P2][M] **user 依頼（2026-12-07）「あと、wasm のほうもたまには見といて」**: wasm32-wasip1 の build（`wasi/`、`--build` の全埋め込み AOT .wasm + ブラウザ demo）は 2026-10-09 から止まっている（CLAUDE.md）。定期の点検に入れる: master で wasm の build が通るか、通らなければ壊した変更と直し方。リテラルの `@serialize`（ピン領域）を入れる前後で 1 回ずつ見る。
