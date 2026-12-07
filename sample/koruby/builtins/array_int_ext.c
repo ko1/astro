@@ -1273,24 +1273,30 @@ static RESULT korb_m_hash_cycle(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_NIL);
 }
 
+/* After a yield at slot i: if the block deleted the current key the next pair was compacted into i (CRuby sees it), else advance */
+static inline uint32_t korb_hash_adv_i(const KorbHash *const h, const uint32_t i, const korb_value key) {
+    return i < h->len && korb_hash_pairs(h)[2 * i] == key ? i + 1 : i;
+}
 static RESULT korb_m_hash_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, captured_self));
     HASH_REQ_BLOCK("flat_map");
     uint32_t np = korb_entry_params_cnt(block);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
-        RESULT r = korb_hash_yield(c, slots + 1, block, def_env, captured_self, np, korb_hash_pairs(h)[2*i], korb_hash_pairs(h)[2*i+1]);
+        slots[2] = korb_hash_pairs(h)[2*i];                /* key, rooted for the post-yield advance */
+        RESULT r = korb_hash_yield(c, slots + 3, block, def_env, captured_self, np, slots[2], korb_hash_pairs(h)[2*i+1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (KORB_ARRAY_P(r.value)) {                 /* flatten one level */
             slots[1] = r.value;
             uint32_t sublen = VAL2ARY(slots[1])->len;
             for (uint32_t j = 0; j < sublen; j++)
-                CHECK(korb_ary_push_val(c, slots + 2, dst, korb_ary_ptr(VAL2ARY(slots[1]))[j]));
+                CHECK(korb_ary_push_val(c, slots + 3, dst, korb_ary_ptr(VAL2ARY(slots[1]))[j]));
         } else {
-            CHECK(korb_ary_push_val(c, slots + 1, dst, r.value));
+            CHECK(korb_ary_push_val(c, slots + 3, dst, r.value));
         }
+        i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[2]);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
@@ -1305,13 +1311,15 @@ static RESULT korb_m_hash_map(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     struct korb_yseq ys = { 0 };                       /* set up only for |k, v| */
-    if (np >= 2) CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
-    for (uint32_t i = 0; ; i++) {
+    if (np >= 2) CHECK(korb_yseq_init(c, slots + 2, &ys, block, def_env, captured_self));
+    for (uint32_t i = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
-        RESULT r = korb_hash_yield_ys(c, &ys, slots + 1, block, def_env, captured_self, np, korb_hash_pairs(h)[2*i], korb_hash_pairs(h)[2*i+1]);
+        slots[1] = korb_hash_pairs(h)[2*i];                /* key, rooted for the post-yield advance */
+        RESULT r = korb_hash_yield_ys(c, &ys, slots + 2, block, def_env, captured_self, np, slots[1], korb_hash_pairs(h)[2*i+1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        CHECK(korb_ary_push_val(c, slots + 1, dst, r.value));
+        CHECK(korb_ary_push_val(c, slots + 2, dst, r.value));
+        i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1]);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
@@ -1629,12 +1637,14 @@ static RESULT korb_m_hash_filter_map(CTX *c, korb_value *slots, korb_ref self, k
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "filter_map", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     uint32_t np = korb_entry_params_cnt(block);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
-        RESULT r = korb_hash_yield(c, slots + 1, block, def_env, cself, np, korb_hash_pairs(h)[2*i], korb_hash_pairs(h)[2*i+1]);
+        slots[1] = korb_hash_pairs(h)[2*i];                /* key, rooted for the post-yield advance */
+        RESULT r = korb_hash_yield(c, slots + 2, block, def_env, cself, np, slots[1], korb_hash_pairs(h)[2*i+1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (KORB_TRUTHY(r.value)) CHECK(korb_ary_push_val(c, slots + 1, dst, r.value));
+        if (KORB_TRUTHY(r.value)) CHECK(korb_ary_push_val(c, slots + 2, dst, r.value));
+        i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1]);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
