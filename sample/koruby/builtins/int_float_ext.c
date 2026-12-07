@@ -243,7 +243,7 @@ static RESULT korb_m_hash_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     slots[0] = UNWRAP(korb_hash_new(c, slots, 4));
     korb_ref nh = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];
@@ -358,7 +358,7 @@ static RESULT korb_m_hash_take_while(CTX *c, korb_value *slots, korb_ref self, k
     uint32_t np = korb_entry_params_cnt(block);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref dst = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];   /* the block may delete them */
@@ -395,22 +395,23 @@ static RESULT korb_m_hash_sum(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_sword_t acc = 0;
     if (!FIXNUM_P(slots[0])) slots[1] = UNWRAP(korb_ary_new(c, slots + 2, 8));
     else acc = FIX2LONG(slots[0]);
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[2])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
-        RESULT r = korb_hash_yield(c, slots + 2, block, def_env, cself, np, korb_hash_pairs(h)[2*i], korb_hash_pairs(h)[2*i+1]);
+        slots[2] = korb_hash_pairs(h)[2*i];           /* key, rooted for the post-yield advance */
+        RESULT r = korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[2], korb_hash_pairs(h)[2*i+1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (LIKELY(slots[1] == KORB_NIL) && FIXNUM_P(r.value) &&
             !__builtin_add_overflow(acc, FIX2LONG(r.value), &acc) && acc >= FIXNUM_MIN && acc <= FIXNUM_MAX)
             continue;
-        slots[2] = r.value;
+        slots[3] = r.value;
         if (slots[1] == KORB_NIL) {                   /* switch: the Integer total so far is the first element */
             if (FIXNUM_P(r.value)) acc -= FIX2LONG(r.value);   /* undo the add that overflowed */
-            slots[1] = UNWRAP(korb_ary_new(c, slots + 3, 8));
-            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), LONG2FIX(acc)));
+            slots[1] = UNWRAP(korb_ary_new(c, slots + 4, 8));
+            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[1]), LONG2FIX(acc)));
             slots[0] = LONG2FIX(0);
         }
-        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
+        CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[1]), slots[3]));
     }
     if (slots[1] == KORB_NIL) return RESULT_OK(LONG2FIX(acc));
     slots[2] = slots[1]; slots[3] = slots[0];         /* rest.sum(init) */
