@@ -3318,6 +3318,8 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     if (UNLIKELY(flags & 128u) && korb_re_has_u80(korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len))   /* /n: no non-ASCII \u (CRuby) */
         return korb_re_raise_desc(c, slots, "incompatible character encoding", slots[0]);
+    if (UNLIKELY(flags & 128u) && KORB_STR_ENC(slots[0]) != KORB_ENC_BINARY && !korb_str_bytes_ascii(slots[0]))   /* /n over a raw non-ASCII source (CRuby) */
+        return korb_re_raise_desc(c, slots, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script", slots[0]);
     if (!(flags & (64u | 128u | 256u | 512u))) {          /* rb_reg_preprocess: bad escapes, and what pins the encoding */
         const KorbString *const ps = VAL2STR(slots[0]);
         uint32_t fixed;
