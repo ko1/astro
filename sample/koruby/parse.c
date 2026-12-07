@@ -5478,7 +5478,8 @@ kp_re_preprocess(struct kp_ctx *tc, const pm_node_t *at, const char *bytes, uint
         if (enc == UINT32_MAX) return true;
     }
     uint32_t fixed;
-    const char *const why = korb_re_preprocess_check(tc->c->vm, bytes, len, enc, (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0, &fixed);
+    char whybuf[160];
+    const char *const why = korb_re_preprocess_check_ex(tc->c->vm, bytes, len, enc, (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0, &fixed, whybuf, sizeof whybuf);
     if (why == NULL) return true;
     static char buf[512];
     int w = snprintf(buf, sizeof buf, "%s:%u: %s: /", tc->fname, kp_line(tc, at), why);
