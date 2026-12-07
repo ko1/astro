@@ -723,6 +723,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # @sym: interned symbol ID — per-process, so excluded from the hash
         # (the SD reads it at runtime; see build_specializer below).
         return '0' if sym?
+        # flink (line + a distance set by the enclosing frame) is a hole in pool mode (hole?), so not structure; KORUBY_POOL=0 bakes it.
+        return '0' if self.name == 'flink' && pool_mode?
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *', 'struct korb_oncecell *'
           '0'   # mutable runtime cache — not part of structure
@@ -770,7 +772,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # (Symbol literals are decided at emission time — see build_specializer.)
       def hole?
         return false if child? || children?
-        sym? || self.name == 'line' || CACHE_TYPES.include?(@type) ||
+        sym? || self.name == 'line' || self.name == 'flink' || CACHE_TYPES.include?(@type) ||
           %w[void\ * const\ char\ * korb_value].include?(@type) || node?
       end
 
