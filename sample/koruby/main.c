@@ -1514,7 +1514,7 @@ korb_pg_count_report(CTX *c, NODE *ast)
     free(r);
 }
 
-/* KORUBY_PROFILE bake: every body is marked from P first (marks change Hopt), then a body with a cold mark bakes as
+/* KORUBY_PROFILE bake: every body is marked from P first (marks change Hopt), then a body with a cold mark or a kind bakes as
  * PGSD_<Hopt> found again by its source location; the rest (no record, or nothing cold) as SD_<Horg>. */
 static void
 bake_code_store_prof(CTX *c, NODE *ast)
@@ -1524,12 +1524,12 @@ bake_code_store_prof(CTX *c, NODE *ast)
     const uint32_t from = bake_from(), cnt = code_repo_count();
     int *const ncold = calloc(cnt + 1, sizeof(*ncold));
     if (!ncold) abort();
-    uint32_t nrec = 0, nmarked = 0, ncount = 0, npgsd = 0;
+    uint32_t nrec = 0, nmarked = 0, ncount = 0, nkind = 0, npgsd = 0;
     uint64_t tcold = 0;
     for (uint32_t i = from; i < cnt; i++) {
         if (code_repo_skip_specialize_at(i)) continue;
         const bool boot = i >= vm->boot_repo_from && i < vm->boot_repo_end;
-        ncold[i] = boot ? -1 : korb_prof_bake_mark(vm, p, code_repo_body_at(i), &ncount);
+        ncold[i] = boot ? -1 : korb_prof_bake_mark(vm, p, code_repo_body_at(i), &ncount, &nkind);
         if (ncold[i] >= 0) nrec++;
         if (ncold[i] > 0) { nmarked++; tcold += (uint64_t)ncold[i]; }
     }
@@ -1542,8 +1542,8 @@ bake_code_store_prof(CTX *c, NODE *ast)
         korb_cs_compile(b, loc);
     }
     if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
-        fprintf(stderr, "koruby: profile bake: bodies %u, with a P record %u, counted children %u, bodies with cold %u (PGSD %u), cold %llu\n",
-                cnt - from, nrec, ncount, nmarked, npgsd, (unsigned long long)tcold);
+        fprintf(stderr, "koruby: profile bake: bodies %u, with a P record %u, counted children %u, kind sites %u, bodies with a decision %u (PGSD %u), cold+kind %llu\n",
+                cnt - from, nrec, ncount, nkind, nmarked, npgsd, (unsigned long long)tcold);
     free(ncold);
 }
 
@@ -2956,6 +2956,7 @@ main(int argc, char *argv[])
         if (OPTION.plain && pf && *pf) {
             c->vm->prof = korb_prof_open(pf, c->vm->script_name, true);
             korb_prof_install(ast, g_prelude_repo_count);
+            c->vm->ty_observe = true;   /* the kind slots: korb_ty_observe on every visit (not the miss-only SEE of §3.2) */
         }
     }
     if (!OPTION.plain) {

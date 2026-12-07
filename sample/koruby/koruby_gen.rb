@@ -117,6 +117,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # @sym names go into Hn; a packed scope table (node_binding.name_syms) is left out
     def build_prof_func
       lines = @operands.filter_map do |op|
+        # @kind_profile (docs/profile_spec.md §3.2): a korb_tyhint_t operand is this node's kind slot
+        next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
         next if op.storageless?
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?

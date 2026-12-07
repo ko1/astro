@@ -55,8 +55,9 @@ struct korb_prof_walk {
     node_hash_t names, shape;
     uint32_t nslots;
     enum korb_prof_mode mode;
-    uint64_t *slot; uint32_t slot_capa;   /* RECORD */
-    const uint64_t *pslot; uint64_t calls, min, k; uint32_t pnslots, ncold, ncount;   /* MARK: the P record's, the rule */
+    uint64_t *slot; uint8_t *stype; uint32_t slot_capa;   /* RECORD */
+    const uint64_t *pslot; uint64_t calls, min, k; uint32_t pnslots, ncold, ncount, nkind;   /* MARK: the P record's, the rule */
+    bool kind_on;   /* MARK: apply the kind slots (KORUBY_PROFILE_KIND=0 bakes counts only) */
 };
 
 static uint64_t
@@ -140,14 +141,43 @@ korb_prof_install1(NODE *const n)
 /* the count of a @count_profile child is 2 slots (count, after); UINT64_MAX = not counted (never cold) */
 #define KORB_PROF_UNCOUNTED UINT64_MAX
 static void
-korb_prof_slot_push(struct korb_prof_walk *const w, const uint64_t v)
+korb_prof_slot_push(struct korb_prof_walk *const w, const uint64_t v, const uint8_t t)
 {
     if (w->nslots >= w->slot_capa) {
         w->slot_capa = w->slot_capa ? w->slot_capa * 2 : 16;
         w->slot = realloc(w->slot, sizeof(uint64_t) * w->slot_capa);
-        if (!w->slot) abort();
+        w->stype = realloc(w->stype, w->slot_capa);
+        if (!w->slot || !w->stype) abort();
     }
+    w->stype[w->nslots] = t;
     w->slot[w->nslots++] = v;
+}
+/* the kind slot of a korb_tyhint_t site (§4 word): the run's ty_l / ty_r as one value, poly when korb_tyhint_of gives 0 */
+void
+korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x6b6e6431u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots++; break;
+      case KORB_PROF_RECORD: {
+        const korb_tyhint_t v = korb_tyhint_of(n);
+        korb_prof_slot_push(w, !n->head.flags.ty_observed ? 0 : v ? ((uint64_t)v << 2) | 1 : 3, 1);
+        break;
+      }
+      case KORB_PROF_MARK: {
+        const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
+        const uint32_t v = (uint32_t)(s >> 2);
+        n->head.flags.ty_observed = false;   /* unvisited / poly: the initial value 0 */
+        if (w->kind_on && (s & 3) == 1 && (v >> 4) >= 1 && (v >> 4) <= 8 && (v & 15) <= 8) {
+            n->head.flags.ty_observed = true;
+            n->head.flags.ty_l = (uint8_t)(1u << ((v >> 4) - 1));
+            n->head.flags.ty_r = (v & 15) ? (uint8_t)(1u << ((v & 15) - 1)) : 3;   /* two bits: korb_tyhint_of gives rhs 0 */
+            w->nkind++;
+        }
+        w->nslots++;
+        break;
+      }
+    }
 }
 /* §5: calls >= min and count * k < calls; k = 0 means "never dispatched" */
 static bool
@@ -165,8 +195,8 @@ korb_prof_count_child(struct korb_prof_walk *const w, NODE *const n)
       case KORB_PROF_SHAPE: w->nslots += 2; break;
       case KORB_PROF_INSTALL: korb_prof_install1(n); break;
       case KORB_PROF_RECORD:
-        korb_prof_slot_push(w, n == NULL ? 0 : korb_prof_counted(n) ? n->head.hash_opt : KORB_PROF_UNCOUNTED);
-        korb_prof_slot_push(w, 0);
+        korb_prof_slot_push(w, n == NULL ? 0 : korb_prof_counted(n) ? n->head.hash_opt : KORB_PROF_UNCOUNTED, 0);
+        korb_prof_slot_push(w, 0, 0);
         break;
       case KORB_PROF_MARK:
         if (n && w->nslots + 1 < w->pnslots) {
@@ -338,11 +368,10 @@ korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const
     r.shape = hash_merge(w.shape, hash_uint32(w.nslots));
     r.calls = e->head.hash_opt;
     r.nslots = w.nslots;
-    uint8_t *const stype = calloc(w.nslots + 1, 1);   /* all counts (no kind slots yet) */
-    if (!stype) abort();
     const uint64_t none = 0;
-    korb_prof_merge_into(rs, &r, w.slot ? w.slot : &none, stype);
-    free(stype); free(w.slot);
+    const uint8_t tnone = 0;
+    korb_prof_merge_into(rs, &r, w.slot ? w.slot : &none, w.stype ? w.stype : &tnone);
+    free(w.stype); free(w.slot);
 }
 
 /* ---- the bake (a run with KORUBY_PROFILE, not --plain): D from P ---- */
@@ -355,7 +384,8 @@ korb_prof_env_u64(const char *const name, const uint64_t dflt)
 /* b's record by Hn; when its h and shape match, the cold marks of D (§5) go on its @count_profile children.
  * Returns the marks, -1 when P has no usable record.  Call for every body before any Hopt is computed. */
 int
-korb_prof_bake_mark(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, uint32_t *const ncount)
+korb_prof_bake_mark(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, uint32_t *const ncount,
+                    uint32_t *const nkind)
 {
     if (!p->map) return -1;
     if (!p->bake_entries.t) {
@@ -376,9 +406,11 @@ korb_prof_bake_mark(const struct korb_vm *const vm, struct korb_prof *const p, N
     m.vm = vm; m.root = b; m.entries = &p->bake_entries; m.mode = KORB_PROF_MARK;
     m.pslot = (const uint64_t *)(const void *)(r + 1); m.pnslots = r->nslots; m.calls = r->calls;
     m.min = korb_prof_env_u64("KORUBY_PROFILE_MIN", 1); m.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
+    m.kind_on = korb_prof_env_u64("KORUBY_PROFILE_KIND", 1) != 0;
     korb_prof_visit(&m, b);
     if (ncount) *ncount += m.ncount;
-    return (int)m.ncold;
+    if (nkind) *nkind += m.nkind;
+    return (int)(m.ncold + m.nkind);
 }
 
 static uint32_t korb_prof_rec_size(const struct korb_prof_record *const r) { return (uint32_t)(sizeof(*r) + 8u * r->nslots); }
