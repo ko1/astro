@@ -2956,7 +2956,7 @@ main(int argc, char *argv[])
         if (OPTION.plain && pf && *pf) {
             c->vm->prof = korb_prof_open(pf, c->vm->script_name, true);
             korb_prof_install(ast, g_prelude_repo_count);
-            c->vm->ty_observe = true;   /* the kind slots: korb_ty_observe on every visit (not the miss-only SEE of §3.2) */
+            c->vm->ty_observe = !KORB_INTERP_KIND;   /* an interp that reads its slots records misses itself (ASTRO_KIND_SEE) */
         }
     }
     if (!OPTION.plain) {

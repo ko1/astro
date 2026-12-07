@@ -87,6 +87,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
+    # `NODE_DEF @kind_profile(ty)` (docs/profile_spec.md §3.2): the slot is a storageless korb_tyhint_t operand added last
+    def initialize(name, fields_str, option)
+      kinds = option.to_s.scan(/@kind_profile\((\w+)\)/).flatten
+      fields_str = [fields_str, *kinds.map { "korb_tyhint_t #{it}" }].join(', ')
+      super(name, fields_str, option&.gsub(/@kind_profile\(\w+\)/, '')&.strip)
+    end
+
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
     def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    c->vm->bonsai_last = n;\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
 
@@ -731,7 +738,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
-      def dispatch_default_expr = tyhint? ? '0' : super
+      def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 
       def storage_type = children? ? 'NODE **' : super
 

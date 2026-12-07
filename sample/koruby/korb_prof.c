@@ -160,8 +160,13 @@ korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
     switch (w->mode) {
       case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots++; break;
       case KORB_PROF_RECORD: {
+#if KORB_INTERP_KIND
+        const struct NodeFlags f = n->head.flags;
+        korb_prof_slot_push(w, f.ty_poly ? 3 : f.ty_hint ? ((uint64_t)f.ty_hint << 2) | 1 : 0, 1);
+#else
         const korb_tyhint_t v = korb_tyhint_of(n);
         korb_prof_slot_push(w, !n->head.flags.ty_observed ? 0 : v ? ((uint64_t)v << 2) | 1 : 3, 1);
+#endif
         break;
       }
       case KORB_PROF_MARK: {
