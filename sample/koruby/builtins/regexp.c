@@ -174,6 +174,8 @@ const char *korb_re_preprocess_check_ex(const struct korb_vm *const vm, const ch
     const char *err = NULL;
     int in_class = 0;
     bool has_property = false;
+    const unsigned char *bad_n = NULL;
+    size_t bad_nl = 0;
     while (p < end) {
         int chlen = korb_re_pp_mbclen(enc, trans, p, (size_t)(end - p));
         if (chlen <= 0) return "invalid multibyte character";
@@ -264,16 +266,21 @@ const char *korb_re_preprocess_check_ex(const struct korb_vm *const vm, const ch
                     nl = (size_t)(q - n);
                     p = q + 1;
                 } else p++;
-                if (korb_re_pp_prop_bad(vm, enc, n, nl)) {
-                    if (whybuf == NULL) return "invalid character property name";
-                    snprintf(whybuf, whyn, "invalid character property name {%.*s}", (int)nl, (const char *)n);
-                    return whybuf;
+                if (bad_n == NULL && korb_re_pp_prop_bad(vm, enc, n, nl)) {
+                    bad_n = n;
+                    bad_nl = nl;
+                    if (nl && *n == '^') { bad_n++; bad_nl--; }   /* CRuby names it without one leading ^ */
                 }
             }
             break;
           default:
             break;
         }
+    }
+    if (bad_n != NULL && *fixed != KORB_ENC_UTF8) {   /* a \u elsewhere makes the pattern UTF-8, which has the tables */
+        if (whybuf == NULL) return "invalid character property name";
+        snprintf(whybuf, whyn, "invalid character property name {%.*s}", (int)bad_nl, (const char *)bad_n);
+        return whybuf;
     }
     if (has_property && *fixed == UINT32_MAX) *fixed = enc;
     return NULL;
