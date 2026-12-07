@@ -674,8 +674,9 @@ korb_entry_map_dump(const struct korb_vm *vm, const char *path)
         NODE *const b = code_repo.entries[i].body;
         uint32_t fs = 0, ln = 0;
         const bool ok = korb_srcloc_find(vm, b, &fs, &ln);
-        fprintf(f, "SD_%lx\t%s\t%s\t%u\t%s\n", (unsigned long)HASH(b), code_repo.entries[i].name ? code_repo.entries[i].name : "-",
-                ok ? korb_sym_name(vm, fs) : "?", ln, b->head.kind ? b->head.kind->default_dispatcher_name : "?");
+        fprintf(f, "SD_%lx\t%s\t%s\t%u\t%s\t%s\n", (unsigned long)HASH(b), code_repo.entries[i].name ? code_repo.entries[i].name : "-",
+                ok ? korb_sym_name(vm, fs) : "?", ln, b->head.kind ? b->head.kind->default_dispatcher_name : "?",
+                b->head.dispatcher_name ? b->head.dispatcher_name : "-");
     }
     fclose(f);
 }
