@@ -89,7 +89,7 @@ node_lit(CTX *c, NODE *n, korb_value *slots, korb_value v)
 }
 
 // A literal whose value is an object built at load time (Bignum, boxed Float, Rational, Complex): the node holds
-// a cell of the VM's literal table, the glue reads it (docs/literal_serialize.md).  One object per literal, as CRuby.
+// the value itself, the object being pinned (docs/literal_serialize.md §7.3; without a pinned space the glue reads a cell).
 NODE_DEF @nogc
 node_lit_obj(CTX *c, NODE *n, korb_value *slots, korb_value v@serialize(korb_lit))
 {

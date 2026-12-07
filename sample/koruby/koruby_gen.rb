@@ -90,7 +90,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         if op.sym?
           "    korb_label_sym(fp, vm, #{fld});"
         elsif op.serialize
-          "    korb_label_value(fp, vm, *#{fld});"
+          "    korb_label_value(fp, vm, #{op.serialize.upcase}_GET(#{fld}));"
         elsif op.storage_type == 'korb_value'
           "    korb_label_value(fp, vm, #{fld});"
         elsif op.storage_type == 'double'
@@ -349,7 +349,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         elsif op.node?
           op.dispatch_node_args(@name)
         elsif op.serialize
-          "*n->u.#{@name}.#{op.name}"   # read the cell here: the body gets the value
+          "#{op.serialize.upcase}_GET(n->u.#{@name}.#{op.name})"   # NAME_GET: the field itself, or a read through the cell
         else
           "n->u.#{@name}.#{op.name}"
         end
@@ -376,8 +376,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
     def build_allocator
       # @ref fields as KORB_REF_INIT does them (an inline cache starts empty, not zeroed: its 0 is a class's klass word)
       unless children_op
-        # @serialize: the cell learns its node, so it is released when the node's unit dies
-        own = @operands.select(&:serialize).map { "    #{it.serialize}_own(_n->u.#{@name}.#{it.name}, _n);\n" }.join
+        # @serialize: the cell learns its node (released when the node's unit dies) and the field to fill
+        own = @operands.select(&:serialize).map { "    #{it.serialize}_own(&_n->u.#{@name}.#{it.name}, _n);\n" }.join
         return super.gsub(/memset\(&(_n->u\.[\w.]+), 0, sizeof\(\1\)\);/) { "KORB_REF_INIT(&#{$1});" }.sub(/^    OPTIMIZE\(_n\);/) { own + $& }
       end
       alloc_ops = @operands.reject { |o| o.ref? || o.storageless? }
@@ -690,8 +690,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # will instead hash by name + remap IDs at load; until then, exclude.)
         @sym = name.end_with?('@sym')
         name = name.sub(/@sym$/, '') if @sym
-        # `@serialize(NAME)` (docs/literal_serialize.md): a value built at load time.  The node holds the address
-        # of a cell in the VM's literal table (a GC root); NAME_dump / NAME_load carry the value as bytes.
+        # `@serialize(NAME)` (docs/literal_serialize.md §7.3): a value built at load time.  The field is a
+        # NAME_slot_t read with NAME_GET: the value itself (a pinned object), or without a pinned space the address
+        # of its cell in the VM's literal table.  NAME_dump / NAME_load carry the value as bytes.
         @serialize = name[/@serialize\((\w+)\)$/, 1]
         name = name.sub(/@serialize\(\w+\)$/, '') if @serialize
         super(type, name)
@@ -706,7 +707,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def storageless? = tyhint? || super
       def dispatch_default_expr = tyhint? ? '0' : super
 
-      def storage_type = children? ? 'NODE **' : serialize ? "#{@type} *" : super
+      def storage_type = children? ? 'NODE **' : serialize ? "#{serialize}_slot_t" : super
 
       def struct_field_join
         return "NODE **#{name}; uint32_t #{name}_cnt" if children?
@@ -799,9 +800,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def build_specializer(name)
         return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{hint_fn}(n));" if tyhint?
-        if serialize   # the hole is the cell's address; the SD reads the value through it
-          return nil, (pool_mode? ? "    fprintf(fp, \"        *(#{@type} *)HOLE_PTR(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.#{self.name}\", -1));"
-                                  : "    fprintf(fp, \"        *n->u.#{name}.#{self.name}\");")
+        if serialize   # the hole is the field: the value as a symbol literal's, or the cell's address to read through
+          return nil, (pool_mode? ? "#if ARO_GC_HAS_PIN_SPACE\n" \
+                                    "    fprintf(fp, \"        (#{@type})HOLE_U64(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.#{self.name}\", -1));\n" \
+                                    "#else\n" \
+                                    "    fprintf(fp, \"        *(#{@type} *)HOLE_PTR(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.#{self.name}\", -1));\n" \
+                                    "#endif"
+                                  : "    fprintf(fp, \"        #{serialize.upcase}_GET(n->u.#{name}.#{self.name})\");")
         end
         # The frame link already has a hole, allocated by the @framehdr cursor
         # advance that stores it (see build_children_specializer): reuse that
@@ -948,7 +953,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           return "    koruby_emit_children(fp, #{field}, #{field}_cnt);"
         end
         return "    koruby_emit_intern(fp, #{field});" if sym?
-        return "    koruby_emit_serialized(fp, \"#{serialize}\", #{serialize}_dump, *#{field});" if serialize
+        return "    koruby_emit_serialized(fp, \"#{serialize}\", #{serialize}_dump, #{serialize.upcase}_GET(#{field}));" if serialize
         case storage_type
         when 'korb_value'
           "    koruby_emit_value(fp, #{field});"
