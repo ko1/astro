@@ -807,6 +807,20 @@ static off_t korb_io_tell_rep(KorbIORep *const rep) {
     if (UNLIKELY(!korb_io_open_p(rep)) || rep->fd == KORB_IO_FD_MEM) return 0;
     const off_t at = lseek(rep->fd, 0, SEEK_CUR);
     if (at < 0) return 0;
+    const struct korb_io_rconv *const rc = rep->rconv;
+    if (UNLIKELY(rc != NULL) && !rc->rbuf_raw) {          /* unread converted text and unconverted bytes count by their raw size */
+        size_t back = rc->rawlen;
+        if (rep->rlen > rep->rpos) {
+            struct korb_tc_out out = { NULL, 0, 0 };
+            uint8_t sm = KTC_JIS_ASCII, dm = KTC_JIS_ASCII;
+            int ec = -1; size_t epos = 0; uint32_t ecp = 0, elen = 0;
+            (void)korb_tc_run(&rc->to, rc->tob, &rc->from, (const unsigned char *)rep->rbuf + rep->rpos, rep->rlen - rep->rpos, 0, NULL, 0, -1, &out,
+                              &sm, &dm, &ec, &epos, &ecp, &elen);
+            back += ec < 0 ? out.len : rep->rlen - rep->rpos;
+            free(out.b);
+        }
+        return at - (off_t)back + (off_t)rep->wlen;
+    }
     return at - (off_t)(rep->rlen - rep->rpos) + (off_t)rep->wlen;
 }
 
@@ -2644,6 +2658,12 @@ static RESULT korb_io_apply_read_enc(CTX *c, korb_value *slots, korb_ref io, kor
     const RESULT tr = korb_tc_convert(c, slots + 1, *vslot, xb, korb_enc_name_of(c->vm, tag), &ok);
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     if (ok) *vslot = tr.value;
+    else if (!strcasestr(xb, "2022") && !strcasestr(xb, "UTF-7")) {   /* a conversion error: String#encode raises it (a stateful source starts mid-state per read) */
+        slots[0] = KORB_REF_GET(io); slots[1] = *vslot; slots[2] = xr.value;
+        const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "__rencode", 9), 0, 2);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        *vslot = er.value;
+    }
     return RESULT_OK(*vslot);
 }
 static uint32_t korb_io_ask_enc(CTX *c, korb_value *slots, korb_ref io, const char *const mname, uint32_t mlen) {
