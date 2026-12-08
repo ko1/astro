@@ -775,7 +775,7 @@ static inline uint32_t korb_hash_splat_np(NODE *const block, korb_value *const d
     if (!pp->is_lambda || pp->iseq == NULL) return np;
     const NODE *const e = pp->iseq;
     const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-    return (var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt) >= 2 ? 2u : 1u;
+    return (var ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt) >= 2 ? 2u : 1u;   /* post params count as required */
 }
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
