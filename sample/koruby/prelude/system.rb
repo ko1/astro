@@ -2440,7 +2440,7 @@ class File
     def ftype(path)
       path = File.path(path)
       m = __mode_bits(path, false)
-      raise Errno::ENOENT.new(nil, nil), "No such file or directory - #{path}" if m.nil?
+      raise Errno::ENOENT.new(nil, nil), "No such file or directory @ rb_file_s_ftype - #{path}" if m.nil?
       mode = m[0]
       case mode & 0o170000
       when 0o140000 then "socket"
@@ -2622,7 +2622,7 @@ class Dir
   # rather than raising ENOTDIR)
   def self.empty?(path)
     p = File.path(path)
-    raise Errno::ENOENT, p unless File.exist?(p)
+    raise Errno::ENOENT.new(nil, nil), "No such file or directory @ rb_dir_s_empty_p - #{p}" unless File.exist?(p)
     return false unless File.directory?(p)
     children(p).empty?
   end

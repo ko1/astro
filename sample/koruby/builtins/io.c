@@ -1073,7 +1073,7 @@ static RESULT korb_m_io_truncate(CTX *c, korb_value *slots, korb_ref self, korb_
     if (rep->rpos < rep->rlen) {                         /* CRuby's io_unread: the read-ahead may be cut off */
         if (lseek(rep->fd, -(off_t)(rep->rlen - rep->rpos), SEEK_CUR) >= 0) rep->rpos = rep->rlen = 0;
     }
-    if (ftruncate(korb_io_fd(c, KORB_REF_GET(self)), (off_t)len) != 0) return korb_raise_errno(c, slots, errno, "ftruncate", "");
+    if (ftruncate(korb_io_fd(c, KORB_REF_GET(self)), (off_t)len) != 0) return korb_raise_errno(c, slots, errno, rep->path ? "rb_file_truncate" : NULL, rep->path);
     return RESULT_OK(LONG2FIX(0));
 }
 /* ---- io/console on the IO's own descriptor (termios) ------------------------
@@ -3382,7 +3382,7 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
         if (errno == EBADF && !(korb_io_rw(c, KORB_REF_GET(self)) & 1))   /* a write-only IO (CRuby checks up front) */
             return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for reading");
-        return korb_raise_errno(c, slots + 1, errno, "sysread", "");
+        return korb_raise_errno(c, slots + 1, errno, korb_io_rep(c, KORB_REF_GET(self))->path ? "rb_io_sysread" : NULL, korb_io_rep(c, KORB_REF_GET(self))->path);
     }
     if (r == 0 && want > 0) {                 /* EOF: the caller's buffer is emptied first (CRuby) */
         if (KORB_SLICE_LEN(a) >= 2) korb_io_clear_buf(KORB_SLICE_GET(a, 1));
@@ -3752,6 +3752,8 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* IO#ioctl(request[, arg]) — arg nil/Integer is passed by value, a String is
  * passed as a buffer and updated in place (CRuby grows an empty one first). */
 static RESULT korb_m_io_ioctl(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     korb_sword_t req;
@@ -3774,13 +3776,15 @@ static RESULT korb_m_io_ioctl(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (av != KORB_NIL) CHECK(korb_io_arg_int(c, slots, av, &iv));
         r = ioctl(korb_io_rep(c, KORB_REF_GET(self))->fd, (unsigned long)req, (void *)(uintptr_t)iv);
     }
-    if (r < 0) return korb_raise_errno(c, slots + 2, errno, "ioctl", "");
+    if (r < 0) return korb_raise_errno(c, slots + 2, errno, korb_io_rep(c, KORB_REF_GET(self))->path ? "finish_narg" : NULL, korb_io_rep(c, KORB_REF_GET(self))->path);
     return RESULT_OK(LONG2FIX(r));
 }
 
 /* IO#fcntl(cmd[, arg]) — same arg conventions as #ioctl.  Not an alias of it:
  * F_GETFL & friends are a different request space. */
 static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     korb_sword_t cmd;
@@ -3812,7 +3816,7 @@ static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_sli
         else if (av != KORB_NIL && av != KORB_FALSE) CHECK(korb_io_arg_int(c, slots, av, &iv));
         r = fcntl(korb_io_rep(c, KORB_REF_GET(self))->fd, (int)cmd, (long)iv);
     }
-    if (r < 0) return korb_raise_errno(c, slots + 2, errno, "fcntl", "");
+    if (r < 0) return korb_raise_errno(c, slots + 2, errno, korb_io_rep(c, KORB_REF_GET(self))->path ? "finish_narg" : NULL, korb_io_rep(c, KORB_REF_GET(self))->path);
 #ifdef F_DUPFD
     if (cmd == F_DUPFD && r > 2) (void)fcntl(r, F_SETFD, fcntl(r, F_GETFD) | FD_CLOEXEC);   /* rb_maygvl_fd_fix_cloexec */
 #endif
@@ -3840,7 +3844,7 @@ static RESULT korb_m_io_pwrite(CTX *c, korb_value *slots, korb_ref self, korb_sl
     uint32_t n; const char *const p = korb_str_cstr_len(slots[0], &n);   /* no alloc before the write */
     ssize_t w;
     do { w = pwrite(rep->fd, p, n, (off_t)off); } while (w < 0 && errno == EINTR);
-    if (w < 0) return korb_raise_errno(c, slots + 1, errno, "pwrite", "");
+    if (w < 0) return korb_raise_errno(c, slots + 1, errno, rep->path ? "rb_io_pwrite" : NULL, rep->path);
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
 
