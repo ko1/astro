@@ -881,6 +881,8 @@ bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_
 /* KORUBY_PROFILE without --plain: the bake marks D from P, the consuming run binds the PGSDs (korb_prof.c) */
 static bool korb_prof_use_on(void) { const char *const e = getenv("KORUBY_PROFILE"); return e && *e && !OPTION.plain; }
 static bool korb_pgexit_on(void) { return korb_prof_use_on(); }
+/* a consuming run finds PGSDs by location when the bake left a hopt_index (a plain AOT store has none) */
+static bool korb_pgsd_bind_on(void) { return korb_prof_use_on() || (!OPTION.plain && astro_cs_hopt_index_count() > 0); }
 static const char *
 korb_body_loc(const struct korb_vm *vm, NODE *b)
 {
@@ -1348,11 +1350,12 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         return;
     }
 
+    const bool bind_loc = korb_pgsd_bind_on();
     astro_hash_memo_begin();
     if (ast != NULL) astro_cs_load(ast, NULL);
     for (uint32_t i = repo_from; i < code_repo_count(); i++) {
         NODE *const b = code_repo_body_at(i);
-        if (ty) korb_cs_load_loc(c->vm, b);
+        if (bind_loc) korb_cs_load_loc(c->vm, b);
         else astro_cs_load(b, NULL);
     }
     astro_hash_memo_end();
@@ -1396,7 +1399,7 @@ static unsigned int
 swap_in_cached_sds(CTX *c, NODE *ast)
 {
     unsigned int swaps = 0;
-    const bool ty = korb_pgexit_on();
+    const bool ty = korb_pgsd_bind_on();
     astro_hash_memo_begin();   /* a class body's hash covers its methods': each node once */
     if (astro_cs_load(ast, NULL)) swaps++;
     else if (OPTION.compiled_only && !ast->head.flags.no_inline) ast->head.dispatcher = korb_poison_dispatch;
@@ -1639,7 +1642,7 @@ void
 korb_synth_node_ready(const struct korb_vm *vm, NODE *n)
 {
     if (OPTION.plain) return;
-    if (korb_pgexit_on()) korb_cs_load_loc(vm, n);   /* a hinted entry (kw_entry ...) was baked as PGSD_<Hopt> */
+    if (korb_pgsd_bind_on()) korb_cs_load_loc(vm, n);   /* a hinted entry (kw_entry ...) was baked as PGSD_<Hopt> */
     else astro_cs_load(n, NULL);
     koruby_instantiate_sds(n, code_repo_count());
 }

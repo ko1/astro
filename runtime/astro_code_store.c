@@ -716,6 +716,8 @@ hopt_index_lookup(node_hash_t key, node_hash_t *hopt_out)
     return true;
 }
 
+uint32_t astro_cs_hopt_index_count(void) { return astro_cs_hopt_index.size; }
+
 // Insert or overwrite: the file is append-only, so a later line (a re-bake) wins.
 static void
 hopt_index_add_mem(node_hash_t key, node_hash_t hopt)
