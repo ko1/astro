@@ -316,15 +316,15 @@ ops:     op : u8, 引数 …   (下表)、END で終わる
 | `EMIT` | 1 | `off:u16, size:u8` | `P[k++] = *(uintN *)((char *)n + off)`。size は 1 / 2 / 4 / 8 (それ以外は 8 として読む)、ゼロ拡張 |
 | `ADDR` | 2 | `off:u16` | `P[k++] = (char *)n + off` — フィールドのアドレス (`&n->u.X.ic` など) |
 | `DOWN` | 3 | `off:u16` | `n` を積み、`n = *(NODE **)((char *)n + off)` — 子ノードへ降りる |
-| `DOWN_AT` | 4 | `off:u16, i:u16` | `n` を積み、`n = (*(NODE ***)((char *)n + off))[i]` — `@children` の i 番目へ |
+| `DOWN_AT` | 4 | `off:u16, i:u16` | `n` を積み、`n = (*(NODE ***)((char *)n + off))[i]` — `@eval_all` の i 番目へ |
 | `UP` | 5 | — | `n` を積んだものに戻す |
-| `EMIT_AT` | 6 | `off:u16, i:u16` | `P[k++] = (*(void ***)((char *)n + off))[i]` — `@children` の i 番目の値 |
+| `EMIT_AT` | 6 | `off:u16, i:u16` | `P[k++] = (*(void ***)((char *)n + off))[i]` — `@eval_all` の i 番目の値 |
 
 - **穴の番号は出てきた順**: `k` は 0 から、EMIT / ADDR / EMIT_AT のたびに 1 増える。SD 側の `HOLE_*(k)` はこの順で
   番号を振るので、番号の真実は記述子のストリーム順の 1 箇所にある。
 - **オフセットはコンパイラが決める**: 生成 `.c` には数値でなく `ASTRO_OFF_B(path, 0/1)`・`ASTRO_SZ(path)`
   (`offsetof` / `sizeof` の式、`runtime/astro_hole.h`) で書く。焼く先のコンパイラのレイアウトになるので cross ビルド
-  (wasm32 の 4 バイトポインタ) でも正しい。代わりに **`struct Node` 内のオフセットは 64 KiB 未満**、`@children` の
+  (wasm32 の 4 バイトポインタ) でも正しい。代わりに **`struct Node` 内のオフセットは 64 KiB 未満**、`@eval_all` の
   添字は 65,536 未満という制約がある。
 - **inline 子は埋め込む**: 親は inline 子 SD の記述子を `DOWN … UP` (または `DOWN_AT … UP`) で挟んでそのまま展開する
   (生成中は `SPLICE` 参照で持ち、書き出すときに展開する。`SPLICE` = 0xff はファイルには現れない)。public SD の記述子は

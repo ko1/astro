@@ -852,8 +852,8 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
           // body_locals MUST be max_cnt (parser's high-water for arg /
           // nested-call slots), not just n->locals.size.  Smaller values
           // cause the callee's lset chain (writing fp[arg_idx + i]) to
-          // alias with caller's @child snapshots or arg-eval slots when
-          // a >3-arg call appears inside an @child body.  See
+          // alias with caller's @eval snapshots or arg-eval slots when
+          // a >3-arg call appears inside an @eval body.  See
           // baruby_precise/baruby_parse.c for the matching fix + rationale.
           uint32_t body_locals = max_cnt;
           code_repo_add2(name, fn, true, body_locals);

@@ -66,17 +66,17 @@ module ASTroGen
         def initialize type, name
           @ref = name.end_with?('@ref')
           name = name.sub(/@ref$/, '') if @ref
-          # `@child` operand (v2 strict-arg mode):
+          # `@eval` operand (v2 strict-arg mode):
           #   - body signature receives the operand as VALUE (pre-evaluated)
           #   - storage in the NODE struct is `NODE *` (= a child node)
           #   - DISPATCH wrapper evaluates the child via its dispatcher and
           #     spills the result to sp[i] before calling EVAL
-          # Author writes e.g. `VALUE lv@child` and the body treats lv as
-          # an already-computed VALUE.  This is opt-in; without @child the
+          # Author writes e.g. `VALUE lv@eval` and the body treats lv as
+          # an already-computed VALUE.  This is opt-in; without @eval the
           # existing `NODE *lhs` convention (lazy eval inside body via
           # EVAL_ARG) remains the default.
-          @child = name.end_with?('@child')
-          name = name.sub(/@child$/, '') if @child
+          @child = name.end_with?('@eval')
+          name = name.sub(/@eval$/, '') if @child
           @type = type.sub(/\s*\brestrict\s*/, '')
           @name = name
         end
@@ -92,7 +92,7 @@ module ASTroGen
         def hole? = false
         def pool_mode? = @owner&.pool_mode? ? true : false
 
-        # Storage type in the NODE struct.  For @child operands, the
+        # Storage type in the NODE struct.  For @eval operands, the
         # author-written type is VALUE (body's view) but storage is NODE *.
         # All struct/alloc/hash/dump/specialize logic must use this.
         def storage_type
@@ -100,7 +100,7 @@ module ASTroGen
         end
 
         def node?
-          # @child operands are NODE *-backed in storage, so structural
+          # @eval operands are NODE *-backed in storage, so structural
           # passes (hash, dump, replace) should treat them as nodes.
           # The body-side view (VALUE) is handled separately in eval_param.
           return true if child?
@@ -190,7 +190,7 @@ module ASTroGen
         end
 
         # Parameter type/name for the allocator and any storage-shape context.
-        # @child uses storage_type (NODE *) since that's what AST passes in.
+        # @eval uses storage_type (NODE *) since that's what AST passes in.
         def join
           "#{storage_type} #{@name}"
         end
@@ -210,7 +210,7 @@ module ASTroGen
         # difference is how child NODE* operands are recursed: HORG uses
         # hash_node (cached Horg), HOPT uses hash_node_opt (cached Hopt).
         def hash_call val, kind: :horg
-          # Use storage_type so @child operands (stored as NODE *) hash
+          # Use storage_type so @eval operands (stored as NODE *) hash
           # via the node recursion rather than as a VALUE scalar.
           case storage_type
           when 'uint32_t'
@@ -323,15 +323,15 @@ module ASTroGen
         end
 
         # `sp_slot` is set externally by Node#build_specializer before calling
-        # `build_specializer` on @child operands.  It's the sp[] index this
+        # `build_specializer` on @eval operands.  It's the sp[] index this
         # operand was assigned among siblings.
         attr_accessor :sp_slot
-        # Owner Node — set by parse_operands.  @child uses this to call back
+        # Owner Node — set by parse_operands.  @eval uses this to call back
         # into Node#child_storage_expr for the per-language storage choice.
         attr_accessor :owner
 
         def build_specializer name
-          # @child operand: arg in the EVAL call is whatever the owner Node's
+          # @eval operand: arg in the EVAL call is whatever the owner Node's
           # `child_storage_expr(slot)` returns (default: a C local).  The
           # spill statement is emitted by Node#build_specializer as a
           # "setup" statement BEFORE the return EVAL_xxx(...) call.  Here we
@@ -449,7 +449,7 @@ module ASTroGen
       end
 
       # C statement (inside SPECIALIZE_) that prints `<lhs> = UNWRAP(<child
-      # SD call>)` for the @child at `field`.  `slot` is its storage slot.
+      # SD call>)` for the @eval at `field`.  `slot` is its storage slot.
       def child_call_emitter(lhs, slot, field, path = nil)
         unless pool_mode?
           return "    fprintf(fp, \"    #{lhs} = UNWRAP(%s(#{child_dispatch_args(slot, field)}));\\n\", DISPATCHER_NAME(#{field}));"
@@ -470,7 +470,7 @@ module ASTroGen
       end
 
       # --------------------------------------------------------------------
-      # @child storage hooks.  ASTroGen base guarantees the @child contract
+      # @eval storage hooks.  ASTroGen base guarantees the @eval contract
       # ("body receives a pre-evaluated VALUE") but lets each language pick
       # WHERE to keep that value between the dispatcher call and the EVAL
       # call.
@@ -509,7 +509,7 @@ module ASTroGen
       # slot-area cursor (sp / slots) through their dispatchers override
       # this to advance it by slot_count — see baruby_precise's
       # "sp = top" convention.  Neutral default: nothing; samples whose
-      # @child storage is C locals need no prologue.
+      # @eval storage is C locals need no prologue.
       def slot_area_prologue
         ""
       end
@@ -524,9 +524,9 @@ module ASTroGen
         "sp"
       end
 
-      # Slot count for this NODE_DEF = @child operand count + max tmp slot
+      # Slot count for this NODE_DEF = @eval operand count + max tmp slot
       # index discovered in the body.  Used to:
-      #   1. Lay out slots in [@child..., $tmp...] order below sp
+      #   1. Lay out slots in [@eval..., $tmp...] order below sp
       #   2. Bake into NodeKind.slot_count so parent dispatches can advance
       #      sp by the right amount when invoking this NODE as a child
       #   3. Compute negative offsets in substitute_sp_slots / child_storage_expr
@@ -541,7 +541,7 @@ module ASTroGen
         scan_body(@body || "") do |match|
           next unless match.start_with?('$')
           name = match[1..]
-          next if child_names.include?(name)  # @child snapshot, not a tmp
+          next if child_names.include?(name)  # @eval snapshot, not a tmp
           tmp_names << name unless tmp_names.include?(name)
         end
         child_count + tmp_names.size
@@ -569,12 +569,13 @@ module ASTroGen
       def parse_operands str
         # Operand-name suffix annotations accepted here:
         #   @ref    — pointer to caller slot (existing)
-        #   @child  — v2 strict-arg style: storage NODE *, body sees VALUE
-        suffix_re = /(?:@ref|@child)?/
+        #   @eval  — v2 strict-arg style: storage NODE *, body sees VALUE
+        suffix_re = /(?:@ref|@eval)?/
         owner = self
         @operands = str.split(',').tap do
           @prefix_args = it.shift(common_param_count)
         end.map do
+          raise "removed annotation (use @eval / @eval_all): #{it.strip}" if it =~ /@child(?:ren)?\b/
           case it.strip
           when /(.+)\s+([a-zA-Z_][a-zA-Z0-9_]*#{suffix_re.source})$/
             op = self.class::Operand.new $1, $2
@@ -583,7 +584,7 @@ module ASTroGen
           else
             raise "ill-formed field: #{it}"
           end
-          op.owner = owner   # back-ref so @child operands can ask the Node
+          op.owner = owner   # back-ref so @eval operands can ask the Node
                              # for child_storage_expr / child_storage_decl
           op
         end
@@ -603,8 +604,8 @@ module ASTroGen
 
       # Substitute $foo references in @body to sp[N] expressions.
       # Slot allocation:
-      #   @child operands get slots 0..K-1 (declaration order)
-      #     accessed via $<child_name>, e.g. $lv, $rv for `lv@child, rv@child`
+      #   @eval operands get slots 0..K-1 (declaration order)
+      #     accessed via $<child_name>, e.g. $lv, $rv for `lv@eval, rv@eval`
       #   Author-declared $<other_name> tmp slots get slots K..K+M-1
       #     (in order of first appearance in body)
       #
@@ -617,7 +618,7 @@ module ASTroGen
         k = child_ops.size
 
         # Pass 1: find all $<name> occurrences in body (skipping comments/strings)
-        # and assign slot indices to new names not in @child.
+        # and assign slot indices to new names not in @eval.
         tmp_idx = k
         scan_body(body) do |match|
           if match.start_with?('$')
@@ -689,7 +690,7 @@ module ASTroGen
 
       def build_eval_body
         operands = @operands.map{it.eval_param}
-        # Substitute `$<name>` references in the body to `sp[N]`.  @child
+        # Substitute `$<name>` references in the body to `sp[N]`.  @eval
         # operands get slots 0..K-1; author-declared `$<tmp>` get slots
         # K..K+M-1.  Existing NODE_DEFs without `$<name>` usage are
         # unchanged (substitute_sp_slots is a no-op for those).
@@ -839,13 +840,13 @@ module ASTroGen
       end
 
       def build_eval_dispatch
-        # @child operands need pre-evaluation in DISPATCH: each child is
+        # @eval operands need pre-evaluation in DISPATCH: each child is
         # dispatched first, its result spilled to sp[i], then passed as a
         # plain VALUE to EVAL.  This implements v2 strict-arg / ANF style
         # with auto-snapshot for deopt/GC safety.
         child_ops = @operands.select(&:child?)
         if child_ops.empty?
-          # Backward-compatible fast path: no @child operands, emit the
+          # Backward-compatible fast path: no @eval operands, emit the
           # forwarder DISPATCH.  Still need the slot-area prologue if this
           # NODE_DEF declared $tmp slots (M > 0).
           sp_advance = slot_area_prologue.empty? ? "" : "    #{slot_area_prologue}\n"
@@ -870,12 +871,12 @@ module ASTroGen
           C
         else
           # v2 strict-arg DISPATCH:
-          #   1. Pre-evaluate each @child by calling its dispatcher.
+          #   1. Pre-evaluate each @eval by calling its dispatcher.
           #   2. Spill the result to its storage slot (snapshot) before
-          #      evaluating the next @child — for precise-GC samples the
+          #      evaluating the next @eval — for precise-GC samples the
           #      slot is root-scanned, protecting against GC moving the
           #      value during a sibling's evaluation.
-          #   3. Pass the @child storage exprs as plain VALUE args to EVAL.
+          #   3. Pass the @eval storage exprs as plain VALUE args to EVAL.
           # WHERE the snapshot lives is the per-language child_storage_*
           # hook choice (default: C local; precise-GC samples spill into
           # their scanned sp[] area — see baruby_precise).
@@ -888,7 +889,7 @@ module ASTroGen
           # The DISPATCH wrapper is NOT marked inline; gcc decides.  In
           # practice LTO inlines it into the parent's dispatcher.
           n_children = child_ops.size
-          # Assign sp[i] indices to each @child in left-to-right order.
+          # Assign sp[i] indices to each @eval in left-to-right order.
           child_slot = {}
           child_ops.each_with_index{|op, i| child_slot[op.name] = i }
 
@@ -908,7 +909,7 @@ module ASTroGen
             "    #{child_storage_expr(slot)} = UNWRAP((*#{field}->head.dispatcher)(#{child_dispatch_args(slot, field)}));"
           }.join("\n")
 
-          # Body call args: @child uses child_storage_expr; others as before.
+          # Body call args: @eval uses child_storage_expr; others as before.
           body_args = comma_operands(@operands.map{
             if it.storageless?
               it.dispatch_default_expr
@@ -938,7 +939,7 @@ module ASTroGen
       end
 
       def build_specializer
-        # Assign sp slots to @child operands (left-to-right ordering).
+        # Assign sp slots to @eval operands (left-to-right ordering).
         child_ops = @operands.select(&:child?)
         child_ops.each_with_index { |op, i| op.sp_slot = i }
         n_children = child_ops.size
@@ -952,7 +953,7 @@ module ASTroGen
           args << arg
         end
 
-        # @child operands need pre-eval setup emitted into the generated
+        # @eval operands need pre-eval setup emitted into the generated
         # SD body BEFORE the `return EVAL_xxx(...)` call.  Each setup
         # statement direct-calls the child's specialized dispatcher (SD_<hash>)
         # — NOT through head.dispatcher pointer — so gcc can inline it at
@@ -980,7 +981,7 @@ module ASTroGen
           setup_emitters.unshift("    fprintf(fp, \"    #{slot_area_prologue}\\n\");")
         end
 
-        # Pass sp unchanged.  Body sees @child snapshot at sp[0..N) and
+        # Pass sp unchanged.  Body sees @eval snapshot at sp[0..N) and
         # uses sp[N..] as its own scratch (same convention as DISPATCH).
         eval_prefix_call_args = prefix_call_args
 
@@ -1386,9 +1387,9 @@ module ASTroGen
       kind_fields = [
         "    const char *default_dispatcher_name;",
         "    node_dispatcher_func_t default_dispatcher;",
-        # slot_count: how many sp slots this NODE_DEF uses (= K @children
+        # slot_count: how many sp slots this NODE_DEF uses (= K @eval_all
         # + M tmp slots).  Parent advances sp by this when invoking the
-        # NODE as @child, positioning the child's sp at the top of its
+        # NODE as @eval, positioning the child's sp at the top of its
         # own slot area (per new "sp = top" convention).
         "    uint32_t slot_count;",
       ]

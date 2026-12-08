@@ -102,7 +102,7 @@ Operand-level annotation:
 
 - `<type> <name>@ref` — store the operand by reference rather than embedding its value in the node struct. Use this for mutable side data such as inline method caches that should be shared across specialized copies. `@ref` operands are skipped by the hash function.
 
-- `VALUE <name>@child` — strict-arg form: the operand is stored as a child `NODE *` in the struct, but the EVAL body receives its **pre-evaluated VALUE**. DISPATCH (and SPECIALIZE-generated SD) calls the child's dispatcher, snapshots the result, and passes the value to EVAL. Use this when the body always evaluates the child and would otherwise spell out `sp[i] = UNWRAP(EVAL_ARG(c, child))` boilerplate.
+- `VALUE <name>@eval` — strict-arg form: the operand is stored as a child `NODE *` in the struct, but the EVAL body receives its **pre-evaluated VALUE**. DISPATCH (and SPECIALIZE-generated SD) calls the child's dispatcher, snapshots the result, and passes the value to EVAL. Use this when the body always evaluates the child and would otherwise spell out `sp[i] = UNWRAP(EVAL_ARG(c, child))` boilerplate.
 
   Example:
   ```c
@@ -114,11 +114,11 @@ Operand-level annotation:
       return RESULT_OK(INT2VAL(VAL2INT(sp[0]) + VAL2INT(sp[1])));
   }
 
-  // Strict (@child): DISPATCH pre-evaluates, body receives VALUEs.
+  // Strict (@eval): DISPATCH pre-evaluates, body receives VALUEs.
   NODE_DEF
-  node_add(CTX *c, NODE *n, VALUE *fp, VALUE *sp, VALUE lv@child, VALUE rv@child) {
+  node_add(CTX *c, NODE *n, VALUE *fp, VALUE *sp, VALUE lv@eval, VALUE rv@eval) {
       // sp[0]=lv, sp[1]=rv already snapshotted by DISPATCH.
-      // Body scratch starts at sp[N] where N = # of @child operands.
+      // Body scratch starts at sp[N] where N = # of @eval operands.
       return RESULT_OK(INT2VAL(VAL2INT(lv) + VAL2INT(rv)));
   }
   ```

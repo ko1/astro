@@ -1,13 +1,13 @@
 # koruby v2 — ASTroGen extension (slots ABI; docs/v2_design.md §7).
 #
-# The v2 @child contract has TWO forms, selected by the declared type
+# The v2 @eval contract has TWO forms, selected by the declared type
 # (v2_design §7.2):
 #
-#   korb_value x@child      — no staging: the glue passes the child's result in a
-#                        register.  Allowed ONLY for the LAST @child operand
+#   korb_value x@eval      — no staging: the glue passes the child's result in a
+#                        register.  Allowed ONLY for the LAST @eval operand
 #                        (no later sibling evaluation can GC it away) and only
 #                        when the body consumes it before its first GC point.
-#   korb_ref x@child  — the glue stores the result below the cursor
+#   korb_ref x@eval  — the glue stores the result below the cursor
 #                        (staging = rooting) and passes a korb_ref to the
 #                        slot.  Survives sibling-eval GCs; fixup-safe reads
 #                        via KORB_REF_GET.
@@ -228,14 +228,15 @@ class KorubyNodeDef < ASTroGen::NodeDef
       "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#undef flink\n#endif"
     end
 
-    # Same as the base, but the operand-name suffix set also accepts @children
-    # (placed before @child so it wins the alternation on "@children").
+    # Same as the base, but the operand-name suffix set also accepts @eval_all
+    # (placed before @eval so it wins the alternation on "@eval_all").
     def parse_operands(str)
-      suffix_re = /(?:@ref|@children|@child|@#{EVAL_SEQ_ANN}|@sym|@serialize\(\w+\))?(?:@count_profile)?/
+      suffix_re = /(?:@ref|@eval_all|@#{EVAL_SEQ_ANN}|@eval|@sym|@serialize\(\w+\))?(?:@count_profile)?/
       owner = self
       @operands = str.split(',').tap do
         @prefix_args = it.shift(common_param_count)
       end.map do
+        raise "removed annotation (use @eval / @eval_all): #{it.strip}" if it =~ /@child(?:ren)?\b/
         case it.strip
         when /(.+)\s+([a-zA-Z_][a-zA-Z0-9_]*#{suffix_re.source})$/
           op = self.class::Operand.new $1, $2
@@ -371,10 +372,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     def compute_slot_count
       if children_op
-        raise "#{@name}: @children must be the only staged operand" unless @operands.none?(&:child?)
+        raise "#{@name}: @eval_all must be the only staged operand" unless @operands.none?(&:child?)
         has_tmp = false
         scan_body(@body || "") { |m| has_tmp ||= m.start_with?('$') }
-        raise "#{@name}: @children node may not use $tmp slots" if has_tmp
+        raise "#{@name}: @eval_all node may not use $tmp slots" if has_tmp
         return 0   # the staged count is dynamic; the prologue advances by it
       end
       validate_children!
@@ -384,26 +385,26 @@ class KorubyNodeDef < ASTroGen::NodeDef
         next unless match.start_with?('$')
         name = match[1..]
         if child_names.include?(name)
-          raise "#{@name}: $#{name} — @child operands are accessed via their parameter, not $slots"
+          raise "#{@name}: $#{name} — @eval operands are accessed via their parameter, not $slots"
         end
         tmp_names << name unless tmp_names.include?(name)
       end
       ref_children.size + tmp_names.size
     end
 
-    # A register (korb_value) child must be the last @child: any later sibling
+    # A register (korb_value) child must be the last @eval: any later sibling
     # evaluation could GC while the value sits unrooted in a register.
     def validate_children!
       children = @operands.select(&:child?)
       children.each_with_index do |op, i|
         next unless op.type == 'korb_value'
         unless i == children.size - 1
-          raise "#{@name}: `korb_value #{op.name}@child` must be the last @child " \
+          raise "#{@name}: `korb_value #{op.name}@eval` must be the last @eval " \
                 "(later siblings may GC) — use korb_ref"
         end
       end
       bad = children.find { |op| !%w[korb_value korb_ref].include?(op.type) }
-      raise "#{@name}: @child type must be korb_value or korb_ref (got #{bad.type})" if bad
+      raise "#{@name}: @eval type must be korb_value or korb_ref (got #{bad.type})" if bad
     end
 
     # Staged-child cell expression (negative offset below the advanced
@@ -456,11 +457,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     # ---- DISPATCH glue (v2_design §7.3): staging = rooting -------------
     #
-    # For each @child in declaration order:
+    # For each @eval in declaration order:
     #   korb_ref — `slots[off] = UNWRAP(dispatch(child));`  (staged)
     #   korb_value     — `korb_value _c<i> = UNWRAP(dispatch(child));` (register)
     # Body args: KORB_REF_AT(&slots[off]) / _c<i>.
-    # DISPATCH for a @children node: dynamic cursor advance + a staging loop
+    # DISPATCH for a @eval_all node: dynamic cursor advance + a staging loop
     # (one EVAL/SD per node-type; the SD unrolls with a baked count).
     def build_children_dispatch(kids)
       f = "n->u.#{@name}.#{kids.name}"
@@ -555,7 +556,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Allocator: identical to the base, but @children operands need two field
+    # Allocator: identical to the base, but @eval_all operands need two field
     # assignments (array ptr + count) — done via Operand#alloc_assignment.
     # nodes live in the VM's arena (node.c); the embed builders (--build) have `CTX *_ectx`
     def alloc_ctx_param = "struct korb_node_arena *na"
@@ -630,7 +631,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Structural hash: @children hashes each child + the count via a C loop
+    # Structural hash: @eval_all hashes each child + the count via a C loop
     # (the base emits one hash_merge per operand, which can't express a loop).
     def build_hash_func
       return super unless children_op
@@ -655,7 +656,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # SD for a @children node: recursively specialize each child, then emit a
+    # SD for a @eval_all node: recursively specialize each child, then emit a
     # dispatcher that unrolls the staging with the baked count.
     def build_children_specializer(kids)
       if @option.include? '@noinline'
@@ -773,7 +774,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       child_ops = @operands.select(&:child?)
       ref_slot = {}
       ref_children.each_with_index { |op, i| ref_slot[op.name] = i }
-      # Base Operand#build_specializer (for @child) interpolates
+      # Base Operand#build_specializer (for @eval) interpolates
       # `@owner.child_storage_expr(@sp_slot)` — feed it the REF slot index;
       # register children are handled inline below and never consult it.
       child_ops.each { |op| op.sp_slot = ref_slot[op.name] || 0 }
@@ -863,7 +864,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     class Operand < ASTroGen::NodeDef::Node::Operand
       attr_reader :type
 
-      # `@children` — a variadic run of child nodes staged into consecutive
+      # `@eval_all` — a variadic run of child nodes staged into consecutive
       # slots (slots ABI only).  Storage is `NODE **<name>` + `uint32_t
       # <name>_cnt`; the body receives only the count (`uint32_t <name>_cnt`),
       # reading the staged values from `slots`.  Lets one node cover any arity
@@ -872,8 +873,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
         @count_profile = name.end_with?('@count_profile')
         name = name.sub(/@count_profile$/, '') if @count_profile
-        @children = name.end_with?('@children')
-        name = name.sub(/@children$/, '') if @children
+        @children = name.end_with?('@eval_all')
+        name = name.sub(/@eval_all$/, '') if @children
         # `korb_value x@eval_seq`: the body gets the chain's last value as x; the node keeps the links (see parse_operands)
         @eval_seq = name.end_with?("@#{EVAL_SEQ_ANN}")
         name = name.delete_suffix("@#{EVAL_SEQ_ANN}") if @eval_seq
@@ -930,7 +931,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # not a single NODE* — structural passes handle it via the count loop.
       def node? = children? ? false : super
 
-      # allocator assignments (two fields for @children).
+      # allocator assignments (two fields for @eval_all).
       def alloc_assignment(node_name)
         if children?
           "    _n->u.#{node_name}.#{name} = #{name};\n" \
@@ -1041,7 +1042,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # Pool mode: the base class routes every hole? operand (caches,
         # symbol IDs, line, void *, byte arrays, lazy children) to HOLE_*.
         return super if pool_mode? && !(child? && @type == 'korb_ref')
-        # Staged (korb_ref) @child: the EVAL arg is a korb_ref to the
+        # Staged (korb_ref) @eval: the EVAL arg is a korb_ref to the
         # staging cell, mirroring the DISPATCH glue (the base default
         # would pass the bare cell expression).
         if child? && @type == 'korb_ref'
@@ -1082,7 +1083,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       # --build embedding (_embed.c).  The framework default covers scalars and
       # NODE* children; everything koruby adds on top — symbol IDs, NUL-bearing
-      # byte arrays, @children, and the parse-built structures behind `void *`
+      # byte arrays, @eval_all, and the parse-built structures behind `void *`
       # operands — routes through the hand-written koruby_emit_* helpers
       # (node_embed.c), whose printed expressions re-intern via `_ectx` at exe
       # startup (the builder is emitted with a `CTX *_ectx` parameter).
@@ -1154,7 +1155,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         return super if ref? || storageless?
         field = "n->u.#{node_name}.#{self.name}"
         if children?
-          # Prints BOTH ALLOC args (array expr + count) — @children is the sole
+          # Prints BOTH ALLOC args (array expr + count) — @eval_all is the sole
           # operand contributing two parameters.
           return "    koruby_emit_children(fp, #{field}, #{field}_cnt);"
         end

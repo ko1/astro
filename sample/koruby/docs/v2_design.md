@@ -139,7 +139,7 @@ CTX *c
 `(CTX *c, korb_value *slots, ...)` を受け取る。`slots` はその時点の
 **最初の空き slot**。
 
-- 自分宛の staged データ (@child の結果など) は `slots` の**下** (負 offset)
+- 自分宛の staged データ (@eval の結果など) は `slots` の**下** (負 offset)
 - `slots[0]` 以上は自分の scratch。call を跨いで生かしたい値は
   `SLOTS_PUSH` で cursor の下に入れてから渡す
 - callee へは、push していなければ `slots` を**そのまま**渡す
@@ -153,7 +153,7 @@ CTX *c
    **GC が黙って見逃す**。top 規約なら危険な算術は生成 glue の中に 1 箇所だけ。
 2. **korb_alloc の publish が無条件になる**: 受け取った `slots` を
    そのまま `c->slots_top = slots` するだけ。live は定義により全部その下。
-3. **lvar アクセスと同じ機構に統一される** (§7.8)。lvar / @child / 一時 push
+3. **lvar アクセスと同じ機構に統一される** (§7.8)。lvar / @eval / 一時 push
    が全部「top の下は rooted、上は free」の一つの規則に畳まれる。
    これが v1 で不可能だった「sp 一本」の正体。
 
@@ -190,7 +190,7 @@ return 後 root されない**。pop 忘れバグが存在しない代わりに�
 
 この制約から従う設計判断:
 
-- **@child の staging が生成 glue (DISPATCH) 内にある理由**。「子を N 個
+- **@eval の staging が生成 glue (DISPATCH) 内にある理由**。「子を N 個
   評価して slots に積む」は cursor を所有する関数の中でしかできない
   (helper に切り出すと return で pop される)。staging は ASTroGen が
   その場に inline で吐くしかない
@@ -457,26 +457,26 @@ framework (ARO_) 層は将来「言語ごとに値型の名前を変えられる
 - **SD** = 部分評価で焼いた specialized dispatcher。DISPATCH と同じ形を
   operand 定数・子 SD 直呼びで吐き、EVAL が inline 展開されて畳まれる
 
-v2 の @child 機構はこの構造の上に乗る。staging は DISPATCH / SD 側
+v2 の @eval 機構はこの構造の上に乗る。staging は DISPATCH / SD 側
 (生成コード) に置き、EVAL body は受け取るだけ。
 
-### 7.2 @child — strict operand の 2 形態 ✅
+### 7.2 @eval — strict operand の 2 形態 ✅
 
-@child operand は「glue が先に評価して body に渡す」strict 意味論の operand。
+@eval operand は「glue が先に評価して body に渡す」strict 意味論の operand。
 **宣言の型で受け取り方を選ぶ**:
 
 | 宣言 | glue の動作 | body での見え方 |
 |---|---|---|
-| `korb_value x@child` | staging **なし**、register でそのまま渡す | 普通の korb_value 引数。`&x` 禁止 |
-| `korb_ref x@child` | `slots` の下に store してから ref を渡す | `KORB_REF_GET(x)` で読む。`_ref` helper へ素通し可 |
+| `korb_value x@eval` | staging **なし**、register でそのまま渡す | 普通の korb_value 引数。`&x` 禁止 |
+| `korb_ref x@eval` | `slots` の下に store してから ref を渡す | `KORB_REF_GET(x)` で読む。`_ref` helper へ素通し可 |
 
 選び方の規則:
 
 > **`korb_value` にできるのは「自分より後に GC しうる評価が無い」operand**
-> = 原則として**最後の @child** (かつ body が最初の GC point までに使い切るもの)。
+> = 原則として**最後の @eval** (かつ body が最初の GC point までに使い切るもの)。
 > それ以外は `korb_ref`。
 
-途中の @child が `korb_value` でいられないのは、後続 sibling の評価が GC した
+途中の @eval が `korb_value` でいられないのは、後続 sibling の評価が GC した
 ときに register 上の値が stale になるから。staging (= slot への store) が
 そのまま rooting になる、というのがこの機構の核心。
 
@@ -486,7 +486,7 @@ v2 の @child 機構はこの構造の上に乗る。staging は DISPATCH / SD �
 
 ### 7.3 生成される glue (staging = rooting) ✅
 
-`node_opt_plus(… korb_ref lhs@child, korb_value rhs@child …)` (slot_count = 1) なら:
+`node_opt_plus(… korb_ref lhs@eval, korb_value rhs@eval …)` (slot_count = 1) なら:
 
 ```c
 RESULT
@@ -501,15 +501,15 @@ DISPATCH_node_opt_plus(CTX *c, NODE *n, korb_value *slots)
        v1 の偽 frame parking はこの構造で消滅する */
     if (UNLIKELY(r1.state != KORB_NORMAL)) return r1;
     return EVAL_node_opt_plus(c, n, slots,
-                          KORB_REF_AT(&slots[-1]),  /* korb_ref @child */
-                          r1.value,                 /* korb_value @child (register) */
+                          KORB_REF_AT(&slots[-1]),  /* korb_ref @eval */
+                          r1.value,                 /* korb_value @eval (register) */
                           n->u.node_opt_plus.arg_index);
 }
 ```
 
 - 親から受けた slots に対し「自分の slot area 分 advance してから使う」
   (= v1 iter 60 の child-self-advance 規約と同じ)。advance 量 slot_count は
-  @child (korb_ref のもの) + `$tmp` の数で、NodeKind に静的に bake される
+  @eval (korb_ref のもの) + `$tmp` の数で、NodeKind に静的に bake される
 - RESULT の例外伝播も glue で完結 (例外なら body に入らない)
 - SD を焼くときは specializer が同じ形を子 SD 直呼びで吐く
 
@@ -519,15 +519,15 @@ DISPATCH_node_opt_plus(CTX *c, NODE *n, korb_value *slots)
 
 ```c
 NODE_DEF
-node_lvar_set(CTX *c, NODE *n, korb_value *slots, korb_value rval@child, uint32_t lvar_off)
+node_lvar_set(CTX *c, NODE *n, korb_value *slots, korb_value rval@eval, uint32_t lvar_off)
 {
     slots[lvar_off] = rval;     /* 唯一の child + body は GC しない (@nogc) */
     return RESULT_OK(rval);
 }
 ```
 
-唯一の @child なので korb_value でよく、staging slot 自体が無い。v1 で
-「node_lvar_set は @child 化できない」とされた lset destination と staging
+唯一の @eval なので korb_value でよく、staging slot 自体が無い。v1 で
+「node_lvar_set は @eval 化できない」とされた lset destination と staging
 slot の aliasing 問題も、slot が消えるので一緒に消える。
 SD では rval の評価が定数に畳まれ `slots[off] = INT2FIX(1);` 1 命令になる。
 
@@ -536,7 +536,7 @@ SD では rval の評価が定数に畳まれ `slots[off] = INT2FIX(1);` 1 命�
 ```c
 NODE_DEF
 node_opt_plus(CTX *c, NODE *n, korb_value *slots,
-          korb_ref lhs@child, korb_value rhs@child, uint32_t arg_index)
+          korb_ref lhs@eval, korb_value rhs@eval, uint32_t arg_index)
 {
     korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !BASIC_OP_REDEFINED(c))) {
@@ -550,11 +550,11 @@ node_opt_plus(CTX *c, NODE *n, korb_value *slots,
 }
 ```
 
-**array literal — 可変長 @children は korb_slice:** 🤔
+**array literal — 可変長 @eval_all は korb_slice:** 🤔
 
 ```c
 NODE_DEF
-node_ary_new(CTX *c, NODE *n, korb_value *slots, korb_slice elems@children)
+node_ary_new(CTX *c, NODE *n, korb_value *slots, korb_slice elems@eval_all)
 {
     return korb_ary_new_from_slice(c, slots, elems);
     /* glue が要素を slots の下に順次評価・staging 済み (後続評価中も全部 rooted)。
@@ -566,14 +566,14 @@ node_ary_new(CTX *c, NODE *n, korb_value *slots, korb_slice elems@children)
 
 ```c
 NODE_DEF
-node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@child, NODE *rhs)
+node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs)
 {
     if (!KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
     return EVAL_ARG(c, rhs, slots);          /* 右辺は条件成立時のみ評価 */
 }
 ```
 
-@child は strict 意味論専用。`&&` の右辺・`if` の枝・`while` の body のように
+@eval は strict 意味論専用。`&&` の右辺・`if` の枝・`while` の body のように
 評価を遅らせたい operand は `NODE *` のまま body 内で `EVAL_ARG` する。
 
 ### 7.5 body 内の規律 ✅
@@ -617,7 +617,7 @@ SD を焼く時点では operand の実部分木が見えるので、静的に�
 
 - parser が各プログラム点の staging 深さ depth を計算し、lvar を
   「動く slots からの負 offset」(`index - locals_cnt - depth`) で bake
-- lvar / @child / $tmp が全部同じ「top の下の負 offset」になり、
+- lvar / @eval / $tmp が全部同じ「top の下の負 offset」になり、
   GC scan も `[c->slots, slots_top)` 一本で閉じる
 - block body の outer lvar は従来どおり `blk->env` ポインタ経由 (別系統)
 
@@ -631,7 +631,7 @@ fallback は「**二本**」= lvar だけ frame base 経由 (frame struct に fp
 ### 8.1 機構としては回る ✅
 
 specializer は「定型の写しを吐く fprintf の列」のまま。v2 で SD に増えるのは
-staging store / cursor 算術 (specialize 時に定数) / @children の unroll
+staging store / cursor 算術 (specialize 時に定数) / @eval_all の unroll
 (arity 確定) / RESULT check で、すべて機械的に emit できる。RESULT/sp ABI の
 SD は v1 で完動実績あり (f4d37d54)。
 
@@ -643,10 +643,10 @@ SD は v1 で完動実績あり (f4d37d54)。
 
 - **R1: staged slot の往復が定数畳み込みを弱める**。v1 は child の結果が
   C local で EVAL に流れたので literal が SD 内で完全に畳まれた。v2 の
-  `korb_ref @child` は store → (call を挟んで) load になり、call があると
+  `korb_ref @eval` は store → (call を挟んで) load になり、call があると
   compiler は load を fold できない。heap 値はどうせ fold 禁止 (move される)
   なので損は無いが、immediate は畳めなくなる。
-  → 対策: `korb_value @child` (最 hot ケースを覆う) + §7.7 の variant 選択
+  → 対策: `korb_value @eval` (最 hot ケースを覆う) + §7.7 の variant 選択
 - **R2: depth 焼き込みで SD の共有が減る** (一本モデルの隠れコスト)。
   lvar offset に depth が入ると、同一部分木でも出現深さが違えば別 hash →
   SD dedup が効かず code store とコンパイル時間が膨らみ得る。v1 は

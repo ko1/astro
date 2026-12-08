@@ -118,7 +118,7 @@ RESULT
 node_call_1_slowpath(CTX * restrict c, NODE * restrict n, VALUE * restrict sp)
 {
     if (CALL_DEBUG) fprintf(stderr, "name:%s miss (call_1)\n", n->u.node_call_1.name);
-    /* iter 71: @child により framework が a0 を sp[-1] に spill 済。
+    /* iter 71: @eval により framework が a0 を sp[-1] に spill 済。
      * fresh_frame には sp - 1 (= caller の sp = callee_fp) を渡す。 */
     VALUE v0 = sp[-1];
     struct callcache *cc = &n->u.node_call_1.cc;

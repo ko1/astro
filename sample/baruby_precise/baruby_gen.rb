@@ -37,15 +37,15 @@ class BaRubyNodeDef < ASTroGen::NodeDef
       "c, #{field}, sp"
     end
 
-    # "sp = top" convention (iter 60 Phase 1) — precise-GC @child storage:
+    # "sp = top" convention (iter 60 Phase 1) — precise-GC @eval storage:
     #   - sp arg received by a NODE_DEF is positioned at the top of its
     #     own slot area; slots are accessed via NEGATIVE offsets below sp
     #   - This NODE's slots layout (low→high address):
     #       [ $e0, $e1, ..., $e_{K-1}, $tmp1, $tmp2, ..., $tmpM ] sp
-    #     where K = @child operand count, M = author-declared $name count
+    #     where K = @eval operand count, M = author-declared $name count
     #   - slot_count = K + M is per-NODE static metadata baked into NodeKind
-    #   - @child snapshot at index `slot` (0-based) → sp[slot - slot_count]
-    #     so slot 0 (first @child) → sp[-slot_count] (lowest address, base
+    #   - @eval snapshot at index `slot` (0-based) → sp[slot - slot_count]
+    #     so slot 0 (first @eval) → sp[-slot_count] (lowest address, base
     #     of [e0, e1, ...] array)
     # Spilling into sp[] (NOT a C local) is what lets the precise GC's
     # root scan (c->env..c->sp) see the value across sibling-eval GC points.
@@ -89,7 +89,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
     # `astro_spec_dedup_has` to know whether the symbol is being
     # emitted in-file.
     def build_specializer
-      # Assign sp slots to @child operands BEFORE invoking their
+      # Assign sp slots to @eval operands BEFORE invoking their
       # build_specializer (else `sp[]` interpolation in the printf
       # format string).  Mirrors ASTroGen::NodeDef::Node#build_specializer.
       child_ops = @operands.select(&:child?)
@@ -104,7 +104,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
         args << arg
       end
 
-      # Pre-eval + spill setup statements for @child operands — emitted
+      # Pre-eval + spill setup statements for @eval operands — emitted
       # before the `return EVAL_xxx(...)` call in the generated SD body.
       # LHS comes from child_storage_expr so per-language storage choices
       # (precise sp[] vs conservative C-locals) flow through.  Declaration

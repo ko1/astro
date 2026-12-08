@@ -28,7 +28,7 @@ class AschemeNodeDef < ASTroGen::NodeDef
     end
 
     # sp-threading sample: claim the slot area on entry (currently always
-    # a no-op — no @child / $tmp users — but keeps the convention correct
+    # a no-op — no @eval / $tmp users — but keeps the convention correct
     # if they appear).  Framework default is "".
     def slot_area_prologue
       slot_count > 0 ? "sp += #{slot_count};" : ""

@@ -105,7 +105,7 @@ node_while(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, NODE *cond,
 // RESULT_NORMAL so the caller sees a normal return value.
 
 NODE_DEF
-node_return(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE v@child)
+node_return(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE v@eval)
 {
     return RESULT_RETURN_(v);
 }
@@ -228,9 +228,9 @@ node_call_0(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char
 }
 
 NODE_DEF
-node_call_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@child)
+node_call_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@eval)
 {
-    /* iter 71: args は @child で framework が sp[-N..-1] に spill 済。
+    /* iter 71: args は @eval で framework が sp[-N..-1] に spill 済。
      * body は callee の extras (locals_cnt - N) を zero-init して dispatch。
      * callee_fp = sp - N、 callee_sp = sp + extras = sp + locals_cnt - N。 */
     (void)name; (void)a0;
@@ -243,7 +243,7 @@ node_call_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char
 }
 
 NODE_DEF
-node_call_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@child, VALUE a1@child)
+node_call_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@eval, VALUE a1@eval)
 {
     (void)name; (void)a0; (void)a1;
     if (UNLIKELY(c->serial != cc->serial)) {
@@ -255,7 +255,7 @@ node_call_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char
 }
 
 NODE_DEF
-node_call_3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@child, VALUE a1@child, VALUE a2@child)
+node_call_3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, VALUE a0@eval, VALUE a1@eval, VALUE a2@eval)
 {
     (void)name; (void)a0; (void)a1; (void)a2;
     if (UNLIKELY(c->serial != cc->serial)) {
@@ -327,7 +327,7 @@ node_pg_call0(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const ch
 }
 
 NODE_DEF
-node_pg_call1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@child)
+node_pg_call1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@eval)
 {
     (void)name; (void)a0;
     if (UNLIKELY(c->serial != cc->serial || cc->body != sp_body)) {
@@ -339,7 +339,7 @@ node_pg_call1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const ch
 }
 
 NODE_DEF
-node_pg_call2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@child, VALUE a1@child)
+node_pg_call2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@eval, VALUE a1@eval)
 {
     (void)name; (void)a0; (void)a1;
     if (UNLIKELY(c->serial != cc->serial || cc->body != sp_body)) {
@@ -351,7 +351,7 @@ node_pg_call2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const ch
 }
 
 NODE_DEF
-node_pg_call3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@child, VALUE a1@child, VALUE a2@child)
+node_pg_call3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const char *name, uint32_t locals_cnt, struct callcache *cc@ref, NODE *sp_body, VALUE a0@eval, VALUE a1@eval, VALUE a2@eval)
 {
     (void)name; (void)a0; (void)a1; (void)a2;
     if (UNLIKELY(c->serial != cc->serial || cc->body != sp_body)) {
@@ -413,7 +413,7 @@ node_call_builtin(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, stru
 // VAL2INT(t) = (intptr_t)t >> 1, INT2VAL(i) = (i << 1) | 1.
 
 NODE_DEF
-node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     /* DISPATCH snapshotted lv/rv to slots $lv/$rv (= sp[0]/sp[1] post-substitute);
      * body's scratch starts at sp[2] by convention. */
@@ -433,13 +433,13 @@ node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@chil
 }
 
 NODE_DEF
-node_sub(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_sub(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(lv) - VAL2INT(rv)));
 }
 
 NODE_DEF
-node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     /* DISPATCH spilled lv/rv at $lv/$rv (= sp[0]/sp[1]); &$lv still valid for helpers. */
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) {
@@ -456,13 +456,13 @@ node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@chil
 }
 
 NODE_DEF
-node_div(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_div(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(lv) / VAL2INT(rv)));
 }
 
 NODE_DEF
-node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(lv) % VAL2INT(rv)));
 }
@@ -477,7 +477,7 @@ node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@chil
 // unaffected (sp[0]/sp[1] compare bit-for-bit just like locals would).
 
 NODE_DEF
-node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) return RESULT_OK(lv < rv ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(c, lv) && IS_STR(c, rv))         return RESULT_OK(baruby_str_cmp(c, lv, rv) < 0 ? VAL_TRUE : VAL_FALSE);
@@ -486,7 +486,7 @@ node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child
 }
 
 NODE_DEF
-node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) return RESULT_OK(lv <= rv ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(c, lv) && IS_STR(c, rv))         return RESULT_OK(baruby_str_cmp(c, lv, rv) <= 0 ? VAL_TRUE : VAL_FALSE);
@@ -495,7 +495,7 @@ node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child
 }
 
 NODE_DEF
-node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) return RESULT_OK(lv > rv ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(c, lv) && IS_STR(c, rv))         return RESULT_OK(baruby_str_cmp(c, lv, rv) > 0 ? VAL_TRUE : VAL_FALSE);
@@ -504,7 +504,7 @@ node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child
 }
 
 NODE_DEF
-node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) return RESULT_OK(lv >= rv ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(c, lv) && IS_STR(c, rv))         return RESULT_OK(baruby_str_cmp(c, lv, rv) >= 0 ? VAL_TRUE : VAL_FALSE);
@@ -518,7 +518,7 @@ node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child
 // same cost as before — only heap pointers fall through to the helper.
 
 NODE_DEF
-node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(lv == rv)) return RESULT_OK(VAL_TRUE);
     if (LIKELY(IS_INT(lv) || IS_INT(rv))) return RESULT_OK(VAL_FALSE);
@@ -526,7 +526,7 @@ node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child
 }
 
 NODE_DEF
-node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(lv == rv)) return RESULT_OK(VAL_FALSE);
     if (LIKELY(IS_INT(lv) || IS_INT(rv))) return RESULT_OK(VAL_TRUE);
@@ -536,7 +536,7 @@ node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@chil
 // 3-way compare.  Returns -1 / 0 / 1 (Integer) for orderable pairs and
 // nil for incomparable types — matches Ruby's `<=>`.
 NODE_DEF
-node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) {
         if (lv < rv) return RESULT_OK(INT2VAL(-1));
@@ -557,7 +557,7 @@ node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE l
 //   Array   << any      → push (mutating, returns self)
 //   String  << String   → append (mutating, returns self)
 NODE_DEF
-node_lshift(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@child, VALUE rv@child)
+node_lshift(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE lv@eval, VALUE rv@eval)
 {
     if (LIKELY(IS_INT(lv) && IS_INT(rv))) {
         return RESULT_OK(INT2VAL(VAL2INT(lv) << VAL2INT(rv)));
@@ -597,7 +597,7 @@ node_ary_new(CTX * restrict c, NODE * restrict n, VALUE * restrict sp)
 }
 
 NODE_DEF
-node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@child, VALUE val@child)
+node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@eval, VALUE val@eval)
 {
     (void)recv; (void)val;
     c->sp = sp;
@@ -610,7 +610,7 @@ node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE re
 // regressed (icache from new dispatch entries), but AOT mode bakes
 // dispatch into SD bodies so the per-node overhead disappears.
 NODE_DEF
-node_ary_lit_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@child)
+node_ary_lit_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@eval)
 {
     (void)e0;
     c->sp = sp;
@@ -618,7 +618,7 @@ node_ary_lit_1(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e
 }
 
 NODE_DEF
-node_ary_lit_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@child, VALUE e1@child)
+node_ary_lit_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@eval, VALUE e1@eval)
 {
     (void)e0; (void)e1;
     c->sp = sp;
@@ -626,7 +626,7 @@ node_ary_lit_2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e
 }
 
 NODE_DEF
-node_ary_lit_3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@child, VALUE e1@child, VALUE e2@child)
+node_ary_lit_3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@eval, VALUE e1@eval, VALUE e2@eval)
 {
     (void)e0; (void)e1; (void)e2;
     c->sp = sp;
@@ -634,7 +634,7 @@ node_ary_lit_3(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e
 }
 
 NODE_DEF
-node_ary_lit_4(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@child, VALUE e1@child, VALUE e2@child, VALUE e3@child)
+node_ary_lit_4(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE e0@eval, VALUE e1@eval, VALUE e2@eval, VALUE e3@eval)
 {
     (void)e0; (void)e1; (void)e2; (void)e3;
     c->sp = sp;
@@ -651,7 +651,7 @@ node_str_lit(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, const cha
 }
 
 NODE_DEF
-node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@child)
+node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@eval)
 {
     if (IS_ARY(c, r)) return RESULT_OK(INT2VAL(VAL2ARY(c, r)->len));
     if (IS_STR(c, r)) return RESULT_OK(INT2VAL(VAL2STR(c, r)->len));
@@ -660,7 +660,7 @@ node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r
 }
 
 NODE_DEF
-node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@child, VALUE iv@child)
+node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@eval, VALUE iv@eval)
 {
     /* DISPATCH spilled recv at $recv, iv at $iv; STR-slice helper takes &$recv. */
     intptr_t ii = VAL2INT(iv);
@@ -685,7 +685,7 @@ node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r
 // array of `n` elements starting at `i`.  Negative `i` indexes from
 // the end; out-of-range or negative `n` returns nil.
 NODE_DEF
-node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@child, VALUE iv@child, VALUE cv@child)
+node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@eval, VALUE iv@eval, VALUE cv@eval)
 {
     intptr_t ii = VAL2INT(iv);
     intptr_t cc = VAL2INT(cv);
@@ -712,7 +712,7 @@ node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE 
 }
 
 NODE_DEF
-node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@child, VALUE iv@child, VALUE val@child)
+node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@eval, VALUE iv@eval, VALUE val@eval)
 {
     if (IS_ARY(c, recv)) {
         intptr_t ii = VAL2INT(iv);
@@ -733,7 +733,7 @@ node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r
 }
 
 NODE_DEF
-node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@child, VALUE val@child)
+node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE recv@eval, VALUE val@eval)
 {
     (void)recv; (void)val;
     if (IS_ARY(c, $recv)) {
@@ -746,7 +746,7 @@ node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r
 }
 
 NODE_DEF
-node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@child)
+node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@eval)
 {
     if (IS_ARY(c, r)) {
         BaArray *a = VAL2ARY(c, r);
@@ -760,7 +760,7 @@ node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@
 // Stringification.  int → decimal string, str → self, ary → "[a, b, c]"
 // via baruby_print_value (consistent with `p`), true/false/nil → name.
 NODE_DEF
-node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@child)
+node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@eval)
 {
     c->sp = sp;
     return RESULT_OK(baruby_to_s(c, r));
@@ -769,7 +769,7 @@ node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r
 // Parsing.  str → leading-decimal int (Ruby semantics: stops at non-digit,
 // returns 0 if no digit found).  int → self.
 NODE_DEF
-node_call_to_i(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@child)
+node_call_to_i(CTX * restrict c, NODE * restrict n, VALUE * restrict sp, VALUE r@eval)
 {
     if (IS_INT(r)) return RESULT_OK(r);
     if (IS_STR(c, r)) {

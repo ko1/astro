@@ -39,8 +39,8 @@ node_lget(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, uint32_t ind
     return RESULT_OK(fp[index]);
 }
 
-// NOTE: rhs is NOT @child — see baruby_precise/node.def for the
-// aliasing rationale.  baruby (libgc) uses C-locals for @child snapshots
+// NOTE: rhs is NOT @eval — see baruby_precise/node.def for the
+// aliasing rationale.  baruby (libgc) uses C-locals for @eval snapshots
 // so it doesn't have the same aliasing risk, but keeping the same
 // shape across samples helps keep node.def diffable.
 NODE_DEF
@@ -98,7 +98,7 @@ node_while(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, NODE *cond,
 // RESULT_NORMAL so the caller sees a normal return value.
 
 NODE_DEF
-node_return(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE v@child)
+node_return(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE v@eval)
 {
     return RESULT_RETURN_(v);
 }
@@ -412,7 +412,7 @@ node_call_builtin(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, stru
 // VAL2INT(t) = (intptr_t)t >> 1, INT2VAL(i) = (i << 1) | 1.
 
 NODE_DEF
-node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) {
         return RESULT_OK(INT2VAL(VAL2INT(l) + VAL2INT(r)));
@@ -428,13 +428,13 @@ node_add(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child
 }
 
 NODE_DEF
-node_sub(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_sub(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(l) - VAL2INT(r)));
 }
 
 NODE_DEF
-node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) {
         return RESULT_OK(INT2VAL(VAL2INT(l) * VAL2INT(r)));
@@ -450,13 +450,13 @@ node_mul(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child
 }
 
 NODE_DEF
-node_div(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_div(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(l) / VAL2INT(r)));
 }
 
 NODE_DEF
-node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     return RESULT_OK(INT2VAL(VAL2INT(l) % VAL2INT(r)));
 }
@@ -467,7 +467,7 @@ node_mod(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child
 // types are reported as a runtime type error (false-default).
 
 NODE_DEF
-node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) return RESULT_OK(l < r ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(l) && IS_STR(r))         return RESULT_OK(baruby_str_cmp(l, r) <  0 ? VAL_TRUE : VAL_FALSE);
@@ -476,7 +476,7 @@ node_lt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child,
 }
 
 NODE_DEF
-node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) return RESULT_OK(l <= r ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(l) && IS_STR(r))         return RESULT_OK(baruby_str_cmp(l, r) <= 0 ? VAL_TRUE : VAL_FALSE);
@@ -485,7 +485,7 @@ node_le(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child,
 }
 
 NODE_DEF
-node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) return RESULT_OK(l > r ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(l) && IS_STR(r))         return RESULT_OK(baruby_str_cmp(l, r) >  0 ? VAL_TRUE : VAL_FALSE);
@@ -494,7 +494,7 @@ node_gt(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child,
 }
 
 NODE_DEF
-node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) return RESULT_OK(l >= r ? VAL_TRUE : VAL_FALSE);
     if (IS_STR(l) && IS_STR(r))         return RESULT_OK(baruby_str_cmp(l, r) >= 0 ? VAL_TRUE : VAL_FALSE);
@@ -508,7 +508,7 @@ node_ge(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child,
 // same cost as before — only heap pointers fall through to the helper.
 
 NODE_DEF
-node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(l == r)) return RESULT_OK(VAL_TRUE);
     if (LIKELY(IS_INT(l) || IS_INT(r))) return RESULT_OK(VAL_FALSE);
@@ -516,7 +516,7 @@ node_eq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child,
 }
 
 NODE_DEF
-node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(l == r)) return RESULT_OK(VAL_FALSE);
     if (LIKELY(IS_INT(l) || IS_INT(r))) return RESULT_OK(VAL_TRUE);
@@ -526,7 +526,7 @@ node_neq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child
 // 3-way compare.  Returns -1 / 0 / 1 (Integer) for orderable pairs and
 // nil for incomparable types — matches Ruby's `<=>`.
 NODE_DEF
-node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) {
         if (l < r) return RESULT_OK(INT2VAL(-1));
@@ -547,7 +547,7 @@ node_spaceship(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l
 //   Array   << any      → push (mutating, returns self)
 //   String  << String   → append (mutating, returns self)
 NODE_DEF
-node_lshift(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@child, VALUE r@child)
+node_lshift(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE l@eval, VALUE r@eval)
 {
     if (LIKELY(IS_INT(l) && IS_INT(r))) {
         return RESULT_OK(INT2VAL(VAL2INT(l) << VAL2INT(r)));
@@ -584,7 +584,7 @@ node_ary_new(CTX * restrict c, NODE * restrict n, VALUE * restrict fp)
 }
 
 NODE_DEF
-node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE a@child, VALUE v@child)
+node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE a@eval, VALUE v@eval)
 {
     baruby_ary_push(a, v);
     return RESULT_OK(a);
@@ -595,28 +595,28 @@ node_ary_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE a@
 // chain when literal has 1..4 elements.  Most beneficial in AOT mode where
 // dispatch is baked into SDs.
 NODE_DEF
-node_ary_lit_1(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@child)
+node_ary_lit_1(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@eval)
 {
     VALUE items[1] = { e0 };
     return RESULT_OK(baruby_ary_new_from(items, 1));
 }
 
 NODE_DEF
-node_ary_lit_2(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@child, VALUE e1@child)
+node_ary_lit_2(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@eval, VALUE e1@eval)
 {
     VALUE items[2] = { e0, e1 };
     return RESULT_OK(baruby_ary_new_from(items, 2));
 }
 
 NODE_DEF
-node_ary_lit_3(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@child, VALUE e1@child, VALUE e2@child)
+node_ary_lit_3(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@eval, VALUE e1@eval, VALUE e2@eval)
 {
     VALUE items[3] = { e0, e1, e2 };
     return RESULT_OK(baruby_ary_new_from(items, 3));
 }
 
 NODE_DEF
-node_ary_lit_4(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@child, VALUE e1@child, VALUE e2@child, VALUE e3@child)
+node_ary_lit_4(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE e0@eval, VALUE e1@eval, VALUE e2@eval, VALUE e3@eval)
 {
     VALUE items[4] = { e0, e1, e2, e3 };
     return RESULT_OK(baruby_ary_new_from(items, 4));
@@ -631,7 +631,7 @@ node_str_lit(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, const cha
 }
 
 NODE_DEF
-node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child)
+node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval)
 {
     if (IS_ARY(r)) return RESULT_OK(INT2VAL(VAL2ARY(r)->len));
     if (IS_STR(r)) return RESULT_OK(INT2VAL(VAL2STR(r)->len));
@@ -640,7 +640,7 @@ node_call_size(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r
 }
 
 NODE_DEF
-node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child, VALUE i@child)
+node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval, VALUE i@eval)
 {
     intptr_t ii = VAL2INT(i);
     if (IS_ARY(r)) {
@@ -664,7 +664,7 @@ node_call_aget(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r
 // array of `n` elements starting at `i`.  Negative `i` indexes from
 // the end; out-of-range or negative `n` returns nil.
 NODE_DEF
-node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child, VALUE iv@child, VALUE cv@child)
+node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval, VALUE iv@eval, VALUE cv@eval)
 {
     intptr_t ii = VAL2INT(iv);
     intptr_t cc = VAL2INT(cv);
@@ -690,7 +690,7 @@ node_call_aget2(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE 
 }
 
 NODE_DEF
-node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child, VALUE i@child, VALUE v@child)
+node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval, VALUE i@eval, VALUE v@eval)
 {
     if (IS_ARY(r)) {
         BaArray *a = VAL2ARY(r);
@@ -707,7 +707,7 @@ node_call_aset(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r
 }
 
 NODE_DEF
-node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child, VALUE v@child)
+node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval, VALUE v@eval)
 {
     if (IS_ARY(r)) {
         baruby_ary_push(r, v);
@@ -718,7 +718,7 @@ node_call_push(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r
 }
 
 NODE_DEF
-node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child)
+node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval)
 {
     if (IS_ARY(r)) {
         BaArray *a = VAL2ARY(r);
@@ -732,7 +732,7 @@ node_call_pop(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@
 // Stringification.  int → decimal string, str → self, ary → "[a, b, c]"
 // via baruby_print_value (consistent with `p`), true/false/nil → name.
 NODE_DEF
-node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child)
+node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval)
 {
     return RESULT_OK(baruby_to_s(r));
 }
@@ -740,7 +740,7 @@ node_call_to_s(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r
 // Parsing.  str → leading-decimal int (Ruby semantics: stops at non-digit,
 // returns 0 if no digit found).  int → self.
 NODE_DEF
-node_call_to_i(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@child)
+node_call_to_i(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE r@eval)
 {
     if (IS_INT(r)) return RESULT_OK(r);
     if (IS_STR(r)) {
