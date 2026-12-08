@@ -1037,6 +1037,24 @@ static RESULT korb_idx_name_err_k(CTX *c, korb_value *slots, const char *nm, uin
         for (uint32_t i = 0; i < nl && o < sizeof buf; i++) if (nm[i] != '\0') buf[o++] = nm[i];
         return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
     }
+    if (KORB_STRING_P(key)) {
+        const uint32_t senc = KORB_STR_ENC(key);
+        if (senc != KORB_ENC_UTF8 && senc != KORB_ENC_BINARY && senc != KORB_ENC_USASCII) {
+            /* a valid multibyte char of a non-Unicode encoding is \x{CP} (rb_str_inspect style), anything else \xNN */
+            char buf[1024]; size_t o = 0;
+            for (uint32_t i = 0; i < nl && o + 24 < sizeof buf; ) {
+                const unsigned char b = (unsigned char)nm[i];
+                if (b == '\0') { buf[o++] = '\\'; buf[o++] = '0'; i++; continue; }
+                if (b < 0x80) { buf[o++] = (char)b; i++; continue; }
+                const uint32_t cl = korb_str_char_bytes(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i);
+                if (cl > 1 && i + cl <= nl && korb_enc_bytes_valid(c->vm, senc, nm + i, cl)) {
+                    uint32_t ul; const uint32_t cp = korb_enc_codepoint_at(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i, &ul);
+                    o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x{%X}", cp); i += cl;
+                } else { o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x%02X", b); i++; }
+            }
+            return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
+        }
+    }
     return korb_idx_name_err(c, slots, nm, nl);
 }
 static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint32_t nl) {
