@@ -1247,6 +1247,7 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 
 /* mode / encoding out of one options Hash (also used for an open_args element) */
 static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename, const korb_value *link);   /* fwd */
+static RESULT korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value opts);   /* fwd */
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o, const korb_value *link) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *const hh = VAL2HASH(h);
@@ -1287,6 +1288,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
             snprintf(o->mode, sizeof o->mode, "%s", (o->mflags & O_APPEND) ? "a" : (o->mflags & 3) == O_WRONLY ? "w" : (o->mflags & 3) == O_RDWR ? "r+" : "r");
         }
     }
+    CHECK(korb_io_check_bt_opts(c, slots + 1, o->mode, h));
     {
         const int32_t fx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
         if (fx >= 0 && FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1])) o->xflags = (int)FIX2LONG(korb_hash_pairs(hh)[2 * fx + 1]);
@@ -1321,22 +1323,22 @@ korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value op
     const int32_t bi = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
     const int32_t ti = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "textmode", 8)));
     if (bi < 0 && ti < 0) return RESULT_OK(KORB_NIL);
-    bool mode_b = false, mode_t = false;
+    bool fb = false, ft = false;
     for (const char *p = mode; p && *p && *p != ':'; p++) {
-        if (*p == 'b') mode_b = true;
-        else if (*p == 't') mode_t = true;
+        if (*p == 'b') fb = true;
+        else if (*p == 't') ft = true;
     }
-    /* restating the SAME kind the mode already carries is "specified twice";
-     * naming the other kind alongside it is "both ... specified" */
-    if (mode_b) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, bi >= 0 ? "binmode specified twice"
-                                                                       : "both textmode and binmode specified");
-    if (mode_t) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, ti >= 0 ? "textmode specified twice"
-                                                                       : "both textmode and binmode specified");
-    if (bi >= 0 && ti >= 0) {
-        const korb_value bv = korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1];
-        const korb_value tv = korb_hash_pairs(VAL2HASH(opts))[2 * ti + 1];
-        if (KORB_TRUTHY(bv) || KORB_TRUTHY(tv))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
+    /* rb_io_extract_modeenc: textmode: first, then binmode:; a nil value is "not given" */
+    const korb_value tv = ti >= 0 ? korb_hash_pairs(VAL2HASH(opts))[2 * ti + 1] : KORB_NIL;
+    if (tv != KORB_NIL) {
+        if (ft) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "textmode specified twice");
+        if (fb) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
+        if (KORB_TRUTHY(tv)) ft = true;
+    }
+    const korb_value bv = bi >= 0 ? korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1] : KORB_NIL;
+    if (bv != KORB_NIL) {
+        if (fb) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "binmode specified twice");
+        if (ft) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
     }
     return RESULT_OK(KORB_NIL);
 }
