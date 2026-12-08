@@ -1105,6 +1105,7 @@ static int korb_time_iso_parse(const char *s, uint32_t len, korb_sword_t comp[6]
  * a plain Time never reaches it).  A Time's whole state is ivars, so build a
  * plain one the normal way and adopt its ivars. */
 static RESULT korb_m_time_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static RESULT korb_m_time_init_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 
 static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
@@ -2198,6 +2199,9 @@ void korb_init_time(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, t, "initialize", korb_m_time_initialize, -1);
     { struct korb_method *const mi = korb_class_own_method(t, korb_intern_lit(vm, "initialize", 10));
       if (mi) mi->visibility = 1; }                    /* #initialize is private */
+    korb_class_def_cfn(c, t, "initialize_copy", korb_m_time_init_copy, 1);
+    { struct korb_method *const mi = korb_class_own_method(t, korb_intern_lit(vm, "initialize_copy", 15));
+      if (mi) mi->visibility = 1; }
     korb_class_def_cfn(c, t, "to_i",  korb_m_time_to_i,  0);
     korb_class_def_cfn(c, t, "to_f",  korb_m_time_to_f,  0);
     korb_class_def_cfn(c, t, "year",  korb_m_time_year,  0);
@@ -2258,6 +2262,28 @@ void korb_init_time(CTX *c, korb_value *slots) {
     if (KORB_CLASS_P(comp)) { slots[1] = comp; (void)korb_do_include(c, slots + 2, slots[0], KORB_SLICE_MAKE(&slots[1], 1)); }
 }
 
+/* dup / clone copy the ivars (the instant) first, so the same instant is the copy itself; another one on an
+ * initialized Time is CRuby's TypeError, an allocated Time takes it */
+static RESULT korb_m_time_init_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    static const char *const nm[8] = { "@__t", "@__s", "@__ns", "@__subns", "@__utc", "@__off", "@__offx", "@__tz" };
+    if (KORB_REF_GET(self) == KORB_SLICE_GET(a, 0)) return RESULT_OK(KORB_REF_GET(self));
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    if (!KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) || !KORB_OBJECT_P(KORB_REF_GET(self)) ||
+        korb_obj_real_klass(KORB_REF_GET(self)) != korb_obj_real_klass(KORB_SLICE_GET(a, 0)))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "initialize_copy should take same class object");
+    const bool fresh = !korb_ivar_defined(c, KORB_REF_GET(self), korb_time_t_sym(c->vm));
+    for (int i = 0; i < 8; i++) {
+        const korb_value sym = ID2SYM(korb_intern(c->vm, nm[i], (uint32_t)strlen(nm[i])));
+        const korb_value ov = KORB_SLICE_GET(a, 0);
+        if (!fresh) {
+            if (korb_ivar_get(c, KORB_REF_GET(self), sym) != korb_ivar_get(c, ov, sym)) return korb_raise(c, slots, KORB_E_TYPE, 0, "already initialized Time");
+        } else if (korb_ivar_defined(c, ov, sym)) {
+            slots[0] = korb_ivar_get(c, ov, sym);
+            CHECK(korb_ivar_set(c, slots + 1, self, sym, slots[0]));
+        }
+    }
+    return RESULT_OK(KORB_REF_GET(self));
+}
 static RESULT korb_m_time_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (KORB_OBJECT_P(KORB_REF_GET(self)) && korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) != KORB_NIL)
         return korb_raise(c, slots, KORB_E_TYPE, 0, "already initialized %s", korb_coerce_name(c, KORB_REF_GET(self)));
