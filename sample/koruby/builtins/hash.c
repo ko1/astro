@@ -622,7 +622,8 @@ korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_
  * asks again (CRuby's sized enumerator): the prelude's to_enum(meth) { size } */
 static RESULT korb_hash_live_enum(CTX *c, korb_value *slots, korb_ref self, const char *const meth) {
     slots[0] = KORB_REF_GET(self);
-    slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
+    const char *const called = korb_enum_called_name(c, slots[0], meth);
+    slots[1] = ID2SYM(korb_intern(c->vm, called, (uint32_t)strlen(called)));
     return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
 }
 static RESULT korb_m_hash_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
