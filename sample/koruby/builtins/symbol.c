@@ -1109,10 +1109,21 @@ static korb_sword_t korb_method_arity(const struct korb_method *km) {
       }
     }
 }
+/* define_method(:x, &meth.to_proc): arity / parameters are the captured Method's (CRuby) */
+static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km) {
+    if (km != NULL && km->kind == KORB_METHOD_DM && KORB_PROC_P(km->dm_proc)) {
+        const KorbProc *const p = VAL2PROC(km->dm_proc);
+        if (p->iseq == NULL && p->meth != 0 && KORB_METHOD_P(p->meth)) {
+            const struct korb_method *const t = korb_meth_resolve(c, VAL2METH(p->meth));
+            if (t != NULL) return t;
+        }
+    }
+    return km;
+}
 static RESULT korb_m_meth_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)slots;(void)a;
-    const struct korb_method *km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));
+    const struct korb_method *km = korb_dm_mproc_target(c, korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self))));
     return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
 }
 /* Method/UnboundMethod#source_location → [file, line] of the def, or nil for a
@@ -1538,7 +1549,7 @@ static RESULT korb_m_meth_parameters(CTX *c, korb_value *slots, korb_ref self, k
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)a;
     const bool missing = VAL2METH(KORB_REF_GET(self))->missing;
-    const struct korb_method *const km = korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self)));
+    const struct korb_method *const km = korb_dm_mproc_target(c, korb_meth_resolve(c, VAL2METH(KORB_REF_GET(self))));
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref res = KORB_REF_AT(&slots[0]);
     if (missing) { CHECK(korb_param_push(c, slots + 1, res, "rest")); return RESULT_OK(KORB_REF_GET(res)); }   /* method_missing forwards everything */

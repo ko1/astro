@@ -6506,6 +6506,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_ARRAY_NODE: {
         const pm_array_node_t *an = (const pm_array_node_t *)node;
         size_t cnt = an->elements.size;
+        if (cnt > 0 && PM_NODE_TYPE_P(an->elements.nodes[cnt - 1], PM_KEYWORD_HASH_NODE)) {   /* `[k: v]` holds a plain Hash, not a kwargs-tagged one */
+            const pm_keyword_hash_node_t *const kh = (const pm_keyword_hash_node_t *)an->elements.nodes[cnt - 1];
+            NODE *acc, *elem;
+            WITH_CHAIN(tc, kind_node_ary_push.slot_count, (acc  = build_array(tc, an->elements.nodes, cnt - 1, (uint32_t)cnt),
+                                                          elem = build_hash(tc, kh->elements.nodes, kh->elements.size, (uint32_t)kh->elements.size)));
+            return ALLOC_node_ary_push(tc->na, acc, elem);
+        }
         return build_array(tc, an->elements.nodes, cnt, (uint32_t)cnt);
       }
 

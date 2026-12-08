@@ -129,6 +129,7 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else { vlo = KORB_SLICE_GET(a, 0); vhi = KORB_SLICE_GET(a, 1); }
     if (vlo != KORB_NIL && vhi != KORB_NIL) {          /* CRuby: min must be <= max */
         double al, ah;
+        if (UNLIKELY(!isnan(s) && (!korb_num_to_d(vlo, &al) || !korb_num_to_d(vhi, &ah)))) return korb_m_cmpbl_clamp(c, slots, self, a);   /* a user object bound: Comparable's <=> path */
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && (isnan(al) || isnan(ah)))   /* min <=> max is nil */
             return korb_raise_cmperr(c, slots, 0, vlo, vhi, false);
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && al > ah)
@@ -137,12 +138,12 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(isnan(s)) && (vlo != KORB_NIL || vhi != KORB_NIL))   /* NaN can't be compared with the bounds */
         return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo != KORB_NIL ? vlo : vhi, false);
     if (vlo != KORB_NIL) {
-        if (UNLIKELY(!korb_num_to_d(vlo, &lo))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo, false);
+        if (UNLIKELY(!korb_num_to_d(vlo, &lo))) return korb_m_cmpbl_clamp(c, slots, self, a);   /* a user object bound: Comparable's <=> path */
         if (UNLIKELY(isnan(lo))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vlo, false);
         if (s < lo) return RESULT_OK(vlo);
     }
     if (vhi != KORB_NIL) {
-        if (UNLIKELY(!korb_num_to_d(vhi, &hi))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison failed");
+        if (UNLIKELY(!korb_num_to_d(vhi, &hi))) return korb_m_cmpbl_clamp(c, slots, self, a);
         if (UNLIKELY(isnan(hi))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), vhi, false);
         if (s > hi) return RESULT_OK(vhi);
     }
