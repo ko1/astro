@@ -690,7 +690,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 break;
             }
             double v;
-            if (UNLIKELY(!korb_num_to_d(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
+            if (UNLIKELY(!korb_num2dbl_conv(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
                 RESULT fr = korb_fmt_float(c, slots, arg, &v);
                 if (UNLIKELY(fr.state != KORB_NORMAL)) { coerce_err = fr; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS();
