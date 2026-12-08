@@ -270,7 +270,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # the body must only pass the value on: interp jumps down the chain and never runs it per link
     def check_eval_seq_body
       body = @body.gsub(%r{//[^\n]*}, '').gsub(/\(void\)\s*\w+\s*;/, '').gsub(/\s+/, '')
-      raise "#{@name}: an @#{EVAL_SEQ_ANN} body must be `return RESULT_OK(#{seq_op.name});`" unless body == "returnRESULT_OK(#{seq_op.name});"
+      ok = "RESULT_OK(#{seq_op.name})"
+      raise "#{@name}: an @#{EVAL_SEQ_ANN} body must be `return RESULT_OK(#{seq_op.name});`" unless ["return#{ok};", "return(#{ok});"].include?(body)
     end
 
     # interp walks the chain in one frame: the first link unrolled, then a loop; the last statement is a jmp to its dispatcher
@@ -298,12 +299,17 @@ class KorubyNodeDef < ASTroGen::NodeDef
     end
 
     # SD: follow the chain while the tail is another link (the node budget counts each link, as the chain's own SDs did)
-    # and lay the statements out flat in one SD; past the budget the rest stays with its dispatcher
+    # and lay the statements out flat in one SD; past the budget the rest stays with its dispatcher.
+    # KORUBY_POOL=0 (A/B only) reads the nodes at run time through a cursor `_q` walking the links.
     def build_eval_seq_specializer
       check_eval_seq_body
-      raise "#{@name}: @#{EVAL_SEQ_ANN} needs pool mode (KORUBY_POOL)" unless pool_mode?
+      pool = pool_mode?
       hd = "u.#{@name}.head"; tl = "u.#{@name}.tail"
       stmt = lambda do |pre, field, path|
+        next <<~C.chomp unless pool
+                if (#{field}->head.flags.no_inline) fprintf(fp, "    #{pre}_q->#{path}->head.dispatcher(c, _q->#{path}, slots));\\n");
+                else fprintf(fp, "    #{pre}%s(c, _q->#{path}, slots));\\n", #{field}->head.dispatcher_name);
+        C
         <<~C.chomp
                 if (#{field}->head.flags.no_inline) {
                     const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "#{path}", -1);
@@ -327,7 +333,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           for (;;) {
               SPECIALIZE(fp, _s->#{hd});
               NODE *const _t = _s->#{tl};
-              if (_t->head.kind != n->head.kind || astro_spec_budget == 0 || ASTRO_SPEC_SKIP(_t)) { SPECIALIZE(fp, _t); break; }
+              if (_t->head.kind != n->head.kind || ASTRO_SPEC_INDIRECT(_t)) { SPECIALIZE(fp, _t); break; }
               astro_spec_budget--;
               _s = _t;
               _links++;
@@ -352,17 +358,22 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
       #{sd_pool_prologue_emitter}
+      #{pool ? '' : '    fprintf(fp, "    const NODE *_q = n;\\n");'}
           _s = n;
           for (uint32_t _i = 0;; _i++) {
       #{stmt.("CHECK(", "_s->#{hd}", hd)}
               if (_i == _links) break;
-              struct astro_hole_op *const _dn = astro_hole_put(_hf);
-              _dn->op = ASTRO_HOLE_DOWN; _dn->path = "#{tl}"; _dn->idx = -1;
+      #{pool ? <<~P.chomp : '        fprintf(fp, "    _q = _q->' + tl + ';\\n");'}
+                struct astro_hole_op *const _dn = astro_hole_put(_hf);
+                _dn->op = ASTRO_HOLE_DOWN; _dn->path = "#{tl}"; _dn->idx = -1;
+      P
               _s = _s->#{tl};
           }
       #{stmt.("korb_value _c_#{seq_op.name} = UNWRAP(", "_s->#{tl}", tl)}
+      #{pool ? <<~P.chomp : ''}
           for (uint32_t _i = 0; _i < _links; _i++) astro_hole_put(_hf)->op = ASTRO_HOLE_UP;
           _hf->depth += _links;   // the walker's stack also holds the links walked down
+      P
           fprintf(fp, "    return EVAL_#{@name}(#{prefix_call_args.join(', ')}, _c_#{seq_op.name});\\n}\\n\\n");
       #{sd_pool_close}}
       C
@@ -691,7 +702,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
                               'const uint32_t _flink_hole = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "u.' + @name + '.flink", -1);' + "\n" +
                               '          fprintf(fp, "    HOLE_STORE32(%u, slots[-(intptr_t)%u - 2]);\\n", _flink_hole, _cnt);'
                             else
-                              'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %uU;\\n", _cnt, n->u.' + @name + '.flink);'
+                              'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %" PRIu64 "U;\\n", _cnt, n->u.' + @name + '.flink);'
                             end
                           else
                             'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'

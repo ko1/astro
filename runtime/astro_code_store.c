@@ -132,6 +132,8 @@ static bool astro_spec_planned;
 #define astro_spec_planned false
 #define ASTRO_SPEC_PLANNED_IND(n) false
 #endif
+// n goes indirect: SPECIALIZE and a specializer that walks a chain inline must judge alike, or Hopt and the SD disagree.
+#define ASTRO_SPEC_INDIRECT(n) (astro_spec_planned ? ASTRO_SPEC_PLANNED_IND(n) : (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n)))
 
 void
 SPECIALIZE(FILE *fp, NODE *n)
@@ -161,7 +163,7 @@ SPECIALIZE(FILE *fp, NODE *n)
             // outer specialization eventually loads its SD_.
             n->head.flags.no_inline = true;
         }
-        else if (astro_spec_planned ? ASTRO_SPEC_PLANNED_IND(n) : (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n))) {
+        else if (ASTRO_SPEC_INDIRECT(n)) {
             n->head.flags.no_inline = true;
         }
         else {
