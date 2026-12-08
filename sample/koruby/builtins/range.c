@@ -1847,6 +1847,22 @@ static RESULT korb_m_range_each_wi(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_REF_GET(self));
 }
 static korb_value korb_zip_elem(korb_value arg, uint32_t i);    /* array_int_ext.c */
+/* Enumerable#zip's yield (enum_yield_array): a 1-value row yields the value itself, a lambda takes the row like a proc */
+static RESULT korb_zip_en_yield(CTX *c, korb_value *slots, const korb_value row, NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    const KorbArray *const ra = VAL2ARY(row);
+    slots[0] = row;
+    if (ra->len == 1) {
+        slots[0] = korb_ary_ptr(ra)[0];
+        return korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+    }
+    if (UNLIKELY(def_env == KORB_BLK_FWD && KORB_PROC_P(*cself) && VAL2PROC(*cself)->is_lambda && VAL2PROC(*cself)->iseq != NULL)) {   /* a method / symbol proc takes the row whole */
+        slots[1] = row;
+        slots[0] = *cself;
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__zip_row", 9), 0, 1);
+    }
+    return korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+}
+static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool en);
 static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_range_zip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t k = KORB_SLICE_LEN(a);
@@ -1858,7 +1874,7 @@ static RESULT korb_m_range_zip(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (!plain || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* else via to_a and Array#zip's coercions */
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_zip(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+        return korb_m_ary_zip_core(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself, true);
     }
     slots[0] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0))) : KORB_NIL;
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -1870,7 +1886,7 @@ static RESULT korb_m_range_zip(CTX *c, korb_value *slots, korb_ref self, korb_sl
         for (uint32_t j = 0; j < k; j++)
             CHECK(korb_ary_push_val(c, slots + 2, row, korb_zip_elem(KORB_SLICE_GET(a, j), idx)));   /* Array/Range arg */
         if (block != NULL) {
-            RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself);
+            RESULT r = korb_zip_en_yield(c, slots + 2, slots[1], block, def_env, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
     }

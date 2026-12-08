@@ -2507,7 +2507,10 @@ static RESULT korb_m_enum_##name(CTX *c, korb_value *slots, korb_ref self, korb_
 ENUM_DELEGATE_BLK(group_by,    korb_m_ary_group_by)
 ENUM_DELEGATE_BLK(partition,   korb_m_ary_partition)
 ENUM_DELEGATE_BLK(minmax,      korb_m_ary_minmax)
-ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip)
+static RESULT korb_m_ary_zip_en(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    return korb_m_ary_zip_core(c, slots, self, a, block, def_env, cself, true);
+}
+ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip_en)
 #undef ENUM_DELEGATE_BLK
 static RESULT korb_m_enum_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                      NODE *block, korb_value *def_env, korb_value *cself) {
