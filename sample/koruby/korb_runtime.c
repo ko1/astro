@@ -21169,8 +21169,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "uniq", korb_m_enum_uniq, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "zip", korb_m_enum_zip, -1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "find_index", korb_m_enum_find_index, -1);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "chunk_while", korb_m_enum_chunk_while, 0);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "slice_when", korb_m_enum_slice_when, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "tally", korb_m_enum_tally, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "lazy", korb_m_to_lazy, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__lazy_show", korb_m_lazy_show, 1);
@@ -21218,8 +21216,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_SET, "select", korb_m_set_select, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "filter", korb_m_set_select, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "reject", korb_m_set_reject, 0);
-    korb_def_cmethod_blk(c, KORB_C_SET, "find", korb_m_set_find, 0);
-    korb_def_cmethod_blk(c, KORB_C_SET, "detect", korb_m_set_find, 0);
+    korb_def_cmethod_blk(c, KORB_C_SET, "find", korb_m_set_find, -1);
+    korb_def_cmethod_blk(c, KORB_C_SET, "detect", korb_m_set_find, -1);
     korb_def_cmethod_blk(c, KORB_C_SET, "sort", korb_m_set_sort, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "sum", korb_m_set_sum, -1);
     korb_def_cmethod_blk(c, KORB_C_SET, "minmax", korb_m_set_minmax, 0);

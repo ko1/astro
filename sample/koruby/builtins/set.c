@@ -468,7 +468,19 @@ static RESULT korb_m_ary_minmax(CTX *c, korb_value *slots, korb_ref self, korb_s
 KORB_SET_DELEG_ENUM(korb_m_set_map, korb_m_ary_map, "Set#map")
 KORB_SET_DELEG_ENUM(korb_m_set_select, korb_m_ary_select, "Set#select")
 KORB_SET_DELEG_ENUM(korb_m_set_reject, korb_m_ary_reject, "Set#reject")
-KORB_SET_DELEG_ENUM(korb_m_set_find, korb_m_ary_find, "Set#find")
+KORB_SET_DELEG_BLK(korb_m_set_find_el, korb_m_ary_find)
+/* find([ifnone]): no block is an Enumerator over the Set carrying ifnone */
+static RESULT korb_m_set_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    if (UNLIKELY(block == NULL)) {
+        slots[0] = KORB_REF_GET(self);
+        const char *const nm = korb_enum_called_name(c, slots[0], "find");
+        slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm)));
+        if (KORB_SLICE_LEN(a) == 1) slots[2] = KORB_SLICE_GET(a, 0);
+        return korb_send(c, slots + 2 + KORB_SLICE_LEN(a), korb_intern(c->vm, "__to_enum_sized", 15), 0, 1 + KORB_SLICE_LEN(a));
+    }
+    return korb_m_set_find_el(c, slots, self, a, block, def_env, cself);
+}
 KORB_SET_DELEG_BLK(korb_m_set_sort, korb_m_ary_sort)
 KORB_SET_DELEG_BLK(korb_m_set_sum, korb_m_ary_sum_b)
 KORB_SET_DELEG_BLK(korb_m_set_count, korb_m_ary_count)
