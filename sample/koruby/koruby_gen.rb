@@ -148,7 +148,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
         elsif op.typed
-          (pr = op.typed_c(:prof, fld, @name)) && "    #{pr}"
+          (pr = op.typed_c(:hn, fld, @name)) && "    #{pr}"
         end
       end
       <<~C
@@ -880,45 +880,61 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       # ---- Operand types that decide their own handling (todo.md, user 2026-12-08 「型でわける」) ----
-      # The value is per-process (an interned ID, an object made at load), so it is not structure: it stays out of
-      # the hash, the SD reads it from a hole, and it travels by name (--build, Hn, the bonsai label).
+      # Each row states all four: how the value persists (--build: dump → load), what it adds to the profile key Hn,
+      # how it is stored at run time and what GC does with it, and how an SD binds it (bind / nopool).
       # Templates: %{f} the NODE field, %{v} the value (get applied to %{f}), %{n} the list's length (LIST_LEN),
-      # %{name} the operand's name, %{p} the field's path for astro_hole_alloc.
-      #   field: the NODE field's C type (default: the type); body: the type EVAL takes (default: the type)
-      #   get:   the value from the field; hole: the SD's argument in pool mode ([cond, then, else] picks by #if)
-      #   emit:  --build, prints the ALLOC argument rebuilding the value; prof: what Hn takes (nil: nothing)
-      #   label: the bonsai label (nil: none); dump: DUMP's text; own: the allocator's statement after the fields
-      TypeRule = Struct.new(:field, :body, :get, :hole, :emit, :prof, :label, :dump, :own, keyword_init: true)
+      # %{name} the operand's name.
+      #   persist: prints the ALLOC argument that rebuilds the value at load (the dump); load: what that does
+      #   hn:      the Hn statement, or :none
+      #   field:   the NODE field's C type (default: the type); body: the type EVAL takes (default: the type)
+      #   get:     the value from the field; gc: :none, or what roots the value; own: the allocator's statement for it
+      #   bind:    the SD's binding with pool holes (:hole, `hole` = its argument, [cond, then, else] picks by #if);
+      #   nopool:  the same without holes (KORUBY_POOL=0).  :node reads the NODE at run time.  The structure hash
+      #            follows from these (sd_binding / typed_hash_call): left out only when never baked as a constant.
+      #   label / dump: the bonsai label (:none) and DUMP's text
+      TypeRule = Struct.new(:persist, :load, :hn, :field, :body, :get, :gc, :own, :bind, :hole, :nopool, :label, :dump,
+                            keyword_init: true)
       OPERAND_TYPES = {
-        # an interned symbol ID (typedef uint32_t): dump = the name, load = korb_intern
+        # an interned symbol ID (typedef uint32_t)
         'korb_id' => TypeRule.new(
-          hole:  'HOLE_U32(%u)',
-          emit:  'koruby_emit_intern(fp, %{f});',
-          prof:  'korb_prof_sym(w, %{f});',
-          label: 'korb_label_sym(fp, vm, %{f});',
-          dump:  'fprintf(fp, "%u", %{f});'),
-        # uint32 IDs packed in a const char * (typedef), %{n} of them
+          persist: 'koruby_emit_intern(fp, %{f});', load: 'korb_intern by name (0 stays 0)',
+          hn:      'korb_prof_sym(w, %{f});',
+          gc:      :none,
+          bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          label:   'korb_label_sym(fp, vm, %{f});',
+          dump:    'fprintf(fp, "%u", %{f});'),
+        # %{n} IDs packed as uint32 in a const char * (typedef); allocated with the AST
         'korb_id_list' => TypeRule.new(
-          hole:  '(const char *)HOLE_PTR(%u)',
-          emit:  'koruby_emit_syms(fp, %{f}, %{n});',
-          prof:  'korb_prof_syms(w, (const uint32_t *)(const void *)%{f}, %{n});',
-          label: 'korb_label_syms(fp, vm, (const uint32_t *)(const void *)%{f}, %{n});',
-          dump:  'astro_fprintf_cstr(fp, %{f});'),
+          persist: 'koruby_emit_syms(fp, %{f}, %{n});', load: 'korb_embed_syms interns each name',
+          hn:      'korb_prof_syms(w, (const uint32_t *)(const void *)%{f}, %{n});',
+          gc:      :none,
+          bind:    :hole, hole: '(const char *)HOLE_PTR(%u)', nopool: :node,
+          label:   'korb_label_syms(fp, vm, (const uint32_t *)(const void *)%{f}, %{n});',
+          dump:    'astro_fprintf_cstr(fp, %{f});'),
         # node_binding's scope table [L, ns..., (id, depth, slot)*%{n}]: only the first of each triple is an ID
         'korb_id_scope' => TypeRule.new(
-          hole:  '(const char *)HOLE_PTR(%u)',
-          emit:  'koruby_emit_binding_scope(fp, %{f}, %{n});',
-          dump:  'astro_fprintf_cstr(fp, %{f});'),
+          persist: 'koruby_emit_binding_scope(fp, %{f}, %{n});', load: 'korb_embed_binding_scope interns the IDs only',
+          hn:      :none,
+          gc:      :none,
+          bind:    :hole, hole: '(const char *)HOLE_PTR(%u)', nopool: :node,
+          label:   :none,
+          dump:    'astro_fprintf_cstr(fp, %{f});'),
         # a literal object made at load (docs/literal_serialize.md): with a pinned space the field is the value,
-        # without it the address of its cell in the VM's literal table (korb_lit_slot_t, KORB_LIT_GET)
+        # without it the address of its cell in the VM's literal table
         'korb_lit' => TypeRule.new(
-          field: 'korb_lit_slot_t', body: 'korb_value', get: 'KORB_LIT_GET(%{f})',
-          hole:  ['ARO_GC_HAS_PIN_SPACE', '(korb_value)HOLE_U64(%u)', '*(korb_value *)HOLE_PTR(%u)'],
-          emit:  'koruby_emit_serialized(fp, "korb_lit", korb_lit_dump, %{v});',
-          label: 'korb_label_value(fp, vm, %{v});',
-          dump:  'fputs("<%{name}>", fp);',
-          own:   'korb_lit_own(&%{f}, _n);'),
+          persist: 'koruby_emit_serialized(fp, "korb_lit", korb_lit_dump, %{v});', load: 'korb_lit_cell, filled by korb_lit_load',
+          hn:      :none,
+          field:   'korb_lit_slot_t', body: 'korb_value', get: 'KORB_LIT_GET(%{f})',
+          gc:      'the literal table cell roots it (released with the node unit)', own: 'korb_lit_own(&%{f}, _n);',
+          bind:    :hole, hole: ['ARO_GC_HAS_PIN_SPACE', '(korb_value)HOLE_U64(%u)', '*(korb_value *)HOLE_PTR(%u)'],
+          nopool:  :node,
+          label:   'korb_label_value(fp, vm, %{v});',
+          dump:    'fputs("<%{name}>", fp);'),
       }.freeze
+      OPERAND_TYPES.each do |ty, r|
+        %i[persist load hn gc bind nopool label dump].each { |k| raise "OPERAND_TYPES #{ty}: no #{k}" if r[k].nil? }
+        raise "OPERAND_TYPES #{ty}: bind :hole needs hole" if r.bind == :hole && !r.hole
+      end
 
       # the length of a list-typed operand, from the node's other operands
       LIST_LEN = {
@@ -934,24 +950,38 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       # a typed operand's template, filled for the field `f` of node `node_name` (nil when the type has none)
       def typed_c(key, f, node_name)
-        t = typed[key] or return nil
-        v = typed.get ? typed.get.gsub('%{f}', f) : f
+        t = typed[key]
+        return nil if t.nil? || t == :none
         if t.include?('%{n}')
           n = LIST_LEN[[node_name.to_s, self.name]] or raise "#{node_name}.#{self.name}: #{@type} has no length in LIST_LEN"
           t = t.gsub('%{n}', n.include?(' ') ? "(#{n})" : n)
         end
-        t.gsub('%{v}', v).gsub('%{f}', f).gsub('%{name}', self.name)
+        t.gsub('%{v}', typed_value(f)).gsub('%{f}', f).gsub('%{name}', self.name)
       end
 
       def typed_value(f) = typed&.get ? typed.get.gsub('%{f}', f) : f
 
-      # the SD's argument: pool mode reads the hole, KORUBY_POOL=0 the node
+      # The one place the hash and the SD agree: how this mode binds the value, and so whether the hash may leave it out
+      def sd_binding = pool_mode? ? typed.bind : typed.nopool
+      def typed_hash_call
+        b = sd_binding
+        raise "#{@owner&.name}.#{name}: #{@type} is left out of the hash but bound as #{b.inspect}" unless %i[hole node].include?(b)
+        '0'
+      end
+
+      # the SD's argument, as sd_binding says
       def typed_hole_arg(node_name)
         f = "n->u.#{node_name}.#{self.name}"
-        return "    fprintf(fp, \"        #{typed_value(f)}\");" unless pool_mode?
-        one = ->(h) { "    fprintf(fp, \"        #{h}\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}\", -1));" }
-        h = typed.hole
-        h.is_a?(Array) ? "#if #{h[0]}\n#{one[h[1]]}\n#else\n#{one[h[2]]}\n#endif" : one[h]
+        case sd_binding
+        when :node
+          "    fprintf(fp, \"        #{typed_value(f)}\");"
+        when :hole
+          one = ->(h) { "    fprintf(fp, \"        #{h}\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}\", -1));" }
+          h = typed.hole
+          h.is_a?(Array) ? "#if #{h[0]}\n#{one[h[1]]}\n#else\n#{one[h[2]]}\n#endif" : one[h]
+        else
+          raise "#{node_name}.#{self.name}: #{@type} has no SD binding #{sd_binding.inspect}"
+        end
       end
 
       def children? = @children
@@ -1001,7 +1031,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def hash_call(val, kind: :horg)
         # EXPERIMENT PGSITE: a hint of 0 contributes what Horg gets (0), so a body without hints keeps Hopt == Horg
         return(kind == :hopt ? "(#{hint_fn}(#{val}) ? hash_uint32(#{hint_fn}(#{val})) : 0)" : '0') if tyhint?
-        return '0' if typed   # per-process (an ID, a load-time object): not structure; the SD reads it from a hole
+        return typed_hash_call if typed   # per-process (an ID, a load-time object): out of the hash as sd_binding allows
         # flink (line + a distance set by the enclosing frame) is a hole in pool mode (hole?), so not structure; KORUBY_POOL=0 bakes it.
         return '0' if self.name == 'flink' && pool_mode?
         case @type
@@ -1045,7 +1075,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # Pool mode: everything the SD used to read from the NODE at runtime.
       # (Symbol literals are decided at emission time — see build_specializer.)
       def hole?
-        return true if typed
+        return sd_binding == :hole if typed
         return false if child? || children? || eval_seq?
         self.name == 'line' || self.name == 'flink' || CACHE_TYPES.include?(@type) ||
           %w[void\ * const\ char\ * korb_value].include?(@type) || node?
@@ -1180,7 +1210,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           # operand contributing two parameters.
           return "    koruby_emit_children(fp, #{field}, #{field}_cnt);"
         end
-        return "    #{typed_c(:emit, field, node_name)}" if typed
+        return "    #{typed_c(:persist, field, node_name)}" if typed
         case storage_type
         when 'korb_value'
           "    koruby_emit_value(fp, #{field});"
