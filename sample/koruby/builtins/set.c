@@ -527,7 +527,9 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return cr;
     }
     bool any_to_s = false;                                /* rb_any_to_s: BINARY */
-    const bool range_to_s = KORB_RANGE_P(KORB_REF_GET(self)), set_to_s = KORB_SET_P(KORB_REF_GET(self));   /* before the alloc: a moving GC */
+    const bool range_to_s = KORB_RANGE_P(KORB_REF_GET(self)) && !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rbegin) &&
+                            !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rend),   /* a String end brings its own encoding */
+               set_to_s = KORB_SET_P(KORB_REF_GET(self));   /* before the alloc: a moving GC */
     char *buf = NULL; size_t sz = 0;
     FILE *ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby: open_memstream failed\n"); abort(); }
@@ -4118,7 +4120,10 @@ static RESULT korb_m_exc_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
         const int qn = snprintf(qb, qneed, "#<%s:%.*s>", cnbuf, (int)qs->len, korb_str_ptr(qs));
         RESULT qr = korb_str_new(c, slots + 1, qb, (uint32_t)qn);
         free(qb);
-        if (LIKELY(qr.state == KORB_NORMAL)) KORB_STR_ENC_SET(qr.value, KORB_STR_ENC(slots[0]));
+        if (LIKELY(qr.state == KORB_NORMAL)) {
+            KORB_STR_ENC_SET(qr.value, KORB_STR_ENC(slots[0]));
+            if (KORB_STR_ENC(slots[0]) == KORB_ENC_UTF8) korb_str_tag_if_ascii(c, qr.value, KORB_ENC_BINARY);
+        }
         return qr;
     }
     const KorbString *const ms = KORB_STRING_P(slots[0]) ? VAL2STR(slots[0]) : NULL;
