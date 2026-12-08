@@ -1498,7 +1498,11 @@ static RESULT korb_m_enum_map_as(CTX *c, korb_value *slots, korb_ref self, korb_
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (SELF_ENUM->mode != 0) return korb_lazy_op(c, slots, self, nm, true, block, def_env, cself);
     (void)a;
-    if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
+    if (block == NULL) {                                        /* CRuby: a new Enumerator over this one, named map / collect */
+        slots[0] = KORB_REF_GET(self);
+        slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm)));
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+    }
     slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2ARY(SELF_ENUM->values)->len));
     korb_ref dst = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i++) {
