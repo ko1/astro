@@ -388,7 +388,7 @@ static RESULT korb_m_hash_sum(CTX *c, korb_value *slots, korb_ref self, korb_sli
         }
         return RESULT_OK(slots[0]);
     }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     /* Integers fold in C; from the first other value (Float, Rational, an Array, a
      * Bignum) the rest are collected and Array#sum finishes, with its float compensation */
     slots[0] = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0);   /* init (rooted) */
