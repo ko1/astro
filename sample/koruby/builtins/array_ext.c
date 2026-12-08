@@ -1214,7 +1214,9 @@ static RESULT korb_pack_kw_hash(CTX *c, korb_value *slots, korb_slice a, const c
     slots[1] = UNWRAP(korb_hash_new(c, slots + 2, 1));
     slots[2] = ID2SYM(korb_intern_lit(c->vm, name, nlen));
     slots[3] = KORB_SLICE_GET(a, 1);   /* staged as korb_kw_hashify does */
-    return korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]);
+    const RESULT r = korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]);
+    ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_KWARGS;   /* korb_m_ary_pack accepts only a kwargs Hash after the template */
+    return r;
 }
 /* String#unpack1(fmt, offset: v) as (fmt, v) — korb_send_kw's twin call: the keyword arrives as a positional, so the
  * call builds no Hash; one float at an in-range offset needs no result Array either (protoboeuf) */

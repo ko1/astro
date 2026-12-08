@@ -453,7 +453,7 @@ class Object
   # many elements survive is not knowable up front.
   private def __to_enum_sized(meth, *args)   # ruby2_keywords below
     e = to_enum(meth, *args)
-    return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object)   # each_with_object's arg is the memo, not a size-changing one
+    return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object || meth == :each_entry || meth == :each_with_index || meth == :reverse_each)   # each_with_object's arg is the memo; the others' args go to #each, so the size stays the receiver's
     case meth
     when :find, :detect, :find_index, :index, :take_while, :drop_while then e   # Array#index is find_index's alias in CRuby
     else to_enum(meth, *args) { size }   # live: CRuby re-asks the receiver on each #size
