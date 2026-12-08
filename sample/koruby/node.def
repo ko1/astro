@@ -6,6 +6,7 @@
 // at negative offsets below it; korb_alloc is the only slots_top publish
 // point.  @child forms: `korb_ref x@child` = staged + rooted,
 // `korb_value x@child` = register (last child only).
+// `korb_value x@eval_seq` = a statement chain (fields head, tail); x is the last statement's value (node_seq only).
 //
 // Lazy operands (condition branches, loop bodies, &&/|| rhs) stay NODE *
 // and are evaluated via EVAL_ARG inside the body.
@@ -451,12 +452,13 @@ node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, uint32_t l
 
 // ---- sequencing ------------------------------------------------------------
 
-NODE_DEF @tailcall
-node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b@count_profile)
+// a statement chain (head, tail = the next node_seq or the last statement); the value is the last one's.
+// interp loops down the chain; an SD lays the whole chain out flat.  The body may only pass the value on.
+NODE_DEF
+node_seq(CTX *c, NODE *n, korb_value *slots, korb_value last_value@eval_seq@count_profile)
 {
-    (void)n;
-    CHECK(EVAL_ARG(c, a));
-    return EVAL_ARG(c, b);
+    (void)n; (void)slots;
+    return RESULT_OK(last_value);
 }
 
 // Coverage counters (inserted by parse.c only into files parsed while Coverage
