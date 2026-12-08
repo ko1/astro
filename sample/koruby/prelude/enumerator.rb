@@ -792,18 +792,22 @@ class Enumerator::Lazy
   def each_entry(*args, &b)
     return super if b
     src = self
-    __lazy_gen { |y| src.each_entry(*args) { |x| y << x } }
+    __lazy_gen(-> { src.size }, [:each_entry, *args]) { |y| src.each_entry(*args) { |x| y << x } }
   end
   def each_with_object(o, &b)
     return super if b
     src = self
-    __lazy_gen(-> { src.size }) { |y| src.each_with_object(o) { |x, m| y << [x, m] } }
+    __lazy_gen(-> { src.size }, [:each_with_object, o]) { |y| src.each_with_object(o) { |x, m| y << [x, m] } }
   end
   def with_object(o, &b)
     return super if b
     src = self
-    __lazy_gen(-> { src.size }) { |y| src.with_object(o) { |x, m| y << [x, m] } }
+    __lazy_gen(-> { src.size }, [:with_object, o]) { |y| src.with_object(o) { |x, m| y << [x, m] } }
   end
+  # no block: a Lazy over the receiver (the C versions force the elements into an Array first)
+  def group_by(&b) = b ? super : to_enum(:group_by) { size }
+  def partition(&b) = b ? super : to_enum(:partition) { size }
+  def find_index(*args, &b) = (b || !args.empty?) ? super : to_enum(:find_index)
   # lazy_with_index: the value and its index go on as one [v, i]; with a block,
   # the block sees each pair and the value passes through unchanged
   def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)

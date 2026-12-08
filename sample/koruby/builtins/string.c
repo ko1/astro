@@ -5755,7 +5755,7 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
 done:
     if (block == NULL) {
-        slots[3] = UNWRAP(korb_enum_desc(c, slots + 3, KORB_REF_GET(self), "upto"));
+        slots[3] = UNWRAP(korb_enum_desc_args(c, slots + 3, KORB_REF_GET(self), "upto", a));
         const RESULT er = korb_enum_new(c, slots + 4, slots[2], slots[3]);
         if (LIKELY(er.state == KORB_NORMAL)) VAL2ENUM(er.value)->size_unknown = 1;   /* CRuby: #size is nil */
         return er;

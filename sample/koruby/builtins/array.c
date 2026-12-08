@@ -939,47 +939,8 @@ static RESULT korb_m_ary_each_cons(CTX *c, korb_value *slots, korb_ref self, kor
     }
     return RESULT_OK(KORB_REF_GET(self));    /* Ruby 4.0: block form returns the receiver */
 }
-/* chunk_while { |prev, cur| } — split between elements where the block is false;
- * returns an Enumerator over the chunks.  Block yields each adjacent pair. */
 static RESULT korb_enum_new(CTX *c, korb_value *slots, korb_value vals, korb_value desc);
 static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const char *meth);
-/* shared engine: chunk_while closes a chunk where the block is FALSE; slice_when
- * closes where it is TRUE (slice_when = chunk_while with the predicate negated). */
-static RESULT korb_ary_chunk_impl(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool slice_when, const char *desc) {
-    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
-    /* slots[0]=out (chunks), slots[1]=captured_self (root across yields/allocs),
-     * slots[2]=current chunk, yield args + scratch at slots+3. */
-    slots[0] = UNWRAP(korb_ary_new(c, slots, 0));
-    slots[1] = KORB_CSELF_VAL(captured_self);
-    korb_ref out = KORB_REF_AT(&slots[0]);
-    uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
-    if (len > 0) {
-        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 1));            /* current chunk */
-        korb_ref cur = KORB_REF_AT(&slots[2]);
-        CHECK(korb_ary_push_val(c, slots + 3, cur, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[0]));
-        for (uint32_t i = 1; i < len; i++) {
-            RESULT r = korb_block_yield2(c, slots + 3, block, def_env, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i - 1],
-                                         korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i], &slots[1]);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool boundary = KORB_TRUTHY(r.value) ? slice_when : !slice_when;
-            if (boundary) {                                         /* close chunk */
-                CHECK(korb_ary_push_val(c, slots + 3, out, KORB_REF_GET(cur)));
-                slots[2] = UNWRAP(korb_ary_new(c, slots + 3, 1));
-                cur = KORB_REF_AT(&slots[2]);
-            }
-            CHECK(korb_ary_push_val(c, slots + 3, cur, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
-        }
-        CHECK(korb_ary_push_val(c, slots + 3, out, KORB_REF_GET(cur)));
-    }
-    slots[2] = UNWRAP(korb_enum_desc(c, slots + 2, KORB_REF_GET(self), desc));
-    return korb_enum_new(c, slots + 3, KORB_REF_GET(out), slots[2]);
-}
-static RESULT korb_m_ary_chunk_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    (void)a; return korb_ary_chunk_impl(c, slots, self, block, def_env, captured_self, false, "chunk_while");
-}
-static RESULT korb_m_ary_slice_when(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    (void)a; return korb_ary_chunk_impl(c, slots, self, block, def_env, captured_self, true, "slice_when");
-}
 static RESULT korb_m_ary_each_wi(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     KORB_EACH_ARGS_COLD("each_with_index");
     if (block == NULL) {                              /* → Enumerator of [elem, index] pairs */

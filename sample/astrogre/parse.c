@@ -154,6 +154,10 @@ typedef struct re_parser {
     struct ire_node **groups_by_idx;
     int               cap_groups;
     int               n_subcalls;   /* `\g<…>` references seen */
+    struct ire_node **fwd_node;     /* `\g<name>` before its group: resolved when the parse is done */
+    const uint8_t   **fwd_name;
+    size_t           *fwd_len;
+    int               n_fwd, cap_fwd;
     int               n_backrefs;   /* back-references seen: loops then check captures for emptiness */
     int               n_lv0_refs;   /* `\k<name-0>` (this recursion level's capture) seen: calls snapshot the captures */
     bool              ref_lv0;      /* re_resolve_ref: the reference it just read had a `+N` / `-N` level … */
@@ -163,7 +167,7 @@ typedef struct re_parser {
 static void re_error(re_parser_t *q, const char *msg) {
     if (q->error) return;
     q->error = true;
-    snprintf(q->errbuf, sizeof(q->errbuf), "regex parse error: %s (at offset %ld)",
+    snprintf(q->errbuf, sizeof(q->errbuf), "regex parse error: %.200s (at offset %ld)",
              msg, (long)(q->p - (q->end - (q->end - q->p) - 0)));
     /* offset arithmetic above is just for the message; not exact start-relative */
 }
@@ -1403,6 +1407,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     for (int i = 0; i < q->n_names; i++) {
         if (q->name_len[i] == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
     }
+    if (kind == REF_CALL && !call_plus) return -2;   /* a later group may define it (Onigmo resolves names after the parse) */
     re_error_nm(q, call_plus ? "undefined group <" : "undefined name <", ns, ne, "> reference");
     return -1;
 }
@@ -1856,9 +1861,21 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 return ire_lit_byte(q, (uint8_t)e);
             }
             q->ref_lv0 = false;
-            const int idx = re_resolve_ref(q, ns, nend, kind);
-            if (idx < 0) return NULL;
+            int idx = re_resolve_ref(q, ns, nend, kind);
+            const bool fwd = idx == -2;
+            if (fwd) idx = -1;
+            if (idx < 0 && !fwd) return NULL;
             ire_node_t *n = ire_new(kind == REF_CALL ? IRE_SUBROUTINE : IRE_BACKREF);
+            /* a call by name is checked once the names are final: later groups may define it, or define it twice */
+            if (fwd || (kind == REF_CALL && ns < nend && !ref_all_digits(ns, nend) && *ns != '+' && *ns != '-')) {
+                if (q->n_fwd == q->cap_fwd) {
+                    q->cap_fwd = q->cap_fwd ? q->cap_fwd * 2 : 4;
+                    q->fwd_node = (struct ire_node **)realloc(q->fwd_node, (size_t)q->cap_fwd * sizeof *q->fwd_node);
+                    q->fwd_name = (const uint8_t **)realloc(q->fwd_name, (size_t)q->cap_fwd * sizeof *q->fwd_name);
+                    q->fwd_len = (size_t *)realloc(q->fwd_len, (size_t)q->cap_fwd * sizeof *q->fwd_len);
+                }
+                q->fwd_node[q->n_fwd] = n; q->fwd_name[q->n_fwd] = ns; q->fwd_len[q->n_fwd] = (size_t)(nend - ns); q->n_fwd++;
+            }
             if (kind == REF_CALL) { n->u.sub.idx = idx; q->n_subcalls++; }
             else                { n->u.backref.idx = idx; n->u.backref.lv0 = q->ref_lv0; n->u.backref.lvl = q->ref_lvl; q->n_backrefs++; q->n_lv0_refs += q->ref_lv0; }
             if (kind == REF_BACKREF && !q->ref_lv0 && !ref_all_digits(ns, nend)) {
@@ -3485,7 +3502,8 @@ static int re_inf_walk(const re_inf_t *s, const ire_node_t *n, bool head)
         if (idx == s->target) return head ? 2 : 1;
         if (idx < 0 || idx >= s->q->cap_groups || s->busy[idx] || s->q->groups_by_idx[idx] == NULL) return 0;
         s->busy[idx] = true;
-        const int r = re_inf_walk(s, s->q->groups_by_idx[idx], head);
+        const ire_node_t *const g = s->q->groups_by_idx[idx];   /* the body: the GROUP node itself would see busy[idx] and stop */
+        const int r = re_inf_walk(s, idx > 0 && g->kind == IRE_GROUP ? g->u.group.body : g, head);
         s->busy[idx] = false;
         return r;
     }
@@ -3554,6 +3572,15 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
             else re_error(&q, "invalid backref number/name");
         }
     }
+    for (int i = 0; i < q.n_fwd && !q.error; i++) {
+        int found = -1, hits = 0;
+        for (int j = 0; j < q.n_names; j++)
+            if (q.name_len[j] == q.fwd_len[i] && memcmp(q.names[j], q.fwd_name[i], q.fwd_len[i]) == 0) { if (hits++ == 0) found = q.name_idx[j]; }
+        if (found < 0) re_error_nm(&q, "undefined name <", q.fwd_name[i], q.fwd_name[i] + q.fwd_len[i], "> reference");
+        else if (hits > 1) re_error_nm(&q, "multiplex definition name <", q.fwd_name[i], q.fwd_name[i] + q.fwd_len[i], "> call");
+        else q.fwd_node[i]->u.sub.idx = found;
+    }
+    free(q.fwd_node); free(q.fwd_name); free(q.fwd_len);
     if (q.error) {
         astrogre_set_error(q.errbuf);
         ire_free(ir);

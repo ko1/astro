@@ -367,6 +367,7 @@ module Enumerable
         end
       }
       y << cur if cur
+      nil                                                # CRuby's Enumerator#each answers nil (not the Yielder)
     end
   end
   # CRuby hands back an Enumerator of chunks, not an Array.
@@ -376,6 +377,7 @@ module Enumerable
       cur = nil; f = true; prev = nil
       __each_el { |x| if f; cur = [x]; f = false; elsif b.call(prev, x); cur << x; else; y << cur; cur = [x]; end; prev = x }
       y << cur unless cur.nil?
+      nil
     end
   end
   def slice_when(&b)
@@ -384,6 +386,7 @@ module Enumerable
       cur = nil; f = true; prev = nil
       __each_el { |x| if f; cur = [x]; f = false; elsif b.call(prev, x); y << cur; cur = [x]; else; cur << x; end; prev = x }
       y << cur unless cur.nil?
+      nil
     end
   end
   def slice_before(*pat, &b)
@@ -392,6 +395,7 @@ module Enumerable
       cur = nil
       __each_el { |x| t = b ? b.call(x) : (pat[0] === x); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
       y << cur if cur
+      nil
     end
   end
   def slice_after(*pat, &b)
@@ -401,6 +405,7 @@ module Enumerable
       cur = []
       __each_el { |x| cur << x; t = b ? b.call(x) : (pat[0] === x); if t; y << cur; cur = []; end }
       y << cur unless cur.empty?
+      nil
     end
   end
   def take(n); n = __as_int(n); raise ArgumentError, "attempt to take negative size" if n < 0; return [] if n == 0; r = []; __each_el { |x| r << x; break if r.size >= n }; r; end
