@@ -3,9 +3,9 @@
 [done.md](./done.md) は実装済み機能と、解決した項目の記録。ここは **未実装 / 不完全 / 既知バグ** の作業リスト。
 
 **[P1] user 依頼（2026-12-08）: 「1、2、4、5、6を最優先でTodo に書いて、さっさと進めてください」** — 12/08 に決めた設計の変更の残り（最優先）:
-1. [P1][M] `uint32_t line` / `uint64_t flink` を型（`korb_line` / `korb_flink`）にし、koruby_gen.rb の名前での特別扱い（`self.name == 'line'` / `'flink'`）を OPERAND_TYPES の表に移す（user「名前だと被るかもしれないからねえ」）。pool / 非 pool の両方（KORUBY_POOL=0 は論文用に残す）。→ agent typed-lf
-2. [P1][L] `@eval_seq` と `@eval_all` を lib/astrogen.rb へ（user「`@eval_all` だけ用意して、継承したら `@eval_all` を実装できる、とするのがカッコ良さそう」）: `@eval_seq` は astrogen が全部作る（途中で抜けるのは UNWRAP の約束）、`@eval_all` は骨組みを astrogen、値の置き場は言語の hook。hook の無い言語で書いたら生成時エラー。→ agent astrogen-lift
-4. [P1][S] node.def の書式の文書（Docs artifact 1dAZfUNoF5Dj6kVKXj5tPB）を 12/08 の決定（`@eval` / `@eval_all` / `@eval_seq`、型の表、`@count_profile` / `@kind_profile`）に直す。→ lead
+1. 【12/08 済み 8f5f7132d】[P1][M] `uint32_t line` / `uint64_t flink` を型（`korb_line` / `korb_flink`）にし、koruby_gen.rb の名前での特別扱い（`self.name == 'line'` / `'flink'`）を OPERAND_TYPES の表に移す（user「名前だと被るかもしれないからねえ」）。pool / 非 pool の両方（KORUBY_POOL=0 は論文用に残す）。→ agent typed-lf
+2. 【12/08 済み a75d3e6cd、naruby も @eval_seq に】[P1][L] `@eval_seq` と `@eval_all` を lib/astrogen.rb へ（user「`@eval_all` だけ用意して、継承したら `@eval_all` を実装できる、とするのがカッコ良さそう」）: `@eval_seq` は astrogen が全部作る（途中で抜けるのは UNWRAP の約束）、`@eval_all` は骨組みを astrogen、値の置き場は言語の hook。hook の無い言語で書いたら生成時エラー。→ agent astrogen-lift
+4. 【12/08 済み（lead が Docs を更新）】[P1][S] node.def の書式の文書（Docs artifact 1dAZfUNoF5Dj6kVKXj5tPB）を 12/08 の決定（`@eval` / `@eval_all` / `@eval_seq`、型の表、`@count_profile` / `@kind_profile`）に直す。→ lead
 5. [P1][M] 焼く時間が @eval_seq で +6〜7%（sp4、preload 69.7 → 73.6 s、optcarrot 10.75 → 11.48 s。C は 4〜5% 小さいのに gcc CPU +7%。~/ruby/src/trials/2026-12-08-koruby-bake-time/README.md）の原因を調べて減らす。→ agent baketime2
 6. 【12/08 却下: 省けるノードは 48 のうち比較 4 つだけ、sp4 の時間は 6 本とも差なし（matmul は cycles +1.6%）。~/ruby/src/ideas/rejected/koruby-slot-elide.md、tag slot-elide-1208】[P1][M] `korb_ref x@eval` の slots への staging を、焼くときに省ける場合は省く（user「ものによっては（literal など）、slots に代入いらなそう」）: 後に評価する兄弟が GC を起こさない部分木、または x 自身が即値・ピン領域のリテラル。interp は変えない。→ agent slot-elide
 （3 の coruby の作り直しは下の 12/08 の項の残り (1)。）
