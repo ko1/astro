@@ -987,7 +987,7 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
         const korb_value dcls = korb_dispatch_class(c, KORB_REF_GET(self));
         korb_value mdef = KORB_NIL;
         const struct korb_method *const me = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, mid, &mdef) : NULL;
-        if (me == NULL || (me->visibility == 0 && !me->hidden) || include_priv) KORB_RT_ANSWER(true);   /* koruby's own `__` plumbing: as CRuby, no such method */
+        if (me == NULL || (me->visibility == 0 && (!me->hidden || mid == korb_intern_lit(vm, "instance_variables", 18))) || include_priv) KORB_RT_ANSWER(true);   /* hidden is plumbing (no such method in CRuby); Struct's instance_variables is real */
     }
     /* respond_to_missing?(name, include_private) fallback (pairs with method_missing). */
     const uint32_t rtm = vm->mid_respond_to_missing;

@@ -1688,7 +1688,7 @@ static RESULT korb_find_ifnone(CTX *c, korb_value *slots, korb_slice a);   /* fw
 static RESULT korb_m_hash_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(block == NULL)) {
-        slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "find", 4));
+        slots[0] = KORB_REF_GET(self); { const char *const nm = korb_enum_called_name(c, slots[0], "find"); slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm))); }
         if (KORB_SLICE_LEN(a) >= 1) { slots[2] = KORB_SLICE_GET(a, 0); return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 2); }
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }

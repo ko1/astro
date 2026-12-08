@@ -76,8 +76,8 @@ class Proc
   # The result is a lambda iff the first-executed proc is (matches CRuby):
   # for >> that is self, for << that is the argument g.
   # A block given to the composition goes to whichever half runs FIRST (CRuby).
-  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; lambda? ? ->(*a, **kw, &b) { g.call(f.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| g.call(f.call(*a, **kw, &b)) }; end
-  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); f = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { f.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }; end
+  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; lambda? ? ->(*a, **kw, &b) { pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) }; end
+  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { f.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }; end
 end
 # Ruby 4.1 #source_range: where the `def` (or the define_method block) was
 # written, or nil for a method with no Ruby source.
@@ -96,8 +96,8 @@ class Method
     Koruby::BacktraceNode.node_of_range(source_range)   # nil where CRuby keeps no source (-e, eval) or it changed
   end
 
-  def >>(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; ->(*a, **kw, &b) { g.call(m.call(*a, **kw, &b)) }; end
-  def <<(g); raise TypeError, "callable object is expected" unless g.respond_to?(:call); m = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { m.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| m.call(g.call(*a, **kw, &b)) }; end
+  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; ->(*a, **kw, &b) { pub ? g.call(m.call(*a, **kw, &b)) : g.__send__(:call, m.call(*a, **kw, &b)) }; end
+  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { m.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| m.call(g.call(*a, **kw, &b)) }; end
   # Method#curry — curry the method's lambda form.  Uses the *method's* arity
   # (Method#to_proc wraps in a variadic forwarder, so its own arity is unreliable).
   def curry(*args)
