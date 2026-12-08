@@ -993,6 +993,7 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
 static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx);   /* fwd (korb_runtime.c) */
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a) - (KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u), 0, 0);   /* lambda: only */
     /* Capture everything off the proc BEFORE the first alloc — korb_ary_new GCs
      * and may move the KorbObject, so `p` must not be dereferenced afterwards.
      * pi (node param_info) and the booleans are all stable values. */

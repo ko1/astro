@@ -1367,7 +1367,7 @@ static RESULT korb_m_cpx_to_rat_via(CTX *c, korb_value *slots, korb_ref self, ko
     for (uint32_t j = 0; j < argc; j++) slots[1 + j] = KORB_SLICE_GET(a, j);
     return korb_send(c, slots + 1 + argc, korb_intern(c->vm, meth, mlen), 0, argc);
 }
-static RESULT korb_m_cpx_rationalize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_cpx_to_rat_via(c, slots, self, a, "rationalize", 11, true); }
+static RESULT korb_m_cpx_rationalize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1); return korb_m_cpx_to_rat_via(c, slots, self, a, "rationalize", 11, true); }
 static RESULT korb_m_cpx_to_r(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_cpx_to_rat_via(c, slots, self, a, "to_r", 4, false); }
 /* a Complex part as a double: a builtin number directly, a user Numeric (SimpleRat) through #to_f (CRuby's f_to_f) */
 static RESULT korb_cpx_part_to_d(CTX *c, korb_value *slots, const korb_value v, double *d) {
@@ -10921,6 +10921,7 @@ RESULT
 korb_raise_argc(CTX *c, korb_value *slots, const uint32_t n, const uint32_t lo, const uint32_t hi)
 {
     if (lo == hi) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u)", n, lo);
+    if (hi == UINT32_MAX) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u+)", n, lo);
     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", n, lo, hi);
 }
 __attribute__((noinline)) RESULT
@@ -20345,8 +20346,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_entry", korb_m_range_each_entry, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_index", korb_m_range_each_wi, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "filter_map", korb_m_range_filter_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep", korb_m_range_grep, -1);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep_v", korb_m_range_grep_v, -1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep", korb_m_range_grep, 1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep_v", korb_m_range_grep_v, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "group_by", korb_m_range_group_by, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "map", korb_m_range_map, 0);
     korb_def_cmethod(c, KORB_C_RANGE, "overlap?", korb_m_range_overlap, 1);
@@ -21160,8 +21161,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "filter_map", korb_m_enum_filter_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "take_while", korb_m_enum_take_while, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "compact", korb_m_enum_compact, 0);   /* Enumerator::Lazy#compact */
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep", korb_m_enum_grep, -1);     /* lazy-aware grep / grep_v */
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep_v", korb_m_enum_grep_v, -1);
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep", korb_m_enum_grep, 1);     /* lazy-aware grep / grep_v */
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep_v", korb_m_enum_grep_v, 1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "flat_map", korb_m_enum_flat_map, 0);   /* lazy-aware flat_map */
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "collect_concat", korb_m_enum_flat_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_slice", korb_m_enum_each_slice, 1);

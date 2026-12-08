@@ -1053,6 +1053,11 @@ RESULT korb_raise_argc(CTX *c, korb_value *slots, uint32_t n, uint32_t lo, uint3
     if (UNLIKELY(_an - (uint32_t)(lo) > (uint32_t)(hi) - (uint32_t)(lo)))                 \
         return korb_raise_argc((c), (slots), _an, (lo), (hi));                              \
 } while (0)
+/* Enumerable-style optional argument (count / find_index / first / grep): CRuby's message for 2+ is "expected 1", not 0..1 */
+#define KORB_ARGC_CHECK_OPT1(c, slots, n) do {                                                \
+    const uint32_t _an1 = (n);                                                                \
+    if (UNLIKELY(_an1 > 1u)) return korb_raise_argc((c), (slots), _an1, 1u, 1u);             \
+} while (0)
 /* leaner variant for hot paths where `v` is already known to be a heap object
  * of a known type (skips the tag check). */
 #define KORB_CHECK_FROZEN_HEAP_AT(c, slots, v, tname, line) do {               \

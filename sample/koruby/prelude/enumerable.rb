@@ -86,7 +86,7 @@ module Enumerable
   end
   def to_h(*args, &blk); h = {}; each(*args) { |*a| pair = blk ? blk.call(*a) : (a.size <= 1 ? a[0] : a); pair = pair.to_ary if !pair.is_a?(Array) && pair.respond_to?(:to_ary); raise TypeError, "wrong element type #{pair.nil? || pair.equal?(true) || pair.equal?(false) ? pair.inspect : pair.class} (expected array)" unless pair.is_a?(Array); raise ArgumentError, "element has wrong array length (expected 2, was #{pair.size})" unless pair.size == 2; h[pair[0]] = pair[1] }; h; end
   alias entries to_a
-  def count(*args, &blk); raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1; n = 0; if args.size > 0; warn("given block not used", uplevel: 1) if blk; item = args[0]; __each_el { |x| n += 1 if x == item }; elsif blk; each { |*a| n += 1 if blk.call(*a) }; else; each { |*a| n += 1 }; end; n; end
+  def count(*args, &blk); raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" if args.size > 1; n = 0; if args.size > 0; warn("given block not used", uplevel: 1) if blk; item = args[0]; __each_el { |x| n += 1 if x == item }; elsif blk; each { |*a| n += 1 if blk.call(*a) }; else; each { |*a| n += 1 }; end; n; end
   def include?(v); __each_el { |e| return true if e == v }; false; end
   alias member? include?
   def first(*args)

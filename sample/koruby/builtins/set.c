@@ -2254,6 +2254,7 @@ static RESULT korb_collect_methods_from(CTX *c, korb_value *slots, korb_value st
     return korb_collect_methods_ex(c, slots, start_class, a, vis_mask, false);
 }
 static RESULT korb_collect_imethods_own(CTX *c, korb_value *slots, korb_value start_class, korb_slice a, uint8_t vis_mask) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     return korb_collect_methods_ex(c, slots, start_class, a, vis_mask, true);
 }
 static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value start_class, korb_slice a, uint8_t vis_mask, const bool own_only) {
@@ -2836,6 +2837,7 @@ static RESULT korb_m_class_cvar_defined(CTX *c, korb_value *slots, korb_ref self
 /* Module#class_variables(inherit = true) → symbols of the class variables of
  * self (and ancestors unless inherit is false), each listed once. */
 static RESULT korb_m_class_cvars(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     {   /* a Class/Module's singleton: its own, then (inherit) the attached one's */
         const korb_value fr = korb_cvar_front(c, KORB_REF_GET(self));
         if (UNLIKELY(fr != KORB_REF_GET(self))) {

@@ -982,6 +982,7 @@ static RESULT korb_m_file_writable_p(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_file_executable_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_m_file_access(c, slots, a, X_OK); }
 /* File.chown / File.lchown(owner, group, *paths) — nil/-1 for "leave unchanged". */
 static RESULT korb_file_chown_impl(CTX *c, korb_value *slots, korb_slice a, const bool follow) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 2, UINT32_MAX);   /* owner, group, *files */
     long idv[2];
     for (int k = 0; k < 2; k++) {                        /* nil → -1 (unchanged); else NUM2UIDT: #to_int, RangeError past a long */
         if (KORB_SLICE_GET(a, k) == KORB_NIL) { idv[k] = -1; continue; }
@@ -3482,6 +3483,7 @@ static RESULT korb_m_dir_chdir(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * the previous directory afterwards and returns the block's value. */
 static RESULT korb_m_dir_fchdir(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     (void)self;
     korb_sword_t fd = -1;
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || !korb_to_index(KORB_SLICE_GET(a, 0), &fd)))

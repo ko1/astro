@@ -1669,6 +1669,7 @@ static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t wan
     return korb_raise_nested(c, slots, "Object", "NoMemoryError", want == LONG_MAX ? "too large allocation size" : "failed to allocate memory");   /* len + 1 overflows only at LONG_MAX */
 }
 static RESULT korb_m_io_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 2);
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
@@ -2376,6 +2377,7 @@ static RESULT korb_m_io_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* IO#sysseek — lseek(2) without touching the buffers; CRuby raises when there
  * are unread buffered bytes rather than silently desyncing them. */
 static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
     /* CRuby converts whence, then offset, and only then looks at the IO's state */
@@ -3706,6 +3708,7 @@ static RESULT korb_io_into_buf(CTX *c, korb_value *slots) {
  * everything the program has written; the read buffer is untouched (pread does
  * not consume the sequential stream). */
 static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 2, 3);
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_READ(c, slots, self);
@@ -3826,6 +3829,7 @@ static RESULT korb_m_io_fcntl(CTX *c, korb_value *slots, korb_ref self, korb_sli
 /* IO#pwrite(string, offset) — write at an absolute offset without moving the
  * file position. */
 static RESULT korb_m_io_pwrite(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 2, 2);
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_WRITE(c, slots, self);
@@ -3889,6 +3893,7 @@ static RESULT korb_m_io_s_openpty(CTX *c, korb_value *slots, korb_ref self, korb
 
 /* IO.sysopen(path, mode = "r", perm = 0666) → the raw fd, unwrapped. */
 static RESULT korb_m_io_s_sysopen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);
     (void)self;
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(pv))) {                    /* #to_path then #to_str */
