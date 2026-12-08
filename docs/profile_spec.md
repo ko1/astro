@@ -270,7 +270,7 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 
 どこまでできたか（koruby、2026-12-08、試作の記録は `~/ruby/src/trials/2026-12-07-koruby-profile-proto/`、使い方は `sample/koruby/docs/pgo.md`）:
 - 段 0: 済み（interp の kind は「外れたときだけ」の形、cold の印のぶれは反復回数の違い）。
-- 段 1: 済み。P のファイル（§7、Hn・shape・回数 2 欄・kind スロット）、`@count_profile`（8 ノード）、cold の判定（§5）、計画から oH（§6、`korb_spec_plan`）。PGCOLD（`KORUBY_PGCOLD`）はこの経路に置き換えて消した。ずれ: 回数の置き場（§3.1 の注記）、入口表が無いので走らせるときも `KORUBY_PROFILE` が要る（§8）。
+- 段 1: 済み。P のファイル（§7、Hn・shape・回数 2 欄・kind スロット）、`@count_profile`（8 ノード）、cold の判定（§5）、計画から oH（§6、`korb_spec_plan`）。PGCOLD（`KORUBY_PGCOLD`）はこの経路に置き換えて消した。ずれ: 回数の置き場（§3.1 の注記）、走らせるときに `KORUBY_PROFILE` は要らない（PGSD はソースの位置で引く `hopt_index.txt`。焼き直しで作り直す。profproto-9）。K1（interp が kind を読む、近道が外れたときだけ記録）は既定。P の kind の `unvisited` は「近道で済んで一度も外れなかった」も含み、サイトが動いたかどうかは表さない（codex レビュー 12/08 の指摘）。
 - 段 2: していない（ASTroGen の共通部への切り出しもまだ。koruby_gen.rb と korb_prof.c の中）。
 - 段 3: 済み。算術・比較・`[]` の 11 ノードと node_call / node_send（呼び出しの種類）を `@kind_profile` に。`KORUBY_TYHINT` の経路は消した。ずれは §3.2 の注記。
 - 段 4: していない。
