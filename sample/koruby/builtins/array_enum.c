@@ -685,6 +685,7 @@ static RESULT korb_ary_to_enum(CTX *c, korb_value *slots, korb_ref self, const c
 static RESULT korb_ary_to_enum_unsized(CTX *c, korb_value *slots, korb_ref self, const char *meth, korb_slice a) {
     const bool has_arg = KORB_SLICE_LEN(a) > 0;
     slots[0] = KORB_REF_GET(self);
+    meth = korb_enum_called_name(c, slots[0], meth);   /* detect */
     slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
     if (has_arg) slots[2] = KORB_SLICE_GET(a, 0);
     return korb_send_impl(c, slots + (has_arg ? 3 : 2), korb_intern_lit(c->vm, "to_enum", 7), 0, has_arg ? 2 : 1, NULL, NULL, NULL);
@@ -1383,6 +1384,7 @@ static RESULT korb_m_ary_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sli
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args);
 /* Array#cycle([n]) — yield elements n times (forever if n omitted); → nil. */
 static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
@@ -1414,7 +1416,7 @@ static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
             if (UNLIKELY(lr.state != KORB_NORMAL)) return lr;
             slots[0] = lr.value;
-            slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "cycle"));   /* "#<Enumerator: [1, 2]:cycle>" */
+            slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), "cycle", a));   /* "#<Enumerator: [1, 2]:cycle>", cycle(nil) when nil was passed */
             ARO_STORE(c, VAL2ENUM(slots[0]), (korb_value *)(uintptr_t)&VAL2ENUM(slots[0])->desc, slots[1]);
             return RESULT_OK(slots[0]);
         }

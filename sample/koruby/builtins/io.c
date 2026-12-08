@@ -602,9 +602,6 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_fn(CTX *c, korb_valu
         if (rep->rlen > rep->rpos) return rep->rlen - rep->rpos;   /* else the chunk was a lone skipped \n: read on */
     }
 }
-static uint32_t korb_io_fill_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
-    return korb_io_fill_text_fn(c, slots, rep, perr, NULL);
-}
 #define KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, fn_) \
     (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_fn((c_), (slots_), (rep_), (perr_), (fn_)) : korb_io_fill_fn((c_), (slots_), (rep_), (perr_), (fn_)))
 #define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, NULL)
@@ -998,7 +995,7 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
     RESULT err = RESULT_OK(KORB_NIL);
     for (;;) {
         const uint32_t avail = LIKELY(!rep->univ && !rep->rconv) ? korb_io_fill_fn(c, slots + 1, rep, &err, "io_fread")   /* may park → may GC */
-                                                                 : korb_io_fill_text_fn(c, slots + 1, rep, &err, "io_fread");
+                                                                 : korb_io_fill_text_fn(c, slots + 1, rep, &err, NULL);   /* CRuby reads a universal-newline stream through io_fillbuf */
         if (UNLIKELY(err.state != KORB_NORMAL)) {         /* a timeout: what was read stays in the stream (CRuby) */
             if (rep->timed_out && len > 0) (void)korb_io_unget(rep, korb_str_ptr(VAL2STR(KORB_REF_GET(sref))), len);
             rep->timed_out = 0;

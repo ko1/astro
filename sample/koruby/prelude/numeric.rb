@@ -463,6 +463,20 @@ class Range
   private :__bsearch_int, :__bsearch_range, :__bsearch_check
   # Range#lazy over a non-Integer begin (builtins/enumerator.c): a generator, so an endless range streams
   def __lazy_each = Enumerator.new { |y| each { |x| y << x } }.lazy
+  alias_method :__lazy_c, :lazy
+  private :__lazy_c
+  # lazyenum_size is Range#size (a Float / beginless range raises TypeError there); the C paths only know Fixnum bounds
+  def lazy
+    l = __lazy_c
+    b = self.begin; e = self.end
+    unless b.is_a?(Integer) && b.bit_length < 62 && (e.nil? || (e.is_a?(Integer) && e.bit_length < 62))
+      src = self
+      l.instance_variable_set(:@__lazy_size, -> { src.size })
+      n = (src.size rescue nil)                  # derived lazies (map / take ...) inherit the C-level size
+      l.__send__(:__set_size, n) if n.is_a?(Integer)
+    end
+    l
+  end
   # Ruby 4.1: a new Range with both bounds clamped to min/max (or to another
   # Range's bounds).  Direct translation of CRuby range_clamp.
   def clamp(*args)
