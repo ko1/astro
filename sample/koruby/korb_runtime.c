@@ -12803,15 +12803,14 @@ korb_respond_to_overridden_p(struct korb_vm *vm, korb_value dcls)
  * (possibly moved) receiver back, so a caller holding it in a plain local stays
  * valid.  slots needs >= 3 free cells. */
 /* rb_check_funcall asks an overridden #respond_to? first even when the method exists; cold: user objects only */
+static int korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mid, RESULT *err);   /* fwd */
 static bool __attribute__((noinline))
 korb_rt_asked_true(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls) || !korb_respond_to_overridden_p(c->vm, dcls)) return true;
-    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-    const RESULT r = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "respond_to?", 11), 0, 2, NULL, NULL, NULL);
-    *selfp = slots[0];
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+    RESULT err;
+    return korb_user_respond_to(c, slots, selfp, mid, &err) == 1;   /* honors a 1-parameter #respond_to? */
 }
 bool
 korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
@@ -12826,6 +12825,7 @@ korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t
     const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
                          rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
     if (!(custom_rt || has_rtm)) return false;
+    if (custom_rt) { RESULT err; return korb_user_respond_to(c, slots, selfp, mid, &err) == 1; }
     slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
     /* implicit conversions see private methods too (CRuby's rb_check_funcall),
      * so #respond_to_missing? is asked with include_all = true */
