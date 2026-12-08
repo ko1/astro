@@ -3830,6 +3830,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     /* a method with keyword params consumes a trailing Hash arg as kwargs. */
     uint32_t pos_argc = argc;
     korb_value kwhash = KORB_NIL;
+    bool fwd_kw = false;   /* `...` took the keywords: they ride at the end of its rest */
     /* Only a Hash the call site wrote as keywords binds to keyword params; a plain
      * trailing Hash argument is positional (Ruby 3).  `**nil` (-3): never. */
     if (UNLIKELY(kw != NULL && kw->kwrest_slot == -3 && argc >= 1 && korb_kwargs_hash_p(base[argc - 1])))
@@ -3851,6 +3852,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
             CHECK(korb_r2k_unmarked_copy(c, slots + 2, &base[argc - 1]));
             self = slots[0]; captured_self = slots[1];
         }
+        if (m->ruby2_kw & KORB_R2K_FWD) { fwd_kw = true; pos_argc = argc - 1; }   /* `...` accepts keywords (CRuby) */
     }
     const uint32_t min_pos = m->req_cnt + m->post_cnt;   /* posts are required too */
     const uint32_t max_pos = (uint32_t)m->params_cnt + m->post_cnt;   /* req+opt fixed slots + posts */
@@ -3887,6 +3889,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         korb_ref arr = KORB_REF_AT(&rcur[0]);
         for (uint32_t i = 0; i < surplus; i++)
             CHECK(korb_ary_push_val(c, rcur + 1, arr, base[(uint32_t)m->params_cnt + i]));
+        if (fwd_kw) CHECK(korb_ary_push_val(c, rcur + 1, arr, base[pos_argc]));
         rest_arr = KORB_REF_GET(arr); have_rest = true;   /* C-local; no alloc until stored below */
         self = cur[0];                                  /* re-read: rest allocs may have moved it */
         if (park_block) captured_self = cur[1];
