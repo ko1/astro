@@ -1248,6 +1248,22 @@ static RESULT korb_open_enc_name(CTX *c, korb_value *slots, korb_value v, char *
 /* mode / encoding out of one options Hash (also used for an open_args element) */
 static RESULT korb_open_bom_warn(CTX *c, korb_value *slots, const char *ename, const korb_value *link);   /* fwd */
 static RESULT korb_io_check_bt_opts(CTX *c, korb_value *slots, const char *mode, korb_value opts);   /* fwd */
+/* an encoding name in open options: an unknown one only warns and is ignored (-1), like rb_io_extract_modeenc */
+static RESULT korb_open_enc_idx(CTX *c, korb_value *slots, const char *const name, const korb_value *const link, int *const out) {
+    *out = -1;
+    if (korb_enc_index_known(c->vm, name) != UINT32_MAX) { *out = (int)korb_enc_index_for_name(c->vm, name); return RESULT_OK(KORB_NIL); }
+    bool known = false;
+    slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+    const RESULT nr = korb_str_new(c, slots + 1, name, (uint32_t)strlen(name));
+    if (nr.state == KORB_NORMAL) {
+        slots[1] = nr.value;
+        const RESULT fr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__find_or_nil", 13), 0, 1);
+        known = fr.state == KORB_NORMAL && fr.value != KORB_NIL;
+    }
+    if (known) { *out = (int)korb_enc_index_for_name(c->vm, name); return RESULT_OK(KORB_NIL); }
+    return korb_warn_caller_r(c, slots, link, "Unsupported encoding %.200s ignored", name);
+}
+
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o, const korb_value *link) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *const hh = VAL2HASH(h);
@@ -1303,14 +1319,14 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         char nm[64];
         CHECK(korb_open_enc_name(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2 * ix + 1], nm, sizeof nm));
         if (!nm[0]) continue;
-        if (i == 2) { o->enc2 = (int)korb_enc_index_for_name(c->vm, nm); continue; }   /* internal_encoding: */
+        if (i == 2) { CHECK(korb_open_enc_idx(c, slots + 1, nm, link, &o->enc2)); continue; }   /* internal_encoding: */
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
         if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
-        if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
-        o->enc = (int)korb_enc_index_for_name(c->vm, en);
+        if (colon) { *colon = '\0'; if (colon[1]) CHECK(korb_open_enc_idx(c, slots + 1, colon + 1, link, &o->enc2)); }
+        CHECK(korb_open_enc_idx(c, slots + 1, en, link, &o->enc));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1403,9 +1419,10 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
         char *ename = colon + 1;
         if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
-        if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
-        if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
+        if (colon2) { *colon2 = '\0'; if (colon2[1]) CHECK(korb_open_enc_idx(c, slots, colon2 + 1, link, &o->enc2)); }
+        if (*ename) CHECK(korb_open_enc_idx(c, slots, ename, link, &o->enc));
     }
+    if (o->enc == (int)KORB_ENC_BINARY) o->enc2 = -1;   /* no transcoding from binary (rb_io_ext_int_to_encs) */
     /* CRuby's validate_enc_binmode (a "BOM|" prefix does not exempt it) */
     if (UNLIKELY(o->enc >= 0 && o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
                  (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL) && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc)))

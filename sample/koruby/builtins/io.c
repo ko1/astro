@@ -2003,11 +2003,11 @@ static RESULT korb_io_rs_check(CTX *c, korb_value *slots, korb_ref self, korb_re
 }
 /* IO#gets(sep = $/, limit = nil, chomp: false) → the next record, nil at EOF. */
 static RESULT korb_m_io_gets(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    struct korb_line_args la;
+    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0]; before the open / readable checks (prepare_getline_args) */
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
-    struct korb_line_args la;
-    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     rep = korb_io_rep(c, KORB_REF_GET(self));          /* the parse may dispatch #to_str/#to_int */
@@ -2053,11 +2053,11 @@ static RESULT korb_m_io_lineno_set(CTX *c, korb_value *slots, korb_ref self, kor
 }
 /* IO#readlines / IO#each_line — the remaining records, same arguments as #gets. */
 static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    struct korb_line_args la;
+    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0]; before the open / readable checks (prepare_getline_args) */
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
-    struct korb_line_args la;
-    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
@@ -2080,11 +2080,11 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
 }
 static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                   struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    struct korb_line_args la;
+    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0]; before the open / readable checks (prepare_getline_args) */
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
     KORB_IO_NEED_READ(c, slots, self);
-    struct korb_line_args la;
-    CHECK(korb_io_line_args(c, slots, a, 0, &la));      /* separator → slots[0] */
     CHECK(korb_io_rs_check(c, slots + 1, self, KORB_REF_AT(&slots[0]), a));
     korb_io_line_unit(c, slots + 1, self, KORB_REF_AT(&slots[0]), &la);
     if (UNLIKELY(la.limit == 0))                        /* would yield "" forever */
