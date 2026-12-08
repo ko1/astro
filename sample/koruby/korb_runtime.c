@@ -17489,7 +17489,8 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *restrict psl
     if (LIKELY(KORB_PROC_P(pv)) || pv == KORB_NIL) return RESULT_OK(pv);
     const uint32_t to_proc = korb_intern_lit(c->vm, "to_proc", 7);
     const char *const pnm = korb_coerce_name(c, pv);   /* interned: outlives the dispatch */
-    if (UNLIKELY(!korb_responds_to_coerce_p(c, slots, &pv, to_proc))) {
+    /* CRuby's &obj calls an existing #to_proc without asking an overridden #respond_to? */
+    if (UNLIKELY(!korb_responds_to(c, pv, to_proc) && !korb_responds_to_coerce_p(c, slots, &pv, to_proc))) {
         /* rb_check_funcall: an own #method_missing (with the default #respond_to_missing?) is asked too */
         const korb_value k = korb_dispatch_class(c, pv);
         const struct korb_method *const mm = KORB_CLASS_P(k) ? korb_class_find_method(k, c->vm->mid_method_missing, NULL) : NULL;
