@@ -418,8 +418,10 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
         korb_sword_t n;
         if (!KORB_FLOAT_P(slots[2]) && !korb_to_index(slots[2], &n)) {   /* Date#- gives a Rational; ask for #to_int */
             const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
-            if (korb_responds_to(c, slots[2], to_int)) {
-                slots[3] = slots[2];
+            slots[3] = slots[2];
+            const bool asked = korb_responds_to_coerce_p(c, slots + 4, &slots[3], to_int);
+            slots[2] = slots[3];
+            if (asked) {
                 const RESULT ir = korb_send(c, slots + 4, to_int, 0, 0);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
                 slots[2] = ir.value;

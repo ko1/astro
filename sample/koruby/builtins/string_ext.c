@@ -493,8 +493,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
               } }
             named_arg = KORB_NIL;                           /* none here (a named one broke out above); codeql addr_value_after_gc */
             korb_sword_t w;
-            if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
-                slots[1] = wv;                              /* a `*` width may be any #to_int object */
+            slots[1] = wv;                                  /* a `*` width may be any #to_int object */
+            const bool wask = !korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
+            wv = slots[1];
+            if (wask) {
+                FMT_REREAD_ARGS();
                 const char *const wnm = korb_coerce_name(c, slots[1]);   /* interned: outlives the dispatch */
                 RESULT wr = korb_send_impl(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(wr.state != KORB_NORMAL)) { coerce_err = wr; has_coerce_err = true; err = true; break; }
@@ -551,8 +554,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                   } }
                 named_arg = KORB_NIL;                       /* as for the width */
                 korb_sword_t pl;
-                if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
-                    slots[1] = pv;                          /* a `*` precision may be any #to_int object, like the width */
+                slots[1] = pv;                              /* a `*` precision may be any #to_int object, like the width */
+                const bool pask = !korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
+                pv = slots[1];
+                if (pask) {
+                    FMT_REREAD_ARGS();
                     const char *const pnm = korb_coerce_name(c, slots[1]);
                     RESULT pr = korb_send_impl(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(pr.state != KORB_NORMAL)) { coerce_err = pr; has_coerce_err = true; err = true; break; }

@@ -589,15 +589,14 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
             RESULT fr = korb_bi_float(c, slots, a);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             slots[0] = fr.value;
-        } else if (KORB_OBJECT_P(o) && korb_responds_to(c, o, korb_intern_lit(c->vm, "to_f", 4))) {
-            slots[0] = o;
+        } else if (KORB_OBJECT_P(o) && (slots[0] = o, korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_f", 4)))) {
             RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             if (UNLIKELY(!KORB_FLOAT_P(fr.value)))           /* #to_f must return a Float (slots[0]=o, re-read after the dispatch's GC) */
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0]));
             slots[0] = fr.value;
         } else {
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, o));   /* rb_Float */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* rb_Float */
         }
         double sd = 0; (void)korb_num_to_d(KORB_REF_GET(self), &sd);
         slots[1] = UNWRAP(korb_float_new(c, slots + 1, sd));
