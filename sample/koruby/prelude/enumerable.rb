@@ -469,8 +469,8 @@ module Enumerable
     [mn, mx]
   end
   def find_index(*v, &blk); raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1)" if v.size > 1; return __to_enum_sized(:find_index) if !blk && v.empty?; i = 0; if blk && v.empty?; idx = nil; each { |*ar| if blk.call(*ar); idx = i; break; end; i += 1 }; return idx; else; warn("given block not used", uplevel: 1) if blk; t = v[0]; __each_el { |x| return i if x == t; i += 1 }; end; nil; end
-  def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil; return Enumerator.new(sz) { |y| this.each_slice(n) { |s| y << s } }; end; s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
-  def each_cons(n, &blk); n = __as_int(n); raise ArgumentError, "invalid size" unless n > 0; unless blk; this = self; sz = (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil; return Enumerator.new(sz) { |y| this.each_cons(n) { |c| y << c } }; end; buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
+  def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; return to_enum(:each_slice, n) { (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil } unless blk; s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
+  def each_cons(n, &blk); n = __as_int(n); raise ArgumentError, "invalid size" unless n > 0; return to_enum(:each_cons, n) { (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil } unless blk; buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
   def zip(*others, &blk)
     lists = []; iters = []                          # to_ary, else pull #each lazily with next (endless sources), else TypeError
     others.each_with_index do |o, k|
