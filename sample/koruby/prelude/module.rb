@@ -261,7 +261,7 @@ class Module
 
   def autoload(name, path)
     n = __autoload_id(name)
-    raise NameError, "autoload must be constant name: #{n.to_s.inspect[1..-2]}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
+    raise NameError, "autoload must be constant name: #{n.to_s.inspect[1..-2].gsub(/\\(?:x00|u0000)/) { '\\0' }}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
     unless path.is_a?(String) || path.respond_to?(:to_path) || path.respond_to?(:to_str)
       raise TypeError, "no implicit conversion of #{path.nil? || path == true || path == false ? path.inspect : path.class} into String"
     end
