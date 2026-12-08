@@ -6034,6 +6034,8 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
             }
         }
     } else if (UNLIKELY(argc > mlen)) {
+        if (VAL2CLASS(klass0)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", argc);
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "struct size differs");
     }
     for (uint32_t i = 0; ; i++) {
@@ -22080,7 +22082,12 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             strcmp(korb_sym_name(c->vm, fsym), KORB_PRELUDE_FILE) != 0)   /* the prelude's stand for C procs: no location */
             fprintf(fp, "#<%s:0x%016lx %s:%u%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, fsym), line, lam);
         else if (p->iseq == NULL && p->self == KORB_NIL)   /* Symbol#to_proc → #<Proc:0x..(&:name) (lambda)> */
-            fprintf(fp, "#<%s:0x%016lx(&:%s)%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, p->sym_mid), lam);
+        {   /* the Symbol's #inspect: (&:"a b") */
+            const uint32_t smid = p->sym_mid;
+            fprintf(fp, "#<%s:0x%016lx(&", pn, korb_inspect_addr(c, v));
+            korb_fprint_inspect_s(c, slots, fp, ID2SYM(smid));
+            fprintf(fp, ")%s>", lam);
+        }
         else
             fprintf(fp, "#<%s:0x%016lx%s>", pn, korb_inspect_addr(c, v), lam);
         free(kl);

@@ -2352,8 +2352,11 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 const KorbArray *const mm = VAL2ARY(VAL2CLASS(*recv_slot)->members);
                 const bool kw = korb_struct_kw_call_p(VAL2CLASS(*recv_slot)->struct_kwinit, argc,
                                                       argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL);
-                if (UNLIKELY(!kw && argc > mm->len))
+                if (UNLIKELY(!kw && argc > mm->len)) {
+                    if (VAL2CLASS(*recv_slot)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
+                        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc);
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "struct size differs");
+                }
             }
             korb_value obj = UNWRAP(korb_obj_new(c, slots, *recv_slot));
             slots[0] = obj;
