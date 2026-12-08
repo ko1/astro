@@ -9387,6 +9387,7 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     const KorbClass *const s = VAL2CLASS(slots[0]);
     d->is_module = s->is_module;
     d->is_data = s->is_data;
+    d->kernel_copy = s->kernel_copy || slots[0] == c->vm->kernel_mod;
     {   /* String.dup builds Strings: remember which builtin it copies */
         const enum korb_class b = korb_builtin_base_class(c->vm, slots[0]);
         d->dup_base = (b != KORB_NCLASS && b != KORB_C_OBJECT) ? (uint8_t)(b + 1) : 0;
