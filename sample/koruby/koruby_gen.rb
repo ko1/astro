@@ -168,7 +168,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     # The _H twin of EVAL_<node>: the same body with `flink` read at each use; SD translation units only.
     def build_eval_body
-      s = super
+      s = seq_op ? without_seq_links { super } : super
       return s unless lazy_flink?
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(").sub(/\buint64_t flink\b/, 'korb_flink_ref flink').sub("\n{\n", "\n{\n#define flink KORB_FLINK_GET(flink)\n")
       raise "lazy flink: #{@name}" unless h.include?('korb_flink_ref flink') && h.include?('#define flink')
@@ -205,13 +205,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
     def seq_op = @operands.find(&:eval_seq?)
 
     # the links are storage only; the body sees the last statement's value
-    def build_eval_body
-      return super unless seq_op
+    def without_seq_links
       all = @operands
       @operands = all.reject(&:seq_link?)
-      super
+      yield
     ensure
-      @operands = all if all
+      @operands = all
     end
 
     # the body must only pass the value on: interp jumps down the chain and never runs it per link
