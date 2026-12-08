@@ -28,6 +28,11 @@ node_hash_t hash_node_opt_root(struct Node *n);
 node_hash_t korb_hash_node(struct Node *n);   /* node.c: the structural hash (Horg) */
 
 #define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* EXPERIMENT PGCOLD: astro_code_store.c's SPECIALIZE */
+/* profile spec §6: a PGSD's inline/indirect choices are fixed before its key (node.c's korb_spec_plan) */
+bool korb_spec_plan(struct Node *entry, uint32_t budget);
+void korb_spec_plan_check(struct Node *e, node_hash_t a, uint32_t budget, unsigned *bad);
+#define ASTRO_SPEC_PLAN(e, budget) korb_spec_plan((e), (budget))
+#define ASTRO_SPEC_PLANNED_IND(n) ((n)->head.flags.plan_ind)
 #define DISPATCHER_NAME(n) \
     ((n)->head.flags.no_inline ? (#n "->head.dispatcher") : (n)->head.dispatcher_name)
 
@@ -55,6 +60,7 @@ struct NodeHead {
         bool has_def : 1;           /* node_entry block: its own body runs a plain `def` (korb_note_blk_definee) */
         bool ty_observed : 1;       /* EXPERIMENT KORB_TYHINT: ty_l / ty_r hold the operand kinds this site saw */
         bool pg_cold : 1;           /* EXPERIMENT PGCOLD: the producing run never dispatched it — the bake leaves it to the interpreter */
+        bool plan_ind : 1;          /* korb_spec_plan made this child indirect (cold, budget or cycle); its no_inline is the plan's */
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
         bool ty_poly : 1;           /* @kind_profile: the interp's slot saw two values (ty_hint reads 0) */

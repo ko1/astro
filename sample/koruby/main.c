@@ -1198,7 +1198,15 @@ static void
 korb_cs_compile(NODE *n, const char *file)
 {
     if (file == NULL && astro_cs_preload_has(n)) return;
+    static int check = -1;
+    if (check < 0) check = getenv("KORUBY_PLAN_CHECK") != NULL;
+    if (!check || !file) { astro_cs_compile(n, file); return; }
+    static unsigned bad[4];   /* entries, a != b, a != c, d == c (korb_spec_plan_check) */
+    korb_spec_plan(n, 4000u);
+    const node_hash_t a = HOPT(n);
     astro_cs_compile(n, file);
+    korb_spec_plan_check(n, a, 4000u, bad);
+    fprintf(stderr, "koruby: plan check: entries %u, drift %u, replan differs %u, flip same %u\n", bad[0], bad[1], bad[2], bad[3]);
 }
 
 /* ---- EXPERIMENT PGCOLD -------------------------------------------------------------------- */

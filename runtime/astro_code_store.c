@@ -124,6 +124,13 @@ static uint32_t astro_spec_budget;
 #ifndef ASTRO_SPEC_SKIP
 #define ASTRO_SPEC_SKIP(n) false
 #endif
+// profile spec §6: an embedder's ASTRO_SPEC_PLAN fixes a keyed entry's no_inline choices before its key; SPECIALIZE then only reads them.
+#ifdef ASTRO_SPEC_PLAN
+static bool astro_spec_planned;
+#else
+#define astro_spec_planned false
+#define ASTRO_SPEC_PLANNED_IND(n) false
+#endif
 
 void
 SPECIALIZE(FILE *fp, NODE *n)
@@ -153,7 +160,7 @@ SPECIALIZE(FILE *fp, NODE *n)
             // outer specialization eventually loads its SD_.
             n->head.flags.no_inline = true;
         }
-        else if (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n)) {
+        else if (astro_spec_planned ? ASTRO_SPEC_PLANNED_IND(n) : (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n))) {
             n->head.flags.no_inline = true;
         }
         else {
@@ -1025,6 +1032,9 @@ astro_cs_compile(NODE *entry, const char *file)
     node_hash_t horg = HORG(entry);
     node_hash_t h;
 
+#ifdef ASTRO_SPEC_PLAN
+    astro_spec_planned = file && ASTRO_SPEC_PLAN(entry, ASTRO_SPEC_NODE_BUDGET);
+#endif
     if (file) {
         astro_cs_use_hopt_name = 1;  // alloc_dispatcher_name → SD_<Hopt>
         h = HOPT(entry);

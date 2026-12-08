@@ -704,6 +704,74 @@ hash_node_opt_root(NODE *n)
 {
     return n ? (*n->head.kind->hopt_func)(n) : 0;
 }
+static bool korb_plan_clear_hash_only(NODE *n, void *a) { (void)a; n->head.flags.has_hash_opt = false; return true; }
+/* profile spec §6: the plan.  The walk drops this tree's previous plan and cached Hopt, then picks in SPECIALIZE's pre-order
+ * which children go indirect (cold, past the node budget, or a cycle back to the stack), all before Hopt is computed.
+ * The budget counts nodes, not SPECIALIZE's distinct shapes, so it runs out no later than SPECIALIZE's did. */
+struct korb_plan { uint32_t budget; const NODE *root; NODE *flip; };
+static bool
+korb_plan_clear(NODE *n, void *a)
+{
+    (void)a;
+    if (n->head.flags.plan_ind) n->head.flags.plan_ind = n->head.flags.no_inline = false;
+    n->head.flags.has_hash_opt = false;
+    return true;
+}
+static bool
+korb_plan_visit(NODE *n, void *a)
+{
+    struct korb_plan *const p = a;
+    if (!n->head.kind->specializer || (n->head.flags.no_inline && n != p->root)) return false;
+    if (n->head.flags.is_specializing || (n != p->root && (n->head.flags.pg_cold || p->budget == 0))) {
+        n->head.flags.no_inline = n->head.flags.plan_ind = true;
+        return false;
+    }
+    if (n != p->root) { p->budget--; if (!p->flip) p->flip = n; }
+    n->head.flags.is_specializing = true;
+    (*n->head.kind->walk_func)(n, korb_plan_visit, a);
+    n->head.flags.is_specializing = false;
+    return false;
+}
+static NODE *
+korb_plan_run(NODE *e, uint32_t budget)
+{
+    struct korb_plan p = { budget, e, NULL };
+    korb_node_walk(e, korb_plan_clear, NULL);
+    korb_plan_visit(e, &p);
+    return p.flip;
+}
+bool
+korb_spec_plan(NODE *e, uint32_t budget)
+{
+    static int off = -1;
+    if (off < 0) { const char *const v = getenv("KORUBY_PLAN"); off = v && v[0] == '0'; }
+    if (off) return false;
+    korb_plan_run(e, budget);
+    return true;
+}
+/* KORUBY_PLAN_CHECK: oH (a) from the plan, (b) recomputed after the SD was generated, (c) from planning again, (d) with the
+ * first inlined child flipped to indirect.  The plan holds when a == b == c != d. */
+void
+korb_spec_plan_check(NODE *e, node_hash_t a, uint32_t budget, unsigned *bad)
+{
+    korb_node_walk(e, korb_plan_clear_hash_only, NULL);
+    const node_hash_t b = HOPT(e);
+    bad[0]++;
+    if (a != b) bad[1]++;
+    if (!korb_spec_plan(e, budget)) return;   /* KORUBY_PLAN=0: only the drift (a != b) of the old way */
+    const node_hash_t c = HOPT(e);
+    NODE *const f = korb_plan_run(e, budget);
+    node_hash_t d = c + 1;
+    if (f) {
+        f->head.flags.no_inline = f->head.flags.plan_ind = true;
+        korb_node_walk(e, korb_plan_clear_hash_only, NULL);
+        d = HOPT(e);
+        korb_plan_run(e, budget);
+        (void)HOPT(e);
+    }
+    if (a != c) bad[2]++;
+    if (d == c) bad[3]++;
+}
 node_hash_t korb_hash_node(NODE *n) { return hash_node(n); }   /* EXPERIMENT PGSITE: Horg for main.c's PGSD-or-SD choice */
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
