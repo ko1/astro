@@ -1258,6 +1258,14 @@ static inline void  korb_ep_set(korb_value *const base, const korb_value v) { ba
  * recognizes) instead of trusting the cell. */
 #define KORB_FLINK_OFF (-3)
 
+/* Pool-mode SDs hand a non-@framehdr node's flink to EVAL_<node>_H as its hole's address and the body reads it
+ * where it uses it: a hole read is an asm gcc never sinks, so a value passed in sat on the fast path (optcarrot). */
+#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)
+typedef astro_pool_ptr_t korb_flink_ref;
+#define KORB_FLINK_HOLE(k) (P + (k))
+#define KORB_FLINK_GET(r) ((uint64_t)__extension__({ astro_pool_ptr_t const P = (r); HOLE_U64(0); }))
+#endif
+
 /* ---------------------------------------------------------------------------
  * Frame link (backtrace): the caller chain, recorded by no one.
  *

@@ -4428,7 +4428,9 @@ korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, ui
 RESULT
 korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid)
 {
-    const uint32_t line = korb_flink_line(flink);   /* decoded once here, not in every inlined tail */
+    /* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
+    const uint32_t line = !(flink & 2u) ? korb_flink_line(flink)
+                        : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
     /* Nothing but line/mid/fid survives the dispatch by design.  `fid` is the
      * callee frame's identity word, which the caller already wrote into base[-4]
      * (or, for a C method, the entry it ran) — without it the label lost its
