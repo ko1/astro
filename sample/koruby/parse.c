@@ -100,7 +100,7 @@ static inline uint32_t kp_it_shift(const struct kp_frame *const f) { return (f &
  * transducing, so the cell is registered here and pop_frame folds in the frame
  * size — the same deferral the lvar offsets use (bake_list). */
 struct kp_flink_fix {
-    uint64_t *cell;           /* the node's flink operand */
+    korb_flink *cell;         /* the node's flink operand */
     uint32_t  line;
     uint32_t  staged;         /* the part of the distance known at parse time (chain [+ the node's own advance]) */
 };
@@ -364,7 +364,7 @@ kp_gvar_srcloc(struct kp_ctx *const tc, NODE *const gn, const uint32_t line)
 
 /* Register a just-built call node's link for the frame-size fixup.  KP_LINK
  * wraps the ALLOC so the two can never drift apart. */
-static void kp_flink_add(struct kp_ctx *tc, uint64_t *cell);
+static void kp_flink_add(struct kp_ctx *tc, korb_flink *cell);
 #define KP_LINK(tc, KIND, ...) ({ NODE *const _ln = ALLOC_##KIND((tc)->na, __VA_ARGS__); \
                                   kp_flink_add((tc), &_ln->u.KIND.flink); _ln; })
 
@@ -904,7 +904,7 @@ pop_frame(struct kp_ctx *tc)
 /* See KP_LINK: remember where a call node's link lives and what part of its
  * distance is already baked, so this frame's pop can finish it. */
 static void
-kp_flink_add(struct kp_ctx *tc, uint64_t *cell)
+kp_flink_add(struct kp_ctx *tc, korb_flink *cell)
 {
     if ((*cell & 1u) == 0) return;                     /* the node carries no link */
     if (tc->flink_cnt == tc->flink_capa) {
