@@ -4089,7 +4089,8 @@ static korb_value korb_file_mode_val(CTX *const c, const korb_slice a, const uin
     return mi >= 0 ? korb_hash_pairs(VAL2HASH(h))[2 * mi + 1] : KORB_NIL;
 }
 /* 同様に perm: 3 番目の positional が無ければ options Hash の perm: を見る。 */
-static mode_t korb_file_perm_val(CTX *const c, const korb_slice a, const uint32_t npos, const int32_t fopts_idx) {
+static mode_t korb_file_perm_val(CTX *const c, const korb_slice a, const uint32_t npos, const int32_t fopts_idx, const long perm_cv) {
+    if (perm_cv >= 0) return (mode_t)perm_cv;
     if (npos >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) return (mode_t)FIX2LONG(KORB_SLICE_GET(a, 2));
     if (fopts_idx < 0) return 0666;
     const korb_value h = KORB_SLICE_GET(a, (uint32_t)fopts_idx);
@@ -4163,6 +4164,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "mode specified twice");
     }
     int extra_flags = 0;
+    long perm_cv = -1;                                   /* perm converted by NUM2INT (Float / #to_int), else -1 */
     if (KORB_HASH_P(fopts)) {                              /* flags: OR'd into the open(2) flags */
         const int32_t fi = korb_hash_find(VAL2HASH(fopts), ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
         if (fi >= 0) {
@@ -4192,9 +4194,10 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         for (int k = 0; k < 3; k++) {
             if (LIKELY(pvs[k] == KORB_NIL || FIXNUM_P(pvs[k]))) continue;
-            slots[1] = pvs[k];
-            CHECK(korb_coerce_to_int_pub(c, slots + 2, &slots[1]));
-            if (UNLIKELY(!FIXNUM_P(slots[1]))) return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, pvs[k]));
+            korb_sword_t n;
+            CHECK(korb_num2long(c, slots + 1, pvs[k], &n));   /* rb_num2long: a Float truncates */
+            if (k == 2) extra_flags = (int)n;
+            else if (k == (npos >= 3 ? 0 : 1)) perm_cv = (long)n;
         }
         if (fopts_idx >= 0) fopts = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* the coercion may have run Ruby */
         pv = KORB_SLICE_GET(a, 0); slots[0] = pv;
@@ -4258,7 +4261,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
 #ifdef O_TMPFILE
         anon = (fl & O_TMPFILE) == O_TMPFILE;
 #endif
-        const mode_t perm = korb_file_perm_val(c, a, npos, fopts_idx);
+        const mode_t perm = korb_file_perm_val(c, a, npos, fopts_idx, perm_cv);
         const int acc = fl & 3;   /* O_RDONLY=0 / O_WRONLY=1 / O_RDWR=2 */
         rw = acc == 1 ? 2 : acc == 2 ? 3 : 1;
         korb_path_os_copy(c->vm, path, plen, penc, pbuf, sizeof pbuf);   /* in the OS's encoding (CRuby) */
@@ -4291,7 +4294,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
         korb_path_os_copy(c->vm, path, plen, penc, pbuf, sizeof pbuf);   /* in the OS's encoding (CRuby) */
         RESULT operr;
-        const mode_t perm2 = korb_file_perm_val(c, a, npos, fopts_idx);
+        const mode_t perm2 = korb_file_perm_val(c, a, npos, fopts_idx, perm_cv);
         fd = korb_open_no_stall(c, slots, pbuf, korb_io_open_flags(mode) | extra_flags, perm2, &operr);
         if (UNLIKELY(operr.state != KORB_NORMAL)) return operr;
         if (fd < 0) return korb_raise_errno_enc(c, slots, errno, "rb_sysopen", pbuf, penc);
