@@ -1518,6 +1518,10 @@ typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, u
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
+/* node.def operand types handled by type (koruby_gen.rb OPERAND_TYPES); korb_lit is korb_lit_slot_t below */
+typedef uint32_t korb_id;               /* an interned symbol ID */
+typedef const char *korb_id_list;       /* korb_id[] packed in bytes; its length is another operand */
+typedef const char *korb_id_scope;      /* node_binding's [L, ns..., (korb_id, depth, slot)*] */
 /* literal table: a GC root per literal object, owner NULL = free.  `v` first (a cell's address is &v). */
 #define KORB_LIT_CHUNK 254
 struct korb_lit_cell { korb_value v; void *owner; };   /* owner: the node's field; free: the next free cell | 1 */

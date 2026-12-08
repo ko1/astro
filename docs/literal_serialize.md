@@ -2,6 +2,8 @@
 
 2026-12-07。user との議論で決めた形。プロファイルの仕様（`profile_spec.md`）から分けた話で、ハッシュとは別の用途のもの。
 
+**2026-12-08 追記**: 注釈 `@serialize(名前)` と `@sym` は廃止し、オペランドの型で決める形にした（user「型でわけるのが一番かっこいい」）。`korb_value v@serialize(korb_lit)` は `korb_lit v`、`uint32_t x@sym` は `korb_id x`。型 → 手順の表は koruby の `koruby_gen.rb` の `OPERAND_TYPES`（記録 `~/ruby/src/trials/2026-12-08-koruby-typed-operands/README.md`）。以下の本文は当時の綴りのまま。
+
 ## 1. 決めたこと
 
 - リテラルのノードは 2 つにする。Ruby の型ごとには分けない。

@@ -941,7 +941,8 @@ korb_label_text(FILE *fp, const char *s, size_t max)
     }
     if (*p) fputs("...", fp);
 }
-void korb_label_sym(FILE *fp, const struct korb_vm *vm, uint32_t id) { const char *const s = id ? korb_sym_name(vm, id) : NULL; if (s && *s) { fputs(" :", fp); korb_label_text(fp, s, 60); } }
+void korb_label_sym(FILE *fp, const struct korb_vm *vm, korb_id id) { const char *const s = id ? korb_sym_name(vm, id) : NULL; if (s && *s) { fputs(" :", fp); korb_label_text(fp, s, 60); } }
+void korb_label_syms(FILE *fp, const struct korb_vm *vm, const uint32_t *const ids, const uint32_t cnt) { for (uint32_t i = 0; ids && i < cnt; i++) korb_label_sym(fp, vm, ids[i]); }
 void korb_label_double(FILE *fp, double d) { fprintf(fp, " %.17g", d); }
 void korb_label_cstr(FILE *fp, const char *s) { fputs(" \"", fp); korb_label_text(fp, s ? s : "", 40); fputc('"', fp); }
 void

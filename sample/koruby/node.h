@@ -278,7 +278,7 @@ RESULT korb_str_new(CTX *c, korb_value *slots, const char *bytes, uint32_t len);
 RESULT korb_float_new(CTX *c, korb_value *slots, double d);
 /* Cold: unconditionally heap-box a double (out-of-flonum-range / ±0.0 sign). */
 RESULT korb_float_box(CTX *c, korb_value *slots, double d);
-/* `@serialize(korb_lit)` (builtins/lit.c): the literal table's cells and their bytes */
+/* the korb_lit operand type (builtins/lit.c): the literal table's cells and their bytes */
 korb_lit_slot_t korb_lit_cell(struct korb_vm *vm, const char *bytes, uint32_t len);   /* unfilled; no GC */
 void korb_lit_own(korb_lit_slot_t *slot, const struct Node *n);
 void korb_lit_dump(astro_buf *out, korb_value v);
