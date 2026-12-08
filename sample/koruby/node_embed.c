@@ -53,7 +53,7 @@ koruby_emit_sym_args(FILE *fp, uint32_t id)
     fprintf(fp, ", %uU", len);
 }
 
-/* @sym scalar operand: `korb_intern(_ectx->vm, "name", len)`; 0 stays 0. */
+/* korb_id operand: `korb_intern(_ectx->vm, "name", len)`; 0 stays 0. */
 void
 koruby_emit_intern(FILE *fp, uint32_t id)
 {
@@ -63,7 +63,7 @@ koruby_emit_intern(FILE *fp, uint32_t id)
     fprintf(fp, ")");
 }
 
-/* @serialize(NAME) operand: `NAME_cell(_ectx->vm, "<NAME_dump's bytes>", len)`; the builder's caller fills the cells. */
+/* korb_lit operand: `NAME_cell(_ectx->vm, "<NAME_dump's bytes>", len)`; the builder's caller fills the cells. */
 void
 koruby_emit_serialized(FILE *fp, const char *name, void (*dump)(astro_buf *, korb_value), korb_value v)
 {
@@ -76,7 +76,7 @@ koruby_emit_serialized(FILE *fp, const char *name, void (*dump)(astro_buf *, kor
 }
 
 /* korb_value operand (node_lit): immediates are process-independent bit patterns;
- * symbols re-intern.  Heap korb_values go through node_lit_obj (@serialize) — fail loudly if one is here. */
+ * symbols re-intern.  Heap korb_values go through node_lit_obj (korb_lit) — fail loudly if one is here. */
 void
 koruby_emit_value(FILE *fp, korb_value v)
 {
@@ -107,7 +107,7 @@ koruby_emit_children(FILE *fp, NODE **argv, uint32_t cnt)
     fprintf(fp, "), %uU", cnt);
 }
 
-/* Symbol-ID array behind a `const char *` operand (kw_syms / mids / name_syms). */
+/* korb_id_list operand (kw_syms / mids / name_syms / nest_syms). */
 void
 koruby_emit_syms(FILE *fp, const char *ptr, uint32_t cnt)
 {
@@ -281,7 +281,7 @@ koruby_emit_pat(FILE *fp, const void *p)
     fprintf(fp, ")");
 }
 
-/* node_binding scope table: [L, ns..., (sym,depth,slot)*cnt] — syms re-intern. */
+/* korb_id_scope operand (node_binding.name_syms): [L, ns..., (sym,depth,slot)*cnt] — syms re-intern. */
 void
 koruby_emit_binding_scope(FILE *fp, const char *ptr, uint32_t name_cnt)
 {
