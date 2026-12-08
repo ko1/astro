@@ -1520,6 +1520,7 @@ typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
 /* node.def operand types handled by type (koruby_gen.rb OPERAND_TYPES); korb_lit is korb_lit_slot_t below */
 typedef uint32_t korb_id;               /* an interned symbol ID */
+typedef uint32_t korb_line;             /* a source line, for diagnostics only (korb_flink is the frame link word) */
 typedef const char *korb_id_list;       /* korb_id[] packed in bytes; its length is another operand */
 typedef const char *korb_id_scope;      /* node_binding's [L, ns..., (korb_id, depth, slot)*] */
 /* literal table: a GC root per literal object, owner NULL = free.  `v` first (a cell's address is &v). */
