@@ -76,6 +76,7 @@ node_resbody(..., NODE *match, NODE *body@count_profile, NODE *next@count_profil
 - 数え方: 数える走行で、入口とこの子の dispatcher を「回数を足してから本体」の版（ASTroGen が種類ごとに生成、中継関数なし）に差し替える。
 - ブロックの本体は別の入口なので、その入口の回数として数える（渡す側の親の回数からは分からない）。
 - 回数の置き場はノードの `hash_opt` と兼用しない（今の PGCOLD は兼用している）。
+- **koruby の今の実装（2026-12-08）とのずれ**: 入口と子の回数は `head.hash_opt` に置いている（`sample/koruby/korb_prof.c`）。集める走行（`--plain`）は焼かず Hopt を計算しない、焼く走行は回数をノードに書かず P から読むので、同じプロセスで衝突しない。ノードに欄を足すと全ノードが大きくなるため。JIT（同じ走行で集めて焼く）に進むときに直す。数える dispatcher も種類ごとの生成でなく中継関数 1 つ（`korb_prof_count_entry`）。
 
 ### 3.2 `@kind_profile(名前…)`（ノードの定義の頭に書く、名前付きのスロット）
 
@@ -122,6 +123,10 @@ node_send(..., struct korb_inlcache *ic@ref, ...)
 - 「近道の検査に通ったら、全スロットの値が決まる」ノードでは、近道に入れなかった所でだけ伝えてもよい（手間が減る）。そうでなければ近道の前に置く。
 - 値を求める関数（`korb_kind_of`、`korb_ic_calltype`）は body が呼ぶ普通の関数。ASTro には登録しない。
 - 初期値（走らせていないときに使う値）は `@kind_profile(名前 = 値)` で書ける。省略は 0 = `default` の道。
+- **koruby の今の実装（2026-12-08）とのずれ**:
+  - 算術・比較・`[]` の 11 ノード（`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
+  - 呼び出しの種類（node_call / node_send の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
+  - 初期値の `= 値` の書き方は入れていない（全部 0）。
 
 ## 4. kind スロット
 
@@ -262,6 +267,14 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 | 2 | 小さいサンプル（ascheme など）で、言語によらず動くことを確かめる |
 | 3 | `@kind_profile` で TYHINT・PGSITE を載せ替える |
 | 4 | L2、走行中の差し替え |
+
+どこまでできたか（koruby、2026-12-08、試作の記録は `~/ruby/src/trials/2026-12-07-koruby-profile-proto/`、使い方は `sample/koruby/docs/pgo.md`）:
+- 段 0: 済み（interp の kind は「外れたときだけ」の形、cold の印のぶれは反復回数の違い）。
+- 段 1: 済み。P のファイル（§7、Hn・shape・回数 2 欄・kind スロット）、`@count_profile`（8 ノード）、cold の判定（§5）、計画から oH（§6、`korb_spec_plan`）。PGCOLD（`KORUBY_PGCOLD`）はこの経路に置き換えて消した。ずれ: 回数の置き場（§3.1 の注記）、入口表が無いので走らせるときも `KORUBY_PROFILE` が要る（§8）。
+- 段 2: していない（ASTroGen の共通部への切り出しもまだ。koruby_gen.rb と korb_prof.c の中）。
+- 段 3: 済み。算術・比較・`[]` の 11 ノードと node_call / node_send（呼び出しの種類）を `@kind_profile` に。`KORUBY_TYHINT` の経路は消した。ずれは §3.2 の注記。
+- 段 4: していない。
+- 既定（環境変数なし）では集める・焼く・使うのどれも動かない。interp は K1（kind を読み、外れたときだけ記録）が既定（user 2026-12-08 了承）。
 
 ## 12. 未決
 

@@ -1505,7 +1505,6 @@ typedef struct korb_incl {
     uint32_t    hmask, hcnt;
 } korb_incl;
 
-struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_noderow { const void *key; korb_value val; };
 struct korb_nodetab { struct korb_noderow *rows; uint32_t cnt, cap; };   /* keyed by node address; rows die with the node's unit */
 /* the regex library's entry points (koruby_regex.so): it cannot reach koruby's heap */
@@ -1946,9 +1945,8 @@ struct korb_vm {
      * megamorphic and ~7M/run; the fast path collapses the [] + meth_call double
      * dispatch into a single recv.mid send. */
     bool method_aref_redefined;
-    /* EXPERIMENT KORB_TYHINT: observe operand kinds per node_opt_eq / node_opt_aref site (KORUBY_TYHINT); the observed
-     * nodes, for the exit dump and the bake */
-    bool ty_observe;
+    bool ty_observe;     /* a KORUBY_PROFILE collecting run: kind sites record every operand pair (korb_ty_observe) */
+    bool site_observe;   /* a KORUBY_PROFILE collecting run: send / call sites record their cache category */
     struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
     uint8_t tz_known;   /* tzset() ran since ENV last changed: a local Time skips it (glibc re-stats /etc/localtime each call; sequel 8k an iteration) */
     uint8_t dc_check; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
@@ -1960,9 +1958,8 @@ struct korb_vm {
     uint32_t bonsai_nkeys, bonsai_grafted, bonsai_nsites, bonsai_sites_capa; int32_t bonsai_nid;
     struct korb_bonsai_site *bonsai_sites;
 #endif
-    struct Node **ty_nodes; uint32_t ty_n, ty_capa;
-    struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */
-    double pg_emit_s;                                              /* EXPERIMENT PGCOLD: time in astro_cs_compile (C emission) */
+    struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
+    double pg_emit_s;   /* a bake's time in astro_cs_compile at load (C emission) */
     /* set when Integer#[] is redefined: node_opt_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path
      * computes (n>>i)&1 inline, skipping the send + dispatch + builtin. */

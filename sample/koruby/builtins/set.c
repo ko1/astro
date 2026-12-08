@@ -3337,6 +3337,8 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
                 idx = korb_const_index_owned(vm, cid, owner);
                 if (idx == UINT32_MAX)   /* an inner segment is a scoped read: `A::String` does not reach Object's */
                     idx = first ? korb_const_in_ancestry(vm, owner, cid) : korb_const_in_ancestry_scoped(vm, owner, cid);
+                if (idx != UINT32_MAX && vm->const_owners[idx] != owner && korb_autoload_registered_p(c, owner, cid))
+                    idx = UINT32_MAX;   /* the receiver's own pending autoload beats an inherited constant */
             }
             else         idx = korb_const_index_owned(vm, cid, owner);
         }

@@ -41,6 +41,21 @@ class KorubyNodeDef < ASTroGen::NodeDef
     func_prefix: "LABEL_",
     kind_field: "node_label_func_t label_func"
 
+  # PROF_<name>: the profile walk of one node (docs/profile_spec.md §7: the names for Hn, the shape, the children in order)
+  register_gen_task :prof,
+    func_typedef: "struct korb_prof_walk; typedef void (*node_prof_func_t)(struct Node *n, struct korb_prof_walk *w);",
+    func_prefix: "PROF_",
+    kind_field: "node_prof_func_t prof_func"
+
+  def build_prof
+    <<~C__
+    // This file is auto-generated from #{@file}.
+    // profile walk (docs/profile_spec.md)
+
+    #{@nodes.map{|name, n| n.build_prof_func}.join("\n")}
+    C__
+  end
+
   def build_label
     <<~C__
     // This file is auto-generated from #{@file}.
@@ -82,6 +97,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
+    # `NODE_DEF @kind_profile(ty[, type])` (docs/profile_spec.md §3.2): the slot is a storageless operand added last
+    # (korb_tyhint_t = operand kinds; korb_sitehint_t = a send site's cache category, PGSITE)
+    def initialize(name, fields_str, option)
+      kinds = option.to_s.scan(/@kind_profile\((\w+)(?:,\s*(\w+))?\)/)
+      fields_str = [fields_str, *kinds.map { |nm, ty| "#{ty || 'korb_tyhint_t'} #{nm}" }].join(', ')
+      super(name, fields_str, option&.gsub(/@kind_profile\([^)]*\)/, '')&.strip)
+    end
+
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
     def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    c->vm->bonsai_last = n;\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
 
@@ -106,6 +129,36 @@ class KorubyNodeDef < ASTroGen::NodeDef
       LABEL_#{name}(FILE *fp, NODE *n, const struct korb_vm *vm)
       {
           (void)fp; (void)n; (void)vm;
+      #{lines.join("\n")}
+      }
+      C
+    end
+
+    # @sym names go into Hn; a packed scope table (node_binding.name_syms) is left out
+    def build_prof_func
+      lines = @operands.filter_map do |op|
+        # @kind_profile (docs/profile_spec.md §3.2): a korb_tyhint_t operand is this node's kind slot
+        next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
+        next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
+        next if op.storageless?
+        fld = "n->u.#{@name}.#{op.name}"
+        if op.children?
+          "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
+        elsif op.node? && op.count_profile?
+          "    korb_prof_count_child(w, #{fld});"
+        elsif op.node?
+          "    korb_prof_child(w, #{fld});"
+        elsif op.sym?
+          "    korb_prof_sym(w, #{fld});"
+        elsif (cnt = Operand::SYM_ARRAY_CNT[[@name.to_s, op.name.to_s]])
+          "    korb_prof_syms(w, (const uint32_t *)(const void *)#{fld}, #{cnt});"
+        end
+      end
+      <<~C
+      static void
+      PROF_#{name}(NODE *n, struct korb_prof_walk *w)
+      {
+          (void)n; (void)w;
       #{lines.join("\n")}
       }
       C
@@ -178,7 +231,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # Same as the base, but the operand-name suffix set also accepts @children
     # (placed before @child so it wins the alternation on "@children").
     def parse_operands(str)
-      suffix_re = /(?:@ref|@children|@child|@#{EVAL_SEQ_ANN}|@sym|@serialize\(\w+\))?/
+      suffix_re = /(?:@ref|@children|@child|@#{EVAL_SEQ_ANN}|@sym|@serialize\(\w+\))?(?:@count_profile)?/
       owner = self
       @operands = str.split(',').tap do
         @prefix_args = it.shift(common_param_count)
@@ -194,9 +247,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
         op.owner = owner
         op
       end
-      # @eval_seq: the node is one link of a statement chain, stored as two lazy children (head, tail = the next link or the last statement)
+      # @eval_seq: the node is one link of a statement chain, stored as two lazy children (head, tail = the next link or the last statement);
+      # `@eval_seq@count_profile` counts the tail's dispatches (each link's, as master's `NODE *b@count_profile`)
       if (i = @operands.index(&:eval_seq?))
         links = %w[head tail].map { |nm| Operand.new('NODE *', nm).tap { it.owner = owner; it.seq_link = true } }
+        links[1].count_profile = @operands[i].count_profile?
         @operands[i, 0] = links
       end
       @operands
@@ -219,56 +274,26 @@ class KorubyNodeDef < ASTroGen::NodeDef
       raise "#{@name}: an @#{EVAL_SEQ_ANN} body must be `return RESULT_OK(#{seq_op.name});`" unless body == "returnRESULT_OK(#{seq_op.name});"
     end
 
-    # L1 (default): master's node_seq (head, then jmp to the tail's dispatcher; both read up front).  KORUBY_SEQ_LOOP=1 (L2): walk the chain in a loop, =2 (L2s): two links unrolled, then the loop
+    # interp walks the chain in one frame: the first link unrolled, then a loop; the last statement is a jmp to its dispatcher
+    # (the body only passes the value on).  A tail stays in the loop only while its dispatcher is this one, so a counting
+    # (profile), trace or SD dispatcher on a link still runs, as with master's jmp per link.
     def build_eval_seq_dispatch
       check_eval_seq_body
-      f = "n->u.#{@name}"
-      # a link is told by its kind against a constant: n need not live across the calls
-      kind = "extern const struct NodeKind kind_#{@name};\n"
-      step = lambda do |more|
-        "    { NODE *const _hd = s->u.#{@name}.head; CHECK((*_hd->head.dispatcher)(c, _hd, slots)); s = s->u.#{@name}.tail; }\n" \
-        "    if (s->head.kind != &kind_#{@name}) return (*s->head.dispatcher)(c, (NODE *)s, slots);#{more}\n"
-      end
-      if ENV['KORUBY_SEQ_LOOP'] == '2'   # L2s: the first two links unrolled (2- and 3-statement bodies end in a jmp), then the loop
-        return <<~C
-        #{kind}static __attribute__((no_stack_protector)) __attribute__((optimize("no-tree-sra"))) #{result_type}
-        DISPATCH_#{@name}(#{@prefix_args.join(', ')})
-        {
-        #{dispatch_prologue}    const NODE *s = n;
-        #{step.('')}#{step.('')}    do {
-                NODE *const _hd = s->u.#{@name}.head;
-                CHECK((*_hd->head.dispatcher)(c, _hd, slots));
-                s = s->u.#{@name}.tail;
-            } while (s->head.kind == &kind_#{@name});
-            return (*s->head.dispatcher)(c, (NODE *)s, slots);
-        }
-        C
-      end
-      if ENV['KORUBY_SEQ_LOOP'] == '1'
-        return <<~C
-        #{kind}static __attribute__((no_stack_protector)) #{result_type}
-        DISPATCH_#{@name}(#{@prefix_args.join(', ')})
-        {
-        #{dispatch_prologue}    const NODE *s = n;
-            do {
-                NODE *const _hd = s->u.#{@name}.head;
-                CHECK((*_hd->head.dispatcher)(c, _hd, slots));
-                s = s->u.#{@name}.tail;
-            } while (s->head.kind == &kind_#{@name});
-            NODE *const _ls = (NODE *)s;
-            korb_value _c_#{seq_op.name} = UNWRAP((*_ls->head.dispatcher)(c, _ls, slots));
-            return EVAL_#{@name}(#{prefix_call_args.join(', ')}, _c_#{seq_op.name});
-        }
-        C
-      end
+      d = "DISPATCH_#{@name}"
       <<~C
+      static #{result_type} #{d}(#{@prefix_args.join(', ')});
       static __attribute__((no_stack_protector)) __attribute__((optimize("no-tree-sra"))) #{result_type}
-      DISPATCH_#{@name}(#{@prefix_args.join(', ')})
+      #{d}(#{@prefix_args.join(', ')})
       {
-      #{dispatch_prologue}    NODE *const _hd = #{f}.head, *const _tl = #{f}.tail;
-          const node_dispatcher_func_t _hdd = _hd->head.dispatcher, _tld = _tl->head.dispatcher;
-          CHECK((*_hdd)(c, _hd, slots));
-          return (*_tld)(c, _tl, slots);
+      #{dispatch_prologue}    const NODE *s = n;
+          { NODE *const _hd = s->u.#{@name}.head; CHECK((*_hd->head.dispatcher)(c, _hd, slots)); s = s->u.#{@name}.tail; }
+          if (s->head.dispatcher != #{d}) return (*s->head.dispatcher)(c, (NODE *)s, slots);
+          do {
+              NODE *const _hd = s->u.#{@name}.head;
+              CHECK((*_hd->head.dispatcher)(c, _hd, slots));
+              s = s->u.#{@name}.tail;
+          } while (s->head.dispatcher == #{d});
+          return (*s->head.dispatcher)(c, (NODE *)s, slots);
       }
       C
     end
@@ -844,6 +869,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # reading the staged values from `slots`.  Lets one node cover any arity
       # (replaces the send0..3 family).  Must be the sole staged operand.
       def initialize(type, name)
+        # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
+        @count_profile = name.end_with?('@count_profile')
+        name = name.sub(/@count_profile$/, '') if @count_profile
         @children = name.end_with?('@children')
         name = name.sub(/@children$/, '') if @children
         # `korb_value x@eval_seq`: the body gets the chain's last value as x; the node keeps the links (see parse_operands)
@@ -871,12 +899,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
       attr_writer :seq_link
       def seq_link? = @seq_link
       def sym? = @sym
+      def count_profile? = @count_profile
+      attr_writer :count_profile
       attr_reader :serialize
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || eval_seq? || super
-      def dispatch_default_expr = tyhint? ? '0' : super
+      def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 
       def storage_type = children? ? 'NODE **' : serialize ? "#{serialize}_slot_t" : super
 

@@ -79,6 +79,8 @@ sp4 は Ryzen 9 8945HS（8 コア 16 スレッド）、Linux 7.0、performance g
 列の意味: interp = `--plain`（tree-walk）、AOT = `--aot-compile` で焼いてからの実行（焼きの時間は含まない）、
 PGO = 焼く走行で見た地点・型のヒントを焼いた版（焼きも実行も `KORUBY_TYHINT=1 KORUBY_PGCOLD=1`）、
 PGO1000 = さらに `KORUBY_PGCOLD_MIN=1000`。焼きは ccache なし。
+（`KORUBY_TYHINT` / `KORUBY_PGCOLD` の経路は 2026-12-08 に P のファイルの経路へ置き換えて消した。今の PGO の手順は `docs/pgo.md`。
+この表の PGO 列は古い経路で測ったもので、今のビルドでは同じ手順で再現できない。）
 
 ### optcarrot（NES エミュレータ、180 フレーム、各 5 回の中央値、checksum 59662 全回一致）
 

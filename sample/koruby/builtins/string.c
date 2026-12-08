@@ -2182,9 +2182,16 @@ static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, boo
     /* a Bignum IS an Integer, just past the index range — the caller's RangeError,
      * never a conversion mismatch, and nothing to ask #to_int about. */
     if (KORB_BIGNUM_P(*v)) return RESULT_OK(KORB_FALSE);
-    const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
     slots[0] = *v;                                    /* root the receiver across respond_to?/to_int dispatch */
-    if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_int)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+    if (!korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_int", 6))) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+    *v = slots[0];                                    /* the probe may have moved it */
+    return korb_coerce_to_int_asked(c, slots, v, raise_mismatch);
+}
+/* the part after #respond_to? said yes (Kernel#Integer has asked already: CRuby asks once) */
+static RESULT korb_coerce_to_int_asked(CTX *c, korb_value *slots, korb_value *v, bool raise_mismatch) {
+    korb_sword_t tmp;
+    const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
+    slots[0] = *v;
     RESULT r = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);   /* receiver at slots[0] */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (raise_mismatch && UNLIKELY(KORB_FLOAT_P(r.value)))   /* #to_int answered a Float: rb_to_integer wants an Integer */
@@ -2242,6 +2249,13 @@ static RESULT korb_coerce_to_str(CTX *c, korb_value *slots, korb_value *v) {
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
     slots[0] = *v;                                    /* root the receiver across respond_to?/to_str dispatch */
     if (!korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
+    *v = slots[0];
+    return korb_coerce_to_str_asked(c, slots, v);
+}
+/* the part after #respond_to? said yes (Kernel#String has asked already) */
+static RESULT korb_coerce_to_str_asked(CTX *c, korb_value *slots, korb_value *v) {
+    const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+    slots[0] = *v;
     RESULT r = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);   /* receiver at slots[0] */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (!KORB_STRING_P(r.value))
@@ -3413,7 +3427,8 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_value rv = KORB_SLICE_GET(a, 1);
     if (UNLIKELY(!KORB_STRING_P(rv) && !KORB_HASH_P(rv))) {   /* CRuby asks the replacement for #to_str */
         slots[0] = pv;                                 /* park the pattern: the probe below runs Ruby */
-        const RESULT cr = korb_coerce_to_str(c, slots + 1, &rv);
+        RESULT cr = KORB_OBJECT_P(rv) ? korb_coerce_to_hash_x(c, slots + 1, &rv, true) : RESULT_OK(KORB_FALSE);   /* rb_check_hash_type first */
+        if (LIKELY(cr.state == KORB_NORMAL) && cr.value != KORB_TRUE) cr = korb_coerce_to_str(c, slots + 1, &rv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         pv = slots[0];                                 /* re-read (the dispatch may have moved it) */
         if (UNLIKELY(cr.value != KORB_TRUE))
