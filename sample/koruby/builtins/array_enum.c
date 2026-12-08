@@ -840,7 +840,7 @@ static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb
         slots[0] = r.value;                              /* root result */
         if (!KORB_ARRAY_P(slots[0]) && KORB_CONV_CANDIDATE(slots[0])) {   /* non-Array result → try #to_ary */
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-            if (korb_responds_to(c, slots[0], to_ary)) {
+            if (korb_responds_to_coerce(c, slots + 1, slots[0], to_ary)) {   /* an overridden #respond_to? decides */
                 RESULT tr = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);   /* recv at slots[0] */
                 if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
                 if (UNLIKELY(tr.value != KORB_NIL && !KORB_ARRAY_P(tr.value)))
