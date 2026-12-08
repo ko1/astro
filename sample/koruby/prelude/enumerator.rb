@@ -994,6 +994,11 @@ class Enumerator::ArithmeticSequence
     def new(*); raise NoMethodError, "undefined method 'new' for class Enumerator::ArithmeticSequence"; end
     def allocate; raise TypeError, "allocator undefined for Enumerator::ArithmeticSequence"; end
   end
+  def dup = raise(TypeError, "allocator undefined for Enumerator::ArithmeticSequence")   # no allocator (CRuby)
+  def clone(freeze: nil)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true || freeze == false
+    raise TypeError, "allocator undefined for Enumerator::ArithmeticSequence"
+  end
   # Two sequences are equal when all four parameters match (CRuby's arith_seq_eq).
   def ==(other)
     other.is_a?(Enumerator::ArithmeticSequence) &&
