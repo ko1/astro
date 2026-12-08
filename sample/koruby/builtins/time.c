@@ -925,8 +925,10 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
         }
         if (i > 0 && KORB_BIGNUM_P(cv)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (!KORB_STRING_P(cv)) {                            /* coerce: #to_int, else #to_str → parse */
-            if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_int", 6))) {
-                slots[1] = cv;
+            slots[1] = cv;
+            const bool ask_int = korb_responds_to_coerce_p(c, slots + 2, &slots[1], korb_intern_lit(c->vm, "to_int", 6));
+            cv = slots[1];
+            if (ask_int) {
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
@@ -938,8 +940,10 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
                 if (i > 0 && KORB_BIGNUM_P(r.value)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
                 cv = slots[1];                               /* re-read: the send can move it */
             }
-            if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_str", 6))) {
-                slots[1] = cv;
+            slots[1] = cv;
+            const bool ask_str = korb_responds_to_coerce_p(c, slots + 2, &slots[1], korb_intern_lit(c->vm, "to_str", 6));
+            cv = slots[1];
+            if (ask_str) {
                 RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], r.value, "String", "to_str");

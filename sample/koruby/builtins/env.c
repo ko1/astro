@@ -11,8 +11,10 @@ extern char **environ;
 static bool korb_env_coerce_at(CTX *c, korb_value *slots, const uint32_t park, korb_value v, RESULT *err) {
     if (UNLIKELY(!KORB_STRING_P(v))) {
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (AROH_IS_GC_OBJECT(v) && korb_responds_to(c, v, to_str)) {
-            slots[park] = v;
+        slots[park] = v;
+        const bool asked = AROH_IS_GC_OBJECT(v) && korb_responds_to_coerce_p(c, slots + park + 1, &slots[park], to_str);
+        v = slots[park];
+        if (asked) {
             const RESULT r = korb_send(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
