@@ -913,6 +913,7 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
 /* Proc#arity: #required positional, negated as -(req+1) when optional/rest make
  * it variable.  (Symbol#to_proc → -2, matching CRuby.) */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
+static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
 static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     (void)c;(void)slots;(void)a;
@@ -921,6 +922,7 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
+            km = korb_dm_mproc_target(c, km);             /* a define_method(&meth) method reports the captured Method's */
             return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
         }
         return RESULT_OK(LONG2FIX(-2));                   /* Symbol#to_proc */
