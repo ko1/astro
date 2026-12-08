@@ -2641,6 +2641,7 @@ main(int argc, char *argv[])
     if (!OPTION.plain) {
         ensure_preload();                        /* bake (if stale) + dlopen preload.so */
         INIT();                                  /* dlopen code_store/all.so if present */
+        if (OPTION.aot_compile || OPTION.pg_compile) astro_cs_hopt_index_reset();   /* a re-bake must not leave old PGSD_ found by location */
         unsigned int swaps = swap_in_cached_sds(c, ast);
         koruby_instantiate_sds(ast, 0);
         if (prelude_ast && prelude_ast->head.flags.is_specialized) koruby_instantiate_sds(prelude_ast, code_repo_count());

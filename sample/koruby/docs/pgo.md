@@ -21,6 +21,9 @@ KORUBY_PROFILE=app.prof ./koruby --pg-compile app.rb
 - 同じ P に何度集めてもよい（回数は足される）。ベンチは反復回数を固定して集める（ruby-bench なら `MIN_BENCH_TIME=0 MIN_BENCH_ITRS=<N>`。回数が違うと cold の印がぶれる）。
 - 2 は `--aot-compile` でなく `--pg-compile`。`--aot-compile` は走らせないので、require で読むファイルの本体がまだ無く焼けない。
 - 3 は、店に `hopt_index.txt`（2 が PGSD を焼いたときに書く）があれば、本体をソースの位置で引いて PGSD_<Hopt> を付ける。無い本体・P に記録の無い本体は今までどおり SD_<Horg>。
+- 焼き直し（`--aot-compile` / `--pg-compile`、P のあり・なしとも）は、始めにその店の `hopt_index.txt` を消して書き直す。同じ店に P なしで焼き直すと、前の P の PGSD は位置で引かれなくなる（`PGSD_*.c` のファイル自体は残る）。
+
+- status.html の PGO 列（`tools/status/gen_rubybench.rb` の `koruby_pgo`）を測る sp4 の手順は、2026-12-02 版まで消した `KORUBY_TYHINT` / `KORUBY_PGCOLD` を使っていた（今のビルドでは効かず AOT と同じになる）。P の経路に直した手順は `~/ruby/src/trials/2026-12-07-koruby-profile-proto/src/run_all_sp4_p.sh`（`koruby_pgo1000` は対応が無いので外した）。
 
 ## 焼くもの（D）
 

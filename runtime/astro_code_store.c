@@ -24,6 +24,7 @@
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
+#include <errno.h>
 #include <inttypes.h>
 #include "astro_code_store.h"
 
@@ -717,6 +718,18 @@ hopt_index_lookup(node_hash_t key, node_hash_t *hopt_out)
 }
 
 uint32_t astro_cs_hopt_index_count(void) { return astro_cs_hopt_index.size; }
+
+void
+astro_cs_hopt_index_reset(void)
+{
+    free(astro_cs_hopt_index.entries);
+    astro_cs_hopt_index.entries = NULL;
+    astro_cs_hopt_index.size = astro_cs_hopt_index.capa = 0;
+    if (astro_cs.store_dir[0] == '\0') return;
+    char path[ASTRO_CS_PATH_MAX];
+    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "hopt_index.txt");
+    if (unlink(path) != 0 && errno != ENOENT) fprintf(stderr, "hopt_index: cannot remove %s\n", path);
+}
 
 // Insert or overwrite: the file is append-only, so a later line (a re-bake) wins.
 static void

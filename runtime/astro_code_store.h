@@ -98,6 +98,9 @@ bool astro_cs_is_loader_only(void);
 // Entries in the store's hopt_index.txt (0: the store has no PGSD_ to find by location).
 uint32_t astro_cs_hopt_index_count(void);
 
+// Forget the index and remove the store's hopt_index.txt (a re-bake rewrites it from scratch).
+void astro_cs_hopt_index_reset(void);
+
 // Loader path (docs/idea_code_store.md §2.6, pool mode, x86-64 Linux): copy the
 // SD's op/<SD>.o per instance with n's hole values patched in as immediates
 // and install the copy as n->head.dispatcher.  Needs op/ built (ASTRO_CS_PATCH=1
