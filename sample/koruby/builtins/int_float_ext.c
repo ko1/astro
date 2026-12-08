@@ -356,7 +356,7 @@ static RESULT korb_hash_pair_at(CTX *c, korb_value *slots, korb_ref self, uint32
 static RESULT korb_m_hash_take_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "take_while", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
+    CHECK(korb_hash_pair_lambda_check(c, slots, self, block, def_env, cself));
     uint32_t np = korb_hash_pair_np(block, def_env, cself);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -376,7 +376,7 @@ static RESULT korb_m_hash_take_while(CTX *c, korb_value *slots, korb_ref self, k
 }
 static RESULT korb_m_hash_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
-    CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
+    CHECK(korb_hash_pair_lambda_check(c, slots, self, block, def_env, cself));
     if (block == NULL) {                              /* sum(init): fold init + [k,v] over pairs via + */
         uint32_t plus_mid = korb_intern_lit(c->vm, "+", 1);
         slots[0] = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0);   /* acc = init (default 0), rooted */
