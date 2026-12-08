@@ -824,6 +824,17 @@ static RESULT korb_m_ary_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return korb_ary_each_yield(c, slots, self, block, def_env, captured_self);
 }
 
+/* each_entry / each_with_index / Hash#reverse_each take *args for #each: no block → an Enumerator holding them, a block → #each's arity error */
+static RESULT korb_each_args_cold(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const NODE *block, const char *name) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (block != NULL) return korb_raise_argc(c, slots, n, 0, 0);
+    slots[0] = KORB_REF_GET(self);
+    slots[1] = ID2SYM(korb_intern(c->vm, name, (uint32_t)strlen(name)));
+    for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+    return korb_send(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
+}
+#define KORB_EACH_ARGS_COLD(name) \
+    do { if (UNLIKELY(KORB_SLICE_LEN(a) != 0)) return korb_each_args_cold(c, slots, self, a, block, name); } while (0)
 static RESULT korb_m_ary_reverse_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
     if (block == NULL) {                                        /* no block → Enumerator over reversed elements */
@@ -970,7 +981,7 @@ static RESULT korb_m_ary_slice_when(CTX *c, korb_value *slots, korb_ref self, ko
     (void)a; return korb_ary_chunk_impl(c, slots, self, block, def_env, captured_self, true, "slice_when");
 }
 static RESULT korb_m_ary_each_wi(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    (void)a;
+    KORB_EACH_ARGS_COLD("each_with_index");
     if (block == NULL) {                              /* → Enumerator of [elem, index] pairs */
         slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len));
         korb_ref pairs = KORB_REF_AT(&slots[0]);

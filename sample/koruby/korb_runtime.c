@@ -19689,7 +19689,7 @@ static inline RESULT korb_hash_iter(CTX *c, korb_value *slots, korb_ref self, ko
 /* #each_entry is #each for these one-value iterators; only its Enumerator names itself */
 #define KORB_EACH_ENTRY_FN(f) static RESULT f##_entry(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, \
                                                       korb_value *def_env, korb_value *cself) \
-    { const RESULT r = f(c, slots, self, a, block, def_env, cself); return block ? r : korb_enum_redesc(c, slots, self, r, "each_entry", a); }
+    { KORB_EACH_ARGS_COLD("each_entry"); const RESULT r = f(c, slots, self, a, block, def_env, cself); return block ? r : korb_enum_redesc(c, slots, self, r, "each_entry", a); }
 KORB_EACH_ENTRY_FN(korb_m_ary_each)
 KORB_EACH_ENTRY_FN(korb_m_hash_each)
 KORB_EACH_ENTRY_FN(korb_m_range_each)
@@ -20104,7 +20104,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "bsearch_index", korb_m_ary_bsearch_index, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "map!", korb_m_ary_map_bang, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "collect!", korb_m_ary_map_bang, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_entry", korb_m_ary_each_entry, 0);
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_entry", korb_m_ary_each_entry, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "sort_by", korb_m_ary_sort_by, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "sort_by!", korb_m_ary_sort_by_bang, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "min_by", korb_m_ary_min_by, -1);   /* -1: optional count arg */
@@ -20168,7 +20168,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "&", korb_m_ary_intersect, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "intersection", korb_m_ary_intersect, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each", korb_m_ary_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_with_index", korb_m_ary_each_wi, 0);
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_with_index", korb_m_ary_each_wi, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_slice", korb_m_ary_each_slice, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_cons", korb_m_ary_each_cons, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "chunk_while", korb_m_ary_chunk_while, 0);
@@ -20233,9 +20233,9 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "to_hash", korb_m_hash_self, 0);
     korb_def_cmethod(c, KORB_C_HASH, "to_a", korb_m_hash_to_a, 0);
     korb_def_cmethod(c, KORB_C_HASH, "entries", korb_m_hash_to_a, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_entry", korb_m_hash_each_entry, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "reverse_each", korb_m_hash_reverse_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_entry", korb_m_hash_each_entry, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "reverse_each", korb_m_hash_reverse_each, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "cycle", korb_m_hash_cycle__it, -1);
     korb_def_cmethod(c, KORB_C_HASH, "tally", korb_m_hash_tally, -1);
     korb_def_cmethod(c, KORB_C_HASH, "invert", korb_m_hash_invert, 0);
@@ -20343,8 +20343,8 @@ korb_register_core_methods(CTX *c)
      * silently splat (`[1] + (1..2)`, `a, b = (1..2)`) where CRuby does not. */
     korb_def_cmethod(c, KORB_C_RANGE, "entries", korb_m_range_to_a, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each", korb_m_range_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_entry", korb_m_range_each_entry, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_index", korb_m_range_each_wi, 0);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_entry", korb_m_range_each_entry, -1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_index", korb_m_range_each_wi, -1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "filter_map", korb_m_range_filter_map, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "grep", korb_m_range_grep, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "grep_v", korb_m_range_grep_v, 1);

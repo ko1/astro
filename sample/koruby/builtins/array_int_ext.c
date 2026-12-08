@@ -1212,6 +1212,7 @@ static RESULT korb_hash_enum_nb(CTX *c, korb_value *slots, korb_ref self, korb_s
 
 /* Hash#reverse_each — yield (k,v) pairs in reverse insertion order; return self. */
 static RESULT korb_m_hash_reverse_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_EACH_ARGS_COLD("reverse_each");
     HASH_REQ_BLOCK("reverse_each");
     const uint32_t np = korb_entry_params_cnt(block);
     uint32_t i = VAL2HASH(KORB_REF_GET(self))->len;
@@ -1227,6 +1228,7 @@ static RESULT korb_m_hash_reverse_each(CTX *c, korb_value *slots, korb_ref self,
 static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT r, const char *meth, korb_slice a);   /* fwd (array_enum.c) */
 /* Hash#each_with_index — yield ([k,v], index); return self. */
 static RESULT korb_m_hash_each_with_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_EACH_ARGS_COLD("each_with_index");
     if (block == NULL) {                  /* → Enumerator of [[k,v], index]: build [k,v] pairs, delegate to Array#each_with_index */
         slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2HASH(KORB_REF_GET(self))->len));
         korb_ref pairs = KORB_REF_AT(&slots[0]);
