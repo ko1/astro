@@ -5626,6 +5626,13 @@ static int korb_dec_cmp(const char *a, uint32_t al, const char *b, uint32_t bl) 
 }
 static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
+    if (UNLIKELY(block == NULL)) {          /* RETURN_ENUMERATOR before any check on the end (a non-String end fails at iteration) */
+        const uint32_t n = KORB_SLICE_LEN(a);
+        slots[0] = KORB_REF_GET(self);
+        slots[1] = ID2SYM(korb_intern_lit(c->vm, "upto", 4));
+        for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+        return korb_send(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
+    }
     const bool excl = KORB_SLICE_LEN(a) >= 2 && KORB_TRUTHY(KORB_SLICE_GET(a, 1));
     slots[0] = KORB_REF_GET(self);          /* cur (rooted) */
     slots[1] = KORB_SLICE_GET(a, 0);        /* end (rooted) */

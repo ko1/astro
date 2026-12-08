@@ -1198,7 +1198,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; bool xset; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1266,6 +1266,14 @@ static RESULT korb_open_enc_idx(CTX *c, korb_value *slots, const char *const nam
 }
 
 static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, char *mode, size_t cap);   /* fwd (io.c) */
+/* an Integer mode / flags goes through a C int (NUM2INT) */
+static RESULT korb_mode_int_check(CTX *c, korb_value *slots, const korb_value v) {
+    korb_sword_t n;
+    if (UNLIKELY(korb_big_over_long(v))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (korb_to_index(v, &n) && UNLIKELY(n > INT_MAX || n < INT_MIN))
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)n, n < 0 ? "small" : "big");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o, const korb_value *link) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
     const KorbHash *hh = VAL2HASH(h);
@@ -1302,6 +1310,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
             mode_has_enc = strchr(o->mode, ':') != NULL;
         }
         else if (FIXNUM_P(mv)) {
+            CHECK(korb_mode_int_check(c, slots + 1, mv));
             o->mflags = (int)FIX2LONG(mv); o->mset = true;
             snprintf(o->mode, sizeof o->mode, "%s", (o->mflags & O_APPEND) ? "a" : (o->mflags & 3) == O_WRONLY ? "w" : (o->mflags & 3) == O_RDWR ? "r+" : "r");
         }
@@ -1316,7 +1325,10 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
     CHECK(korb_io_check_bt_opts(c, slots + 1, o->mode, h));
     {
         const int32_t fx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
-        if (fx >= 0 && FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1])) o->xflags = (int)FIX2LONG(korb_hash_pairs(hh)[2 * fx + 1]);
+        if (fx >= 0 && (FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1]) || KORB_BIGNUM_P(korb_hash_pairs(hh)[2 * fx + 1]))) {
+            CHECK(korb_mode_int_check(c, slots + 1, korb_hash_pairs(hh)[2 * fx + 1]));
+            o->xflags = (int)FIX2LONG(korb_hash_pairs(hh)[2 * fx + 1]); o->xset = true;
+        }
     }
     static const struct { const char *nm; uint32_t len; } ek[] = {
         { "encoding", 8 }, { "external_encoding", 17 }, { "internal_encoding", 17 } };
@@ -1401,7 +1413,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     o->wnl = 0;
     o->iflags = -1;
     o->mflags = -1; o->mset = false;
-    o->xflags = -1;
+    o->xflags = -1; o->xset = false;
     if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
     const int32_t ox = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "open_args", 9)));
     if (ox >= 0 && KORB_ARRAY_P(korb_hash_pairs(VAL2HASH(opts))[2 * ox + 1])) {
@@ -1477,6 +1489,16 @@ static uint32_t korb_file_pos_argc(const korb_slice a) {
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1))) n--;
     return n;
 }
+/* readers given an Integer mode: / flags: open with exactly those flags first (CRuby), so ENOTDIR etc. surface */
+static RESULT korb_read_int_flags_probe(CTX *c, korb_value *slots, const struct korb_open_args *const oa, const char *const path) {
+    if (LIKELY(!oa->mset && !oa->xset)) return RESULT_OK(KORB_NIL);
+    const int fl = (oa->mset ? oa->mflags : O_RDONLY) | (oa->xset ? oa->xflags : 0);
+    const int pfd = open(path, fl | O_CLOEXEC, 0666);
+    if (pfd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", path);
+    close(pfd);
+    if ((fl & O_ACCMODE) == O_WRONLY) return korb_raise(c, slots, KORB_E_IOERROR, 0, "not opened for reading");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 1, 4);
@@ -1490,6 +1512,10 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     struct korb_open_args oa;
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa, a.p + KORB_FLINK_OFF));
+    if (UNLIKELY(oa.mset || oa.xset)) {
+        uint32_t ql; const char *const qp = korb_str_cstr_len(slots[0], &ql);
+        CHECK(korb_read_int_flags_probe(c, slots + 1, &oa, qp));
+    }
     if (UNLIKELY(!korb_mode_readable(oa.mode))) {      /* CRuby opens first: "w" truncates, then the read fails */
         int fl;
         if (korb_io_mode_to_flags(oa.mode, &fl)) {
@@ -1615,7 +1641,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF));
     if (UNLIKELY(!korb_mode_writable(oa.mode))) {      /* CRuby opens first (ENOENT), then the write fails */
         uint32_t rl; const char *const rpath = korb_str_cstr_len(slots[0], &rl);
-        const int rfd = open(rpath, (oa.mset ? oa.mflags : O_RDONLY) | (oa.xflags > 0 ? oa.xflags : 0), 0666);
+        const int rfd = open(rpath, (oa.mset ? oa.mflags : O_RDONLY) | (oa.xset ? oa.xflags : 0), 0666);
         if (rfd < 0) return korb_raise_errno_enc(c, slots + 1, errno, "rb_sysopen", rpath, KORB_STR_ENC(slots[0]));
         close(rfd);
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
@@ -1655,7 +1681,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     const int oflags = (oa.mset ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
                         : (O_WRONLY | O_CREAT | (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0))
                            | (strchr(oa.mode, 'x') != NULL ? O_EXCL : 0)))
-                       | (oa.xflags > 0 ? oa.xflags : 0);
+                       | (oa.xset ? oa.xflags : 0);
     int fd = open(path, oflags, perm);
     char pcopy[PATH_MAX]; const char *rp;
     if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots + 2, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, oflags, perm); }
@@ -1849,6 +1875,7 @@ static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, 
     CHECK(korb_io_open_args(c, slots, last, "r", &oa, a.p + KORB_FLINK_OFF));
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);
+    if (UNLIKELY(oa.mset || oa.xset)) CHECK(korb_read_int_flags_probe(c, slots, &oa, pb));
     if (UNLIKELY(oa.iflags >= 0) && korb_mode_readable(oa.mode)) {   /* O_NOFOLLOW and the like: the open itself must fail */
         const int pfd = open(pb, oa.iflags & ~(O_TRUNC | O_CREAT), 0666);
         if (pfd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", pb);

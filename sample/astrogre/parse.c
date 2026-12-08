@@ -1346,6 +1346,16 @@ re_check_lookbehind(re_parser_t *const q, const ire_node_t *const body, const bo
     if (ire_lb_len(n) == -1) re_error(q, "invalid pattern in look-behind");
 }
 
+/* a named group opens later in the pattern (rough scan; only used to pick an error message) */
+static bool
+re_named_group_ahead(const re_parser_t *const q)
+{
+    for (const uint8_t *p = q->p; p + 3 < q->end; p++)
+        if (p[0] == '(' && p[1] == '?' && ((p[2] == '<' && p[3] != '=' && p[3] != '!') || p[2] == '\''))
+            return true;
+    return false;
+}
+
 /* Resolve a reference body to a group index; -1 (with the parse error
  * set) on failure.  0 is a valid answer only for `\g<0>`. */
 static int
@@ -1407,6 +1417,11 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
     for (int i = 0; i < q->n_names; i++) {
         if (q->name_len[i] == nl && memcmp(q->names[i], ns, nl) == 0) return q->name_idx[i];
     }
+    if (kind == REF_CALL && !call_plus && *ns >= '0' && *ns <= '9') {   /* digit-led but not all digits */
+        re_error_nm(q, "invalid group name <", ns, ne, q->n_names > 0 ? ">>" : ">");   /* Onigmo doubles the ">" when a name came before */
+        return -1;
+    }
+    if (call_plus && re_named_group_ahead(q)) { re_error(q, "numbered backref/call is not allowed. (use name)"); return -1; }
     if (kind == REF_CALL && !call_plus) return -2;   /* a later group may define it (Onigmo resolves names after the parse) */
     re_error_nm(q, call_plus ? "undefined group <" : "undefined name <", ns, ne, "> reference");
     return -1;
