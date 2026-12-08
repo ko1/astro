@@ -55,7 +55,8 @@ class IO
            else
              "fd #{fileno}"
            end
-    "#<#{self.class}:#{name}#{shut ? "#{name ? ' ' : ''}(closed)" : ''}>"
+    s = "#<#{self.class}:#{name}#{shut ? "#{name ? ' ' : ''}(closed)" : ''}>"
+    s.ascii_only? ? s.b : s   # CRuby: BINARY while ASCII
   end
 
   # External/internal encodings.  koruby reads produce UTF-8 (ASCII-8BIT in

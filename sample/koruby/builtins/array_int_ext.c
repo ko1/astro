@@ -823,23 +823,22 @@ static RESULT korb_m_hash_compact_bang(CTX *c, korb_value *slots, korb_ref self,
     return RESULT_OK(KORB_REF_GET(self));
 }
 static inline uint32_t korb_hash_adv_i(const KorbHash *const h, const uint32_t i, const korb_value key);   /* fwd */
+static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self);   /* fwd */
 static RESULT korb_m_hash_transform_values(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "transform_values", 16)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    slots[0] = UNWRAP(korb_hash_new(c, slots, VAL2HASH(KORB_REF_GET(self))->len));
-    if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_CMP_BY_ID)   /* keys unchanged → keep identity comparison */
-        ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_CMP_BY_ID;
+    CHECK(korb_hash_copy_table(c, slots, self));   /* CRuby copies self, then replaces the copy's values in place: the block's changes to self do not reach it */
     korb_ref dst = KORB_REF_AT(&slots[0]);
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, cself));
-    for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1])) {
-        const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
+    for (uint32_t i = 0; ; i++) {
+        const KorbHash *h = VAL2HASH(KORB_REF_GET(dst));
         if (i >= h->len) break;
-        slots[1] = korb_hash_pairs(h)[2*i]; slots[2] = korb_hash_pairs(h)[2*i+1];
+        slots[2] = korb_hash_pairs(h)[2*i+1];
         RESULT r = korb_yseq_call(c, &ys, &slots[2], 1);   /* yield value */
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        slots[3] = r.value;
-        CHECK(korb_hash_set(c, slots + 4, dst, KORB_REF_AT(&slots[1]), slots[3]));
+        h = VAL2HASH(KORB_REF_GET(dst));
+        ARO_STORE(c, korb_hash_owner(h), &korb_hash_pairs(h)[2*i+1], r.value);
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
