@@ -579,10 +579,10 @@ static int korb_io_getb_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESUL
 /* korb_io_fill_p for the text readers of a universal-newline stream: the bytes
  * handed out are converted (the byte readers keep using the raw fill). */
 static uint32_t korb_io_fill_conv_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr);
-static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+static __attribute__((noinline)) uint32_t korb_io_fill_text_fn(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr, const char *const errfn) {
     if (rep->rconv) return korb_io_fill_conv_p(c, slots, rep, perr);
     for (;;) {
-        const uint32_t avail = korb_io_fill_p(c, slots, rep, perr);
+        const uint32_t avail = korb_io_fill_fn(c, slots, rep, perr, errfn);
         if (avail == 0 || rep->cvt >= rep->rlen) return avail;
         const uint32_t from = rep->cvt > rep->rpos ? rep->cvt : rep->rpos;
         uint8_t skip = (from == 0) ? rep->nl_skip : 0;
@@ -602,8 +602,11 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value
         if (rep->rlen > rep->rpos) return rep->rlen - rep->rpos;   /* else the chunk was a lone skipped \n: read on */
     }
 }
+static uint32_t korb_io_fill_text_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+    return korb_io_fill_text_fn(c, slots, rep, perr, NULL);
+}
 #define KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, fn_) \
-    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_fn((c_), (slots_), (rep_), (perr_), (fn_)))
+    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_fn((c_), (slots_), (rep_), (perr_), (fn_)) : korb_io_fill_fn((c_), (slots_), (rep_), (perr_), (fn_)))
 #define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, NULL)
 /* The converting fill: rbuf holds converted text only.  When it runs dry, convert the raw
  * bytes waiting (reading more when they end inside a character); an error found
@@ -995,7 +998,7 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
     RESULT err = RESULT_OK(KORB_NIL);
     for (;;) {
         const uint32_t avail = LIKELY(!rep->univ && !rep->rconv) ? korb_io_fill_fn(c, slots + 1, rep, &err, "io_fread")   /* may park → may GC */
-                                                                 : korb_io_fill_text_p(c, slots + 1, rep, &err);
+                                                                 : korb_io_fill_text_fn(c, slots + 1, rep, &err, "io_fread");
         if (UNLIKELY(err.state != KORB_NORMAL)) {         /* a timeout: what was read stays in the stream (CRuby) */
             if (rep->timed_out && len > 0) (void)korb_io_unget(rep, korb_str_ptr(VAL2STR(KORB_REF_GET(sref))), len);
             rep->timed_out = 0;

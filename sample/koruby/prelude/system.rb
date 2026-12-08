@@ -1376,7 +1376,7 @@ class ARGFClass
 
   def gets(*args, **kw)
     loop do
-      io = __stream
+      io = __stream(!(args.size > 0 && args[0].nil?))   # gets(nil) reads to EOF without peeking (io_fread, not io_fillbuf)
       return nil if io.nil?
       line = io.gets(*args, **kw)            # chomp: rides along as a keyword (CRuby)
       if line.nil?
@@ -1451,7 +1451,7 @@ class ARGFClass
         return(buffer ? buffer.replace("") : nil)
       end
       res = nil                              # the first chunk sets the encoding
-      while (io = __stream)
+      while (io = __stream(false))
         s = io.read.to_s
         res = res ? res << s : s
         __finish_current
@@ -1464,7 +1464,7 @@ class ARGFClass
     return (buffer ? buffer.replace("") : "") if length == 0
     res = nil
     while length > 0
-      io = __stream
+      io = __stream(false)
       break if io.nil?
       chunk = io.read(length)
       if chunk.nil? || chunk.empty?
