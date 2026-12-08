@@ -1496,7 +1496,7 @@ static RESULT korb_read_int_flags_probe(CTX *c, korb_value *slots, const struct 
     const int pfd = open(path, fl | O_CLOEXEC, 0666);
     if (pfd < 0) return korb_raise_errno(c, slots, errno, "rb_sysopen", path);
     close(pfd);
-    if ((fl & O_ACCMODE) == O_WRONLY) return korb_raise(c, slots, KORB_E_IOERROR, 0, "not opened for reading");
+    if ((fl & O_ACCMODE) == O_WRONLY || (fl & O_ACCMODE) == O_ACCMODE) return korb_raise(c, slots, KORB_E_IOERROR, 0, "not opened for reading");
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1639,9 +1639,18 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
      * meant to leave the rest of the file alone */
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the offset's #to_int may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF));
-    if (UNLIKELY(!korb_mode_writable(oa.mode))) {      /* CRuby opens first (ENOENT), then the write fails */
+    int xbase = O_RDONLY;                              /* flags: is OR'd into the open flags first, its access bits decide writable (CRuby) */
+    bool wok = korb_mode_writable(oa.mode);
+    if (UNLIKELY(oa.xset)) {
+        if (oa.mset) xbase = oa.mflags;
+        else if (has_off && strcmp(oa.mode, "r+") == 0) xbase = O_WRONLY | O_CREAT;   /* the default with an offset */
+        else if (!korb_io_mode_to_flags(oa.mode, &xbase)) xbase = O_WRONLY;
+        const int xacc = (xbase | oa.xflags) & O_ACCMODE;
+        wok = xacc == O_WRONLY || xacc == O_RDWR;
+    }
+    if (UNLIKELY(!wok)) {      /* CRuby opens first (ENOENT), then the write fails */
         uint32_t rl; const char *const rpath = korb_str_cstr_len(slots[0], &rl);
-        const int rfd = open(rpath, (oa.mset ? oa.mflags : O_RDONLY) | (oa.xset ? oa.xflags : 0), 0666);
+        const int rfd = open(rpath, (oa.xset ? xbase : oa.mset ? oa.mflags : O_RDONLY) | (oa.xset ? oa.xflags : 0), 0666);
         if (rfd < 0) return korb_raise_errno_enc(c, slots + 1, errno, "rb_sysopen", rpath, KORB_STR_ENC(slots[0]));
         close(rfd);
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
@@ -1678,7 +1687,8 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
             perm = (mode_t)FIX2LONG(korb_hash_pairs(oh)[2 * pi + 1]);
     }
     uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: they may have moved */
-    const int oflags = (oa.mset ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
+    const int oflags = oa.xset ? (xbase | oa.xflags)   /* flags: ORs into the mode's own open flags (CRuby) */
+                       : (oa.mset ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
                         : (O_WRONLY | O_CREAT | (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0))
                            | (strchr(oa.mode, 'x') != NULL ? O_EXCL : 0)))
                        | (oa.xset ? oa.xflags : 0);
