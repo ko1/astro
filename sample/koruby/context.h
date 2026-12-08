@@ -1368,7 +1368,9 @@ struct korb_method {
     uint8_t  no_block;       /* ISEQ: declared `&nil` (Ruby 4.1) — passing a block is an ArgumentError.
                               * Sits in the pad before `body` so no other field's offset moves. */
     uint8_t  ruby2_kw;       /* Module#ruby2_keywords: a kwargs Hash this method collects into its
-                              * *rest keeps the persistent R2K mark, so re-splatting it is keywords. */
+                              * *rest keeps the persistent R2K mark, so re-splatting it is keywords.
+                              * KORB_R2K_FWD: `def m(a, ...)` — the Hash never fills a positional parameter. */
+#define KORB_R2K_FWD 2u
     uint8_t  mro_occ;        /* which occurrence of `owner` in the receiver's MRO this entry runs as
                               * (0 = first).  Nonzero only on the copies korb_method_occ makes. */
     uint8_t  core;           /* defined by the prelude: a redefinition gets a fresh entry (a frame may be running it) */

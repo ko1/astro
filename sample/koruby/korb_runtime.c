@@ -9846,7 +9846,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     m->cvar_cref = (c->cvar_cref != KORB_NIL && KORB_CLASS_P(c->eval_cref) && VAL2CLASS(c->eval_cref)->is_singleton) ? c->cvar_cref : KORB_NIL;
     m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
     m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-    m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
+    m->ruby2_kw = (uses_block & KORB_DEFF_FWD_ALL) ? (uint8_t)(1u | KORB_R2K_FWD) : 0;   /* `def m(...)` carries keywords through its synth *rest */
     m->blk_unused = (uint8_t)((uses_block & KORB_DEFF_BLK_UNUSED) != 0);
     uses_block &= ~KORB_DEFF_BLK_UNUSED;
     m->no_block = korb_pi_no_block(param_info);
