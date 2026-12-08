@@ -1265,9 +1265,10 @@ static RESULT korb_open_enc_idx(CTX *c, korb_value *slots, const char *const nam
     return korb_warn_caller_r(c, slots, link, "Unsupported encoding %.200s ignored", name);
 }
 
+static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, char *mode, size_t cap);   /* fwd (io.c) */
 static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struct korb_open_args *o, const korb_value *link) {
     slots[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
-    const KorbHash *const hh = VAL2HASH(h);
+    const KorbHash *hh = VAL2HASH(h);
     bool mode_has_enc = false;
     {   /* newline: wins over the *_newline: flags; nil means not given (CRuby) */
         const int32_t nx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "newline", 7)));
@@ -1303,6 +1304,13 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         else if (FIXNUM_P(mv)) {
             o->mflags = (int)FIX2LONG(mv);
             snprintf(o->mode, sizeof o->mode, "%s", (o->mflags & O_APPEND) ? "a" : (o->mflags & 3) == O_WRONLY ? "w" : (o->mflags & 3) == O_RDWR ? "r+" : "r");
+        }
+        else if (UNLIKELY(mv != KORB_NIL)) {                /* #to_str, then #to_int (rb_io_extract_modeenc); a Bignum is RangeError */
+            korb_value mv2 = mv;
+            CHECK(korb_io_mode_coerce(c, slots + 1, &mv2, o->mode, sizeof o->mode));
+            hh = VAL2HASH(slots[0]);                        /* #to_str / #to_int ran Ruby */
+            if (FIXNUM_P(mv2)) o->mflags = (int)FIX2LONG(mv2);
+            else mode_has_enc = strchr(o->mode, ':') != NULL;
         }
     }
     CHECK(korb_io_check_bt_opts(c, slots + 1, o->mode, h));
@@ -2453,9 +2461,9 @@ static RESULT korb_m_file_truncate(CTX *c, korb_value *slots, korb_ref self, kor
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
-    const korb_value lv = KORB_SLICE_GET(a, 1);
-    if (!FIXNUM_P(lv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    if (truncate(pb, (off_t)FIX2LONG(lv)) != 0) return korb_raise_errno(c, slots, errno, "rb_file_s_truncate", pb);
+    korb_sword_t len;
+    CHECK(korb_num2long(c, slots + 1, KORB_SLICE_GET(a, 1), &len));   /* NUM2OFFT */
+    if (truncate(pb, (off_t)len) != 0) return korb_raise_errno(c, slots, errno, "rb_file_s_truncate", pb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.absolute_path?(path) → true iff `path` is an absolute path. */

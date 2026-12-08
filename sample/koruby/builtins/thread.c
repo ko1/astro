@@ -2230,6 +2230,7 @@ static RESULT
 korb_thread_tmo_arg(CTX *c, korb_value *slots, korb_value v, double *out)
 {
     if (v == KORB_NIL) { *out = -1.0; return RESULT_OK(KORB_NIL); }   /* -1 = wait forever */
+    if (UNLIKELY(korb_big_over_long(v))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");   /* NUM2TIMET, before the sign check */
     if (FIXNUM_P(v)) *out = (double)FIX2LONG(v);
     else if (KORB_FLOAT_P(v)) *out = korb_float_val(v);
     else if (!korb_num_to_d(v, out)) {                                /* Rational / Bignum */

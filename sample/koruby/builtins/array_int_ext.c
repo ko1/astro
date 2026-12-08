@@ -36,7 +36,7 @@ static RESULT korb_m_ary_shift(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(!korb_to_index(nv, &n))) {       /* coerce the count via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, nv);
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
         if (n > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) n = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;   /* clamp before narrowing */
@@ -108,7 +108,7 @@ static RESULT korb_m_ary_fetch(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_value iv2 = slots[0];
         RESULT cr = korb_coerce_to_int(c, slots + 2, &iv2);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, slots[0]);
+        if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, iv2);
     }
     const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));  /* re-read after possible dispatch */
     korb_sword_t orig = i;
@@ -159,7 +159,7 @@ static RESULT korb_m_ary_dig(CTX *c, korb_value *slots, korb_ref self, korb_slic
                 slots[0] = cur; korb_value iv2 = key;
                 const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv2);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, k));   /* re-read: #to_int may have moved key */
+                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, iv2);   /* re-read: #to_int may have moved key */
                 cur = slots[0];
             }
             KorbArray *ar = VAL2ARY(cur);
@@ -458,7 +458,7 @@ static RESULT korb_m_ary_values_at(CTX *c, korb_value *slots, korb_ref self, kor
             RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(iv, &i))
-                return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, j));
+                return korb_raise_no_int(c, slots, iv);
         }
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));   /* re-read after possible dispatch */
         korb_value e = KORB_NIL;
@@ -635,7 +635,7 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 slots[0] = cur; korb_value iv2 = key;
                 const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv2);
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, k));   /* re-read: #to_int may have moved key */
+                if (!korb_to_index(iv2, &i)) return korb_raise_no_int(c, slots, iv2);   /* re-read: #to_int may have moved key */
                 cur = slots[0];
             }
             KorbArray *ar = VAL2ARY(cur); if (i < 0) i += ar->len; cur = (i < 0 || (uintptr_t)i >= (uintptr_t)ar->len) ? KORB_NIL : korb_ary_ptr(ar)[i];
@@ -1007,7 +1007,7 @@ static RESULT korb_m_hash_flatten(CTX *c, korb_value *slots, korb_ref self, korb
         if (UNLIKELY(!korb_to_index(dv, &depth))) {       /* coerce depth via #to_int, else TypeError */
             RESULT cr = korb_coerce_to_int(c, slots, &dv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(dv, &depth)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(dv, &depth)) return korb_raise_no_int(c, slots, dv);
         }
     }
     uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;

@@ -797,10 +797,12 @@ class Enumerator::Lazy
   def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)
   private def __lazy_with_index(name, offset, &b)
     off = offset.nil? ? 0 : __wi_offset(offset)
+    big = off >= 2**63 || off < -2**63   # Lazy takes NUM2LONG at the first element (an empty source never converts)
     src = self
     __lazy_gen(-> { src.size }, [name, offset]) do |y|
       i = off
       src.each do |*vs|
+        raise RangeError, "bignum too big to convert into 'long'" if big
         v = vs.size <= 1 ? vs[0] : vs
         if b
           b.call(v, i)
@@ -1104,7 +1106,7 @@ class Array
   private def __comb_enum(meth, *args) = to_enum(meth, *args) { __comb_size(meth, *args) }
   private :__comb_size
   # a blockless cycle(n): cycles when run, sized as the array times n (rb_ary_cycle_size)
-  private def __cycle_nb(n) = to_enum(:cycle, n) { n <= 0 ? 0 : size * n }
+  private def __cycle_nb(n) = to_enum(:cycle, n) { next 0 if size == 0; m = __korb_cycle_count(n); m <= 0 ? 0 : size * m }   # rb_ary_cycle_size: empty first
 end
 
 class Enumerator::Chain

@@ -12,9 +12,14 @@ module Enumerable
   def __fbc(blk, w) = w.size > 1 ? blk.call(*w) : blk.call(w[0])
   # rb_to_int: an Integer as-is, else #to_int, else TypeError (not NoMethodError).
   def __as_int(n)
-    return n if n.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
-    n.to_int
+    unless n.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
+      c = n
+      n = n.to_int
+      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63   # NUM2LONG
+    n
   end
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
   def map(&blk)
@@ -284,12 +289,7 @@ module Enumerable
   def any?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return true if pt === x }; elsif blk; hit = false; each { |*ar| if blk.call(*ar); hit = true; break; end }; return hit; else; __each_el { |x| return true if x }; end; false; end
   def none?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return false if pt === x }; elsif blk; hit = false; each { |*ar| if blk.call(*ar); hit = true; break; end }; return !hit; else; __each_el { |x| return false if x }; end; true; end
   def one?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; n = 0; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| (n += 1; break if n > 1) if pt === x }; elsif blk; each { |*ar| (n += 1; break if n > 1) if blk.call(*ar) }; else; __each_el { |x| (n += 1; break if n > 1) if x }; end; n == 1; end
-  private def __korb_cycle_count(n)
-    if n.is_a?(Integer) then n
-    elsif n.respond_to?(:to_int) then n.to_int
-    else raise TypeError, "no implicit conversion of #{n.class} into Integer"
-    end
-  end
+  private def __korb_cycle_count(n) = __as_int(n)
   def cycle(n = nil, &blk)                                          # delegate to Array#cycle (break handled there)
     # no block → Enumerator (each not called until iterated); its size is the
     # receiver's times n, or Infinity when cycling forever

@@ -241,10 +241,15 @@ class SizedQueue < Queue
   # NUM2LONG: nil and a non-numeric are TypeErrors in their own words; a Float truncates; else #to_int
   private def __q_int(v)
     raise TypeError, "no implicit conversion of nil into Integer" if v.nil?
-    return v.to_i if v.is_a?(Float)
-    return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
-    v.to_int
+    v = v.to_i if v.is_a?(Float)
+    unless v.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+      c = v
+      v = v.to_int
+      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{v.class})" unless v.is_a?(Integer)
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63
+    v
   end
   def initialize(max)
     max = __q_int(max)
@@ -552,11 +557,14 @@ module Process
   def self.getpriority(which, who) = __getpriority(__int_arg(which), __int_arg(who))
   def self.setpriority(which, who, prio) = __setpriority(__int_arg(which), __int_arg(who), __int_arg(prio))
   def self.__int_arg(v)
-    return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
-    n = v.to_int
-    raise TypeError, "can't convert #{v.class} into Integer" unless n.is_a?(Integer)
-    n
+    unless v.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.equal?(true) ? 'true' : v.equal?(false) ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
+      n = v.to_int
+      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      v = n
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63   # NUM2LONG
+    v
   end
   private_class_method :__int_arg
   # Process::Tms — CRuby と同じ Struct 型。値は getrusage(2) から取る
@@ -633,11 +641,12 @@ module Process
   end
   def self.detach(pid)
     unless pid.is_a?(Integer)                        # NUM2PIDT: #to_int, and it must give an Integer
-      raise TypeError, "no implicit conversion of #{pid.class} into Integer" unless pid.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{pid.nil? ? 'nil' : pid.equal?(true) ? 'true' : pid.equal?(false) ? 'false' : pid.class} into Integer" unless pid.respond_to?(:to_int)
       n = pid.to_int
       raise TypeError, "can't convert #{pid.class} into Integer (#{pid.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
       pid = n
     end
+    raise RangeError, "bignum too big to convert into 'long'" if pid >= 2**63 || pid < -2**63   # NUM2PIDT
     w = Waiter.new(pid) do |p|
       begin
         Process.wait2(p)[1]
@@ -1355,6 +1364,9 @@ class ARGFClass
   def __dot_set(n)
     i = Integer.try_convert(n)                      # NUM2INT: a Float truncates, else #to_int
     raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer" if i.nil?
+    raise RangeError, "bignum too big to convert into 'long'" if i >= 2**63 || i < -2**63
+    raise RangeError, "integer #{i} too big to convert to 'int'" if i > 2**31 - 1
+    raise RangeError, "integer #{i} too small to convert to 'int'" if i < -2**31
     @lineno = i if equal?(::ARGF)
     __set_gvar("$.", i)
     n
@@ -2079,11 +2091,7 @@ module Process
   def self.setpgid(pid, pgid) = __setpgid(__pid_arg(pid), __pid_arg(pgid))
   def self.setpgrp = (__setpgid(0, 0); 0)   # setpgid(0, 0), as CRuby
   def self.__pid_arg(v)          # #to_int で coerce (CRuby と同じ)
-    return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
-    n = v.to_int
-    raise TypeError, "can't convert #{v.class} into Integer" unless n.is_a?(Integer)
-    n
+    __int_arg(v)
   end
   def self.setsid = __setsid
   # module functions in CRuby; the Kernel ones are private so an explicit
@@ -2156,6 +2164,7 @@ module Signal
   def self.trap(sig, command = (no_command = true; nil), &blk)
     raise ArgumentError, "tried to create Proc object without a block" if no_command && blk.nil?
     raise ArgumentError, "signal name with null byte" if (sig.is_a?(String) || sig.is_a?(Symbol)) && sig.to_s.include?("\0")
+    raise ArgumentError, "bad signal type Integer" if sig.is_a?(Integer) && (sig >= 2**62 || sig < -2**62)   # no Fixnum: CRuby reads it as a name
     short = __signame_arg(sig)
     raise ArgumentError, "can't trap reserved signal: SIG#{short}" if RESERVED__.include?(short)
     if short == "KILL" || short == "STOP"
@@ -2703,7 +2712,7 @@ module Process
     __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
   end
   def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))
-  def self.getsid(pid = 0); __getpgid(pid); end
+  def self.getsid(pid = 0); __getpgid(pid.nil? ? 0 : pid); end
   def self.warmup; true; end
   # waitall — 全子プロセスを回収して [[pid, status], ...] を返す
   def self.waitall
