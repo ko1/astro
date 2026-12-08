@@ -1599,8 +1599,8 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
                          (uint32_t)korb_entry_params_cnt(block) != ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
                 return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)korb_entry_params_cnt(block));
             else if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
-                         korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
-                         korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */
+                         korb_entry_params_cnt(block) + korb_entry_req_kw_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
+                         korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params (a required keyword counts one) gets the row spread (CRuby) */
                 const uint32_t rn = ra->len;
                 for (uint32_t j = 0; j < rn; j++) slots[3 + j] = korb_ary_ptr(ra)[j];   /* the row spread in rooted cells */
                 r = korb_block_yield(c, slots + 3 + rn, block, def_env, &slots[3], rn, cself);

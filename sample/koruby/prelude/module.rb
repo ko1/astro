@@ -454,3 +454,6 @@ class Class
   def dup = super
   def clone(freeze: nil) = freeze.nil? ? super() : super(freeze: freeze)
 end
+
+# CRuby: Refinement.allocate is undefined
+class << Refinement; undef_method :allocate; end

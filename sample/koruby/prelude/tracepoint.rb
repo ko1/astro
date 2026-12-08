@@ -41,7 +41,7 @@ class TracePoint
     nil
   end
 
-  class << self; attr_accessor :__stf; end   # Kernel#set_trace_func's TracePoint
+  class << self; def __stf = @__stf; def __stf=(v); @__stf = v; end; end   # Kernel#set_trace_func's TracePoint
   def self.__add(tp); @__active << tp unless @__active.include?(tp); __rehook; end
   def self.__tracing?(ev); i = EVENTS.index(ev); @__active.any? { |t| t.__mask[i] == 1 }; end
   # set_trace_func's klass: a singleton method's is the object it belongs to (CRuby's call_trace_func)
