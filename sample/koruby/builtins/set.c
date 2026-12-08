@@ -510,6 +510,11 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static inline void korb_str_tag_if_ascii(const CTX *c, const korb_value s, const uint32_t enc) {
     if (korb_str_ascii_only_p(c->vm, s)) KORB_STR_ENC_SET(s, enc);
 }
+/* Method / UnboundMethod / ArithmeticSequence and a beginless Range build #inspect in a BINARY buffer */
+static inline bool korb_inspect_binary_p(const korb_value v) {
+    if (KORB_RANGE_P(v)) return VAL2RANGE(v)->rbegin == KORB_NIL && VAL2RANGE(v)->rend != KORB_NIL;
+    return AROH_IS_GC_OBJECT(v) && (KORB_OBJ_TYPE(v) == KORB_OBJ_METHOD || KORB_OBJ_TYPE(v) == KORB_OBJ_ARITHSEQ);
+}
 static RESULT korb_m_proc_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const RESULT r = korb_m_obj_to_s(c, slots, self, a);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value) && korb_str_ascii_only_p(c->vm, r.value))
@@ -527,6 +532,7 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return cr;
     }
     bool any_to_s = false;                                /* rb_any_to_s: BINARY */
+    const bool bin_to_s = !KORB_RANGE_P(KORB_REF_GET(self)) && korb_inspect_binary_p(KORB_REF_GET(self));
     const bool range_to_s = KORB_RANGE_P(KORB_REF_GET(self)) && !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rbegin) &&
                             !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rend),   /* a String end brings its own encoding */
                set_to_s = KORB_SET_P(KORB_REF_GET(self));   /* before the alloc: a moving GC */
@@ -553,6 +559,7 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     free(buf);
     if (LIKELY(r.state == KORB_NORMAL) && numeric_ascii) KORB_STR_ENC_SET(r.value, KORB_ENC_USASCII);   /* CRuby: US-ASCII */
     else if (LIKELY(r.state == KORB_NORMAL) && any_to_s) korb_str_tag_if_ascii(c, r.value, KORB_ENC_BINARY);
+    else if (LIKELY(r.state == KORB_NORMAL) && bin_to_s) korb_str_tag_if_ascii(c, r.value, KORB_ENC_BINARY);
     else if (LIKELY(r.state == KORB_NORMAL) && (range_to_s || set_to_s)) korb_str_tag_if_ascii(c, r.value, set_to_s ? KORB_ENC_BINARY : KORB_ENC_USASCII);
     return r;
 }
@@ -865,6 +872,7 @@ static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
         if (ascii) KORB_STR_ENC_SET(r.value, (first >= 0 ? first == 1 : text) && ext_ok ? resenc : KORB_ENC_USASCII);
         else if (ext_ok) KORB_STR_ENC_SET(r.value, resenc);   /* raw bytes are in the result encoding */
         if (UNLIKELY(set_self)) korb_str_tag_if_ascii(c, r.value, KORB_ENC_BINARY);   /* Set#inspect */
+        else if (UNLIKELY(korb_inspect_binary_p(KORB_REF_GET(self)))) korb_str_tag_if_ascii(c, r.value, KORB_ENC_BINARY);
     }
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(KORB_REF_GET(self)) && UNLIKELY(c->vm->enc_external != KORB_ENC_UTF8 || c->vm->enc_internal != UINT32_MAX))
         KORB_STR_ENC_SET(r.value, korb_inspect_resenc(c->vm));   /* String#inspect: CRuby's resenc */
@@ -1221,6 +1229,28 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
  * visibility, so these are no-ops returning the arg (for `private :foo` /
  * `private def foo`) or nil (bare `private`). */
 /* Module#deprecate_constant(*names) — mark each so a read warns. */
+/* the name's length for the message: a NUL stays in an ASCII-compatible name (CRuby), UTF-16/32 stop at the first one */
+static uint32_t korb_const_err_len(struct korb_vm *const vm, const uint32_t id, const char *const nm) {
+    const uint32_t e = vm->sym_encs[id];
+    return e == KORB_ENC_UTF8 || e == KORB_ENC_USASCII || e == KORB_ENC_BINARY ? vm->sym_lens[id] : (uint32_t)strlen(nm);
+}
+/* the C format stopped at a NUL in the name: rebuild the message with the whole name (CRuby); slots[0..1] are scratch */
+static RESULT korb_nul_name_msg(CTX *const c, korb_value *const slots, const RESULT ne, const char *const pre, const char *const nm, const uint32_t len, const char *const post) {
+    if (ne.state != KORB_RAISE || !KORB_EXC_P(ne.value) || memchr(nm, '\0', len) == NULL) return ne;
+    slots[0] = ne.value;
+    const size_t pl = strlen(pre), tl = strlen(post);
+    char *const mb = malloc(pl + len + tl + 1);
+    if (mb == NULL) abort();
+    memcpy(mb, pre, pl); memcpy(mb + pl, nm, len); memcpy(mb + pl + len, post, tl);
+    const RESULT mr = korb_str_new(c, slots + 1, mb, (uint32_t)(pl + len + tl));
+    free(mb);
+    if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
+    if (korb_str_bytes_ascii(mr.value)) KORB_STR_ENC_SET(mr.value, KORB_ENC_USASCII);
+    ARO_STORE(c, VAL2EXC(slots[0]), &VAL2EXC(slots[0])->msg, mr.value);
+    RESULT out = ne;
+    out.value = slots[0];
+    return out;
+}
 /* NameError "constant #<Module:0x…>::Foo not defined" with #name / #receiver (CRuby);
  * a singleton class is shown by its #to_s ("#<Class:#<Class:0x…>>"). */
 static RESULT korb_const_not_defined_err(CTX *c, korb_value *slots, const korb_value owner, const uint32_t sym) {
@@ -1235,7 +1265,9 @@ static RESULT korb_const_not_defined_err(CTX *c, korb_value *slots, const korb_v
         else korb_class_desc_into(c, slots[0], qn, sizeof qn);
     }
     else korb_class_desc_into(c, owner, qn, sizeof qn);
-    const RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "constant %s::%s not defined", qn, korb_sym_name(c->vm, sym));
+    RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "constant %s::%.*s not defined", qn, (int)korb_const_err_len(c->vm, sym, korb_sym_name(c->vm, sym)), korb_sym_name(c->vm, sym));
+    { char pre[300]; snprintf(pre, sizeof pre, "constant %s::", qn);
+      ne = korb_nul_name_msg(c, slots + 1, ne, pre, korb_sym_name(c->vm, sym), c->vm->sym_lens[sym], " not defined"); }
     return korb_name_err_with(c, slots + 1, ne, ID2SYM(sym), slots[0]);
 }
 static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2643,11 +2675,6 @@ static bool korb_const_name_head_upper_enc(struct korb_vm *const vm, const char 
     free(u);
     return up;
 }
-/* the name's length for the message: a NUL stays in an ASCII-compatible name (CRuby), UTF-16/32 stop at the first one */
-static uint32_t korb_const_err_len(struct korb_vm *const vm, const uint32_t id, const char *const nm) {
-    const uint32_t e = vm->sym_encs[id];
-    return e == KORB_ENC_UTF8 || e == KORB_ENC_USASCII || e == KORB_ENC_BINARY ? vm->sym_lens[id] : (uint32_t)strlen(nm);
-}
 /* Module#const_set(name, value) — koruby's const table is flat (global), so this
  * defines/overwrites the named constant. Returns the value. */
 static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -3390,7 +3417,8 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
       if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     if (UNLIKELY(!korb_valid_const_name(c->vm, korb_sym_name(c->vm, id), c->vm->sym_lens[id], c->vm->sym_encs[id]))) {   /* id_for_var: before the frozen check (CRuby) */
         slots[0] = KORB_REF_GET(self);
-        const RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "'%s' is not allowed as a constant variable name", korb_sym_name(c->vm, id));
+        RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "'%.*s' is not allowed as a constant variable name", (int)korb_const_err_len(c->vm, id, korb_sym_name(c->vm, id)), korb_sym_name(c->vm, id));
+        if (korb_const_err_len(c->vm, id, korb_sym_name(c->vm, id)) == c->vm->sym_lens[id]) ne = korb_nul_name_msg(c, slots + 1, ne, "'", korb_sym_name(c->vm, id), c->vm->sym_lens[id], "' is not allowed as a constant variable name");
         return korb_name_err_with(c, slots + 1, ne, ID2SYM(id), slots[0]);
     }
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
@@ -4073,10 +4101,14 @@ static RESULT korb_m_exc_message(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[0] = e->exc_class;
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
         }
-        return korb_str_new(c, slots, qn, (uint32_t)strlen(qn));
+        const RESULT qr = korb_str_new(c, slots, qn, (uint32_t)strlen(qn));
+        if (LIKELY(qr.state == KORB_NORMAL)) KORB_STR_ENC_SET(qr.value, KORB_ENC_USASCII);   /* CRuby: the class name, US-ASCII */
+        return qr;
     }
     const char *nm = korb_etype_name(e->etype);
-    return korb_str_new(c, slots, nm, (uint32_t)strlen(nm));
+    const RESULT nr = korb_str_new(c, slots, nm, (uint32_t)strlen(nm));
+    if (LIKELY(nr.state == KORB_NORMAL)) KORB_STR_ENC_SET(nr.value, KORB_ENC_USASCII);
+    return nr;
 }
 /* Exception#message → self.to_s (so a subclass overriding #to_s is honoured;
  * the default #to_s is korb_m_exc_message above, so no recursion). */
