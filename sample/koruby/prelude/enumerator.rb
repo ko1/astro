@@ -55,6 +55,7 @@ class Enumerator
     sub.include(EachDriven)
     super
   end
+  private_class_method :inherited   # Class#inherited is private in CRuby
 
   def +(other)
     ch = Enumerator::Chain.new(self, other)
@@ -615,7 +616,7 @@ class Enumerator::Lazy
   end
   def grep(pattern, &blk) = super
   def grep_v(pattern, &blk) = super
-  def force(*args) = super
+  def force(*args) = __force(*args)
   def lazy = self
 
   # Operations koruby's C op-chain does not model are built as generator-backed
@@ -1135,3 +1136,5 @@ end
 class Enumerator::Chain
   undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
 end
+
+class Enumerator::ArithmeticSequence; class << self; undef_method :new; end; end   # CRuby: no constructor

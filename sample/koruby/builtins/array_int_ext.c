@@ -772,12 +772,15 @@ static inline uint32_t korb_hash_pair_np(NODE *const block, korb_value *const de
 /* Hash#map: a forwarded lambda with 2+ required params takes |k, v|, any other lambda the pair (CRuby) */
 static inline uint32_t korb_hash_splat_np(NODE *const block, korb_value *const def_env, korb_value *const cself) {
     const uint32_t np = korb_entry_params_cnt(block);
-    if (LIKELY(np < 2 || def_env != KORB_BLK_FWD || !KORB_PROC_P(*cself))) return np;
+    if (LIKELY(def_env != KORB_BLK_FWD || !KORB_PROC_P(*cself))) return np;
     const KorbProc *const pp = VAL2PROC(*cself);
     if (!pp->is_lambda || pp->iseq == NULL) return np;
     const NODE *const e = pp->iseq;
     const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-    return (var ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt) >= 2 ? 2u : 1u;   /* post params count as required */
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)e->u.node_entry.kw_info;
+    uint32_t req = var ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt;   /* post params count as required */
+    for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) { req++; break; }   /* CRuby: required keywords count as one more */
+    return req >= 2 ? 2u : (np < 2 ? np : 1u);
 }
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {

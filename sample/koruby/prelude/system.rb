@@ -855,6 +855,7 @@ module GC
   def self.latest_compact_info; { considered: {}, moved: {}, moved_up: {}, moved_down: {} }; end
   def self.verify_compaction_references(toward: nil, double_heap: false, expand_heap: false); compact; end
   def self.latest_gc_info(arg = nil); arg.is_a?(Symbol) ? nil : {}; end
+  private_constant :CONFIG_KEYS__
 end
 
 module ObjectSpace
@@ -993,6 +994,7 @@ module ObjectSpace
     @finalizer_hook = true
     at_exit(&ObjectSpace.method(:__run_finalizers__))   # a method proc: no prelude block frame under a finalizer's backtrace
   end
+  private_constant :COUNT_TYPES__
 end
 
 # 定義済みグローバル (CRuby 初期値)
@@ -2028,6 +2030,7 @@ end
 module Process
   # The wait(2) status word behind $?.  `@raw` is the value waitpid filled in.
   class Status
+    class << self; alias_method :__new, :new; undef_method :new; end   # CRuby: Process::Status.new is undefined
     # Process::Status.wait(pid, flags = 0) — wait2 の Status だけを返す形。
     # CRuby と違い $? は変えない (呼び出し前の値を戻す)、子が居なければ
     # pid -1 の Status を返す。
@@ -2072,7 +2075,7 @@ module Process
     def ==(other) = other.is_a?(Status) ? to_i == other.to_i : to_i == other
   end
 
-  def self.__mkstatus(pid, raw) = Status.new(pid, raw)
+  def self.__mkstatus(pid, raw) = Status.send(:__new, pid, raw)
 
   # The fork/exec primitives live on Object (builtins/process.c registers them
   # before this file is parsed); Process just names them.
@@ -2236,7 +2239,7 @@ module Signal
   private_class_method :__raise_default
 
   def self.signame(signo) = __signal_signame(signo)
-  def self.signo(sig) = sig.is_a?(Integer) ? sig : __signal_signo(sig)
+  def self.__signo(sig) = sig.is_a?(Integer) ? sig : __signal_signo(sig)
 
   def self.list                                 # the names are the same frozen Strings every call (CRuby's fstrings)
     @__list ||= begin
@@ -2252,6 +2255,7 @@ module Signal
     end
     @__list.dup
   end
+  private_constant :RESERVED__, :ARMED__
 end
 
 # SignalException / Interrupt carry the signal they stand for.  Both classes are
@@ -3280,6 +3284,7 @@ end
 # (Kernel#rand / #srand are private instance methods, so they are not reachable
 # through `Random.rand`).
 class Random
+  private :state   # CRuby: Random#state is private
   class << self
     def srand(*args) = Kernel.srand(*args)
     # seed / bytes / new_seed are C (the default generator; new_seed is fresh OS entropy)

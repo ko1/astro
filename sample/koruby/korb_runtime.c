@@ -17602,6 +17602,12 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
     return cur;
 }
 static uint32_t korb_entry_post_cnt(NODE *entry)  { return entry->u.node_entry.post_cnt; }    /* trailing required params */
+/* 1 when the entry has a required keyword (CRuby counts it as one more positional in arity) */
+static uint32_t korb_entry_req_kw_cnt(NODE *entry) {
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)entry->u.node_entry.kw_info;
+    for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) return 1;
+    return 0;
+}
 static struct Node **korb_entry_opt_defaults(NODE *entry) { return (struct Node **)entry->u.node_entry.opt_defaults; }
 static uint32_t korb_entry_req_cnt(NODE *entry) { return entry->u.node_entry.req_cnt; }
 static const struct korb_kw_info *korb_entry_kw_info(NODE *entry) { return (const struct korb_kw_info *)entry->u.node_entry.kw_info; }
@@ -20418,7 +20424,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_METHOD, "===", korb_m_meth_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "call", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "[]", korb_m_proc_call, -1);
-    korb_def_cmethod_blk(c, KORB_C_PROC, "()", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "yield", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "===", korb_m_proc_call, -1);
     korb_def_cmethod(c, KORB_C_PROC, "refined", korb_m_proc_refined, -1);
@@ -20446,8 +20451,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_METHOD, "eql?", korb_m_meth_eq, 1);
     korb_def_cmethod(c, KORB_C_METHOD, "hash", korb_m_meth_hash, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "unbind", korb_m_meth_unbind, 0);
-    korb_def_cmethod(c, KORB_C_METHOD, "bind", korb_m_meth_bind, 1);
-    korb_def_cmethod_blk(c, KORB_C_METHOD, "bind_call", korb_m_meth_bind_call, -1);
     korb_def_cmethod(c, KORB_C_METHOD, "parameters", korb_m_meth_parameters, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "source_location", korb_m_meth_source_location, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "__source_range_info", korb_m_meth_source_range_info, 0);
@@ -20697,10 +20700,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_REGEXP, "eql?", korb_m_re_eq, 1);
     korb_def_cmethod(c, KORB_C_REGEXP, "hash", korb_m_re_hash, 0);
     korb_def_cmethod(c, KORB_C_REGEXP, "__match_byte", korb_m_re_match_byte, 2);   /* strscan: byte-offset match */
-    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_scan", korb_m_re_ss_scan, 2);
-    korb_def_cmethod(c, KORB_C_STRING, "_ss_scan", korb_m_str_ss_scan, 2);   /* EXPERIMENT SSSTR */
     korb_def_cmethod(c, KORB_C_CLASS, "__ss_install", korb_m_class_ss_install, 0);   /* EXPERIMENT SSCF */
-    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
+    korb_def_cmethod(c, KORB_C_REGEXP, "__ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
     korb_def_cmethod(c, KORB_C_STRING, "__enc_idx", korb_m_str_enc_idx, 0);   /* EXPERIMENT SSCAN */
     korb_def_cmethod(c, KORB_C_REGEXP, "__init_pattern", korb_m_re_init_pattern, -1);   /* the prelude's #initialize calls this */
     { struct korb_method *const mi = korb_class_own_method(korb_builtin_class_obj(c->vm, KORB_C_REGEXP),
@@ -21121,7 +21122,7 @@ korb_register_core_methods(CTX *c)
     /* Enumerator (eager) */
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "to_a", korb_m_enum_to_a_m, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "entries", korb_m_enum_to_a_m, -1);
-    korb_def_cmethod(c, KORB_C_ENUMERATOR, "force", korb_m_enum_to_a_m, -1);
+    korb_def_cmethod(c, KORB_C_ENUMERATOR, "__force", korb_m_enum_to_a_m, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "size", korb_m_enum_size, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__set_size", korb_m_enum_set_size, 1);
     /* NOT #to_s: CRuby's Enumerator#to_s is Object#to_s ("#<Enumerator:0x…>"),

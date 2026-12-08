@@ -1780,9 +1780,6 @@ static const struct { const char *name; int res; } korb_rlimit_tab[] = {
 #ifdef RLIMIT_MEMLOCK
     { "RLIMIT_MEMLOCK", RLIMIT_MEMLOCK },
 #endif
-#ifdef RLIMIT_LOCKS
-    { "RLIMIT_LOCKS", RLIMIT_LOCKS },
-#endif
 #ifdef RLIMIT_SIGPENDING
     { "RLIMIT_SIGPENDING", RLIMIT_SIGPENDING },
 #endif

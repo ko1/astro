@@ -129,7 +129,7 @@ end
 class Set
   CoreSet = Class.new(self)
   # set_s_inherited: a direct subclass gets the pre-4.0 compatibility layer
-  def self.inherited(sub)
+  private_class_method def self.inherited(sub)
     super
     return unless equal?(::Set)
     require "set/subclass_compatible"

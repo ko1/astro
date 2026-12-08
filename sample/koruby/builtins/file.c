@@ -3636,7 +3636,6 @@ void korb_init_file(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[2], "world_writable?", korb_m_stat_wwritable_p, 0);
     korb_class_def_cfn(c, slots[2], "zero?",     korb_m_stat_zero_p,   0);
     korb_class_def_cfn(c, slots[2], "owned?",    korb_m_stat_owned_p,  0);
-    korb_class_def_cfn(c, slots[2], "grouped?",  korb_m_stat_grouped_p, 0);
     korb_class_def_cfn(c, slots[2], "grpowned?", korb_m_stat_grouped_p, 0);
     korb_class_def_cfn(c, slots[2], "initialize", korb_m_stat_initialize, 1);
     korb_class_def_cfn(c, slots[2], "<=>",       korb_m_stat_spaceship, 1);

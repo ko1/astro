@@ -221,7 +221,7 @@ class StringScanner
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
     if g
-      pattern._ss_g_set(g) if pattern.is_a?(Regexp)
+      pattern.send(:__ss_g_set, g) if pattern.is_a?(Regexp)
       __check_encoding(pattern) unless @venc_ok && @venc_size == @string.bytesize && @venc_enc == @string.encoding
       m = g.send(:__match_byte, @string, @pos) or return (@md = nil)
       @md = m

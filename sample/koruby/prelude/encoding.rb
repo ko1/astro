@@ -2131,6 +2131,7 @@ class String
     replace(e)
     force_encoding(enc)
   end
+  private_constant :ENC_BY_TAG__, :BOM_DUMMY__, :BOM_BYTES__
 end
 class Symbol
   # A Symbol carries the encoding of the String it was interned from; #to_s

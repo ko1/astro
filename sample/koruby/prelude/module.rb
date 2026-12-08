@@ -454,3 +454,7 @@ class Class
   def dup = super
   def clone(freeze: nil) = freeze.nil? ? super() : super(freeze: freeze)
 end
+
+# CRuby: Module.allocate (and a subclass of Module) is undefined, Class.allocate raises TypeError
+class << Module; undef_method :allocate; end
+class << Class; def allocate = raise(TypeError, "allocator undefined for Class"); end
