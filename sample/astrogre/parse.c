@@ -3424,6 +3424,90 @@ static bool ire_leading_line_any_run(const ire_node_t *n)
     return false;
 }
 
+/* Onigmo's "never ending recursion" (subexp_inf_recursive_check): every path through a called group
+ * reaches a call to it.  0 none, 1 recursion on every path, 2 the same before anything is consumed. */
+typedef struct { const re_parser_t *q; int target; bool *busy; } re_inf_t;
+
+static bool re_nullable(const re_inf_t *s, const ire_node_t *n, int depth)
+{
+    if (n == NULL || depth > 64) return true;
+    switch (n->kind) {
+    case IRE_ALT: return re_nullable(s, n->u.alt.l, depth + 1) || re_nullable(s, n->u.alt.r, depth + 1);
+    case IRE_CONCAT:
+        for (size_t i = 0; i < n->u.cat.n; i++) if (!re_nullable(s, n->u.cat.xs[i], depth + 1)) return false;
+        return true;
+    case IRE_REP: return n->u.rep.min == 0 || re_nullable(s, n->u.rep.body, depth + 1);
+    case IRE_GROUP: return re_nullable(s, n->u.group.body, depth + 1);
+    case IRE_NCGROUP: case IRE_ATOMIC: return re_nullable(s, n->u.nc.body, depth + 1);
+    case IRE_CONDITIONAL: return re_nullable(s, n->u.cond.yes, depth + 1) || re_nullable(s, n->u.cond.no, depth + 1);
+    case IRE_SUBROUTINE: {
+        const int idx = n->u.sub.idx;
+        return idx < 0 || idx >= s->q->cap_groups || s->q->groups_by_idx[idx] == NULL || re_nullable(s, s->q->groups_by_idx[idx], depth + 1);
+    }
+    case IRE_LIT: return n->u.lit.len == 0;
+    case IRE_DOT: case IRE_CLASS: case IRE_UNICLASS: case IRE_GRAPHEME: return false;
+    default: return true;
+    }
+}
+
+static int re_inf_walk(const re_inf_t *s, const ire_node_t *n, bool head)
+{
+    if (n == NULL) return 0;
+    switch (n->kind) {
+    case IRE_ALT: { const int a = re_inf_walk(s, n->u.alt.l, head); const int b = re_inf_walk(s, n->u.alt.r, head); return (a == 2 || b == 2) ? 2 : (a < b ? a : b); }
+    case IRE_CONCAT: {
+        int r = 0;
+        for (size_t i = 0; i < n->u.cat.n; i++) {
+            const int x = re_inf_walk(s, n->u.cat.xs[i], head);
+            if (x == 2) return 2;
+            r |= x;
+            if (head && !re_nullable(s, n->u.cat.xs[i], 0)) head = false;
+        }
+        return r;
+    }
+    case IRE_REP: { const int r = re_inf_walk(s, n->u.rep.body, head); return (r == 1 && n->u.rep.min == 0) ? 0 : r; }
+    case IRE_GROUP: {
+        const int idx = n->u.group.idx;
+        if (idx >= 0 && idx < s->q->cap_groups) {
+            if (s->busy[idx]) return 0;
+            s->busy[idx] = true;
+            const int r = re_inf_walk(s, n->u.group.body, head);
+            s->busy[idx] = false;
+            return r;
+        }
+        return re_inf_walk(s, n->u.group.body, head);
+    }
+    case IRE_NCGROUP: case IRE_ATOMIC: case IRE_LOOKAHEAD: case IRE_NEG_LOOKAHEAD: case IRE_LOOKBEHIND: case IRE_NEG_LOOKBEHIND:
+        return re_inf_walk(s, n->u.nc.body, head);
+    case IRE_CONDITIONAL: { const int a = re_inf_walk(s, n->u.cond.yes, head); const int b = re_inf_walk(s, n->u.cond.no, head); return (a == 2 || b == 2) ? 2 : (a < b ? a : b); }
+    case IRE_SUBROUTINE: {
+        const int idx = n->u.sub.idx;
+        if (idx == s->target) return head ? 2 : 1;
+        if (idx < 0 || idx >= s->q->cap_groups || s->busy[idx] || s->q->groups_by_idx[idx] == NULL) return 0;
+        s->busy[idx] = true;
+        const int r = re_inf_walk(s, s->q->groups_by_idx[idx], head);
+        s->busy[idx] = false;
+        return r;
+    }
+    default: return 0;
+    }
+}
+
+static void re_check_never_ending(re_parser_t *q)
+{
+    bool *const busy = (bool *)calloc((size_t)q->cap_groups + 1, sizeof(bool));
+    for (int idx = 0; idx < q->cap_groups && !q->error; idx++) {
+        const ire_node_t *const g = q->groups_by_idx[idx];
+        if (g == NULL) continue;
+        const re_inf_t s = { q, idx, busy };
+        busy[idx] = true;
+        const int r = re_inf_walk(&s, idx > 0 && g->kind == IRE_GROUP ? g->u.group.body : g, true);
+        busy[idx] = false;
+        if (r > 0) re_error(q, "never ending recursion");
+    }
+    free(busy);
+}
+
 /* Message from the most recent failed astrogre_parse.  The library does not
  * print it: `are` reports it to the user, and an embedder (koruby's Regexp)
  * turns it into its own exception message. */
@@ -3506,6 +3590,14 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     astrogre_g_building = p;
 
     re_register_group(&q, 0, ir);   /* `\g<0>` calls the whole pattern */
+    if (q.ruby_strict && q.n_subcalls > 0) re_check_never_ending(&q);
+    if (q.error) {
+        astrogre_set_error(q.errbuf);
+        ire_free(ir);
+        astrogre_g_building = NULL; free(q.groups_by_idx); re_parser_free_names(&q);
+        astrogre_pattern_free(p);
+        return NULL;
+    }
 
     NODE *succ = ALLOC_node_re_succ();
     /* Wrap the whole pattern in capture group 0 so the matcher records
