@@ -104,6 +104,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
       kinds = option.to_s.scan(/@kind_profile\((\w+)(?:,\s*(\w+))?\)/)
       fields_str = [fields_str, *kinds.map { |nm, ty| "#{ty || 'korb_tyhint_t'} #{nm}" }].join(', ')
       super(name, fields_str, option&.gsub(/@kind_profile\([^)]*\)/, '')&.strip)
+      # the type decides how an operand is treated; an old untyped spelling would silently become a structural constant
+      @operands.each do |op|
+        raise "#{name}.#{op.name}: #{op.type} — use korb_line / korb_flink (the type decides, not the name)" if %w[line flink].include?(op.name) && !op.typed
+      end
     end
 
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
@@ -211,18 +215,26 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # @framehdr: the node reserves the callee's header cells (and so stores the
     # frame link itself, from a hole its cursor advance allocates).
     def framehdr? = @option.include?('@framehdr')
+    # the operand a @framehdr node stores into the callee's link cell (OPERAND_TYPES frame_link)
+    def frame_link_op = @operands.find { |op| op.typed&.frame_link }
 
-    # Pool mode: a non-@framehdr node's flink goes to EVAL_<node>_H as a hole ref (node.h KORB_FLINK_GET).
-    def lazy_flink? = pool_mode? && !framehdr? && @operands.any? { |op| op.name == 'flink' && op.type == 'uint64_t' }
+    # Operands whose type reads them lazily (OPERAND_TYPES lazy): EVAL_<node>_H takes a hole ref (node.h KORB_FLINK_GET).
+    def lazy_ops = @operands.select { |op| op.typed && op.sd_binding == :lazy }
+    def lazy_flink? = !lazy_ops.empty?
     def sd_eval_name = lazy_flink? ? "EVAL_#{@name}_H" : "EVAL_#{@name}"
 
-    # The _H twin of EVAL_<node>: the same body with `flink` read at each use; SD translation units only.
+    # The _H twin of EVAL_<node>: the same body with each lazy operand read at each use; SD translation units only.
     def build_eval_body
       s = seq_op ? without_seq_links { super } : super
       return s unless lazy_flink?
-      h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(").sub(/\buint64_t flink\b/, 'korb_flink_ref flink').sub("\n{\n", "\n{\n#define flink KORB_FLINK_GET(flink)\n")
-      raise "lazy flink: #{@name}" unless h.include?('korb_flink_ref flink') && h.include?('#define flink')
-      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#undef flink\n#endif"
+      h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
+      lazy_ops.each do |op|
+        lz = op.typed.lazy
+        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}").sub("\n{\n", "\n{\n#define #{op.name} #{lz[:get]}(#{op.name})\n")
+        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}") && h.include?("#define #{op.name}")
+      end
+      undefs = lazy_ops.map { |op| "#undef #{op.name}" }.join("\n")
+      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#{undefs}\n#endif"
     end
 
     # Same as the base, but the operand-name suffix set also accepts @eval_all
@@ -492,7 +504,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # are evaluated the cells hold a previous occupant's values; nothing reads
       # them (a frame's env is found through its EP and closed by its exit), and
       # a stale EP was valid when written (every GC zeroes the range above the top).
-      link = @operands.any? { |op| op.name == 'flink' } ? "n->u.#{@name}.flink" : '0'
+      lk = frame_link_op
+      link = lk ? "n->u.#{@name}.#{lk.name}" : '0'
       zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
       <<~C
       static __attribute__((no_stack_protector)) #{result_type}
@@ -691,7 +704,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
               # order and the desc table is written from the same accumulator.
               # KORUBY_FLINK=0 at codegen: store the plain zero the frame link
               # replaced, everything else unchanged — an A/B for the store alone.
-              link_emit = if @operands.any? { |op| op.name == 'flink' } && ENV['KORUBY_FLINK'] != '0'
+              lk = frame_link_op
+              link_emit = if lk && ENV['KORUBY_FLINK'] != '0'
                             if pool_mode?
                               # The link goes to memory as an immediate: a
                               # register-materialized hole (movabs, 10 bytes)
@@ -699,10 +713,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
                               # replaces, which shows up as I-cache in tight
                               # loops.  korb_flink_make keeps the baked value
                               # inside the signed 32-bit form this needs.
-                              'const uint32_t _flink_hole = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "u.' + @name + '.flink", -1);' + "\n" +
+                              'const uint32_t _flink_hole = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "u.' + @name + '.' + lk.name + '", -1);' + "\n" +
                               '          fprintf(fp, "    HOLE_STORE32(%u, slots[-(intptr_t)%u - 2]);\\n", _flink_hole, _cnt);'
                             else
-                              'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %" PRIu64 "U;\\n", _cnt, n->u.' + @name + '.flink);'
+                              'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %" PRIu64 "U;\\n", _cnt, n->u.' + @name + '.' + lk.name + ');'
                             end
                           else
                             'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'
@@ -902,9 +916,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #   bind:    the SD's binding with pool holes (:hole, `hole` = its argument, [cond, then, else] picks by #if);
       #   nopool:  the same without holes (KORUBY_POOL=0).  :node reads the NODE at run time.  The structure hash
       #            follows from these (sd_binding / typed_hash_call): left out only when never baked as a constant.
+      #            :const bakes the value into the SD (`const` = [format, argument]), so it must be in the hash (`hash`).
+      #   frame_link: a @framehdr node stores it into the callee's link cell right after advancing the cursor, and the SD
+      #            binds that same hole (`frame_link` = its argument); KORUBY_FLINK=0 at codegen falls back to `bind`
+      #   lazy:    a non-@framehdr node's SD passes a hole ref ({ref: param type, get: read macro, hole: argument}) and
+      #            EVAL_<node>_H reads it at each use, so a hot path that never uses it never loads it
       #   label / dump: the bonsai label (:none) and DUMP's text
-      TypeRule = Struct.new(:persist, :load, :hn, :field, :body, :get, :gc, :own, :bind, :hole, :nopool, :label, :dump,
-                            keyword_init: true)
+      TypeRule = Struct.new(:persist, :load, :hn, :field, :body, :get, :gc, :own, :bind, :hole, :nopool, :const, :hash,
+                            :frame_link, :lazy, :label, :dump, keyword_init: true)
       OPERAND_TYPES = {
         # an interned symbol ID (typedef uint32_t)
         'korb_id' => TypeRule.new(
@@ -941,10 +960,31 @@ class KorubyNodeDef < ASTroGen::NodeDef
           nopool:  :node,
           label:   'korb_label_value(fp, vm, %{v});',
           dump:    'fputs("<%{name}>", fp);'),
+        # a source line for diagnostics (raise sites, warnings): out of the hash so nodes on different lines share SDs
+        'korb_line' => TypeRule.new(
+          persist: 'fprintf(fp, "%uU", %{f});', load: 'the number',
+          hn:      :none,
+          gc:      :none,
+          bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          label:   :none,
+          dump:    'fprintf(fp, "%u", %{f});'),
+        # the frame link word (context.h, korb_flink_make: line + distance to the enclosing frame); depends on the
+        # enclosing frame's layout, so a hole in pool mode; KORUBY_POOL=0 bakes it and hashes it
+        'korb_flink' => TypeRule.new(
+          persist: 'fprintf(fp, "%lluULL", (unsigned long long)%{f});', load: 'the number',
+          hn:      :none,
+          gc:      :none,
+          bind:    :hole, hole: '(uint64_t)HOLE_U64(%u)',
+          nopool:  :const, const: ['(korb_value)%lluULL', '(unsigned long long)%{f}'], hash: 'hash_uint64(%{f})',
+          frame_link: '(korb_value)HOLE_U64(%u)',
+          lazy:    { ref: 'korb_flink_ref', get: 'KORB_FLINK_GET', hole: 'KORB_FLINK_HOLE(%u)' },
+          label:   :none,
+          dump:    'fprintf(fp, "%lluULL", (unsigned long long)%{f});'),
       }.freeze
       OPERAND_TYPES.each do |ty, r|
         %i[persist load hn gc bind nopool label dump].each { |k| raise "OPERAND_TYPES #{ty}: no #{k}" if r[k].nil? }
         raise "OPERAND_TYPES #{ty}: bind :hole needs hole" if r.bind == :hole && !r.hole
+        raise "OPERAND_TYPES #{ty}: :const needs const and hash" if [r.bind, r.nopool].include?(:const) && !(r.const && r.hash)
       end
 
       # the length of a list-typed operand, from the node's other operands
@@ -973,21 +1013,34 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def typed_value(f) = typed&.get ? typed.get.gsub('%{f}', f) : f
 
       # The one place the hash and the SD agree: how this mode binds the value, and so whether the hash may leave it out
-      def sd_binding = pool_mode? ? typed.bind : typed.nopool
-      def typed_hash_call
+      def sd_binding
+        return typed.nopool unless pool_mode?
+        return :frame_link if typed.frame_link && @owner.framehdr? && ENV['KORUBY_FLINK'] != '0'
+        return :lazy if typed.lazy && !@owner.framehdr?
+        typed.bind
+      end
+      HOLE_BINDINGS = %i[hole frame_link lazy].freeze
+      def typed_hash_call(val)
         b = sd_binding
-        raise "#{@owner&.name}.#{name}: #{@type} is left out of the hash but bound as #{b.inspect}" unless %i[hole node].include?(b)
-        '0'
+        return '0' if HOLE_BINDINGS.include?(b) || b == :node
+        raise "#{@owner&.name}.#{name}: #{@type} is bound as #{b.inspect} but has no hash" unless b == :const && typed.hash
+        typed.hash.gsub('%{f}', val)
       end
 
       # the SD's argument, as sd_binding says
       def typed_hole_arg(node_name)
         f = "n->u.#{node_name}.#{self.name}"
+        one = ->(h) { "    fprintf(fp, \"        #{h}\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}\", -1));" }
         case sd_binding
         when :node
           "    fprintf(fp, \"        #{typed_value(f)}\");"
+        when :const
+          "    fprintf(fp, \"        #{typed.const[0]}\", #{typed.const[1].gsub('%{f}', f)});"
+        when :frame_link   # the hole the cursor advance allocated (build_children_specializer)
+          "    fprintf(fp, \"        #{typed.frame_link}\", _flink_hole);"
+        when :lazy
+          one[typed.lazy[:hole]]
         when :hole
-          one = ->(h) { "    fprintf(fp, \"        #{h}\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}\", -1));" }
           h = typed.hole
           h.is_a?(Array) ? "#if #{h[0]}\n#{one[h[1]]}\n#else\n#{one[h[2]]}\n#endif" : one[h]
         else
@@ -1042,17 +1095,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def hash_call(val, kind: :horg)
         # EXPERIMENT PGSITE: a hint of 0 contributes what Horg gets (0), so a body without hints keeps Hopt == Horg
         return(kind == :hopt ? "(#{hint_fn}(#{val}) ? hash_uint32(#{hint_fn}(#{val})) : 0)" : '0') if tyhint?
-        return typed_hash_call if typed   # per-process (an ID, a load-time object): out of the hash as sd_binding allows
-        # flink (line + a distance set by the enclosing frame) is a hole in pool mode (hole?), so not structure; KORUBY_POOL=0 bakes it.
-        return '0' if self.name == 'flink' && pool_mode?
+        return typed_hash_call(val) if typed   # out of the hash unless sd_binding bakes it
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *', 'struct korb_oncecell *'
           '0'   # mutable runtime cache — not part of structure
-        when 'uint32_t'
-          # `line` is diagnostic metadata (raise-site line number); the SD
-          # references it at runtime (below), so excluding it from the hash
-          # lets structurally identical nodes on different lines share SDs.
-          self.name == 'line' ? '0' : super
         when 'korb_value'
           # Symbol literals are runtime-ref'd by the SD (build_specializer), so
           # exclude the per-process ID from the hash: structurally identical
@@ -1086,25 +1132,15 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # Pool mode: everything the SD used to read from the NODE at runtime.
       # (Symbol literals are decided at emission time — see build_specializer.)
       def hole?
-        return sd_binding == :hole if typed
+        return HOLE_BINDINGS.include?(sd_binding) if typed
         return false if child? || children? || eval_seq?
-        self.name == 'line' || self.name == 'flink' || CACHE_TYPES.include?(@type) ||
+        CACHE_TYPES.include?(@type) ||
           %w[void\ * const\ char\ * korb_value].include?(@type) || node?
       end
 
       def build_specializer(name)
         return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{hint_fn}(n));" if tyhint?
         return nil, typed_hole_arg(name) if typed
-        # The frame link already has a hole, allocated by the @framehdr cursor
-        # advance that stores it (see build_children_specializer): reuse that
-        # index so the SD materializes the value once, not twice.
-        if self.name == 'flink' && @owner.framehdr? && ENV['KORUBY_FLINK'] != '0'
-          return nil, (pool_mode? ? '    fprintf(fp, "        (korb_value)HOLE_U64(%u)", _flink_hole);'
-                                  : "    fprintf(fp, \"        (korb_value)%lluULL\", (unsigned long long)n->u.#{name}.flink);")
-        end
-        if self.name == 'flink' && @owner.lazy_flink?
-          return nil, "    fprintf(fp, \"        KORB_FLINK_HOLE(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.flink\", -1));"
-        end
         # Bare korb_value operand (node_lit): Symbol literals are per-process
         # interned IDs, so baking the raw bits breaks any consumer with a
         # different intern order (--build exes rebuild the AST without
@@ -1123,7 +1159,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
             "        fprintf(fp, \"        (korb_value)0x%lxL\", (long)n->u.#{name}.#{self.name});"
         end
         # Pool mode: the base class routes every hole? operand (caches,
-        # symbol IDs, line, void *, byte arrays, lazy children) to HOLE_*.
+        # void *, byte arrays, lazy children) to HOLE_*; typed operands returned above.
         return super if pool_mode? && !(child? && @type == 'korb_ref')
         # Staged (korb_ref) @eval: the EVAL arg is a korb_ref to the
         # staging cell, mirroring the DISPATCH glue (the base default
@@ -1150,14 +1186,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
           # The hash already folds void* to a constant, so reference the
           # node field at runtime instead.
           return nil, "    fprintf(fp, \"        n->u.#{name}.#{self.name}\");"
-        when 'uint32_t'
-          if self.name == 'line'
-            # hash-excluded (above) → must not be baked as a constant, or
-            # hash-equal nodes on different lines would share an SD carrying
-            # the wrong constant.  Reference the node field at runtime instead.
-            return nil, "    fprintf(fp, \"        n->u.#{name}.#{self.name}\");"
-          end
-          super
         else
           super
         end
