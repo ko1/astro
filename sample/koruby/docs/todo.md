@@ -866,6 +866,8 @@
 
 ## ビルド・AOT・wasm・harness・ツール
 
+- [P1][M] **STRESS の下で `"#{obj}"` の to_s から raise したときの呼び出し側の行が壊れる**（2026-12-08、flink の関門で見つけた。master の木でも出る。健全性: GC で行の読み元が古くなる疑い）: cov_fn151_1130 の `bt bt_to_s lines`（期待 54 が 32767・37503）、cov_fn251_1130 の `bt_with_to_s_interp` / `bt_sub_with_to_s_interp`（期待 77 が 52991・-14609）、cov_fn261_1130 も。BARUBY_GC_STRESS=64 + PURGE + HW_CHECK=4096 のときだけで、STRESS なしの make test では出ない。未確認。出力は ~/ruby/src/trials/2026-12-07-koruby-flink-hash/logs/l3/kf_bt_garbage/。→ agent soundH。
+
 - [P2][S] **`flink` が構造ハッシュに入っている**（2026-12-07、ノード完全解説 trials/2026-12-07-koruby-node-guide で見つけ、lead が node_hash.c の `hash_uint64(n->u.node_massign.flink)` などで確認）: flink は行番号を含むので、演算子・send など flink を持つノードは、行だけ違う同じ形の部分木で SD を共有できない。`line` は外しているのに flink は外れていない（koruby_gen.rb の hash_call は名前 `line` だけを見る）。SD は flink を穴から読むので、ハッシュから外しても焼き込みは変わらないはず（未確認）。外したときの SD の数・店の大きさ・焼く時間を数える。
 - [P3][S] **ノード解説で見つけた未確認の 3 件**（2026-12-07、同上。lead は確かめていない）: (1) `node_while` / `node_post_while` は `@nogc` なのに `korb_interrupts` を呼ぶ（`@nogc` は生成器が読まない宣言だけ）、(2) `node_undef` のコメント「無い名前を undef しても NameError にしない」と CRuby（NameError）の食い違い、実際の動きは未確認、(3) `node_flipflop` は状態をノードに 1 個だけ持つが、`node_flipflop_outer` のコメントは「CRuby はメソッド呼び出しごと」。parse.c がどちらを作るかで再帰のときの結果が違いうる。
 
