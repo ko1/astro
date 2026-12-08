@@ -150,6 +150,19 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # frame link itself, from a hole its cursor advance allocates).
     def framehdr? = @option.include?('@framehdr')
 
+    # Pool mode: a non-@framehdr node's flink goes to EVAL_<node>_H as a hole ref (node.h KORB_FLINK_GET).
+    def lazy_flink? = pool_mode? && !framehdr? && @operands.any? { |op| op.name == 'flink' && op.type == 'uint64_t' }
+    def sd_eval_name = lazy_flink? ? "EVAL_#{@name}_H" : "EVAL_#{@name}"
+
+    # The _H twin of EVAL_<node>: the same body with `flink` read at each use; SD translation units only.
+    def build_eval_body
+      s = super
+      return s unless lazy_flink?
+      h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(").sub(/\buint64_t flink\b/, 'korb_flink_ref flink').sub("\n{\n", "\n{\n#define flink KORB_FLINK_GET(flink)\n")
+      raise "lazy flink: #{@name}" unless h.include?('korb_flink_ref flink') && h.include?('#define flink')
+      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#undef flink\n#endif"
+    end
+
     # Same as the base, but the operand-name suffix set also accepts @children
     # (placed before @child so it wins the alternation on "@children").
     def parse_operands(str)
@@ -553,7 +566,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           for (uint32_t _i = 0; _i < _cnt; _i++) {
       #{stage}
           }
-          fprintf(fp, "    return %s(#{prefix_call_args.join(', ')}, \\n", korb_sdi_eval_name(n, "EVAL_#{@name}"));
+          fprintf(fp, "    return %s(#{prefix_call_args.join(', ')}, \\n", korb_sdi_eval_name(n, "#{sd_eval_name}"));
       #{ args.map { |a| "    " + a }.join("\n    fprintf(fp, \",\\n\");\n") }
           fprintf(fp, "\\n    );\\n");
           fprintf(fp, "}\\n\\n");
@@ -641,7 +654,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           '          fprintf(fp, "    return EVAL_' + @name + '(' + prefix_call_args.join(', ') + ');\\n");'
         else
           <<~INNER.chomp
-                  fprintf(fp, "    return EVAL_#{@name}(#{prefix_call_args.join(', ')}, \\n");
+                  fprintf(fp, "    return #{sd_eval_name}(#{prefix_call_args.join(', ')}, \\n");
               #{ args.join("\n    fprintf(fp, \",\\n\");\n") }
                   fprintf(fp, "\\n    );\\n");
           INNER
@@ -723,6 +736,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # @sym: interned symbol ID — per-process, so excluded from the hash
         # (the SD reads it at runtime; see build_specializer below).
         return '0' if sym?
+        # flink (line + a distance set by the enclosing frame) is a hole in pool mode (hole?), so not structure; KORUBY_POOL=0 bakes it.
+        return '0' if self.name == 'flink' && pool_mode?
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *', 'struct korb_oncecell *'
           '0'   # mutable runtime cache — not part of structure
@@ -770,7 +785,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # (Symbol literals are decided at emission time — see build_specializer.)
       def hole?
         return false if child? || children?
-        sym? || self.name == 'line' || CACHE_TYPES.include?(@type) ||
+        sym? || self.name == 'line' || self.name == 'flink' || CACHE_TYPES.include?(@type) ||
           %w[void\ * const\ char\ * korb_value].include?(@type) || node?
       end
 
@@ -782,6 +797,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
         if self.name == 'flink' && @owner.framehdr? && ENV['KORUBY_FLINK'] != '0'
           return nil, (pool_mode? ? '    fprintf(fp, "        (korb_value)HOLE_U64(%u)", _flink_hole);'
                                   : "    fprintf(fp, \"        (korb_value)%lluULL\", (unsigned long long)n->u.#{name}.flink);")
+        end
+        if self.name == 'flink' && @owner.lazy_flink?
+          return nil, "    fprintf(fp, \"        KORB_FLINK_HOLE(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.flink\", -1));"
         end
         # Bare korb_value operand (node_lit): Symbol literals are per-process
         # interned IDs, so baking the raw bits breaks any consumer with a
