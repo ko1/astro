@@ -866,6 +866,7 @@
 
 ## ビルド・AOT・wasm・harness・ツール
 
+- [ ] [P3][S] `KORUBY_POOL=0` のビルドで警告 15（node_specialize.c が `uint64_t` の flink を `%u` で出す）、POOL=0 の AOT `--compiled-only` が `body 'module'` の compile-miss（rc=7）で落ちる。どちらも master 0ace320ec の POOL=0 で同じ（litser-pin 6 回目、~/ruby/src/trials/2026-12-07-koruby-lit-serialize/README.md）。flink のハッシュ変更（20189f5bf）の後は未確認。
 - [x] 2026-12-08 soundH（master 225fd53da）[P1][M] **STRESS の下で `"#{obj}"` の to_s から raise したときの呼び出し側の行が壊れる**（2026-12-08、flink の関門で見つけた。master の木でも出る。健全性: GC で行の読み元が古くなる疑い）: cov_fn151_1130 の `bt bt_to_s lines`（期待 54 が 32767・37503）、cov_fn251_1130 の `bt_with_to_s_interp` / `bt_sub_with_to_s_interp`（期待 77 が 52991・-14609）、cov_fn261_1130 も。BARUBY_GC_STRESS=64 + PURGE + HW_CHECK=4096 のときだけで、STRESS なしの make test では出ない。未確認。出力は ~/ruby/src/trials/2026-12-07-koruby-flink-hash/logs/l3/kf_bt_garbage/。→ agent soundH。
   2026-12-08 soundH: GC と関係なく、STRESS なしでも出る（times / each の中で毎回、値は ASLR で変わる）。原因は korb_call_ret_cold が呼び先の link セルの CFRAME（C から Ruby を呼んだとき c->cfunc_link が入る）を DIRECT 形として読み、番地のビットを行にしていたこと（gdb で確認）。直し: ポインタ形なら FORWARD はたどり、CFRAME は行 0。ゴミは消えたが、`"#{x}"`・`:"#{x}"`・`/#{x}/`・`&x` の to_proc の呼び出し側の行は 0（CRuby は実際の行）のまま: dstr 系は node に line が無い（node.def に足す要あり、lead 判断）。関門は未実施。記録 ~/ruby/src/trials/2026-12-08-koruby-soundH/README.md。
 - [P2][S] **`"#{x}"`・`:"#{x}"`・`/#{x}/`・`&x` の to_proc から raise したときの呼び出し側の行が 0**（2026-12-08、soundH の残り。CRuby は実際の行）: dstr 系（node_dstr_concat / node_regexp_concat）は node に line が無いので node.def と parse.c に足す。lead 判断: リテラルの @serialize の作業が master に入ってから、その流れで足す。`&x` は korb_blockarg_to_proc が行を持っているのに unwind が link セルしか見ないので、先に直せる。
@@ -2644,3 +2645,7 @@ coruby（保守的 GC）との比較で「正確・動かさない」の枠に�
   - 未確認: no_inline の子（code_repo の body でないもの）の dispatcher が interpreter のままか。観測点が要る。
   - 未確認: `make test` が loader を通っていない（ASTRO_LD_STATS の出力ファイルが作られなかった）。store を焼いた構成で再度取る。
   - 未確認: 理由 6（穴の値が即値に入らない）・7（dlsym・stub・GOT）の出力経路は、まだ 1 度も走らせていない。
+
+- [ ] [P3][S] **大きい Rational と Float の足し算が CRuby と 1 ulp 違う**（2026-12-07 litser-1 の関門で見つけた。リテラルの変更とは無関係: リテラルなしの式で再現）: `a = Integer("2" + "0" * 30) + Rational(7, 3); a + "0.0".to_f` が CRuby master は 1.9999999999999998e+30、koruby は 2.0e+30。`a.to_f` は両方 1.9999999999999998e+30 なので、Rational + Float が Rational#to_f と別の変換（分子と分母を別々に Float にする等）を通っている。Rational - / * / / Float も同じ道かは未確認。再現: trials/2026-12-07-koruby-lit-serialize/README.md の「見つけたこと」。
+- [ ] [P3][S] **weakmap_gc_1123o.rb の 1 行目が STRESS 64 で false（CRuby と素の koruby は true）**（2026-12-07 litser-1 の関門）: `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096` で 3 回とも同じ。リテラルの変更の前（4c460f297）の binary でも同じ（2 回）なので、変更による退行ではない。「GC でほとんど回収される」を見るテストで、STRESS のときに回収が足りないのか、テストの閾値の問題かは未調査。
+- [ ] [P3][S] **rubyspec に baseline.tsv に無い spec が 2 本**（2026-12-07 litser-1 の関門、`make rubyspec`）: core/string/bit_index_spec.rb（14 例すべて E）、core/string/bit_put_spec.rb（19 例すべて E）。gate は退行として数える。E の中身（未実装のメソッドか）は未確認。core/io/buffer/map_spec.rb の E 0→5 は上の gate314 の項と同じ。

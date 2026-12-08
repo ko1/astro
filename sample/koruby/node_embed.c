@@ -63,9 +63,20 @@ koruby_emit_intern(FILE *fp, uint32_t id)
     fprintf(fp, ")");
 }
 
+/* @serialize(NAME) operand: `NAME_cell(_ectx->vm, "<NAME_dump's bytes>", len)`; the builder's caller fills the cells. */
+void
+koruby_emit_serialized(FILE *fp, const char *name, void (*dump)(astro_buf *, korb_value), korb_value v)
+{
+    astro_buf b = { 0 };
+    dump(&b, v);
+    fprintf(fp, "%s_cell(_ectx->vm, ", name);
+    koruby_emit_cstr_len(fp, b.p, b.len);
+    fprintf(fp, ", %uU)", b.len);
+    astro_buf_free(&b);
+}
+
 /* korb_value operand (node_lit): immediates are process-independent bit patterns;
- * symbols re-intern.  Heap korb_values never occur in parse-built literals
- * (bignum/float/rational have their own nodes) — fail loudly if one does. */
+ * symbols re-intern.  Heap korb_values go through node_lit_obj (@serialize) — fail loudly if one is here. */
 void
 koruby_emit_value(FILE *fp, korb_value v)
 {
