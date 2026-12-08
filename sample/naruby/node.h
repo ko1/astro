@@ -17,6 +17,10 @@ struct Node;
 bool astro_cs_load(struct Node *n, const char *file);
 
 typedef struct Node NODE;
+// @eval_seq's SD marks its inline SDs with this (astro_hole.h's, which naruby does not use)
+#ifndef ASTRO_SD_INLINE_ATTR
+#define ASTRO_SD_INLINE_ATTR
+#endif
 // 3-arg dispatcher: VALUE *fp is the current local-variable frame,
 // register-passed.  Using fp parameter (instead of c->fp memory traffic)
 // is what lets specialized SD chains keep the frame in a register
