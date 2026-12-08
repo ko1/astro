@@ -101,6 +101,7 @@ class Method
   # Method#curry — curry the method's lambda form.  Uses the *method's* arity
   # (Method#to_proc wraps in a variadic forwarder, so its own arity is unreliable).
   def curry(*args)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     a = arity
     req = a < 0 ? -a - 1 : a
     if args.empty? || args[0].nil?

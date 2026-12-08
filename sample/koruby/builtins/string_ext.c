@@ -2508,10 +2508,17 @@ ENUM_DELEGATE_BLK(group_by,    korb_m_ary_group_by)
 ENUM_DELEGATE_BLK(partition,   korb_m_ary_partition)
 ENUM_DELEGATE_BLK(minmax,      korb_m_ary_minmax)
 ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip)
-ENUM_DELEGATE_BLK(find_index,  korb_m_ary_find_index)
 ENUM_DELEGATE_BLK(chunk_while, korb_m_ary_chunk_while)
 ENUM_DELEGATE_BLK(slice_when,  korb_m_ary_slice_when)
 #undef ENUM_DELEGATE_BLK
+static RESULT korb_m_enum_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                                     NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));   /* Enumerable#find_index says "expected 1" */
+    RESULT av = korb_m_enum_to_a(c, slots, self, a);
+    if (UNLIKELY(av.state != KORB_NORMAL)) return av;
+    slots[0] = av.value;
+    return korb_m_ary_find_index(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+}
 static RESULT korb_m_enum_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     RESULT av = korb_m_enum_to_a(c, slots, self, a);
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;

@@ -217,6 +217,8 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const uint32_t na = KORB_SLICE_LEN(a);
     if (UNLIKELY(na < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");   /* CRuby's pack.rb: pack(fmt, buffer: nil) */
+    if (UNLIKELY(na > 2 || (na == 2 && !korb_kwargs_hash_p(KORB_SLICE_GET(a, 1)))))   /* only buffer: may follow the template */
+        return korb_raise_argc(c, slots, na, 1, 1);
     slots[0] = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(slots[0]))) {             /* #to_str (a wrong-typed one raises) */
         korb_value tv = slots[0];
@@ -1469,6 +1471,7 @@ static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (off < len - 1) start = (int32_t)off;   /* past the end clamps to the last element */
         }
     }
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (block != NULL && KORB_SLICE_LEN(a) > 0) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "given block not used"));   /* arg wins */
     if (block == NULL && KORB_SLICE_LEN(a) == 0)     /* no needle, no block → Enumerator (no size fn) */
         return korb_ary_to_enum_unsized(c, slots, self, "rindex", a);

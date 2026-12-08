@@ -1360,6 +1360,7 @@ static RESULT korb_m_time_getutc(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(slots[0]);
 }
 static RESULT korb_m_time_getlocal(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     const korb_value t = KORB_REF_GET(self);
     const double e = korb_time_epoch(c, t);
     const korb_value cls = korb_class_obj_of(c, t);
@@ -1406,6 +1407,7 @@ static RESULT korb_time_derive(CTX *c, korb_value *slots, korb_ref src, double e
  * convert the receiver in place and return it.  Frozen is only an error when the
  * zone would actually change (CRuby lets a no-op through). */
 static RESULT korb_m_time_localtime_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     const bool have_arg = KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL;
     korb_sword_t off = 0; bool utcish = false;
     if (have_arg) {

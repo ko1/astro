@@ -261,8 +261,8 @@ static RESULT korb_ary_minmax_n(CTX *c, korb_value *slots, korb_ref self, int wa
 static RESULT korb_m_ary_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                              NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t n;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* NUM2LONG: TypeError / RangeError for a non-Integer / huge count */
-        KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
         return korb_ary_minmax_n(c, slots, self, -1, n, block, def_env, cself);
     }
@@ -272,8 +272,8 @@ static RESULT korb_m_ary_min(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                              NODE *block, korb_value *def_env, korb_value *cself) {
     korb_sword_t n;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* NUM2LONG: TypeError / RangeError for a non-Integer / huge count */
-        KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
         return korb_ary_minmax_n(c, slots, self, 1, n, block, def_env, cself);
     }
@@ -1384,6 +1384,7 @@ static RESULT korb_m_ary_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 /* Array#cycle([n]) — yield elements n times (forever if n omitted); → nil. */
 static RESULT korb_m_ary_cycle(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     const bool bounded = KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL;
     korb_sword_t n = 0;
     korb_value nv = KORB_NIL;

@@ -406,6 +406,7 @@ static RESULT korb_scrub_repl_check(CTX *c, korb_value *slots, const uint32_t en
     return RESULT_OK(slots[0]);
 }
 static RESULT korb_m_str_scrub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
     const bool us_ascii = (enc == KORB_ENC_USASCII);   /* US-ASCII: high bytes are invalid */
     const signed char (*const trans)[256] = korb_enc_trans_of(c->vm, enc);   /* a legacy multi-byte encoding */
@@ -3713,6 +3714,7 @@ static RESULT korb_m_str_count(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(LONG2FIX(cnt));
 }
 static RESULT korb_m_str_sum(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     int bits = 16;
     if (KORB_SLICE_LEN(a) >= 1) CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &bits));   /* NUM2INT */
     const KorbString *s = VAL2STR(KORB_REF_GET(self));        /* re-read: the coercion may have moved self */

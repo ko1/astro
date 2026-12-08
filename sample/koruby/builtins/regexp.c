@@ -3238,6 +3238,10 @@ static RESULT korb_re_emit_warnings(CTX *c, korb_value *slots, const korb_value 
 }
 static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 2);
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) {   /* arity before the source is converted; a trailing timeout: hash is not positional */
+        const uint32_t np = KORB_SLICE_LEN(a) - (korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u);
+        if (np > 2) return korb_raise_argc(c, slots, np, 1, 2);
+    }
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
                                            korb_builtin_class_obj(c->vm, KORB_C_REGEXP)))) {
         /* Regexp subclass with its own #initialize: give it an uninitialized

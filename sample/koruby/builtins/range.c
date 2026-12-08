@@ -174,6 +174,7 @@ static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static inline bool korb_range_endless_p(const KorbRange *r);   /* fwd */
 static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     korb_sword_t lo, hi;
     if (block == NULL && KORB_SLICE_LEN(a) == 0 &&
         (SELF_RANGE->rend == KORB_NIL || SELF_RANGE->rbegin == KORB_NIL))   /* (n..) / (..n): infinite → Float::INFINITY */
@@ -709,6 +710,7 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the first element of beginless range");
     if (KORB_SLICE_LEN(a) >= 1) {                         /* range_first's own check, before #take's wording */
@@ -731,6 +733,7 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_range_each_to_a(CTX *c, korb_value *slots, korb_ref self);  /* fwd */
 static RESULT korb_range_big_last(CTX *c, korb_value *slots, korb_value lo, korb_value hi, bool excl, korb_sword_t n);   /* below */
 static RESULT korb_m_range_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless range");
     if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(SELF_RANGE->rend);
@@ -1263,10 +1266,12 @@ static RESULT korb_range_by_n(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && block != NULL)) return korb_range_by_n(c, slots, self, a, block, def_env, cself, false);
     return korb_range_by(c, slots, self, block, def_env, cself, -1);
 }
 static RESULT korb_m_range_max_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL && block != NULL)) return korb_range_by_n(c, slots, self, a, block, def_env, cself, true);
     return korb_range_by(c, slots, self, block, def_env, cself, 1);
 }
@@ -1573,6 +1578,7 @@ static RESULT korb_range_super(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (block == NULL) return korb_m_range_min(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))     /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
@@ -1587,6 +1593,7 @@ static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (block == NULL) return korb_m_range_max(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))       /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
@@ -1906,6 +1913,7 @@ static RESULT korb_m_range_one(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_range_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "find_index", a, block, def_env, cself);
     if (KORB_SLICE_LEN(a) == 0 && block == NULL) return korb_range_enum_nb(c, slots, self, "find_index");
     korb_sword_t lo, hi;
