@@ -13304,6 +13304,7 @@ korb_init_exception_classes(CTX *c, korb_value *slots)
          * ancestors/rescue-class checks; the runtime doesn't raise them itself. */
         { "LoadError",           KORB_E_LOADERR,    "ScriptError" },
         { "SyntaxError",         KORB_E_SYNTAX,     "ScriptError" },
+        { "AbstractMethodError", -1,                "ScriptError" },   /* Feature #18915 */
         { "NoMemoryError",       -1,                "Exception" },
         { "SecurityError",       -1,                "Exception" },
         { "SystemExit",          -1,                "Exception" },
