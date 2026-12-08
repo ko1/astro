@@ -120,7 +120,7 @@ astro_spec_dedup_clear(void)
 #define ASTRO_SD_MAX_HOLES 20000u   // an entry past this is not baked (see astro_cs_compile)
 static uint32_t astro_spec_budget;
 
-// EXPERIMENT PGCOLD: the embedder's profile says this node never ran — leave it to its dispatcher, as the budget does.
+// the embedder's profile says this node is cold — leave it to its dispatcher, as the budget does.
 #ifndef ASTRO_SPEC_SKIP
 #define ASTRO_SPEC_SKIP(n) false
 #endif

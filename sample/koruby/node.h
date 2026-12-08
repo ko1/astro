@@ -26,9 +26,8 @@ void SPECIALIZE(FILE *fp, NODE *n);
 #define HOPT(n) hash_node_opt_root(n)   /* EXPERIMENT KORB_TYHINT: node_hopt.c (storageless type hints in the key) */
 node_hash_t hash_node_opt(struct Node *n);        /* node.c */
 node_hash_t hash_node_opt_root(struct Node *n);
-node_hash_t korb_hash_node(struct Node *n);   /* node.c: the structural hash (Horg) */
 
-#define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* EXPERIMENT PGCOLD: astro_code_store.c's SPECIALIZE */
+#define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* a cold child (D from P): astro_code_store.c's SPECIALIZE */
 /* profile spec §6: a PGSD's inline/indirect choices are fixed before its key (node.c's korb_spec_plan) */
 bool korb_spec_plan(struct Node *entry, uint32_t budget);
 void korb_spec_plan_check(struct Node *e, node_hash_t a, uint32_t budget, unsigned *bad);
@@ -59,8 +58,8 @@ struct NodeHead {
         bool lambda_lit : 1;        /* node_entry: a `-> {}` / `lambda {}` literal's body (an eval'd `return` stops there) */
         bool thread_body : 1;       /* node_entry: the block of a Thread.new — a `break` in it has nowhere to go */
         bool has_def : 1;           /* node_entry block: its own body runs a plain `def` (korb_note_blk_definee) */
-        bool ty_observed : 1;       /* EXPERIMENT KORB_TYHINT: ty_l / ty_r hold the operand kinds this site saw */
-        bool pg_cold : 1;           /* EXPERIMENT PGCOLD: the producing run never dispatched it — the bake leaves it to the interpreter */
+        bool ty_observed : 1;       /* ty_l / ty_r hold this site's kind: observed (collecting run) or D (bake) */
+        bool pg_cold : 1;           /* D: a cold child — the bake leaves it to its dispatcher (korb_prof.c) */
         bool plan_ind : 1;          /* korb_spec_plan made this child indirect (cold, budget or cycle); its no_inline is the plan's */
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
@@ -2042,7 +2041,7 @@ void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, k
 #endif
 /* ---- @kind_profile (docs/profile_spec.md §3.2 / §4).  KORB_INTERP_KIND=1: the interp reads its slot and sees only misses ---- */
 #ifndef KORB_INTERP_KIND
-#define KORB_INTERP_KIND 1
+#define KORB_INTERP_KIND 0
 #endif
 #define KORB_KIND2(a, b) KORB_TY2(korb_ty_kind(a), korb_ty_kind(b))
 /* == on an immediate lhs is identity whatever the rhs: one value for the site */

@@ -123,7 +123,7 @@ korb_prof_syms(struct korb_prof_walk *const w, const uint32_t *const ids, const 
 #include "node_prof.c"
 
 /* ---- counting (the collecting run) ---- */
-/* EXPERIMENT: the entry's count lives in head.hash_opt, as PGCOLD's does (unused until a bake computes Hopt) */
+/* the entry's count lives in head.hash_opt, unused until a bake computes Hopt (spec §3.1 says not shared: revisit for a JIT) */
 static RESULT
 korb_prof_count_entry(CTX *c, NODE *n, korb_value *slots)
 {

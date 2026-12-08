@@ -691,7 +691,7 @@ hash_node_opt(NODE *n)
 {
     if (!n) return 0;
     if (n->head.flags.has_hash_opt) return n->head.hash_opt;
-    /* a no_inline (or PGCOLD cold) child is reached through its dispatcher, so the parent's SD differs.  Merged only when
+    /* a no_inline (or cold) child is reached through its dispatcher, so the parent's SD differs.  Merged only when
      * set, so a tree without hints or marks hashes as Horg does (EXPERIMENT PGSITE: unhinted bodies keep SD_<Horg>) */
     node_hash_t h = (*n->head.kind->hopt_func)(n);
     if (n->head.flags.no_inline) h = hash_merge(h, hash_uint32(0xc01dc07u));
@@ -772,7 +772,6 @@ korb_spec_plan_check(NODE *e, node_hash_t a, uint32_t budget, unsigned *bad)
     if (a != c) bad[2]++;
     if (d == c) bad[3]++;
 }
-node_hash_t korb_hash_node(NODE *n) { return hash_node(n); }   /* EXPERIMENT PGSITE: Horg for main.c's PGSD-or-SD choice */
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
 {
@@ -781,16 +780,8 @@ korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
 void
 korb_ty_observe(CTX *c, NODE *n, unsigned lk, unsigned rk)
 {
-    struct korb_vm *const vm = c->vm;
-    if (!n->head.flags.ty_observed) {
-        n->head.flags.ty_observed = true; n->head.flags.ty_l = n->head.flags.ty_r = 0;
-        if (vm->ty_n == vm->ty_capa) {
-            vm->ty_capa = vm->ty_capa ? vm->ty_capa * 2 : 1024;
-            vm->ty_nodes = realloc(vm->ty_nodes, sizeof(*vm->ty_nodes) * vm->ty_capa);
-            if (!vm->ty_nodes) abort();
-        }
-        vm->ty_nodes[vm->ty_n++] = n;
-    }
+    (void)c;
+    if (!n->head.flags.ty_observed) { n->head.flags.ty_observed = true; n->head.flags.ty_l = n->head.flags.ty_r = 0; }
     n->head.flags.ty_l |= (uint8_t)(1u << (lk - 1)); n->head.flags.ty_r |= (uint8_t)(1u << (rk - 1));
 }
 /* EXPERIMENT PGSITE: the category a send / call site's cache puts this receiver in — 1 instance hit on an attr_reader,
@@ -807,16 +798,4 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
     korb_ty_observe(c, n, cat, 9);
-}
-void
-korb_tyhint_dump(const struct korb_vm *vm, const char *path)
-{
-    FILE *const f = fopen(path, "w");
-    if (!f) return;
-    for (uint32_t i = 0; i < vm->ty_n; i++) {
-        const NODE *const n = vm->ty_nodes[i];
-        fprintf(f, "%s\t%02x\t%02x\t%u\t%llu\n", n->head.kind->default_dispatcher_name, n->head.flags.ty_l, n->head.flags.ty_r, korb_tyhint_of(n),
-                (unsigned long long)n->head.hash_opt);   /* hash_opt = dispatch count under KORUBY_PGCOLD=count (no store) */
-    }
-    fclose(f);
 }

@@ -906,7 +906,6 @@ node_opt_mod(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
     (void)n;
     if (LIKELY(!c->basic_op_redefined)) {
         const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
         if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs))) {
             const korb_sword_t a = FIX2LONG(l), b = FIX2LONG(rhs);
             if (LIKELY(b != 0)) {
@@ -936,7 +935,6 @@ NODE_DEF
 node_opt_and(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) & FIX2LONG(rhs)));
     return korb_bitop_generic(c, slots, rhs, c->vm->mid_band, flink);
@@ -946,7 +944,6 @@ NODE_DEF
 node_opt_or(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) | FIX2LONG(rhs)));
     return korb_bitop_generic(c, slots, rhs, c->vm->mid_bor, flink);
@@ -956,7 +953,6 @@ NODE_DEF
 node_opt_xor(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs)))
         return RESULT_OK(LONG2FIX(FIX2LONG(l) ^ FIX2LONG(rhs)));
     return korb_bitop_generic(c, slots, rhs, c->vm->mid_bxor, flink);
@@ -1053,7 +1049,6 @@ node_opt_ltlt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value
 {
     (void)n;
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs))) {
         const korb_sword_t a = FIX2LONG(l), sh = FIX2LONG(rhs);
         if (LIKELY(sh >= 0 && sh < 62)) {
@@ -1076,7 +1071,6 @@ NODE_DEF
 node_opt_gtgt(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(!c->basic_op_redefined && FIXNUM_P(l) && FIXNUM_P(rhs))) {
         const korb_sword_t a = FIX2LONG(l), sh = FIX2LONG(rhs);
         if (LIKELY(sh >= 0 && sh < 63)) return RESULT_OK(LONG2FIX(a >> sh));   /* arithmetic shift */
@@ -1415,7 +1409,6 @@ node_opt_neq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value 
 {
     (void)n;
     const korb_value l = KORB_REF_GET(lhs);
-    KORB_TY_OBSERVE(c, n, l, rhs);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !c->basic_op_redefined))    /* two fixnums: != is identity */
         return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
     return korb_neq_generic(c, slots, l, rhs, flink);
@@ -1485,7 +1478,6 @@ node_caseeq(CTX *c, NODE *n, korb_value *slots, korb_ref wv@child, korb_value su
 {
     (void)n;
     const korb_value w = KORB_REF_GET(wv);
-    KORB_TY_OBSERVE(c, n, w, subj);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(FIXNUM_P(w) && FIXNUM_P(subj)) && LIKELY(!c->basic_op_redefined))
         return RESULT_OK(w == subj ? KORB_TRUE : KORB_FALSE);
     /* `when Klass` with the site's Module#=== cache and a heap value whose klass word it last answered for (KORB_KIND_MEMO;
@@ -4245,7 +4237,6 @@ node_opt_aset(CTX *c, NODE *n, korb_value *slots, uint64_t flink, korb_ref recv@
     (void)n;
     const korb_value r = KORB_REF_GET(recv);
     const korb_value iv = KORB_REF_GET(idx);
-    KORB_TY_OBSERVE(c, n, r, iv);   /* EXPERIMENT §13.4: count only */
     if (LIKELY(KORB_ARRAY_P(r) && KORB_PLAIN_BUILTIN(r) && FIXNUM_P(iv) && !c->vm->aref_redefined &&
                !(((const AroObjectHeader *)(uintptr_t)r)->flags & KORB_FL_FROZEN))) {   /* in range: in place; the rest shared (sdi27) */
         const KorbArray *const a = VAL2ARY(r);
