@@ -1866,7 +1866,8 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             if (fwd) idx = -1;
             if (idx < 0 && !fwd) return NULL;
             ire_node_t *n = ire_new(kind == REF_CALL ? IRE_SUBROUTINE : IRE_BACKREF);
-            if (fwd) {
+            /* a call by name is checked once the names are final: later groups may define it, or define it twice */
+            if (fwd || (kind == REF_CALL && ns < nend && !ref_all_digits(ns, nend) && *ns != '+' && *ns != '-')) {
                 if (q->n_fwd == q->cap_fwd) {
                     q->cap_fwd = q->cap_fwd ? q->cap_fwd * 2 : 4;
                     q->fwd_node = (struct ire_node **)realloc(q->fwd_node, (size_t)q->cap_fwd * sizeof *q->fwd_node);
@@ -3572,10 +3573,11 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
         }
     }
     for (int i = 0; i < q.n_fwd && !q.error; i++) {
-        int found = -1;
-        for (int j = 0; j < q.n_names && found < 0; j++)
-            if (q.name_len[j] == q.fwd_len[i] && memcmp(q.names[j], q.fwd_name[i], q.fwd_len[i]) == 0) found = q.name_idx[j];
+        int found = -1, hits = 0;
+        for (int j = 0; j < q.n_names; j++)
+            if (q.name_len[j] == q.fwd_len[i] && memcmp(q.names[j], q.fwd_name[i], q.fwd_len[i]) == 0) { if (hits++ == 0) found = q.name_idx[j]; }
         if (found < 0) re_error_nm(&q, "undefined name <", q.fwd_name[i], q.fwd_name[i] + q.fwd_len[i], "> reference");
+        else if (hits > 1) re_error_nm(&q, "multiplex definition name <", q.fwd_name[i], q.fwd_name[i] + q.fwd_len[i], "> call");
         else q.fwd_node[i]->u.sub.idx = found;
     }
     free(q.fwd_node); free(q.fwd_name); free(q.fwd_len);
