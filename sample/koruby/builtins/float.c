@@ -363,12 +363,22 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
 /* Comparable#between?(min, max): short-circuits like CRuby — compare to min
  * first, return false if self < min before ever touching max (so a bad max with
  * self already below min is NOT an error). */
+static RESULT korb_comparable_cmp(CTX *c, korb_value *slots, korb_value self, korb_value other, int *out);   /* fwd (set.c) */
 static RESULT korb_num_between(CTX *c, korb_value *slots, korb_value self, korb_value lo, korb_value hi) {
     int c1 = korb_cmp_full(c, self, lo);
-    if (UNLIKELY(c1 == 2)) return korb_raise_cmperr(c, slots, 0, self, lo, false);
+    if (UNLIKELY(c1 == 2)) {                           /* a user object bound: Integer#<=> coerces it (NaN <=> x is nil, no coerce) */
+        if (KORB_FLOAT_P(self) && isnan(korb_float_val(self))) return korb_raise_cmperr(c, slots, 0, self, lo, false);
+        slots[0] = self; slots[1] = hi;
+        CHECK(korb_comparable_cmp(c, slots + 2, self, lo, &c1));
+        self = slots[0]; hi = slots[1];
+        if (c1 == 2) return korb_raise_cmperr(c, slots, 0, self, lo, false);
+    }
     if (c1 < 0) return RESULT_OK(KORB_FALSE);
     int c2 = korb_cmp_full(c, self, hi);
-    if (UNLIKELY(c2 == 2)) return korb_raise_cmperr(c, slots, 0, self, hi, false);
+    if (UNLIKELY(c2 == 2)) {
+        CHECK(korb_comparable_cmp(c, slots, self, hi, &c2));
+        if (c2 == 2) return korb_raise_cmperr(c, slots, 0, self, hi, false);
+    }
     return RESULT_OK(c2 <= 0 ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_int_between(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -488,6 +498,7 @@ static RESULT korb_m_int_truncate(CTX *c, korb_value *slots, korb_ref self, korb
  * bound compared as a double rounds 2**63-1 up to 2**63 -- liquid's `slice`
  * filter clamps to exactly that and retried forever when clamp returned the
  * value unchanged.  2 = incomparable. */
+static RESULT korb_m_cmpbl_clamp(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (set.c) */
 static int korb_int_clamp_cmp(korb_value a, korb_value b) {
     if (FIXNUM_P(a) && FIXNUM_P(b)) { const korb_sword_t x = FIX2LONG(a), y = FIX2LONG(b); return (x > y) - (x < y); }
     if (KORB_INTEGER_P(a) && KORB_INTEGER_P(b)) return korb_int_cmp(a, b);
@@ -512,17 +523,18 @@ static RESULT korb_m_int_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     if (lo != KORB_NIL && hi != KORB_NIL) {            /* CRuby: min must be <= max */
         const int lh = korb_int_clamp_cmp(lo, hi);
+        if (UNLIKELY(lh == 2)) return korb_m_cmpbl_clamp(c, slots, self, a);   /* a user object bound: Comparable's <=> path */
         if (UNLIKELY(lh == 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     }
     const korb_value sv = KORB_REF_GET(self);
     if (lo != KORB_NIL) {                              /* nil bound = unbounded on that side */
         const int cl = korb_int_clamp_cmp(sv, lo);
-        if (UNLIKELY(cl == 2)) return korb_raise_cmperr(c, slots, 0, sv, lo, false);
+        if (UNLIKELY(cl == 2)) return korb_m_cmpbl_clamp(c, slots, self, a);
         if (cl < 0) return RESULT_OK(lo);
     }
     if (hi != KORB_NIL) {
         const int ch = korb_int_clamp_cmp(sv, hi);
-        if (UNLIKELY(ch == 2)) return korb_raise_cmperr(c, slots, 0, sv, hi, false);
+        if (UNLIKELY(ch == 2)) return korb_m_cmpbl_clamp(c, slots, self, a);
         if (ch > 0) return RESULT_OK(hi);
     }
     return RESULT_OK(KORB_REF_GET(self));
