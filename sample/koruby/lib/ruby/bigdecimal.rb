@@ -7,6 +7,10 @@
 # Non-finite values carry digits == 0 and a `special` tag.
 class BigDecimal < Numeric
   __undef_new(self)   # CRuby undefines BigDecimal.new: use Kernel#BigDecimal
+  class << self                                         # and allocate too (the internal constructor keeps its own)
+    alias_method :__allocate, :allocate
+    def allocate = raise(TypeError, "allocator undefined for BigDecimal")
+  end
   ROUND_UP          = 1
   ROUND_DOWN        = 2
   ROUND_HALF_UP     = 3
@@ -29,7 +33,7 @@ class BigDecimal < Numeric
   EXCEPTION_ZERODIVIDE = 16
   EXCEPTION_ALL       = 255
   BASE                = 1000000000
-  VERSION             = "4.1.2"
+  VERSION             = "4.1.3"
 
   # 20 significant digits is the default working precision for division and
   # other inexact operations (CRuby grows it from the operands' precision).
@@ -127,13 +131,15 @@ class BigDecimal < Numeric
       if special == :inf && (@@exceptions & EXCEPTION_INFINITY) != 0
         raise FloatDomainError, "Computation results in 'Infinity'"
       end
-      v = allocate
+      v = __allocate
       v.send(:__setup, sign, digits, exp, special)
       v
     end
 
     def __parse(str, strict)
+      raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}" if strict && /[.eEdD][^_]*\d_\s*\z/.match?(str.to_s)   # "1_" is fine, "1.5_" / "1e5_" are not (CRuby)
       s = str.to_s.strip.gsub(/(?<=\d)_(?=\d|\z)/, '')    # 12_345.67 like Float(); a trailing _ after a digit is dropped too (CRuby)
+      s = s.delete_prefix("#") if /\A#[+-]?\.?\d/.match?(s)   # CRuby ignores a leading # before a number
       m = /\A([+-]?)(Infinity|inf)\z/i.match(s) and
         return __new(m[1] == '-' ? -1 : 1, 0, 0, :inf)
       if /\ANaN\z/i.match?(s)
@@ -143,7 +149,7 @@ class BigDecimal < Numeric
       m = /\A([+-]?)(\d*)(?:\.(\d*))?(?:[eEdD]([+-]?\d+))?/.match(s)
       unless m && (!m[2].empty? || (m[3] && !m[3].empty?))
         raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}" if strict
-        return __new(1, 0, 0)
+        return __new(s.start_with?("-") ? -1 : 1, 0, 0)   # the sign survives as -0.0 (CRuby)
       end
       if strict && m.end(0) != s.length
         raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}"
@@ -472,8 +478,27 @@ class BigDecimal < Numeric
 
   def **(n)
     return BigDecimal.__new(1, 0, 0, :nan) if nan?
-    raise TypeError, "wrong argument type" unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(BigDecimal)
+    raise TypeError, "wrong argument type NilClass" if n.nil?
+    return power(n, 0) if n.is_a?(Rational)
+    unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(BigDecimal)
+      a, b = n.coerce(self)                              # String / Symbol / Complex: the operand decides (CRuby)
+      return a ** b
+    end
+    if n.is_a?(BigDecimal) && !n.finite?                 # an infinite / NaN exponent: decide by |self| against 1
+      return BigDecimal.__new(1, 0, 0, :nan) if n.nan?
+      raise Math::DomainError, "Result undefined for negative base raised to infinite power" if negative? && abs == 1
+      return BigDecimal("1") if abs == 1
+      big = zero? ? n < 0 : (abs > 1) == (n > 0)
+      return big ? BigDecimal.__new(1, 0, 0, :inf) : BigDecimal("0")
+    end
     n = n.to_i if n.is_a?(BigDecimal) && n == n.to_i
+    if n.is_a?(Integer) && n.bit_length > 40 && finite? # too big to loop: decide by |self| against 1
+      return BigDecimal("1") if abs == 1 && (n.even? || !negative?)
+      return BigDecimal("-1") if abs == 1
+      big = zero? ? n < 0 : (abs > 1) == (n > 0)
+      return BigDecimal.__new(negative? && n.odd? ? -1 : 1, 0, 0, :inf) if big
+      return BigDecimal("0")
+    end
     unless n.is_a?(Integer)
       return power(n, 0)                                 # a fractional exponent: exp(n·log(self)) at the default precision
     end
@@ -496,17 +521,19 @@ class BigDecimal < Numeric
   end
   # power(n, prec): like ** but rounded to prec significant digits (0 = the default); a fractional exponent is exp(n * log(self))
   def power(n, prec = nil)
+    raise ArgumentError, "#{n.inspect} can't be coerced into BigDecimal" unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(BigDecimal) || n.is_a?(Rational)
     return self ** n if prec.nil?
     raise ArgumentError, "Negative precision for power" if prec.is_a?(Integer) && prec < 0
     prec = __prec_arg(prec)
-    return self ** n if nan? || !finite?
-    nb = n.is_a?(BigDecimal) ? n : BigDecimal(n.to_s)
+    return self ** n if nan? || !finite? || (n.is_a?(BigDecimal) && !n.finite?)
+    digits = prec.zero? ? (n.is_a?(Rational) ? 48 : 32) : prec   # CRuby keeps 48 digits for a Rational exponent
+    nb = n.is_a?(BigDecimal) ? n : n.is_a?(Rational) ? BigDecimal(n, digits + 8) : BigDecimal(n.to_s)
     if nb == nb.to_i
       r = self ** nb.to_i
       return prec.zero? ? r : r.__round_sig(prec)
     end
+    raise Math::DomainError, "Computation results in complex number" if negative?
     require "bigdecimal/math"
-    digits = prec.zero? ? 32 : prec
     BigMath.exp(BigMath.log(self, digits + 4) * nb, digits + 4).__round_sig(digits)
   end
 
@@ -742,6 +769,12 @@ end
 # Kernel#BigDecimal(value, exception: true) — the public constructor.
 module Kernel
   def BigDecimal(value, precision = (omitted = true; 0), exception: true)
+    raise ArgumentError, "expected true or false as exception: #{exception.inspect}" unless exception == true || exception == false
+    raise TypeError, "no implicit conversion of String into Integer" if precision.is_a?(String)
+    if precision.is_a?(Integer) && precision < 0
+      raise ArgumentError, "negative precision" if exception
+      return nil
+    end
     case value
     when BigDecimal then value
     when Integer
@@ -753,9 +786,14 @@ module Kernel
       return BigDecimal.__new(value > 0 ? 1 : -1, 0, 0, :inf) if value.infinite?
       raise ArgumentError, "negative precision" if precision.to_i < 0
       raise ArgumentError, "precision too large." if precision.to_i > Float::DIG + 1
+      if precision.to_i > 0 && value.abs < Float::MIN    # a subnormal: the exact binary value, not the shortest digits (CRuby)
+        k = value.abs.to_r.denominator.bit_length - 1
+        ds = value.abs.to_r.numerator * 5**k
+        return BigDecimal.__new(value < 0 ? -1 : 1, ds, ds.to_s.length - k).__round_sig(precision.to_i, :half_even)
+      end
       v = BigDecimal.__parse(value.to_s, false)
       # no precision (bigdecimal 3.3+): the shortest digits, cut at 16 significant (CRuby truncates)
-      precision.to_i > 0 ? v.__round_sig(precision.to_i) : v.__round_sig(Float::DIG + 1, :truncate)
+      precision.to_i > 0 ? v.__round_sig(precision.to_i, :half_even) : v.__round_sig(Float::DIG + 1, :truncate)   # CRuby rounds a Float half-even
     when Rational                                        # precision 0: #div's own (bigdecimal 4: as `/`)
       if omitted
         raise ArgumentError, "can't omit precision for a Rational." if exception
@@ -763,11 +801,20 @@ module Kernel
       end
       raise ArgumentError, "negative precision" if precision.to_i < 0
       BigDecimal(value.numerator, 0).div(BigDecimal(value.denominator, 0), precision.to_i)
+    when Complex                                         # only a zero imaginary part converts (CRuby)
+      unless value.imaginary.zero?
+        raise ArgumentError, "Unable to make a BigDecimal from non-zero imaginary number" if exception
+        return nil
+      end
+      omitted ? BigDecimal(value.real, exception: exception) : BigDecimal(value.real, precision, exception: exception)
     when nil
       raise TypeError, "can't convert nil into BigDecimal" if exception
       nil
-    when String                                          # the digits as written: the precision is not applied (CRuby)
-      raise ArgumentError, "negative precision" if precision.to_i < 0
+    when String                                        # the digits as written: the precision is not applied (CRuby)
+      if value.include?("\0")
+        raise ArgumentError, "string contains null byte" if exception
+        return nil
+      end
       begin
         BigDecimal.__parse(value, true)
       rescue ArgumentError
@@ -778,7 +825,7 @@ module Kernel
       if value.respond_to?(:to_str)
         BigDecimal(value.to_str, precision, exception: exception)
       elsif exception
-        raise TypeError, "can't convert #{value.class} into BigDecimal"
+        raise TypeError, "can't convert #{value == true || value == false ? value.inspect : value.class} into BigDecimal"
       end
     end
   end
