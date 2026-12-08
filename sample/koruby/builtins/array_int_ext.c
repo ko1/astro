@@ -757,8 +757,25 @@ static RESULT korb_hash_pair_lambda_check(CTX *c, korb_value *slots, const NODE 
     const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
     const uint32_t reqc = var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt;
     if (var ? reqc <= 1 : reqc == 1) return RESULT_OK(KORB_NIL);
-    if (var && e->u.node_entry.opt_defaults != NULL && e->u.node_entry.rest_slot < 0) return RESULT_OK(KORB_NIL);   /* optional params only: keep the old leniency */
+    if (var && e->u.node_entry.opt_defaults != NULL && !(e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2))   /* optionals, no rest: a range */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 1, expected %u..%u)", reqc, (uint32_t)e->u.node_entry.params_cnt);
     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, var ? "wrong number of arguments (given 1, expected %u+)" : "wrong number of arguments (given 1, expected %u)", reqc);
+}
+/* A forwarded lambda gets ONE [k, v] pair: with an optional or rest param it binds the pair to the first (CRuby) */
+static inline uint32_t korb_hash_pair_np(NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    const uint32_t np = korb_entry_params_cnt(block);
+    if (LIKELY(np < 2 || def_env != KORB_BLK_FWD)) return np;
+    return KORB_PROC_P(*cself) && VAL2PROC(*cself)->is_lambda ? 1u : np;
+}
+/* Hash#map: a forwarded lambda with 2+ required params takes |k, v|, any other lambda the pair (CRuby) */
+static inline uint32_t korb_hash_splat_np(NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    const uint32_t np = korb_entry_params_cnt(block);
+    if (LIKELY(np < 2 || def_env != KORB_BLK_FWD || !KORB_PROC_P(*cself))) return np;
+    const KorbProc *const pp = VAL2PROC(*cself);
+    if (!pp->is_lambda || pp->iseq == NULL) return np;
+    const NODE *const e = pp->iseq;
+    const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
+    return (var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt) >= 2 ? 2u : 1u;
 }
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
@@ -1289,7 +1306,7 @@ static inline uint32_t korb_hash_adv_i(const KorbHash *const h, const uint32_t i
 static RESULT korb_m_hash_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, captured_self));
     HASH_REQ_BLOCK("flat_map");
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, captured_self);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     for (uint32_t i = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
@@ -1311,7 +1328,7 @@ static RESULT korb_m_hash_flat_map(CTX *c, korb_value *slots, korb_ref self, kor
 }
 static RESULT korb_m_hash_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     HASH_REQ_BLOCK("map");
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_splat_np(block, def_env, captured_self);
     if (block == KORB_BLK_CPROC && KORB_PROC_P(KORB_CSELF_VAL(captured_self))) {   /* &method(:m): m's arity decides (CRuby) */
         slots[0] = KORB_CSELF_VAL(captured_self);
         const RESULT ar = korb_send(c, slots + 1, korb_intern_lit(c->vm, "arity", 5), 0, 0);
@@ -1575,7 +1592,7 @@ static RESULT korb_hash_make_pair(CTX *c, korb_value *cursor, korb_value *kslot,
 static RESULT korb_m_hash_sort_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "sort_by", 7)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));        korb_ref vals = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 4));    korb_ref keys = KORB_REF_AT(&slots[1]);
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[2])) {
@@ -1648,7 +1665,7 @@ static RESULT korb_m_hash_minmax_by(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_hash_filter_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "filter_map", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     for (uint32_t i = 0; ; ) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
@@ -1665,7 +1682,7 @@ static RESULT korb_m_hash_filter_map(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_hash_partition(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "partition", 9)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));        korb_ref yes = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 4));    korb_ref no  = KORB_REF_AT(&slots[1]);
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[2])) {
@@ -1710,7 +1727,7 @@ static RESULT korb_m_hash_find(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_hash_find_all(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "find_all", 8)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[0])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
@@ -1871,7 +1888,7 @@ static RESULT korb_m_hash_min(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_hash_group_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     (void)a; if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "group_by", 8)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     slots[0] = UNWRAP(korb_hash_new(c, slots, 4));     korb_ref h = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[1])) {
         const KorbHash *hh = VAL2HASH(KORB_REF_GET(self));
@@ -1915,7 +1932,7 @@ static RESULT korb_m_hash_find_index(CTX *c, korb_value *slots, korb_ref self, k
         return RESULT_OK(KORB_NIL);
     }
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "find_index", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, cself);
     korb_sword_t idx = 0;                                /* the call count, not the slot (a delete compacts the slots) */
     for (uint32_t i = 0; ; idx++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
@@ -1932,7 +1949,7 @@ static RESULT korb_m_hash_count(CTX *c, korb_value *slots, korb_ref self, korb_s
     KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     CHECK(korb_hash_pair_lambda_check(c, slots, block, def_env, cself));
     if (block != NULL && KORB_SLICE_LEN(a) == 0) {   /* count { |k,v| ... } */
-        uint32_t np = korb_entry_params_cnt(block);
+        uint32_t np = korb_hash_pair_np(block, def_env, cself);
         korb_sword_t n = 0;
         for (uint32_t i = 0; ; ) {
             const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
