@@ -124,7 +124,7 @@ node_send(..., struct korb_inlcache *ic@ref, ...)
 - 値を求める関数（`korb_kind_of`、`korb_ic_calltype`）は body が呼ぶ普通の関数。ASTro には登録しない。
 - 初期値（走らせていないときに使う値）は `@kind_profile(名前 = 値)` で書ける。省略は 0 = `default` の道。
 - **koruby の今の実装（2026-12-08）とのずれ**:
-  - 算術・比較・`[]` の 11 ノード（`@kind_profile(ty)`）: interp が kind を読むのはビルドの切り替え `KORB_INTERP_KIND=1`（K1）のときだけで、既定は 0（K0、interp は読まない）。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
+  - 算術・比較・`[]` の 11 ノード（`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
   - 呼び出しの種類（node_call / node_send の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
   - 初期値の `= 値` の書き方は入れていない（全部 0）。
 
@@ -272,7 +272,7 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 - 段 2: していない（ASTroGen の共通部への切り出しもまだ。koruby_gen.rb と korb_prof.c の中）。
 - 段 3: 済み。算術・比較・`[]` の 11 ノードと node_call / node_send（呼び出しの種類）を `@kind_profile` に。`KORUBY_TYHINT` の経路は消した。ずれは §3.2 の注記。
 - 段 4: していない。
-- 既定（環境変数なし）では集める・焼く・使うのどれも動かない。K1（interp が kind を読む）を既定にするかは未決。
+- 既定（環境変数なし）では集める・焼く・使うのどれも動かない。interp は K1（kind を読み、外れたときだけ記録）が既定（user 2026-12-08 了承）。
 
 ## 12. 未決
 

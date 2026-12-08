@@ -2041,7 +2041,7 @@ void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, k
 #endif
 /* ---- @kind_profile (docs/profile_spec.md §3.2 / §4).  KORB_INTERP_KIND=1: the interp reads its slot and sees only misses ---- */
 #ifndef KORB_INTERP_KIND
-#define KORB_INTERP_KIND 0
+#define KORB_INTERP_KIND 1
 #endif
 #define KORB_KIND2(a, b) KORB_TY2(korb_ty_kind(a), korb_ty_kind(b))
 /* == on an immediate lhs is identity whatever the rhs: one value for the site */

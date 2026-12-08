@@ -46,7 +46,7 @@ KORUBY_PROFILE=app.prof ./koruby --pg-compile app.rb
 
 ## ビルドの切り替え
 
-- `KORB_INTERP_KIND`（node.h、既定 0）: 1 にすると interp が kind を読み、外れたときだけ記録する（`make CPPFLAGS_EXTRA=-DKORB_INTERP_KIND=1`）。0 では集める走行が kind を毎回観測する。焼いたコードは 0 と 1 で同じ。1 のとき interp は nbody で 46 → 42 ms、ほかは幅の内側（試作の README）。既定にするかは未決。
+- `KORB_INTERP_KIND`（node.h、既定 1、user 2026-12-08 了承）: interp が kind を読み、外れたときだけ記録する。0（`make CPPFLAGS_EXTRA=-DKORB_INTERP_KIND=0`）は interp が読まず、集める走行が kind を毎回観測する。焼いたコードは 0 と 1 で同じ。1 は interp の命令が +0.6〜1.8%（ベンチによる）、nbody は 46 → 42 ms（試作の README）。
 
 ## 制限
 
