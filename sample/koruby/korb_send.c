@@ -3312,6 +3312,8 @@ korb_send_user_fill(struct korb_vm *const vm, const korb_value klass)
     const uint32_t mids[3] = { vm->mid_send, vm->mid___send__, vm->mid_public_send };
     uint8_t bits = 0x80;
     for (int i = 0; i < 3; i++) if (korb_send_user_defined(vm, klass, mids[i]) != NULL) bits |= (uint8_t)(1u << i);
+    /* #send / #public_send are Kernel's: a BasicObject descendant has only #__send__, so they miss like any name */
+    if (vm->kernel_mod != KORB_NIL && !korb_class_has_ancestor(klass, vm->kernel_mod)) bits |= 1u | 4u;
     KorbClass *const k = VAL2CLASS(klass);
     k->send_user = bits; k->send_serial = vm->method_serial;
     return bits;
