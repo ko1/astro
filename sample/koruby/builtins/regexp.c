@@ -2679,6 +2679,9 @@ RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, 
         if (KORB_STRING_P(rv)) { const KorbString *rs = VAL2STR(rv); rn = rs->len; rep = malloc(rn ? rn : 1); memcpy(rep, korb_str_ptr(rs), rn);
                                  rep_enc = KORB_STR_ENC(rv); rep_asc = korb_str_ascii_only_p(c->vm, rv); }
         else if (KORB_HASH_P(rv)) { hashrep = rv; slots[2] = rv; }
+        else if (KORB_OBJECT_P(rv) && ({ const RESULT hr_ = korb_coerce_to_hash_x(c, slots + 3, &rv, true);   /* rb_check_hash_type before StringValue */
+                                          if (UNLIKELY(hr_.state != KORB_NORMAL)) { free(src); return hr_; }
+                                          hr_.value == KORB_TRUE; })) { hashrep = rv; slots[2] = rv; }
         else {                          /* coerce replacement via #to_str */
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
             if (KORB_OBJECT_P(rv) && korb_responds_to_coerce_p(c, slots + 3, &rv, to_str)) {
