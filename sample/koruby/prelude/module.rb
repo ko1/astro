@@ -440,8 +440,8 @@ end
 # main.c calls this once `main` exists (after the prelude).
 def Object.__korb_main_setup(main)
   main.singleton_class.class_eval do
-    def inspect = "main"
-    def to_s = "main"
+    def inspect = "main".b
+    def to_s = "main".b
     private def ruby2_keywords(*names) = ::Object.__send__(:ruby2_keywords, *names)
     %i[define_method private public using].each { |m| alias_method m, m; private m }   # the C ones, listed here
   end
