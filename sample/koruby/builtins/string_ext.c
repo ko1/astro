@@ -1869,20 +1869,19 @@ static void korb_sym_str_unbroken(const korb_value sv, const korb_slice a)
     if (KORB_SLICE_LEN(a) >= 1 && KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv)))
         KORB_STR_ENC_SET(sv, KORB_ENC_BINARY);
 }
+static RESULT korb_sym_case_src(CTX *c, korb_value *slots, korb_ref self);
+static RESULT korb_sym_case_intern(CTX *c, korb_value *slots, const korb_value str);
 static RESULT korb_m_sym_slice(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const char *nm = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
-    slots[0] = UNWRAP(korb_str_new(c, slots, nm, (uint32_t)strlen(nm)));
+    CHECK(korb_sym_case_src(c, slots, self));
     korb_sym_str_unbroken(slots[0], a);
     return korb_m_str_aref(c, slots + 1, KORB_REF_AT(&slots[0]), a);
 }
 static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_sym_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const char *nm = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
-    slots[0] = UNWRAP(korb_str_new(c, slots, nm, (uint32_t)strlen(nm)));
+    CHECK(korb_sym_case_src(c, slots, self));
     RESULT r = korb_m_str_succ(c, slots + 1, KORB_REF_AT(&slots[0]), a);   /* succ'd string */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    const KorbString *rs = VAL2STR(r.value);
-    return RESULT_OK(ID2SYM(korb_intern(c->vm, korb_str_ptr(rs), rs->len)));
+    return korb_sym_case_intern(c, slots, r.value);
 }
 static RESULT korb_m_str_swapcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 /* The Symbol's name as a String (its length and encoding kept), into slots[0]. */
