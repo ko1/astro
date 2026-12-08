@@ -6511,6 +6511,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             NODE *acc, *elem;
             WITH_CHAIN(tc, kind_node_ary_push.slot_count, (acc  = build_array(tc, an->elements.nodes, cnt - 1, (uint32_t)cnt),
                                                           elem = build_hash(tc, kh->elements.nodes, kh->elements.size, (uint32_t)kh->elements.size)));
+            bool only_splats = true;                     /* `[1, **{}]` is [1]: an empty one is elided */
+            for (size_t i = 0; i < kh->elements.size; i++)
+                if (!PM_NODE_TYPE_P(kh->elements.nodes[i], PM_ASSOC_SPLAT_NODE)) { only_splats = false; break; }
+            if (only_splats) return ALLOC_node_ary_push_kw(tc->na, acc, elem);
             return ALLOC_node_ary_push(tc->na, acc, elem);
         }
         return build_array(tc, an->elements.nodes, cnt, (uint32_t)cnt);
