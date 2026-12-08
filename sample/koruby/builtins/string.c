@@ -2214,6 +2214,11 @@ static RESULT korb_coerce_to_int_asked(CTX *c, korb_value *slots, korb_value *v,
     return RESULT_OK(KORB_TRUE);
 }
 static RESULT korb_coerce_to_int(CTX *c, korb_value *slots, korb_value *v) { return korb_coerce_to_int_x(c, slots, v, true); }
+/* rb_to_int (Integer#[] / digits): a Float goes through Float#to_int (FloatDomainError / Bignum), not NUM2LONG's RangeError */
+static RESULT korb_coerce_to_int_rb(CTX *c, korb_value *slots, korb_value *v) {
+    if (KORB_FLOAT_P(*v)) return korb_coerce_to_int_asked(c, slots, v, true);
+    return korb_coerce_to_int(c, slots, v);
+}
 /* If *v isn't an Array, try #to_ary; returns TRUE (with *v the Array) or FALSE (leaves *v). */
 /* nil_ok mirrors rb_check_array_type (CRuby's "check" family): a #to_ary that
  * answers nil means "not an Array", not a type error, and the caller falls back

@@ -929,6 +929,7 @@ typedef struct KorbClass {
     uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
     uint8_t  exc_builtin;            /* a builtin exception class (the table in korb_runtime.c), etype or not: a user #initialize on it is sent by korb_raise */
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
+    uint8_t  kernel_copy;            /* Kernel.dup (delegate.rb): its includers have #send / #public_send */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
     struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's (or a plain Struct class's built-in) new runs,

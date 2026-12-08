@@ -299,7 +299,7 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
     } else {
         korb_value iv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(iv, &i))) {                            /* coerce the bit index via #to_int */
-            RESULT cr = korb_coerce_to_int(c, slots, &iv);
+            RESULT cr = KORB_BIGNUM_P(selfv) ? korb_coerce_to_int(c, slots, &iv) : korb_coerce_to_int_rb(c, slots, &iv);   /* rb_big_aref is NUM2LONG */
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             selfv = KORB_REF_GET(self);                                    /* re-read: coercion may have moved a Bignum self */
             if (!korb_to_index(iv, &i)) {

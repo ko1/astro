@@ -9387,6 +9387,7 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     const KorbClass *const s = VAL2CLASS(slots[0]);
     d->is_module = s->is_module;
     d->is_data = s->is_data;
+    d->kernel_copy = s->kernel_copy || slots[0] == c->vm->kernel_mod;
     {   /* String.dup builds Strings: remember which builtin it copies */
         const enum korb_class b = korb_builtin_base_class(c->vm, slots[0]);
         d->dup_base = (b != KORB_NCLASS && b != KORB_C_OBJECT) ? (uint8_t)(b + 1) : 0;
@@ -17489,7 +17490,8 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *restrict psl
     if (LIKELY(KORB_PROC_P(pv)) || pv == KORB_NIL) return RESULT_OK(pv);
     const uint32_t to_proc = korb_intern_lit(c->vm, "to_proc", 7);
     const char *const pnm = korb_coerce_name(c, pv);   /* interned: outlives the dispatch */
-    if (UNLIKELY(!korb_responds_to_coerce_p(c, slots, &pv, to_proc))) {
+    /* CRuby's &obj calls an existing #to_proc without asking an overridden #respond_to? */
+    if (UNLIKELY(!korb_responds_to(c, pv, to_proc) && !korb_responds_to_coerce_p(c, slots, &pv, to_proc))) {
         /* rb_check_funcall: an own #method_missing (with the default #respond_to_missing?) is asked too */
         const korb_value k = korb_dispatch_class(c, pv);
         const struct korb_method *const mm = KORB_CLASS_P(k) ? korb_class_find_method(k, c->vm->mid_method_missing, NULL) : NULL;
@@ -19361,6 +19363,7 @@ static void korb_aseq_params(const KorbArithSeq *as, korb_value *beginv, korb_va
 
 static RESULT korb_time_make(CTX *c, korb_value *slots, korb_value cls, double epoch, bool utc);   /* fwd (time.c) — used by File::Stat */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — used by integer.c / float.c */
+static RESULT korb_coerce_to_int_rb(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — rb_to_int for Integer#digits */
 /* Regexp-pattern String operations live in builtins/regexp.c (included after
  * string.c); forward-declare the entry points string.c delegates to. */
 RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself);
