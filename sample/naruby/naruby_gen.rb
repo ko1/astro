@@ -26,6 +26,10 @@ class NaRubyNodeDef < ASTroGen::NodeDef
       3
     end
 
+    # children (@eval_seq's statements) get the same frame
+    def child_dispatch_args(slot, field) = "c, #{field}, fp"
+    def seq_return_expr(name) = "RESULT_OK(#{name})"
+
     # Override the framework's per-NODE-operand forward-decl emission.
     # The default writes `static inline RESULT <name>(...);` for every
     # NODE * operand, which is correct for ordinary children whose
@@ -50,6 +54,7 @@ class NaRubyNodeDef < ASTroGen::NodeDef
     # `astro_spec_dedup_has` to know whether the symbol is being
     # emitted in-file.
     def build_specializer
+      return super if seq_op   # the chain's SD is ASTroGen's
       child_nodes = []
       args = []
 
