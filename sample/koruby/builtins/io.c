@@ -501,7 +501,8 @@ static RESULT korb_io_slow_wait(CTX *c, korb_value *slots, KorbIORep *const rep,
 #if KORB_BLOP_ENGINE == 2
 static void *korb_io_rbuf_dst(void *rep);   /* fwd */
 #endif
-static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+/* errfn: the CRuby function a failed read(2) is reported from (NULL: io_fillbuf, which also shows the fd). */
+static uint32_t korb_io_fill_fn(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr, const char *const errfn) {
     if (rep->rpos < rep->rlen) return rep->rlen - rep->rpos;
     rep->rpos = rep->rlen = rep->cvt = 0;
     if (UNLIKELY(!korb_io_open_p(rep)) || rep->fd == KORB_IO_FD_MEM || rep->eof) return 0;
@@ -556,7 +557,7 @@ static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
              * not EOF — swallowing it made `File.open(dir).read` return nil */
             if (perr && c != NULL && !korb_io_would_block(errno)) {
                 char wb[PATH_MAX + 32];
-                *perr = korb_raise_errno(c, slots, errno, "io_fillbuf", korb_io_err_where(rep, true, wb, sizeof wb));
+                *perr = korb_raise_errno(c, slots, errno, errfn ? errfn : "io_fillbuf", korb_io_err_where(rep, errfn == NULL, wb, sizeof wb));
             }
             return 0;
         }
@@ -564,6 +565,9 @@ static uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, 
         rep->rlen = (uint32_t)n;
         return rep->rlen;
     }
+}
+static inline uint32_t korb_io_fill_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
+    return korb_io_fill_fn(c, slots, rep, perr, NULL);
 }
 
 /* One byte, or -1 at EOF.  Parks rather than stalling when the stream can. */
@@ -598,8 +602,9 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_p(CTX *c, korb_value
         if (rep->rlen > rep->rpos) return rep->rlen - rep->rpos;   /* else the chunk was a lone skipped \n: read on */
     }
 }
-#define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) \
-    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_p((c_), (slots_), (rep_), (perr_)))
+#define KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, fn_) \
+    (UNLIKELY((rep_)->univ || (rep_)->rconv) ? korb_io_fill_text_p((c_), (slots_), (rep_), (perr_)) : korb_io_fill_fn((c_), (slots_), (rep_), (perr_), (fn_)))
+#define KORB_IO_FILL_TXT(c_, slots_, rep_, perr_) KORB_IO_FILL_TXT_FN(c_, slots_, rep_, perr_, NULL)
 /* The converting fill: rbuf holds converted text only.  When it runs dry, convert the raw
  * bytes waiting (reading more when they end inside a character); an error found
  * while converting is raised after the text before it has been read, as CRuby does. */
@@ -989,7 +994,8 @@ static RESULT korb_io_read_all_bytes(CTX *c, korb_value *slots, KorbIORep *rep) 
     uint32_t len = 0;
     RESULT err = RESULT_OK(KORB_NIL);
     for (;;) {
-        const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);   /* may park → may GC */
+        const uint32_t avail = LIKELY(!rep->univ && !rep->rconv) ? korb_io_fill_fn(c, slots + 1, rep, &err, "io_fread")   /* may park → may GC */
+                                                                 : korb_io_fill_text_p(c, slots + 1, rep, &err);
         if (UNLIKELY(err.state != KORB_NORMAL)) {         /* a timeout: what was read stays in the stream (CRuby) */
             if (rep->timed_out && len > 0) (void)korb_io_unget(rep, korb_str_ptr(VAL2STR(KORB_REF_GET(sref))), len);
             rep->timed_out = 0;
@@ -1803,14 +1809,15 @@ korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, str
             if (i < avail) break;
         }
     }
-    if (KORB_IO_FILL_TXT(c, slots, rep, &err) == 0)
+    const char *const errfn = la->slurp ? "io_fread" : NULL;   /* gets(nil) / readlines(nil) read it all like IO#read */
+    if (KORB_IO_FILL_TXT_FN(c, slots, rep, &err, errfn) == 0)
         return UNLIKELY(err.state != KORB_NORMAL) ? err : RESULT_OK(KORB_NIL);
     slots[0] = (korb_value)korb_str_alloc(c, slots, 0);
     const korb_ref sref = KORB_REF_AT(&slots[0]);
     uint32_t len = 0;
     bool hit_sep = false;
     for (;;) {
-        const uint32_t avail = KORB_IO_FILL_TXT(c, slots + 1, rep, &err);
+        const uint32_t avail = KORB_IO_FILL_TXT_FN(c, slots + 1, rep, &err, errfn);
         if (UNLIKELY(err.state != KORB_NORMAL)) return err;
         if (avail == 0) break;
         uint32_t take = avail;
@@ -3535,7 +3542,7 @@ static RESULT korb_m_io_readpartial(CTX *c, korb_value *slots, korb_ref self, ko
         KORB_CHECK_FROZEN(c, slots + 1, slots[0]);
     const bool locked = rep->rpos >= rep->rlen && korb_io_buf_lock(slots[0]);   /* only a read that may park */
     RESULT err = RESULT_OK(KORB_NIL);
-    const uint32_t avail = korb_io_fill_p(c, slots + 1, rep, &err);   /* may park → may GC */
+    const uint32_t avail = korb_io_fill_fn(c, slots + 1, rep, &err, "io_getpartial");   /* may park → may GC */
     korb_io_buf_unlock(slots[0], locked);
     korb_io_clear_buf(slots[0]);                                  /* CRuby empties it before the read can fail */
     if (UNLIKELY(err.state != KORB_NORMAL)) return err;
@@ -3643,7 +3650,7 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
                        : RESULT_OK(ID2SYM(korb_intern_lit(c->vm, "wait_readable", 13)));
         korb_io_clear_buf(slots[0]);
         if (e == EBADF) KORB_IO_NEED_READ(c, slots + 1, self);   /* a write-only File: IOError, not EBADF (CRuby) */
-        return korb_raise_errno(c, slots + 1, e, "read", "");
+        return korb_raise_errno(c, slots + 1, e, "io_getpartial", rep->path ? rep->path : "");
     }
     if (n == 0) {
         rep->eof = 1;
