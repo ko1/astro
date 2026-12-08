@@ -616,8 +616,9 @@ static RESULT korb_m_int_digits(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value bv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(bv, &base))) {       /* coerce the radix via #to_int (before self is read) */
-            RESULT cr = korb_coerce_to_int(c, slots, &bv);
+            RESULT cr = korb_coerce_to_int_rb(c, slots, &bv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (KORB_BIGNUM_P(bv)) { slots[0] = bv; return korb_m_int_digits(c, slots + 1, self, KORB_SLICE_MAKE(&slots[0], 1)); }   /* 1e30.to_int */
             if (!korb_to_index(bv, &base)) return korb_raise_no_int(c, slots, bv);
         }
         if (base < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative radix");

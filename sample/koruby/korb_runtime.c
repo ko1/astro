@@ -19363,6 +19363,7 @@ static void korb_aseq_params(const KorbArithSeq *as, korb_value *beginv, korb_va
 
 static RESULT korb_time_make(CTX *c, korb_value *slots, korb_value cls, double epoch, bool utc);   /* fwd (time.c) — used by File::Stat */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — used by integer.c / float.c */
+static RESULT korb_coerce_to_int_rb(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — rb_to_int for Integer#digits */
 /* Regexp-pattern String operations live in builtins/regexp.c (included after
  * string.c); forward-declare the entry points string.c delegates to. */
 RESULT korb_re_str_gsub(CTX *c, korb_value *slots, korb_ref self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself);
