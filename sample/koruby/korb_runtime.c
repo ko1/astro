@@ -17604,6 +17604,7 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
 static uint32_t korb_entry_post_cnt(NODE *entry)  { return entry->u.node_entry.post_cnt; }    /* trailing required params */
 /* 1 when the entry has a required keyword (CRuby counts it as one more positional in arity) */
 static uint32_t korb_entry_req_kw_cnt(NODE *entry) {
+    if (entry == KORB_BLK_CPROC) return 0;   /* a method / symbol proc has no entry */
     const struct korb_kw_info *const kw = (const struct korb_kw_info *)entry->u.node_entry.kw_info;
     for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) return 1;
     return 0;
