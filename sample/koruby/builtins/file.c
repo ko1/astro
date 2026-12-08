@@ -1613,8 +1613,13 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
      * meant to leave the rest of the file alone */
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the offset's #to_int may GC */
     CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF));
-    if (UNLIKELY(!korb_mode_writable(oa.mode)))
+    if (UNLIKELY(!korb_mode_writable(oa.mode))) {      /* CRuby opens first (ENOENT), then the write fails */
+        uint32_t rl; const char *const rpath = korb_str_cstr_len(slots[0], &rl);
+        const int rfd = open(rpath, (oa.mflags >= 0 ? oa.mflags : O_RDONLY) | (oa.xflags > 0 ? oa.xflags : 0), 0666);
+        if (rfd < 0) return korb_raise_errno_enc(c, slots + 1, errno, "rb_sysopen", rpath, KORB_STR_ENC(slots[0]));
+        close(rfd);
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
+    }
     slots[1] = KORB_SLICE_GET(a, 1);
     if (!KORB_STRING_P(slots[1])) {                    /* CRuby writes obj.to_s */
         RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);

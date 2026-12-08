@@ -23,7 +23,7 @@ module Enumerable
   end
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
   def map(&blk)
-    return __to_enum_sized(:map) unless blk
+    return __to_enum_sized(__callee__) unless blk
     r = []
     case blk.arity
     when 1 then each { |a| r << blk.call(a) }
@@ -37,7 +37,7 @@ module Enumerable
   # filter methods pass the GATHERED element (a single Array when each yields
   # multiple) to the block; the block auto-splats by its arity. (map/flat_map
   # spread instead: a 1-arg block gets the first value.)
-  def select(&blk); return __to_enum_sized(:select) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e if blk.call(e) }; r; end
+  def select(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e if blk.call(e) }; r; end
   alias filter select
   alias find_all select
   def reject(&blk); return __to_enum_sized(:reject) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless blk.call(e) }; r; end
@@ -61,8 +61,8 @@ module Enumerable
   # chain(*others) → an Enumerator over self's elements followed by each other's.
   # (koruby's Enumerator is eager, so this materializes; fine for finite sources.)
   def chain(*others) = Enumerator::Chain.new(self, *others)
-  def flat_map(&blk); return __to_enum_sized(:flat_map) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); v.each { |e| r << e }; elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); ary.each { |e| r << e }; elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{v.class} into Array (#{v.class}#to_ary gives #{ary.class})"; end; else; r << v; end }; r; end
-  def find(ifnone = nil, &blk); return __to_enum_sized(:find, ifnone) unless blk; res = nil; found = false; sp = __fb_spread?(blk); each { |*a| e = a.size <= 1 ? a[0] : a; if (sp ? __fbc(blk, a) : blk.call(e)); res = e; found = true; break; end }; found ? res : (ifnone ? ifnone.call : nil); end
+  def flat_map(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); v.each { |e| r << e }; elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); ary.each { |e| r << e }; elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{v.class} into Array (#{v.class}#to_ary gives #{ary.class})"; end; else; r << v; end }; r; end
+  def find(ifnone = (no_arg = true; nil), &blk); return (no_arg ? __to_enum_sized(__callee__) : __to_enum_sized(__callee__, ifnone)) unless blk; res = nil; found = false; sp = __fb_spread?(blk); each { |*a| e = a.size <= 1 ? a[0] : a; if (sp ? __fbc(blk, a) : blk.call(e)); res = e; found = true; break; end }; found ? res : (ifnone ? ifnone.call : nil); end
   alias detect find
   def to_a(*args, **kw)
     r = []
@@ -290,11 +290,11 @@ module Enumerable
   def none?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| return false if pt === x }; elsif blk; hit = false; each { |*ar| if blk.call(*ar); hit = true; break; end }; return !hit; else; __each_el { |x| return false if x }; end; true; end
   def one?(*a, &blk); raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0..1)" if a.size > 1; n = 0; if a.size > 0; warn("given block not used", uplevel: 1) if blk; pt = a[0]; __each_el { |x| (n += 1; break if n > 1) if pt === x }; elsif blk; each { |*ar| (n += 1; break if n > 1) if blk.call(*ar) }; else; __each_el { |x| (n += 1; break if n > 1) if x }; end; n == 1; end
   private def __korb_cycle_count(n) = __as_int(n)
-  def cycle(n = nil, &blk)                                          # delegate to Array#cycle (break handled there)
+  def cycle(n = (no_n = true; nil), &blk)                           # delegate to Array#cycle (break handled there)
     # no block → Enumerator (each not called until iterated); its size is the
     # receiver's times n, or Infinity when cycling forever
     unless blk
-      return to_enum(:cycle, n) { m = n.nil? ? nil : __korb_cycle_count(n)   # the count first, as enum_cycle_size
+      return to_enum(:cycle, *(no_n ? [] : [n])) { m = n.nil? ? nil : __korb_cycle_count(n)   # the count first, as enum_cycle_size
                                   s = respond_to?(:size) ? size : nil
                                   next nil if s.nil?
                                   next 0 if s == 0                 # nothing to cycle → 0, even forever

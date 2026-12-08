@@ -493,6 +493,10 @@ class Enumerator
   def lazy
     l = __lazy_c
     l.instance_variable_set(:@__lazy_src_enum, self) if !l.equal?(self) && l.class == Enumerator::Lazy && __enum_mode == 0
+    if !l.equal?(self) && l.class == Enumerator::Lazy && __enum_mode != 0   # lazyenum_size: the enumerator's own size (cycle / each_entry / generator)
+      src = self
+      l.instance_variable_set(:@__lazy_size, -> { src.size })
+    end
     l
   end
 end
@@ -545,7 +549,7 @@ class Enumerator::Lazy
   # Enumerator の mode で表すので、eager な Enumerator を作り直す。
   def eager
     src = self
-    Enumerator.new(-> { src.size }) { |y| src.each { |*a| y.yield(*a) } }
+    ::Kernel.instance_method(:to_enum).bind_call(src, :each) { src.size }   # #inspect shows the Lazy (CRuby)
   end
 end
 
@@ -759,7 +763,11 @@ class Enumerator::Lazy
     raise ArgumentError, "invalid slice size" unless n > 0
     unless b
       src = self
-      return __lazy_gen(nil, [:each_slice, n]) { |y| src.each_slice(n) { |s| y << s } }
+      sz = lambda do                            # CRuby's enum_each_slice_size
+        z = src.size
+        z.nil? || (z.is_a?(Float) && z.infinite?) ? z : (z + n - 1) / n
+      end
+      return __lazy_gen(sz, [:each_slice, n]) { |y| src.each_slice(n) { |s| y << s } }
     end
     s = []
     each { |*vs| s << (vs.size <= 1 ? vs[0] : vs); (b.call(s); s = []) if s.size == n }
@@ -771,7 +779,11 @@ class Enumerator::Lazy
     raise ArgumentError, "invalid size" unless n > 0
     unless b
       src = self
-      return __lazy_gen(nil, [:each_cons, n]) { |y| src.each_cons(n) { |x| y << x } }
+      sz = lambda do                            # CRuby's enum_each_cons_size
+        z = src.size
+        z.nil? || (z.is_a?(Float) && z.infinite?) ? z : (z - n + 1 > 0 ? z - n + 1 : 0)
+      end
+      return __lazy_gen(sz, [:each_cons, n]) { |y| src.each_cons(n) { |x| y << x } }
     end
     buf = []
     each { |*vs| buf << (vs.size <= 1 ? vs[0] : vs); (b.call(buf.dup); buf.shift) if buf.size == n }
@@ -785,12 +797,12 @@ class Enumerator::Lazy
   def each_with_object(o, &b)
     return super if b
     src = self
-    __lazy_gen { |y| src.each_with_object(o) { |x, m| y << [x, m] } }
+    __lazy_gen(-> { src.size }) { |y| src.each_with_object(o) { |x, m| y << [x, m] } }
   end
   def with_object(o, &b)
     return super if b
     src = self
-    __lazy_gen { |y| src.with_object(o) { |x, m| y << [x, m] } }
+    __lazy_gen(-> { src.size }) { |y| src.with_object(o) { |x, m| y << [x, m] } }
   end
   # lazy_with_index: the value and its index go on as one [v, i]; with a block,
   # the block sees each pair and the value passes through unchanged

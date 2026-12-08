@@ -881,8 +881,21 @@ const char *korb_enum_called_name(const CTX *c, const korb_value recv, const cha
     return meth;
 }
 /* build the inspect desc "#<Enumerator: RECV:meth(args)>" (no koruby alloc during print). */
+static RESULT korb_enum_desc_fmt(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args);
 static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args) {
     meth = korb_enum_called_name(c, recv, meth);
+    if (KORB_SLICE_LEN(args) == 0 && KORB_OBJECT_P(recv)) {   /* the receiver's #inspect (Struct etc.) runs at Enumerator#inspect, not here (CRuby) */
+        slots[0] = recv;
+        slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 3));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), ID2SYM(korb_intern_lit(c->vm, "__enum_desc", 11))));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+        return RESULT_OK(slots[2]);
+    }
+    return korb_enum_desc_fmt(c, slots, recv, meth, args);
+}
+static RESULT korb_enum_desc_fmt(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args) {
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
     if (ms) {
         const uint32_t n = KORB_SLICE_LEN(args);
@@ -1028,6 +1041,10 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value *slots, korb_ref self, korb
     (void)a;
     korb_value d = SELF_ENUM->desc;
     if (KORB_STRING_P(d)) return RESULT_OK(d);
+    if (!SELF_ENUM->lazy && KORB_ARRAY_P(d) && VAL2ARY(d)->len == 3 && korb_ary_ptr(VAL2ARY(d))[0] == ID2SYM(korb_intern_lit(c->vm, "__enum_desc", 11))) {
+        const char *const mn = korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(VAL2ARY(d))[2]));
+        return korb_enum_desc_fmt(c, slots, korb_ary_ptr(VAL2ARY(d))[1], mn, KORB_SLICE_MAKE(NULL, 0));
+    }
     char nm[192];                                     /* the real class: Enumerator::Lazy prints as itself */
     korb_class_qname_into(c, korb_dispatch_class(c, KORB_REF_GET(self)), nm, sizeof nm);
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
