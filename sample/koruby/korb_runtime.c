@@ -1839,6 +1839,17 @@ korb_num_to_d(korb_value v, double *out)
     return false;
 }
 
+/* NUM2DBL / Float(): a Rational with a Bignum part is num.to_f / den.to_f (rat2dbl_without_to_f), not the exact Rational#to_f */
+static bool
+korb_num2dbl_conv(const korb_value v, double *out)
+{
+    if (UNLIKELY(KORB_RATIONAL_P(v)) && UNLIKELY(!FIXNUM_P(VAL2RAT(v)->num) || !FIXNUM_P(VAL2RAT(v)->den))) {
+        double n, d;
+        if (korb_num_to_d(VAL2RAT(v)->num, &n) && korb_num_to_d(VAL2RAT(v)->den, &d)) { *out = n / d; return true; }
+    }
+    return korb_num_to_d(v, out);
+}
+
 /* Index coercion: Integer as-is, Float truncated via to_int (CRuby Array#[] etc). */
 static inline bool
 korb_to_index(korb_value v, korb_sword_t *out)
@@ -27021,7 +27032,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_FLOAT_P(a0)) return RESULT_OK(a0);
     if (FIXNUM_P(a0)) return korb_float_new(c, slots, (double)FIX2LONG(a0));
     if (KORB_BIGNUM_P(a0)) return korb_float_new(c, slots, korb_big_to_d(a0));
-    if (KORB_RATIONAL_P(a0)) { double d; (void)korb_num_to_d(a0, &d); return korb_float_new(c, slots, d); }
+    if (KORB_RATIONAL_P(a0)) { double d; (void)korb_num2dbl_conv(a0, &d); return korb_float_new(c, slots, d); }
     if (KORB_STRING_P(a0)) {
         if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(a0))))   /* rb_must_asciicompat raises even with exception: false */
         {

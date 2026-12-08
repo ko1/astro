@@ -1030,11 +1030,24 @@ static bool korb_md_key_enc_ok(CTX *c, korb_value mdv, korb_value k) {
 /* IndexError for an unknown group name; a NUL in the name shows as `\0` (CRuby) */
 static RESULT korb_idx_name_err(CTX *c, korb_value *slots, const char *nm, uint32_t nl);
 static RESULT korb_idx_name_err_k(CTX *c, korb_value *slots, const char *nm, uint32_t nl, const korb_value key) {
-    /* a key in a non-ASCII-compatible encoding (UTF-16 "a" is bytes a\0): CRuby shows its characters, which for ASCII
-     * names are the bytes without the NULs */
-    if (KORB_STRING_P(key) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(key))) {
-        char buf[256]; uint32_t o = 0;
-        for (uint32_t i = 0; i < nl && o < sizeof buf; i++) if (nm[i] != '\0') buf[o++] = nm[i];
+    if (KORB_STRING_P(key) && KORB_STR_ENC(key) != KORB_ENC_UTF8) {
+        /* rb_str_inspect style: a valid char of a Unicode encoding is \uXXXX, of another multibyte one \x{CP}, else \xNN */
+        const uint32_t senc = KORB_STR_ENC(key);
+        const bool acompat = korb_enc_ascii_compat_idx(c->vm, senc);
+        char buf[1024]; size_t o = 0;
+        for (uint32_t i = 0; i < nl && o + 24 < sizeof buf; ) {
+            const unsigned char b = (unsigned char)nm[i];
+            if (acompat && b < 0x80) { if (b == '\0') { buf[o++] = '\\'; buf[o++] = '0'; } else buf[o++] = (char)b; i++; continue; }
+            const uint32_t cl = korb_str_char_bytes(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i);
+            if (cl >= (acompat ? 2u : 1u) && i + cl <= nl && korb_enc_bytes_valid(c->vm, senc, nm + i, cl)) {
+                uint32_t ul; const uint32_t cp = korb_enc_codepoint_at(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i, &ul);
+                if (cp == 0) { buf[o++] = '\\'; buf[o++] = '0'; }
+                else if (cp < 0x80) buf[o++] = (char)cp;
+                else if (!acompat) o += (size_t)snprintf(buf + o, sizeof buf - o, cp < 0x10000 ? "\\u%04X" : "\\u{%X}", cp);
+                else o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x{%X}", cp);
+                i += cl;
+            } else { o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x%02X", b); i++; }
+        }
         return korb_raise(c, slots, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
     }
     return korb_idx_name_err(c, slots, nm, nl);

@@ -1437,16 +1437,8 @@ static bool korb_mode_writable(const char *m) { return m[0] == 'w' || m[0] == 'a
 static RESULT korb_io_int_arg(CTX *c, korb_value *slots, korb_value v, bool *given, korb_sword_t *out) {
     *given = false;
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
-    if (korb_to_index(v, out)) { *given = true; return RESULT_OK(KORB_NIL); }   /* a Fixnum, or a Bignum that still fits a long (2**63-1) */
-    if (KORB_BIGNUM_P(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (!KORB_OBJECT_P(v) || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
-        return korb_raise_no_int(c, slots, v);
-    slots[0] = v;
-    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (!FIXNUM_P(r.value))
-        return korb_raise_no_int(c, slots + 1, slots[0]);   /* the send may have moved v */
-    *out = FIX2LONG(r.value); *given = true;
+    CHECK(korb_num2long(c, slots, v, out));   /* #to_int, Rational, Bignum / Float RangeError, CRuby's messages */
+    *given = true;
     return RESULT_OK(KORB_NIL);
 }
 
@@ -1710,20 +1702,10 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
     }
     if (lim != KORB_NIL) {
         korb_sword_t n2;
-        if (UNLIKELY(KORB_BIGNUM_P(lim)))
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
         if (FIXNUM_P(lim)) n2 = FIX2LONG(lim);
-        else if (!korb_to_index(lim, &n2)) {
-            if (!KORB_OBJECT_P(lim) || !korb_responds_to(c, lim, korb_intern_lit(c->vm, "to_int", 6)))
-                return korb_raise_no_int(c, slots, lim);
-            slots[0] = lim;
-            const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (!FIXNUM_P(ir.value))
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-            n2 = FIX2LONG(ir.value);
-        }
-        o->limit = n2 < 0 ? -1 : n2;                                   /* a negative limit means "no limit" */
+        else CHECK(korb_num2long(c, slots, lim, &n2));   /* rb_num2long: #to_int, Rational, CRuby's messages */
+        if (n2 > INT32_MAX) n2 = INT32_MAX;              /* no String is longer; the readers cast the limit to uint32 */
+        o->limit = n2 < 0 ? -1 : n2;                                  /* a negative limit means "no limit" */
         if (sep != KORB_UNDEF) sep = KORB_SLICE_GET(a, from);      /* from the args: re-read, the #to_int above ran Ruby */
     }
     if (sep == KORB_NIL) { o->slurp = true; slots[0] = KORB_NIL; return RESULT_OK(KORB_NIL); }

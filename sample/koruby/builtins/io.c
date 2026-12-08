@@ -1058,14 +1058,7 @@ static void korb_io_class_name(CTX *c, korb_value v, char *const buf, size_t sz)
  * must re-read any korb_value they still need afterwards. */
 static RESULT korb_io_arg_int(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_TRUE);
-    if (UNLIKELY(KORB_BIGNUM_P(v)))                    /* an Integer, just not one that fits a C off_t */
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    const char *const cls = korb_coerce_name(c, v);    /* capture before dispatch (v may move) */
-    korb_value t = v;
-    const RESULT r = korb_coerce_to_int(c, slots, &t);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (UNLIKELY(r.value != KORB_TRUE) || !korb_to_index(t, out))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
+    CHECK(korb_num2long(c, slots, v, out));            /* rb_num2long: #to_int, Rational, its RangeError / TypeError messages */
     return RESULT_OK(KORB_TRUE);
 }
 
@@ -2402,7 +2395,7 @@ static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_s
             whence = (int)w;
         }
     }
-    if (UNLIKELY(KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))))       /* wider than off_t */
+    if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0))))   /* wider than off_t */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     korb_sword_t off;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));
@@ -2427,7 +2420,7 @@ static RESULT korb_m_io_sysseek(CTX *c, korb_value *slots, korb_ref self, korb_s
         const int e = errno;
         return rep->path ? korb_raise_errno(c, slots, e, "rb_io_sysseek", rep->path) : korb_raise_errno(c, slots, e, NULL, NULL);
     }
-    return RESULT_OK(LONG2FIX((korb_sword_t)r));
+    return korb_intptr_to_val(c, slots, (korb_sword_t)r);
 }
 
 /* IO#fsync / #fdatasync — flush our buffer, then ask the kernel. */
@@ -3242,6 +3235,9 @@ static RESULT korb_m_io_ungetc(CTX *c, korb_value *slots, korb_ref self, korb_sl
     a = KORB_SLICE_MAKE(&slots[0], 1);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     const korb_value v = KORB_SLICE_GET(a, 0);
+    korb_sword_t bl;
+    if (UNLIKELY(KORB_BIGNUM_P(v) && korb_to_index(v, &bl)))   /* an Integer past a Fixnum but inside a long: FIX2UINT's RangeError */
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'unsigned int'", (long)bl, bl < 0 ? "small" : "big");
     if (FIXNUM_P(v)) {                                /* a codepoint, in the external encoding (rb_enc_uint_chr) */
         const korb_sword_t cp = FIX2LONG(v);
         if (UNLIKELY(cp > (korb_sword_t)UINT32_MAX || cp < -(korb_sword_t)UINT32_MAX))   /* FIX2UINT */
