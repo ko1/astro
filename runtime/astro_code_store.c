@@ -24,6 +24,7 @@
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
+#include <errno.h>
 #include <inttypes.h>
 #include "astro_code_store.h"
 
@@ -120,9 +121,16 @@ astro_spec_dedup_clear(void)
 #define ASTRO_SD_MAX_HOLES 20000u   // an entry past this is not baked (see astro_cs_compile)
 static uint32_t astro_spec_budget;
 
-// EXPERIMENT PGCOLD: the embedder's profile says this node never ran — leave it to its dispatcher, as the budget does.
+// the embedder's profile says this node is cold — leave it to its dispatcher, as the budget does.
 #ifndef ASTRO_SPEC_SKIP
 #define ASTRO_SPEC_SKIP(n) false
+#endif
+// profile spec §6: an embedder's ASTRO_SPEC_PLAN fixes a keyed entry's no_inline choices before its key; SPECIALIZE then only reads them.
+#ifdef ASTRO_SPEC_PLAN
+static bool astro_spec_planned;
+#else
+#define astro_spec_planned false
+#define ASTRO_SPEC_PLANNED_IND(n) false
 #endif
 
 void
@@ -153,7 +161,7 @@ SPECIALIZE(FILE *fp, NODE *n)
             // outer specialization eventually loads its SD_.
             n->head.flags.no_inline = true;
         }
-        else if (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n)) {
+        else if (astro_spec_planned ? ASTRO_SPEC_PLANNED_IND(n) : (astro_spec_budget == 0 || ASTRO_SPEC_SKIP(n))) {
             n->head.flags.no_inline = true;
         }
         else {
@@ -709,6 +717,20 @@ hopt_index_lookup(node_hash_t key, node_hash_t *hopt_out)
     return true;
 }
 
+uint32_t astro_cs_hopt_index_count(void) { return astro_cs_hopt_index.size; }
+
+void
+astro_cs_hopt_index_reset(void)
+{
+    free(astro_cs_hopt_index.entries);
+    astro_cs_hopt_index.entries = NULL;
+    astro_cs_hopt_index.size = astro_cs_hopt_index.capa = 0;
+    if (astro_cs.store_dir[0] == '\0') return;
+    char path[ASTRO_CS_PATH_MAX];
+    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "hopt_index.txt");
+    if (unlink(path) != 0 && errno != ENOENT) fprintf(stderr, "hopt_index: cannot remove %s\n", path);
+}
+
 // Insert or overwrite: the file is append-only, so a later line (a re-bake) wins.
 static void
 hopt_index_add_mem(node_hash_t key, node_hash_t hopt)
@@ -1025,6 +1047,9 @@ astro_cs_compile(NODE *entry, const char *file)
     node_hash_t horg = HORG(entry);
     node_hash_t h;
 
+#ifdef ASTRO_SPEC_PLAN
+    astro_spec_planned = file && ASTRO_SPEC_PLAN(entry, ASTRO_SPEC_NODE_BUDGET);
+#endif
     if (file) {
         astro_cs_use_hopt_name = 1;  // alloc_dispatcher_name → SD_<Hopt>
         h = HOPT(entry);

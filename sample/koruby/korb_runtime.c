@@ -25921,9 +25921,6 @@ korb_node_gc_purge(CTX *c)
     for (uint32_t k = 0; k < vm->once_cnt; k++)   /* slots are baked into nodes: emptied, not moved */
         if (vm->once_keys[k] != NULL && korb_node_dead_p(vm->node_arena, vm->once_keys[k])) { vm->once_keys[k] = NULL; vm->once_vals[k] = 0; vm->once_nfree++; }
     korb_lit_sweep(vm);
-    w = 0;
-    for (uint32_t k = 0; k < vm->ty_n; k++) if (!korb_node_dead_p(vm->node_arena, vm->ty_nodes[k])) vm->ty_nodes[w++] = vm->ty_nodes[k];
-    vm->ty_n = w;
     if (vm->optent_cap) {
         struct korb_optent *const old = vm->optent_tab;
         const uint32_t oc = vm->optent_cap;
@@ -26033,14 +26030,14 @@ korb_orphan_sweep(CTX *c)
     }
     free(freed);
 }
-/* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai, PGCOLD). */
+/* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai). */
 bool
 korb_node_gc_allowed(const CTX *c)
 {
 #if KORB_BONSAI_TRACE
     if (c->vm->bonsai_keys != NULL) return false;
 #endif
-    return !OPTION.baking && c->vm->pg_files_n == 0;
+    return !OPTION.baking;
 }
 
 /* Run a parsed eval program with the named file in effect, so a raise inside it
@@ -28843,8 +28840,6 @@ korb_ctx_new(void)
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_HW_CHECK"); c->vm->hw_check = e ? (uint32_t)strtoul(e, NULL, 10) : 0; }   /* see AROH_VISIT_ROOTS */
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
-    /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
-    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI

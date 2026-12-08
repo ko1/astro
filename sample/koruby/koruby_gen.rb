@@ -39,6 +39,21 @@ class KorubyNodeDef < ASTroGen::NodeDef
     func_prefix: "LABEL_",
     kind_field: "node_label_func_t label_func"
 
+  # PROF_<name>: the profile walk of one node (docs/profile_spec.md §7: the names for Hn, the shape, the children in order)
+  register_gen_task :prof,
+    func_typedef: "struct korb_prof_walk; typedef void (*node_prof_func_t)(struct Node *n, struct korb_prof_walk *w);",
+    func_prefix: "PROF_",
+    kind_field: "node_prof_func_t prof_func"
+
+  def build_prof
+    <<~C__
+    // This file is auto-generated from #{@file}.
+    // profile walk (docs/profile_spec.md)
+
+    #{@nodes.map{|name, n| n.build_prof_func}.join("\n")}
+    C__
+  end
+
   def build_label
     <<~C__
     // This file is auto-generated from #{@file}.
@@ -80,6 +95,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
+    # `NODE_DEF @kind_profile(ty[, type])` (docs/profile_spec.md §3.2): the slot is a storageless operand added last
+    # (korb_tyhint_t = operand kinds; korb_sitehint_t = a send site's cache category, PGSITE)
+    def initialize(name, fields_str, option)
+      kinds = option.to_s.scan(/@kind_profile\((\w+)(?:,\s*(\w+))?\)/)
+      fields_str = [fields_str, *kinds.map { |nm, ty| "#{ty || 'korb_tyhint_t'} #{nm}" }].join(', ')
+      super(name, fields_str, option&.gsub(/@kind_profile\([^)]*\)/, '')&.strip)
+    end
+
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
     def dispatch_prologue = "#if KORB_BONSAI_TRACE\n    c->vm->bonsai_last = n;\n    if (UNLIKELY(--c->vm->bonsai_left == 0)) korb_bonsai_sample(c, n);\n#endif\n"
 
@@ -104,6 +127,36 @@ class KorubyNodeDef < ASTroGen::NodeDef
       LABEL_#{name}(FILE *fp, NODE *n, const struct korb_vm *vm)
       {
           (void)fp; (void)n; (void)vm;
+      #{lines.join("\n")}
+      }
+      C
+    end
+
+    # @sym names go into Hn; a packed scope table (node_binding.name_syms) is left out
+    def build_prof_func
+      lines = @operands.filter_map do |op|
+        # @kind_profile (docs/profile_spec.md §3.2): a korb_tyhint_t operand is this node's kind slot
+        next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
+        next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
+        next if op.storageless?
+        fld = "n->u.#{@name}.#{op.name}"
+        if op.children?
+          "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
+        elsif op.node? && op.count_profile?
+          "    korb_prof_count_child(w, #{fld});"
+        elsif op.node?
+          "    korb_prof_child(w, #{fld});"
+        elsif op.sym?
+          "    korb_prof_sym(w, #{fld});"
+        elsif (cnt = Operand::SYM_ARRAY_CNT[[@name.to_s, op.name.to_s]])
+          "    korb_prof_syms(w, (const uint32_t *)(const void *)#{fld}, #{cnt});"
+        end
+      end
+      <<~C
+      static void
+      PROF_#{name}(NODE *n, struct korb_prof_walk *w)
+      {
+          (void)n; (void)w;
       #{lines.join("\n")}
       }
       C
@@ -176,7 +229,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # Same as the base, but the operand-name suffix set also accepts @children
     # (placed before @child so it wins the alternation on "@children").
     def parse_operands(str)
-      suffix_re = /(?:@ref|@children|@child|@sym|@serialize\(\w+\))?/
+      suffix_re = /(?:@ref|@children|@child|@sym|@serialize\(\w+\))?(?:@count_profile)?/
       owner = self
       @operands = str.split(',').tap do
         @prefix_args = it.shift(common_param_count)
@@ -692,6 +745,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # reading the staged values from `slots`.  Lets one node cover any arity
       # (replaces the send0..3 family).  Must be the sole staged operand.
       def initialize(type, name)
+        # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
+        @count_profile = name.end_with?('@count_profile')
+        name = name.sub(/@count_profile$/, '') if @count_profile
         @children = name.end_with?('@children')
         name = name.sub(/@children$/, '') if @children
         # `@sym` — a uint32_t operand holding an interned symbol ID.  The ID is
@@ -713,12 +769,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def children? = @children
       def sym? = @sym
+      def count_profile? = @count_profile
       attr_reader :serialize
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
-      def dispatch_default_expr = tyhint? ? '0' : super
+      def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 
       def storage_type = children? ? 'NODE **' : serialize ? "#{serialize}_slot_t" : super
 

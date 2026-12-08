@@ -23,6 +23,7 @@ if keep
   old["rows"].each { |r| base[:rows][r["b"]] = r }
 end
 # z / p: 2026-11-13.  q: 2026-11-19 (run 99), PGO with KORUBY_PGCOLD_MIN=1000; p is then KORUBY_TYHINT=1 + KORUBY_PGCOLD=1.
+# Those env vars are gone (2026-12-08): p runs taken from then on use the P path (docs/pgo.md, run_all_sp4_p.sh); q has no P equivalent.
 MODES = { "cruby" => "c", "yjit" => "y", "zjit" => "z", "koruby" => "k", "koruby_aot" => "a", "koruby_pgo" => "p", "koruby_pgo1000" => "q" }
 # bake.<b><suffix>.time → <prefix>bake (wall s), <prefix>bcpu (user + sys s, gcc included; from run 99), <prefix>bake_ok, <prefix>bakr
 BAKES = { "" => ["", "a"], ".pgo" => ["p", "p"], ".pgo1000" => ["q", "q"] }
