@@ -58,6 +58,7 @@ struct korb_prof_walk {
     uint64_t *slot; uint8_t *stype; uint32_t slot_capa;   /* RECORD */
     const uint64_t *pslot; uint64_t calls, min, k; uint32_t pnslots, ncold, ncount, nkind;   /* MARK: the P record's, the rule */
     bool kind_on;   /* MARK: apply the kind slots (KORUBY_PROFILE_KIND=0 bakes counts only) */
+    bool site_on;   /* MARK: apply the send-site slots too (KORUBY_PROFILE_SITE=0 leaves them out) */
 };
 
 static uint64_t
@@ -178,6 +179,33 @@ korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
             n->head.flags.ty_l = (uint8_t)(1u << ((v >> 4) - 1));
             n->head.flags.ty_r = (v & 15) ? (uint8_t)(1u << ((v & 15) - 1)) : 3;   /* two bits: korb_tyhint_of gives rhs 0 */
             w->nkind++;
+        }
+        w->nslots++;
+        break;
+      }
+    }
+}
+/* the kind slot of a send / call site (PGSITE): the one cache category korb_site_observe saw, misses aside; poly when several */
+void
+korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x73697465u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots++; break;
+      case KORB_PROF_RECORD: {
+        const uint32_t l = n->head.flags.ty_observed ? n->head.flags.ty_l & 0x7fu : 0;
+        korb_prof_slot_push(w, l == 0 ? 0 : __builtin_popcount(l) == 1 ? ((uint64_t)(__builtin_ctz(l) + 1) << 2) | 1 : 3, 1);
+        break;
+      }
+      case KORB_PROF_MARK: {
+        const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
+        const uint32_t v = (uint32_t)(s >> 2);
+        n->head.flags.ty_observed = false;
+        if (w->site_on && (s & 3) == 1 && v >= 1 && v <= 7) {
+            n->head.flags.ty_observed = true;
+            n->head.flags.ty_l = (uint8_t)(1u << (v - 1));
+            n->head.flags.ty_r = 0;
+            if (korb_sitehint_of(n)) w->nkind++;
         }
         w->nslots++;
         break;
@@ -412,6 +440,7 @@ korb_prof_bake_mark(const struct korb_vm *const vm, struct korb_prof *const p, N
     m.pslot = (const uint64_t *)(const void *)(r + 1); m.pnslots = r->nslots; m.calls = r->calls;
     m.min = korb_prof_env_u64("KORUBY_PROFILE_MIN", 1); m.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
     m.kind_on = korb_prof_env_u64("KORUBY_PROFILE_KIND", 1) != 0;
+    m.site_on = m.kind_on && korb_prof_env_u64("KORUBY_PROFILE_SITE", 1) != 0;
     korb_prof_visit(&m, b);
     if (ncount) *ncount += m.ncount;
     if (nkind) *nkind += m.nkind;

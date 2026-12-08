@@ -254,6 +254,7 @@ void korb_prof_install(struct Node *ast, uint32_t from);
 void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *ast);
 int korb_prof_bake_mark(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
+void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_sym(struct korb_prof_walk *w, uint32_t id);
@@ -2025,7 +2026,7 @@ void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, k
 #ifdef ASTRO_SD_POOL
 #define KORB_SITE_OBSERVE(c, n, ic, recv) ((void)0)
 #else
-#define KORB_SITE_OBSERVE(c, n, ic, recv) do { if (UNLIKELY((c)->vm->ty_observe)) korb_site_observe((c), (n), (ic), (recv)); } while (0)
+#define KORB_SITE_OBSERVE(c, n, ic, recv) do { if (UNLIKELY((c)->vm->site_observe)) korb_site_observe((c), (n), (ic), (recv)); } while (0)
 #endif
 #ifdef ASTRO_SD_POOL
 #define KORB_TY_OBSERVE(c, n, l, r) ((void)0)

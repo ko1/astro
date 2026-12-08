@@ -87,11 +87,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
-    # `NODE_DEF @kind_profile(ty)` (docs/profile_spec.md §3.2): the slot is a storageless korb_tyhint_t operand added last
+    # `NODE_DEF @kind_profile(ty[, type])` (docs/profile_spec.md §3.2): the slot is a storageless operand added last
+    # (korb_tyhint_t = operand kinds; korb_sitehint_t = a send site's cache category, PGSITE)
     def initialize(name, fields_str, option)
-      kinds = option.to_s.scan(/@kind_profile\((\w+)\)/).flatten
-      fields_str = [fields_str, *kinds.map { "korb_tyhint_t #{it}" }].join(', ')
-      super(name, fields_str, option&.gsub(/@kind_profile\(\w+\)/, '')&.strip)
+      kinds = option.to_s.scan(/@kind_profile\((\w+)(?:,\s*(\w+))?\)/)
+      fields_str = [fields_str, *kinds.map { |nm, ty| "#{ty || 'korb_tyhint_t'} #{nm}" }].join(', ')
+      super(name, fields_str, option&.gsub(/@kind_profile\([^)]*\)/, '')&.strip)
     end
 
     # EXPERIMENT KORB_BONSAI: a trace build (KORB_BONSAI_TRACE=1, the wasm viewer) samples every Nth dispatch
@@ -126,6 +127,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       lines = @operands.filter_map do |op|
         # @kind_profile (docs/profile_spec.md §3.2): a korb_tyhint_t operand is this node's kind slot
         next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
+        next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
         next if op.storageless?
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?

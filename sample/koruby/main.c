@@ -2969,6 +2969,7 @@ main(int argc, char *argv[])
             c->vm->prof = korb_prof_open(pf, c->vm->script_name, true);
             korb_prof_install(ast, g_prelude_repo_count);
             c->vm->ty_observe = !KORB_INTERP_KIND;   /* an interp that reads its slots records misses itself (ASTRO_KIND_SEE) */
+            c->vm->site_observe = true;   /* the interp does not read the site slots: every call is seen */
         }
     }
     if (!OPTION.plain) {

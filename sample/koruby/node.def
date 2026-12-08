@@ -3368,8 +3368,8 @@ node_const_set_on(CTX *c, NODE *n, korb_value *slots, uint32_t name_sym@sym, int
 
 // implicit-self call `mid(args...)` (any fixed arity).  argv@children stages the
 // args (no recv — self is slots[self_off]); replaces the call0..3 family.
-NODE_DEF @framehdr
-node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children, korb_sitehint_t sh)
+NODE_DEF @framehdr @kind_profile(sh, korb_sitehint_t)
+node_call(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, struct korb_inlcache *ic@ref, NODE **argv@children)
 {
     /* self is staged as the receiver (argv[0]) → base[-1], uniform with node_send.
      * Inline the cached simple-ISEQ fast path right here so the specialized
@@ -3523,8 +3523,8 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, ui
 // stages [recv, arg0..arg_{n-1}] into consecutive slots (zero-alloc); the body
 // gets only the count (argv_cnt).  Replaces the send0..3 family.  Per-call-site
 // inline cache via ic@ref.  Actual `*splat` still uses node_send_splat.
-NODE_DEF @framehdr
-node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE **argv@children, struct korb_inlcache *ic@ref, korb_sitehint_t sh)
+NODE_DEF @framehdr @kind_profile(sh, korb_sitehint_t)
+node_send(CTX *c, NODE *n, korb_value *slots, uint32_t mid@sym, uint64_t flink, int32_t self_off, NODE **argv@children, struct korb_inlcache *ic@ref)
 {
     (void)n;
     const uint32_t argc = argv_cnt - 1;
