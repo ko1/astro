@@ -2716,7 +2716,7 @@ module Process
     __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
   end
   def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))
-  def self.getsid(pid = 0); __getpgid(pid.nil? ? 0 : pid); end
+  def self.getsid(pid = 0); __getsid(pid.nil? ? 0 : pid); end
   def self.warmup; true; end
   # waitall — 全子プロセスを回収して [[pid, status], ...] を返す
   def self.waitall

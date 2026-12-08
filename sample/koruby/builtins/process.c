@@ -1969,11 +1969,20 @@ static RESULT korb_m_process_test(CTX *c, korb_value *slots, korb_ref self, korb
 
 static RESULT korb_m_process_getpgid(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    korb_sword_t pid = 0;
+    int pid = 0;
     if (KORB_SLICE_LEN(a) != 1) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", KORB_SLICE_LEN(a));
-    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &pid));
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &pid));   /* NUM2PIDT */
     const pid_t g = getpgid((pid_t)pid);
-    if (g < 0) return korb_raise_errno(c, slots, errno, "getpgid", "");
+    if (g < 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
+    return RESULT_OK(LONG2FIX(g));
+}
+static RESULT korb_m_process_getsid(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    int pid = 0;
+    if (KORB_SLICE_LEN(a) != 1) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", KORB_SLICE_LEN(a));
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &pid));
+    const pid_t g = getsid((pid_t)pid);
+    if (g < 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(g));
 }
 static RESULT korb_m_process_setpgid(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2374,6 +2383,7 @@ void korb_init_process(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__set_last_status", korb_m_process_set_last_status, 1);
     korb_class_def_cfn(c, obj, "__kill",     korb_m_process_kill,    -1);
     korb_class_def_cfn(c, obj, "__getpgid",  korb_m_process_getpgid, -1);
+    korb_class_def_cfn(c, obj, "__getsid",   korb_m_process_getsid,  -1);
     korb_class_def_cfn(c, obj, "__setpgid",  korb_m_process_setpgid,  2);
     korb_class_def_cfn(c, obj, "__setsid",   korb_m_process_setsid,   0);
     korb_class_def_cfn(c, obj, "__set_id",   korb_m_process_set_id,   2);
