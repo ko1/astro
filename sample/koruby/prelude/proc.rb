@@ -13,6 +13,7 @@ class Proc
     ps = parameters
     lead = ps.count { |t, _| t == :req || t == :opt }
     rest = ps.any? { |t, _| t == :rest }
+    return call if lead == 0 && !rest && ps.none? { |t, _| t == :req || t == :opt }   # no positional: none is passed (CRuby)
     return call(row) unless lead >= 2 || (lead == 1 && rest)
     a = rest ? row.dup : row.first(lead)
     req = ps.count { |t, _| t == :req }

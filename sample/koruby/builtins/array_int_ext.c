@@ -782,6 +782,15 @@ static inline uint32_t korb_hash_splat_np(NODE *const block, korb_value *const d
     for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) { req++; break; }   /* CRuby: required keywords count as one more */
     return req >= 2 ? 2u : (np < 2 ? np : 1u);
 }
+/* a forwarded lambda with no positional param (-> {}, |k:|, |k: 1|): CRuby's Hash#find passes it no argument */
+static bool korb_hash_kwonly_lambda(const korb_value *const cself) {
+    if (!KORB_PROC_P(*cself)) return false;
+    const KorbProc *const pp = VAL2PROC(*cself);
+    if (!pp->is_lambda || pp->iseq == NULL) return false;
+    const NODE *const e = pp->iseq;
+    return e->u.node_entry.params_cnt == 0 && e->u.node_entry.opt_defaults == NULL &&
+           !(e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
+}
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
         const KorbProc *const pp = VAL2PROC(p);
@@ -1720,11 +1729,13 @@ static RESULT korb_m_hash_find(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
     uint32_t np = korb_entry_params_cnt(block);
+    const bool kwonly = UNLIKELY(np == 0 && def_env == KORB_BLK_FWD && korb_hash_kwonly_lambda(cself));
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[0])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[0] = korb_hash_pairs(h)[2*i]; slots[1] = korb_hash_pairs(h)[2*i+1];
-        RESULT r = korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[0], slots[1]);
+        RESULT r = UNLIKELY(kwonly) ? korb_block_yield(c, slots + 3, block, def_env, &slots[2], 0, cself)   /* CRuby passes no positional: "missing keyword" */
+                                    : korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[0], slots[1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (KORB_TRUTHY(r.value)) {
             CHECK(korb_hash_make_pair(c, slots + 3, &slots[0], &slots[1], &slots[2]));
