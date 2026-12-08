@@ -570,6 +570,9 @@ static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = m->recv;                                  /* recv below the args */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
     korb_flink_hand_on_cframe(c, slots);
+    if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
+        return korb_send_alias_tramp(c, slots + 1 + argc, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);   /* forward the block to the method */
 }
 static RESULT korb_m_meth_recv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -1783,6 +1786,9 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
     slots[0] = KORB_SLICE_GET(a, 0);                                /* recv */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
     korb_flink_hand_on_cframe(c, slots);
+    if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
+        return korb_send_alias_tramp(c, slots + 1 + argc, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);
 }
 

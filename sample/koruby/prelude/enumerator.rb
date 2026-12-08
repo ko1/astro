@@ -948,7 +948,14 @@ class Enumerator
   end
 
   def each_with_index(&blk)
-    return to_enum(:each_with_index) { size } unless blk
+    unless blk
+      if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv)   # stays in C like with_index: keeps a refined block's refinements
+        e = __with_index_c(0)
+        e.instance_variable_set(:@__insp, [self, :each_with_index, []])
+        return e
+      end
+      return to_enum(:each_with_index) { size }
+    end
     with_index(0, &blk)
   end
 
