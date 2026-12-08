@@ -6,6 +6,14 @@ class IO
     via = from != "UTF-8" && to != "UTF-8"
     case code
     when 0, 3
+      if code == 0                                  # String#encode knows when CRuby names the byte after (a cut character, not a bad lead)
+        begin
+          (b + after.b).force_encoding(from).encode(to)
+        rescue Encoding::InvalidByteSequenceError => e
+          raise e
+        rescue StandardError
+        end
+      end
       dst = via ? "UTF-8" : to
       msg = if code == 3 then "incomplete #{b.dump} on #{from}"
             elsif after.empty? then "#{b.dump} on #{from}"
@@ -289,7 +297,7 @@ class IO
 
   # the read side of the same: the bytes came in `from`, the result is the internal encoding
   private def __rencode(str, from)
-    str.force_encoding(from).encode(internal_encoding || Encoding.default_internal || from, **@__ecopts)
+    str.force_encoding(from).encode(internal_encoding || Encoding.default_internal || from, **(@__ecopts || {}))
   end
 
   private def __record_ecopts(opts)

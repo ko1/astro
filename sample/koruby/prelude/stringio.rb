@@ -111,15 +111,18 @@ class StringIO
   def string; @__buf; end
   def string=(s)
     __check_frozen
+    @__w0 = @__writable if @__w0.nil?                       # the mode given at open; a frozen string only masks it
+    @__closed_read = @__closed_write = true                 # CRuby clears the mode first, so a failed coercion leaves it closed
     unless s.is_a?(String)                     # #to_str-coercible, else TypeError
       raise TypeError, "no implicit conversion of #{s.nil? ? 'nil' : s.class} into String" unless s.respond_to?(:to_str)
       s = s.to_str
       raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     end
     @__buf = s; @__st[0] = 0; @__st[1] = 0
+    @__closed_read = @__closed_write = false; @__writable = @__w0 && !s.frozen?
     s
   end
-  def size;   @__buf.bytesize; end
+  def size;  @__buf.bytesize; end
   alias length size
   def pos;    @__st[0]; end
   def pos=(n)
@@ -130,7 +133,7 @@ class StringIO
   end
   alias tell pos
   def rewind; __check_frozen; @__st[0] = 0; @__st[1] = 0; 0; end
-  def eof?;    @__st[0] >= @__buf.bytesize; end
+  def eof?;    __check_readable; @__st[0] >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__st[1]; end
   def lineno=(n)
@@ -305,6 +308,7 @@ class StringIO
   end
 
   def write(*args)
+    return 0 if args.empty?                    # CRuby checks the mode only when there is something to write
     __check_writable
     n = 0
     args.each do |a|
@@ -731,6 +735,7 @@ class StringIO
           else
             (ext.is_a?(Encoding) ? ext : Encoding.find(ext.to_s.split(":", 2)[0]) rescue nil)   # "ext:int": the internal part is ignored
           end
+    warn("Unsupported encoding #{ext.to_s.split(':', 2)[0]} ignored", uplevel: 0) if enc.nil? && !ext.nil?   # CRuby warns, then keeps the old one
     if enc
       @__enc = enc
       @__buf.force_encoding(enc) unless @__buf.frozen? || @__buf.send(:__chilled?) || !@__writable   # a literal / read-only buffer keeps its own label (CRuby)

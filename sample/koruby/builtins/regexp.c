@@ -136,10 +136,36 @@ static bool korb_re_pp_utf8(const unsigned long cp, uint32_t *const fixed, const
     return cp < 0x80 || korb_re_pp_pin(fixed, KORB_ENC_UTF8, "UTF-8 character in non UTF-8 regexp", err);
 }
 
+/* Non-Unicode encodings have no \p{Script}/general-category tables (JIS ones keep the scripts). */
+static bool korb_re_pp_prop_bad(const struct korb_vm *const vm, const uint32_t enc, const unsigned char *n, size_t nl)
+{
+    const char *const en = korb_enc_name_of(vm, enc);
+    const bool jis = !strcmp(en, "EUC-JP") || !strcmp(en, "Shift_JIS") || !strcmp(en, "Windows-31J");
+    if (!jis && strncmp(en, "ISO-8859", 8) && strncmp(en, "Windows-125", 11) && strncmp(en, "KOI8", 4) &&
+        strcmp(en, "GBK") && strcmp(en, "Big5") && strcmp(en, "EUC-KR") && strcmp(en, "US-ASCII") && strcmp(en, "BINARY") && strcmp(en, "ASCII-8BIT"))
+        return false;
+    char nm[16];
+    size_t k = 0;
+    if (nl && *n == '^') { n++; nl--; }
+    for (size_t i = 0; i < nl; i++) {
+        if (n[i] == ' ' || n[i] == '-' || n[i] == '_') continue;
+        if (k + 1 >= sizeof nm) return true;
+        nm[k++] = (char)tolower(n[i]);
+    }
+    nm[k] = 0;
+    static const char *const posix[] = {"alpha", "alnum", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit", "word", NULL};
+    static const char *const jisn[] = {"hiragana", "katakana", "han", "latin", "greek", "cyrillic", NULL};
+    for (const char *const *q = posix; *q; q++) if (!strcmp(nm, *q)) return false;
+    if (jis) for (const char *const *q = jisn; *q; q++) if (!strcmp(nm, *q)) return false;
+    return true;
+}
+
 /* NULL when the pattern reads in `enc` (*fixed = the encoding its non-ASCII
- * content pins it to, UINT32_MAX for none), else CRuby's reason. */
-const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
-                                     const uint32_t enc, const bool extended, uint32_t *const fixed)
+ * content pins it to, UINT32_MAX for none), else CRuby's reason (a bad property
+ * name is written into whybuf when given). */
+const char *korb_re_preprocess_check_ex(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
+                                        const uint32_t enc, const bool extended, uint32_t *const fixed,
+                                        char *const whybuf, const size_t whyn)
 {
     *fixed = UINT32_MAX;
     if (!korb_enc_ascii_compat_idx(vm, enc)) { *fixed = enc; return NULL; }
@@ -148,6 +174,8 @@ const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char 
     const char *err = NULL;
     int in_class = 0;
     bool has_property = false;
+    const unsigned char *bad_n = NULL;
+    size_t bad_nl = 0;
     while (p < end) {
         int chlen = korb_re_pp_mbclen(enc, trans, p, (size_t)(end - p));
         if (chlen <= 0) return "invalid multibyte character";
@@ -228,13 +256,39 @@ const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char 
             break;
           case 'p': case 'P':
             if (*fixed == UINT32_MAX) has_property = true;
+            if (p < end) {
+                const unsigned char *n = p;
+                size_t nl = 1;
+                if (*p == '{') {
+                    const unsigned char *q = ++n;
+                    while (q < end && *q != '}') q++;
+                    if (q == end) break;
+                    nl = (size_t)(q - n);
+                    p = q + 1;
+                } else p++;
+                if (bad_n == NULL && korb_re_pp_prop_bad(vm, enc, n, nl)) {
+                    bad_n = n;
+                    bad_nl = nl;
+                    if (nl && *n == '^') { bad_n++; bad_nl--; }   /* CRuby names it without one leading ^ */
+                }
+            }
             break;
           default:
             break;
         }
     }
+    if (bad_n != NULL && *fixed != KORB_ENC_UTF8) {   /* a \u elsewhere makes the pattern UTF-8, which has the tables */
+        if (whybuf == NULL) return "invalid character property name";
+        snprintf(whybuf, whyn, "invalid character property name {%.*s}", (int)bad_nl, (const char *)bad_n);
+        return whybuf;
+    }
     if (has_property && *fixed == UINT32_MAX) *fixed = enc;
     return NULL;
+}
+const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
+                                     const uint32_t enc, const bool extended, uint32_t *const fixed)
+{
+    return korb_re_preprocess_check_ex(vm, bytes, len, enc, extended, fixed, NULL, 0);
 }
 /* CRuby's message shape for a regexp/subject encoding mismatch. */
 static RESULT korb_re_raise_enc_mismatch(CTX *c, korb_value *slots, uint32_t renc, uint32_t senc)
@@ -3264,12 +3318,21 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
     }
     if (UNLIKELY(flags & 128u) && korb_re_has_u80(korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len))   /* /n: no non-ASCII \u (CRuby) */
         return korb_re_raise_desc(c, slots, "incompatible character encoding", slots[0]);
+    if (UNLIKELY(flags & 128u) && KORB_STR_ENC(slots[0]) != KORB_ENC_BINARY && !korb_str_bytes_ascii(slots[0]))   /* /n over a raw non-ASCII source (CRuby) */
+        return korb_re_raise_desc(c, slots, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script", slots[0]);
     if (!(flags & (64u | 128u | 256u | 512u))) {          /* rb_reg_preprocess: bad escapes, and what pins the encoding */
         const KorbString *const ps = VAL2STR(slots[0]);
         uint32_t fixed;
-        const char *const why = korb_re_preprocess_check(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed);
+        char whybuf[160];
+        const char *const why = korb_re_preprocess_check_ex(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed, whybuf, sizeof whybuf);
         if (UNLIKELY(why != NULL)) return korb_re_raise_desc(c, slots, why, slots[0]);
         if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
+        if (fixed == KORB_ENC_UTF8 && KORB_STR_ENC(slots[0]) != KORB_ENC_UTF8 && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) {   /* \u in an EUC-JP etc. source makes it UTF-8 */
+            const RESULT ur = korb_str_dup_pub(c, slots + 1, &slots[0]);
+            if (UNLIKELY(ur.state != KORB_NORMAL)) return ur;
+            slots[0] = ur.value;
+            KORB_STR_ENC_SET(slots[0], KORB_ENC_UTF8);
+        }
     }
     const uint32_t src_enc = KORB_STR_ENC(slots[0]);   /* the error message keeps this, not the US-ASCII retag below */
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so

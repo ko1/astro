@@ -3334,6 +3334,28 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             pv = sr.value;                             /* the coerced String pattern; downstream roots it like the literal-String path */
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_type_name(pv));
     }
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(pv), KORB_STR_ENC(pv)))) {   /* get_pat_quoted: a broken String pattern is a RegexpError */
+        char ebuf[160]; size_t o = 0;
+        const KorbString *const ps = VAL2STR(pv);
+        const bool ac = korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(pv));
+        for (uint32_t i = 0; i < ps->len && o + 5 < sizeof ebuf; i++) {
+            const unsigned char ch = (unsigned char)korb_str_ptr(ps)[i];
+            if (ac && ch >= 0x20 && ch < 0x7f) ebuf[o++] = (char)ch;
+            else o += (size_t)snprintf(ebuf + o, sizeof ebuf - o, "\\x%02X", ch);
+        }
+        ebuf[o] = '\0';
+        return korb_raise(c, slots, KORB_E_REGEXP, 0, "invalid multibyte character: /%s/", ebuf);
+    }
+    if (UNLIKELY(VAL2STR(pv)->len == 0 && KORB_STR_ENC(pv) != KORB_STR_ENC(KORB_REF_GET(self)) &&
+                 korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {   /* an empty pattern is compatible with any receiver */
+        RESULT er = korb_str_new(c, slots, "", 0);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        KORB_STR_ENC_SET(er.value, KORB_STR_ENC(KORB_REF_GET(self)));
+        pv = er.value;
+        KORB_REF_SET(KORB_SLICE_REF(a, 0), pv);
+    } else if (UNLIKELY(VAL2STR(pv)->len == 0 && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))) {
+        return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_ENC_UTF8);   /* the quoted empty pattern is UTF-8 */
+    }
     if (UNLIKELY(KORB_STR_ENC(pv) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check(str, pat): cold, only when the encodings differ */
         uint32_t ne;
         if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), pv, &ne)) return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(pv));
@@ -4380,8 +4402,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     {   /* an invalid self can't be split (CRuby) */
         const korb_value sv = KORB_REF_GET(self);         /* the separator first (rb_str_split_m's mustnot_broken) */
-        if (UNLIKELY(KORB_STRING_P(sepv) && ((KORB_STR_ENC(sepv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sepv))) ||
-                                            korb_str_mb_broken_p(c->vm, sepv))))
+        if (UNLIKELY(KORB_STRING_P(sepv) && !korb_str_enc_valid(c->vm, VAL2STR(sepv), KORB_STR_ENC(sepv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sepv)));
         if (UNLIKELY(KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in UTF-8");

@@ -261,7 +261,7 @@ class Module
 
   def autoload(name, path)
     n = __autoload_id(name)
-    raise NameError, "autoload must be constant name: #{n.to_s.inspect[1..-2]}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
+    raise NameError, "autoload must be constant name: #{n.to_s.inspect[1..-2].gsub(/\\(?:x00|u0000)/) { '\\0' }}" unless n.to_s =~ /\A\p{Upper}\p{Word}*\z/
     unless path.is_a?(String) || path.respond_to?(:to_path) || path.respond_to?(:to_str)
       raise TypeError, "no implicit conversion of #{path.nil? || path == true || path == false ? path.inspect : path.class} into String"
     end
@@ -440,8 +440,8 @@ end
 # main.c calls this once `main` exists (after the prelude).
 def Object.__korb_main_setup(main)
   main.singleton_class.class_eval do
-    def inspect = "main"
-    def to_s = "main"
+    def inspect = "main".b
+    def to_s = "main".b
     private def ruby2_keywords(*names) = ::Object.__send__(:ruby2_keywords, *names)
     %i[define_method private public using].each { |m| alias_method m, m; private m }   # the C ones, listed here
   end

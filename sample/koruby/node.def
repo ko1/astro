@@ -368,7 +368,7 @@ node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
     return korb_errinfo_bt_read(c, slots);
 }
 
-// `$@ = v` — set the current exception's backtrace (RuntimeError when `$!` is
+// `$@ = v` — set the current exception's backtrace (ArgumentError "$! not set" when `$!` is
 // nil, exactly as CRuby reports it).
 NODE_DEF @noinline
 node_errinfo_bt_set(CTX *c, NODE *n, korb_value *slots, korb_value val@child)
@@ -3578,10 +3578,19 @@ korb_sdi_klass(const struct korb_vm *vm, const korb_value r)
      * and a jump there and back per site, acct62).  A plain instance reads its klass; the rest the table. */
     const korb_value imm = (korb_value)(uintptr_t)&vm->sdi_imm_obj;
     korb_value hp = r;
+#if defined(__x86_64__)
     __asm__("test $7, %b1\n\tcmovnz %2, %0\n\ttest %1, %1\n\tcmovz %2, %0" : "+&r"(hp) : "r"(r), "r"(imm) : "cc");
+#else   /* wasm32 etc.: same selects in C (the asm is x86 only) */
+    hp = (r & 7u) ? imm : hp;
+    hp = (r == 0) ? imm : hp;
+#endif
     korb_value k = korb_hdr_klass(hp);                           /* a heap value's own word (sdi_imm_obj's is 0) */
     const korb_value ki = vm->sdi_cls[r & 63u];                   /* an immediate by its low bits */
+#if defined(__x86_64__)
     __asm__("cmp %2, %3\n\tcmovne %1, %0" : "+&r"(k) : "r"(ki), "r"(hp), "r"(r) : "cc");
+#else
+    k = (hp != r) ? ki : k;
+#endif
     return k;
 }
 /* NFN = how many builtins the name stands for (a constant: the compares fold away) */
