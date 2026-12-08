@@ -750,7 +750,7 @@ static RESULT korb_m_hash_default_set(CTX *c, korb_value *slots, korb_ref self, 
 /* a lambda default_proc must accept exactly 2 args (Hash.new(&l) and Hash#default_proc=) */
 /* Enumerable-style Hash methods yield ONE [k, v] pair, so a forwarded lambda (&->(k, v) {}) is an arity error (CRuby) */
 static RESULT korb_hash_pair_lambda_check(CTX *c, korb_value *slots, const korb_ref self, const NODE *const block, korb_value *const def_env, korb_value *const cself) {
-    if (LIKELY(block == NULL || VAL2HASH(KORB_REF_GET(self))->len == 0 || def_env != KORB_BLK_FWD || !KORB_PROC_P(*cself))) return RESULT_OK(KORB_NIL);
+    if (LIKELY(block == NULL || def_env != KORB_BLK_FWD || !KORB_PROC_P(*cself) || VAL2HASH(KORB_REF_GET(self))->len == 0)) return RESULT_OK(KORB_NIL);
     const KorbProc *const pp = VAL2PROC(*cself);
     if (!pp->is_lambda || pp->iseq == NULL) return RESULT_OK(KORB_NIL);
     const NODE *const e = pp->iseq;
