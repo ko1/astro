@@ -752,7 +752,7 @@ module JSON
                 buf << ','
                 buf << array_nl if array_nl
               end
-              buf << @indent * depth if @indent
+              buf << @indent * depth if @indent && array_nl
               nested_value(buf, obj[i], stack)
             else
               stack.pop
@@ -792,7 +792,7 @@ module JSON
             end
             first_type = fr[3]
             buf << object_nl if object_nl
-            buf << indent * depth if indent
+            buf << indent * depth if indent && object_nl
 
             if first_type == :string && key.instance_of?(::String) && valid_string?(key)
               # common case of the key dispatch below
