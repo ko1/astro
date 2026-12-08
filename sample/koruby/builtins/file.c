@@ -1198,7 +1198,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; int xflags; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1302,14 +1302,14 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
             mode_has_enc = strchr(o->mode, ':') != NULL;
         }
         else if (FIXNUM_P(mv)) {
-            o->mflags = (int)FIX2LONG(mv);
+            o->mflags = (int)FIX2LONG(mv); o->mset = true;
             snprintf(o->mode, sizeof o->mode, "%s", (o->mflags & O_APPEND) ? "a" : (o->mflags & 3) == O_WRONLY ? "w" : (o->mflags & 3) == O_RDWR ? "r+" : "r");
         }
         else if (UNLIKELY(mv != KORB_NIL)) {                /* #to_str, then #to_int (rb_io_extract_modeenc); a Bignum is RangeError */
             korb_value mv2 = mv;
             CHECK(korb_io_mode_coerce(c, slots + 1, &mv2, o->mode, sizeof o->mode));
             hh = VAL2HASH(slots[0]);                        /* #to_str / #to_int ran Ruby */
-            if (FIXNUM_P(mv2)) o->mflags = (int)FIX2LONG(mv2);
+            if (FIXNUM_P(mv2)) { o->mflags = (int)FIX2LONG(mv2); o->mset = true; }
             else mode_has_enc = strchr(o->mode, ':') != NULL;
         }
     }
@@ -1400,7 +1400,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     o->bin = false;
     o->wnl = 0;
     o->iflags = -1;
-    o->mflags = -1;
+    o->mflags = -1; o->mset = false;
     o->xflags = -1;
     if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
     const int32_t ox = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "open_args", 9)));
@@ -1615,7 +1615,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     CHECK(korb_io_open_args(c, slots + 1, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF));
     if (UNLIKELY(!korb_mode_writable(oa.mode))) {      /* CRuby opens first (ENOENT), then the write fails */
         uint32_t rl; const char *const rpath = korb_str_cstr_len(slots[0], &rl);
-        const int rfd = open(rpath, (oa.mflags >= 0 ? oa.mflags : O_RDONLY) | (oa.xflags > 0 ? oa.xflags : 0), 0666);
+        const int rfd = open(rpath, (oa.mset ? oa.mflags : O_RDONLY) | (oa.xflags > 0 ? oa.xflags : 0), 0666);
         if (rfd < 0) return korb_raise_errno_enc(c, slots + 1, errno, "rb_sysopen", rpath, KORB_STR_ENC(slots[0]));
         close(rfd);
         return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "not opened for writing");
@@ -1652,7 +1652,7 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
             perm = (mode_t)FIX2LONG(korb_hash_pairs(oh)[2 * pi + 1]);
     }
     uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: they may have moved */
-    const int oflags = (oa.mflags >= 0 ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
+    const int oflags = (oa.mset ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
                         : (O_WRONLY | O_CREAT | (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0))
                            | (strchr(oa.mode, 'x') != NULL ? O_EXCL : 0)))
                        | (oa.xflags > 0 ? oa.xflags : 0);
