@@ -906,11 +906,11 @@ class Enumerator
         return e
       end
       # CRuby converts the offset only when there is a block: the blockless enumerator converts it as it runs
-      return to_enum(:with_index, offset) { size }
+      return to_enum(:with_index, *(wi_omit ? [] : [offset])) { size }
     end
     i = __wi_offset(offset)
     if __enum_mode == 3                             # plain generator (may be infinite): stream, never force it
-      return to_enum(:with_index, offset) { size } unless blk
+      return to_enum(:with_index, *(wi_omit ? [] : [offset])) { size } unless blk
       return each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
     end
     if __enum_mode == 2                             # `ary.cycle.with_index` is infinite: stream it
@@ -919,7 +919,7 @@ class Enumerator
       src.each { |v| blk.call(v, i); i += 1 }       # runs until the block breaks
     end
     unless i.between?(-(1 << 61), (1 << 61))      # past a Fixnum: count in Ruby
-      return to_enum(:with_index, offset) { size } unless blk
+      return to_enum(:with_index, *(wi_omit ? [] : [offset])) { size } unless blk
       src = defined?(@__src_recv) ? @__src_recv.to_enum(@__src_meth, *@__src_args) : self
       return src.each { |*vs| r = blk.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }
     end
@@ -934,6 +934,7 @@ class Enumerator
   end
 
   def each_with_index(&blk)
+    return to_enum(:each_with_index) { size } unless blk
     with_index(0, &blk)
   end
 
