@@ -657,9 +657,11 @@ static inline bool korb_eq_opaque(korb_value v) {
  * korb_responds_to_coerce_p passes the include_all flag too, which an
  * `expects(:respond_to?).with(:to_ary)` stub (mspec's mocks) does not match. */
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid) {
-    if (korb_responds_to(c, *selfp, mid)) return true;
+    const bool has = korb_responds_to(c, *selfp, mid);
+    if (has && LIKELY(!KORB_OBJECT_P(*selfp))) return true;
     const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls)) return false;
+    if (!KORB_CLASS_P(dcls)) return has;
+    if (has && !korb_respond_to_overridden_p(c->vm, dcls)) return true;   /* rb_respond_to asks an overridden #respond_to? even when the method exists */
     korb_value rtm_def = KORB_NIL;   /* a #respond_to_missing? override answers too (rb_respond_to; a proxy's to_ary: bindata) */
     const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
                          rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));

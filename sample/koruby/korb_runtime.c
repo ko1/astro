@@ -481,6 +481,8 @@ static RESULT korb_m_builtin_class_aref(CTX *c, korb_value *slots, korb_ref self
 static void korb_cref_pop(CTX *c);    /* fwd */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — #to_int coercion, usable from the main body */
 static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, bool raise_mismatch);   /* fwd (string.c) — false: a wrong-typed #to_int is a plain FALSE, not a raise */
+static RESULT korb_coerce_to_int_asked(CTX *c, korb_value *slots, korb_value *v, bool raise_mismatch);   /* fwd (string.c) */
+static RESULT korb_coerce_to_str_asked(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) */
 static RESULT korb_coerce_to_hash(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — #to_hash coercion */
 static RESULT korb_coerce_to_hash_x(CTX *c, korb_value *slots, korb_value *v, bool nil_ok);   /* fwd — nil_ok: rb_check_hash_type semantics */
 static RESULT korb_coerce_to_ary(CTX *c, korb_value *slots, korb_value *v);   /* fwd (string.c) — #to_ary coercion */
@@ -26766,7 +26768,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
         korb_value v = slots[0];
         /* a wrong-typed #to_int must not raise here: CRuby goes on to #to_str and
          * #to_i (Integer(obj) is 42 when #to_int gives "s" but #to_str gives "42") */
-        RESULT ci = korb_coerce_to_int_x(c, slots, &v, false);   /* dispatches #to_int */
+        RESULT ci = ovr ? korb_coerce_to_int_asked(c, slots, &v, false) : korb_coerce_to_int_x(c, slots, &v, false);   /* dispatches #to_int; ovr: already asked */
         if (UNLIKELY(ci.state != KORB_NORMAL)) {
             if (ci.state != KORB_RAISE) return exc ? ci : RESULT_OK(KORB_NIL);   /* CRuby's rb_protect drops only the raise; #to_str / #to_i follow */
         }
@@ -26957,7 +26959,7 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
         korb_value sv = a0;
-        const RESULT sr = korb_coerce_to_str(c, slots, &sv);
+        const RESULT sr = ovr_rt ? korb_coerce_to_str_asked(c, slots, &sv) : korb_coerce_to_str(c, slots, &sv);   /* ovr_rt: already asked */
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (sr.value == KORB_TRUE) return RESULT_OK(sv);
         a0 = sv;                                          /* the probe dispatched: re-read */
