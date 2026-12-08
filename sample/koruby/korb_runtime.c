@@ -287,25 +287,6 @@ korb_float_box(CTX *c, korb_value *slots, double d)
     return RESULT_OK((korb_value)f);
 }
 
-/* Float-literal pool: return a boxed Float for `d`, reusing an existing box with
- * the same bit pattern (so a non-flonum literal like 2.0 in a loop is boxed once,
- * not on every eval).  The pool is root-scanned, so cached boxes survive GC. */
-korb_value korb_flit_get(CTX *c, korb_value *slots, double d) {
-    struct korb_vm *const vm = c->vm;
-    union { double d; uint64_t u; } key; key.d = d;
-    for (uint32_t i = 0; i < vm->flit_cnt; i++) {            /* dedup by exact bits (handles -0.0 / NaN) */
-        union { double d; uint64_t u; } e; e.d = VAL2FLT(vm->flit_vals[i])->val;
-        if (e.u == key.u) return vm->flit_vals[i];
-    }
-    const korb_value boxed = korb_float_box(c, slots, d).value;     /* may GC (aborts on OOM); pool/const roots already forwarded */
-    if (vm->flit_cnt == vm->flit_capa) {
-        vm->flit_capa = vm->flit_capa ? vm->flit_capa * 2 : 8;
-        vm->flit_vals = realloc(vm->flit_vals, sizeof(korb_value) * vm->flit_capa);
-    }
-    vm->flit_vals[vm->flit_cnt++] = boxed;
-    return boxed;
-}
-
 /* Frozen String-literal pool: one shared frozen String per (bytes, encoding),
  * like CRuby's fstring table.  Every evaluation of a frozen literal looks it up
  * (a node cannot hold a korb_value), so the pool is hashed: a linear scan made a
@@ -12835,6 +12816,10 @@ korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t
 void __attribute__((cold, noinline))
 korb_hw_check(const CTX *const c)
 {
+    if (c->vm->lit_pend_cnt != 0) {   /* a parse exit without korb_lit_fill: its literal nodes would return 0 */
+        fprintf(stderr, "[BUG] KORUBY_HW_CHECK: %u literal cells still unfilled at a GC\n", c->vm->lit_pend_cnt);
+        abort();
+    }
     const korb_value *const hw = c->slots_high_water;
     const korb_value *const end = hw + c->vm->hw_check < c->slots_limit ? hw + c->vm->hw_check : c->slots_limit;
     for (const korb_value *p = hw; p < end; p++) {
@@ -17488,7 +17473,11 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *restrict psl
     }
     slots[0] = pv;
     const RESULT r = korb_send_impl(c, slots + 1, to_proc, line, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(r.state != KORB_NORMAL)) {
+        /* the callee's link is a C frame (no line): the caller's frame is at this call site */
+        if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && line != 0) VAL2EXC(r.value)->line = line;
+        return r;
+    }
     if (UNLIKELY(!KORB_PROC_P(r.value)))
         return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Proc (%s#to_proc gives %s)",
                           pnm, pnm, korb_coerce_name(c, r.value));
@@ -19363,6 +19352,7 @@ static RESULT korb_exc_build_with_cause(CTX *c, korb_value *slots, korb_slice ar
 static uint32_t korb_tc_encode_name(const char *enc, uint32_t cp, unsigned char *out);
 static uint32_t korb_tc_bytes_chr(const char *enc, uint32_t v, unsigned char *out, bool *unicode);
 #include "builtins/bignum.c"
+#include "builtins/lit.c"
 #include "builtins/integer.c"
 #include "builtins/float.c"
 #include "builtins/string.c"
@@ -22498,6 +22488,7 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
     const uint32_t repo_before = code_repo_count();               /* bodies this file adds: [repo_before, count) */
     code_repo_window(c->vm->node_arena, true);
     NODE *ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
+    korb_lit_fill(c, slots);
     CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) {
         return korb_raise_syntax_at(c, slots, "syntax error", fname);   /* prism's diagnostics, as CRuby; #path = the file */
@@ -25795,6 +25786,7 @@ korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_va
     const uint32_t en = koruby_toplevel_local_cnt;           /* before a parse warning's Ruby parses again */
     const uint32_t *const es = koruby_toplevel_local_syms;
     slots[0] = str; slots[1] = self_val; slots[2] = cref;   /* a parse warning may run Warning.warn */
+    korb_lit_fill(c, slots + 3);
     CHECK(korb_flush_parse_warnings_r(c, slots + 3));
     str = slots[0]; self_val = slots[1]; cref = slots[2];
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
@@ -25917,6 +25909,7 @@ korb_node_gc_purge(CTX *c)
     vm->srcrange_cnt = w;
     for (uint32_t k = 0; k < vm->once_cnt; k++)   /* slots are baked into nodes: emptied, not moved */
         if (vm->once_keys[k] != NULL && korb_node_dead_p(vm->node_arena, vm->once_keys[k])) { vm->once_keys[k] = NULL; vm->once_vals[k] = 0; vm->once_nfree++; }
+    korb_lit_sweep(vm);
     w = 0;
     for (uint32_t k = 0; k < vm->ty_n; k++) if (!korb_node_dead_p(vm->node_arena, vm->ty_nodes[k])) vm->ty_nodes[w++] = vm->ty_nodes[k];
     vm->ty_n = w;
@@ -26241,6 +26234,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     free(zsuper_args);
     c->vm->parse_anon_cref = false;
     c->vm->parse_cref_top = false;
+    korb_lit_fill(c, slots);
     const RESULT wr = korb_flush_parse_warnings_r(c, slots);
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
@@ -26546,6 +26540,7 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
     code_repo_window(c->vm->node_arena, true);
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, eline, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(sv)), 0, NULL, 0, true);   /* immortal AST; no GC */
+    korb_lit_fill(c, slots);
     CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) return korb_raise_syntax_at(c, slots, "syntax error in eval string", fname);
     korb_load_time_specialize(c, ast, repo_before, fname);   /* AOT: bind (+ compile when producing), as a loaded file */
@@ -28557,6 +28552,7 @@ static RESULT korb_bi_cov_line_stub(CTX *c, korb_value *slots, korb_slice a) {
     NODE *const ast = koruby_parse_source(c, src, len, path, false);   /* the AST is immortal and never runs */
     vm->cov_state = st; vm->cov_stub = false; vm->cov_methods = meths; vm->cov_branches = brs;
     free(src);
+    korb_lit_fill(c, slots + 2);
     korb_flush_parse_warnings(c, slots + 2);
     if (ast == NULL || vm->cov_n != n0 + 1) {
         while (vm->cov_n > n0) { struct korb_cov_file *const f = &vm->cov_files[--vm->cov_n]; free(f->path); free(f->lines); free(f->meths); free(f->first); free(f->brs); }

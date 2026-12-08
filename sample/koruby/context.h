@@ -1519,6 +1519,19 @@ typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, u
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
+/* literal table: a GC root per literal object, owner NULL = free.  `v` first (a cell's address is &v). */
+#define KORB_LIT_CHUNK 254
+struct korb_lit_cell { korb_value v; void *owner; };   /* owner: the node's field; free: the next free cell | 1 */
+#define KORB_LIT_FREE_P(cell) (((uintptr_t)(cell)->owner & 1) != 0)
+struct korb_lit_chunk { struct korb_lit_chunk *next; uint32_t used; struct korb_lit_cell cells[KORB_LIT_CHUNK]; };
+#if ARO_GC_HAS_PIN_SPACE
+typedef korb_value korb_lit_slot_t;    /* the object is pinned: the node holds the value, the cell only roots it */
+#define KORB_LIT_GET(f) (f)
+#else
+typedef korb_value *korb_lit_slot_t;   /* the object moves: the node holds its cell */
+#define KORB_LIT_GET(f) (*(f))
+#endif
+struct korb_lit_pend { korb_value *cell; char *bytes; uint32_t len; };
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1680,11 +1693,11 @@ struct korb_vm {
      * const_missing → Object.const_get (delegate.rb's `case target when Object`). */
     uint32_t *cidx;
     uint32_t  cidx_mask, cidx_n;
-    /* boxed Float-literal pool: non-flonum literals (2.0/-2.0/out-of-range) are
-     * boxed once and reused (deduped by bit value) instead of heap-boxed on every
-     * eval.  Root-scanned by AROH_VISIT_ROOTS so the boxes are GC-forwarded. */
-    korb_value    *flit_vals;
-    uint32_t  flit_cnt, flit_capa;
+    /* literal table (docs/literal_serialize.md): one cell per node_lit_obj.  Chunked: a cell never moves. */
+    struct korb_lit_chunk *lit_chunks;
+    struct korb_lit_pend *lit_pend;   /* cells registered by a parse, not filled yet (korb_lit_fill) */
+    uint32_t  lit_pend_cnt, lit_pend_capa;
+    struct korb_lit_cell *lit_free;   /* released cells: the scan for one was quadratic in a loop of evals */
     /* frozen String-literal pool (--enable-frozen-string-literal / the magic
      * comment): equal literals share one frozen object, as CRuby's fstring
      * table does.  Root-scanned alongside flit_vals. */
@@ -2572,10 +2585,10 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         if (AROH_IS_GC_OBJECT((c)->vm->const_owners[_ci])) continue;         \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->const_vals[_ci]);     \
     }                                                                        \
-    /* boxed Float-literal pool: forward each box so cached entries stay live */ \
-    for (uint32_t _fi = 0; _fi < (c)->vm->flit_cnt; _fi++) {                 \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->flit_vals[_fi]);      \
-    }                                                                        \
+    /* literal table: an unfilled or released cell is 0 */                   \
+    for (struct korb_lit_chunk *_lc = (c)->vm->lit_chunks; _lc != NULL; _lc = _lc->next) \
+        for (uint32_t _li = 0; _li < _lc->used; _li++)                       \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_lc->cells[_li].v);        \
     /* frozen String-literal pool: same rule */                              \
     for (uint32_t _si = 0; _si < (c)->vm->fstr_cnt; _si++) {                 \
         if ((c)->vm->fstr_pin[_si])                                          \

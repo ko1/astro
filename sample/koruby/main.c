@@ -2856,6 +2856,7 @@ main(int argc, char *argv[])
     uint32_t prelude_locals = koruby_embed_prelude_locals;
     g_prelude_repo_count = code_repo_count();   /* the exe registers no bodies at build time */
     NODE *ast = koruby_embed_program_ast(c);
+    korb_lit_fill(c, c->slots);   /* both builders' literal cells */
     koruby_embed_setup(c);   /* toplevel locals count + TOPLEVEL_BINDING sym table */
 #else
     /* Parse the Enumerable prelude first (registers its method bodies in the
@@ -2880,6 +2881,7 @@ main(int argc, char *argv[])
         code_repo_add("attr_reader", ALLOC_node_ivar_get(c->vm->node_arena, -1, 0), true);
         code_repo_add("attr_writer", ALLOC_node_ivar_set(c->vm->node_arena, -2, 0, ALLOC_node_lvar_get(c->vm->node_arena, -1), 0), true);
         OPTION.baking = baking;
+        korb_lit_fill(c, c->slots);   /* the emit below dumps the values */
         if (OPTION.emit_prelude_ast)
             return koruby_emit_prelude_ast(c, OPTION.emit_prelude_ast, prelude_ast, prelude_locals,
                                            koruby_pa_digest(prelude_src, prelude_len), sym0, repo0, sl0);
@@ -2902,6 +2904,7 @@ main(int argc, char *argv[])
     c->vm->parsing_main = true;
     NODE *ast = koruby_parse_source_at(c, src, src_len, src_name, koruby_program_first_line, true, NULL, 0, NULL, 0, false);
     c->vm->parsing_main = false;
+    korb_lit_fill(c, c->slots);   /* prelude (parsed or prelude_ast.so), its tail and the program */
     c->vm->boot_repo_from = code_repo_count();
     c->vm->defer_syntax_exit = false;
     if (UNLIKELY(c->vm->syntax_report != NULL)) {   /* reported after -r (below); -c / --dump-ast stop here */

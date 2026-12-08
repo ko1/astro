@@ -6,6 +6,7 @@
 #include "context.h"
 #include "precise_gc/gc.h"
 #include "astro_hole.h"
+#include "astro_buf.h"
 
 typedef struct Node NODE;
 typedef RESULT (*node_dispatcher_func_t)(CTX *c, NODE *n, korb_value *slots);
@@ -278,8 +279,14 @@ RESULT korb_str_new(CTX *c, korb_value *slots, const char *bytes, uint32_t len);
 RESULT korb_float_new(CTX *c, korb_value *slots, double d);
 /* Cold: unconditionally heap-box a double (out-of-flonum-range / ±0.0 sign). */
 RESULT korb_float_box(CTX *c, korb_value *slots, double d);
-/* Float-literal pool: a deduped, GC-rooted boxed Float for a non-flonum literal. */
-korb_value korb_flit_get(CTX *c, korb_value *slots, double d);
+/* `@serialize(korb_lit)` (builtins/lit.c): the literal table's cells and their bytes */
+korb_lit_slot_t korb_lit_cell(struct korb_vm *vm, const char *bytes, uint32_t len);   /* unfilled; no GC */
+void korb_lit_own(korb_lit_slot_t *slot, const struct Node *n);
+void korb_lit_dump(astro_buf *out, korb_value v);
+korb_value korb_lit_load(CTX *c, korb_value *slots, const char *bytes, uint32_t len);
+void korb_lit_fill(CTX *c, korb_value *slots);   /* after every parse / embedded builder, where a GC is allowed */
+/* --build: an SD's pool copies the pinned literal's field, so fill it before the builder attaches the pools */
+#define ASTRO_EMIT_BEFORE_POOLS(ectx) korb_lit_fill((ectx), (ectx)->slots)
 /* Hot float result: inline the flonum encode; PLT-call only on the cold box
  * path so representable results never leave the SD. */
 static inline RESULT korb_flo(CTX *c, korb_value *slots, double d) {

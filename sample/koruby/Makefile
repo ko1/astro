@@ -141,7 +141,7 @@ KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_prof.c $(wildcard ven
               $(wildcard $(ASTROGRE)/unicode_*.h) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
               $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \
-              $(RUNTIME)/astro_loader.c $(RUNTIME)/astro_hole.h \
+              $(RUNTIME)/astro_loader.c $(RUNTIME)/astro_hole.h $(RUNTIME)/astro_buf.h \
               $(wildcard $(RUNTIME)/loader/*.h) \
               $(RUNTIME)/astro_build.c $(RUNTIME)/astro_build.h $(RUNTIME)/astro_ref_template.h
 KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
@@ -231,6 +231,11 @@ cext-test: koruby
 	bash cext/test/run.sh $(CEXT_RUBY)
 	bash cext/test/digest.sh
 .PHONY: cext-test
+
+# --build: each tools/build_test/*.rb as an exe, its output compared with the interpreter's (plain and STRESS 17)
+test-build: koruby root
+	bash tools/build_test/run.sh
+.PHONY: test-build
 
 # rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
 RUBYHARNESS ?= $(HOME)/ruby/rubyharness

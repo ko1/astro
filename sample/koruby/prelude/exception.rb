@@ -133,7 +133,8 @@ class Exception
         lines << "\t ... #{rest.length - shown} levels..." if shown < rest.length
       end
     end
-    lines.join("\n") + "\n"
+    s = lines.join("\n") + "\n"
+    s.ascii_only? ? s.b : s   # CRuby: BINARY while ASCII
   end
   # The positions of #backtrace as Location objects.  Memoized because CRuby
   # hands out the same Array every time (a caller may mutate it in place).

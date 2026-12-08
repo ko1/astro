@@ -84,6 +84,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
     #{@nodes.map{|name, n| n.build_hopt_func}.join("\n")}
     C__
   end
+
+  # the base's greedy `(.+)\(` would split the header at @serialize(...)'s paren
+  def parse_def_head(lines, option)
+    head = lines.shift
+    raise "illformed node header: #{head}" unless /^([^(]+)\((.+)\)$/ =~ head
+    self.class::Node.new($1, $2, option)
+  end
+
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
@@ -104,6 +112,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         fld = "n->u.#{@name}.#{op.name}"
         if op.sym?
           "    korb_label_sym(fp, vm, #{fld});"
+        elsif op.serialize
+          "    korb_label_value(fp, vm, #{op.serialize.upcase}_GET(#{fld}));"
         elsif op.storage_type == 'korb_value'
           "    korb_label_value(fp, vm, #{fld});"
         elsif op.storage_type == 'double'
@@ -219,7 +229,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # Same as the base, but the operand-name suffix set also accepts @children
     # (placed before @child so it wins the alternation on "@children").
     def parse_operands(str)
-      suffix_re = /(?:@ref|@children|@child|@sym)?(?:@count_profile)?/
+      suffix_re = /(?:@ref|@children|@child|@sym|@serialize\(\w+\))?(?:@count_profile)?/
       owner = self
       @operands = str.split(',').tap do
         @prefix_args = it.shift(common_param_count)
@@ -369,7 +379,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # @tailcall: gcc 15's SRA of the inlined EVAL's RESULT turns its last `return EVAL_ARG` into a call, so a long
     # chain (node_seq) eats the C stack; without SRA it is a jmp
     def build_eval_dispatch
-      c = children_op || @operands.any?(&:child?) ? build_eval_dispatch_1 : super
+      c = children_op || @operands.any? { it.child? || it.serialize } ? build_eval_dispatch_1 : super
       return c unless @option.include?('@tailcall')
       c.sub(/^static __attribute__\(\(no_stack_protector\)\) /) { "#{$&}__attribute__((optimize(\"no-tree-sra\"))) " }
     end
@@ -404,6 +414,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
           "&n->u.#{@name}.#{op.name}"
         elsif op.node?
           op.dispatch_node_args(@name)
+        elsif op.serialize
+          "#{op.serialize.upcase}_GET(n->u.#{@name}.#{op.name})"   # NAME_GET: the field itself, or a read through the cell
         else
           "n->u.#{@name}.#{op.name}"
         end
@@ -429,7 +441,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     def build_allocator
       # @ref fields as KORB_REF_INIT does them (an inline cache starts empty, not zeroed: its 0 is a class's klass word)
-      return super.gsub(/memset\(&(_n->u\.[\w.]+), 0, sizeof\(\1\)\);/) { "KORB_REF_INIT(&#{$1});" } unless children_op
+      unless children_op
+        # @serialize: the cell learns its node (released when the node's unit dies) and the field to fill
+        own = @operands.select(&:serialize).map { "    #{it.serialize}_own(&_n->u.#{@name}.#{it.name}, _n);\n" }.join
+        return super.gsub(/memset\(&(_n->u\.[\w.]+), 0, sizeof\(\1\)\);/) { "KORB_REF_INIT(&#{$1});" }.sub(/^    OPTIMIZE\(_n\);/) { own + $& }
+      end
       alloc_ops = @operands.reject { |o| o.ref? || o.storageless? }
       ref_ops = @operands.select(&:ref?)
       sname = "#{@name}_struct"
@@ -743,19 +759,25 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # will instead hash by name + remap IDs at load; until then, exclude.)
         @sym = name.end_with?('@sym')
         name = name.sub(/@sym$/, '') if @sym
+        # `@serialize(NAME)` (docs/literal_serialize.md §7.3): a value built at load time.  The field is a
+        # NAME_slot_t read with NAME_GET: the value itself (a pinned object), or without a pinned space the address
+        # of its cell in the VM's literal table.  NAME_dump / NAME_load carry the value as bytes.
+        @serialize = name[/@serialize\((\w+)\)$/, 1]
+        name = name.sub(/@serialize\(\w+\)$/, '') if @serialize
         super(type, name)
       end
 
       def children? = @children
       def sym? = @sym
       def count_profile? = @count_profile
+      attr_reader :serialize
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
       def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 
-      def storage_type = children? ? 'NODE **' : super
+      def storage_type = children? ? 'NODE **' : serialize ? "#{serialize}_slot_t" : super
 
       def struct_field_join
         return "NODE **#{name}; uint32_t #{name}_cnt" if children?
@@ -793,6 +815,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # @sym: interned symbol ID — per-process, so excluded from the hash
         # (the SD reads it at runtime; see build_specializer below).
         return '0' if sym?
+        return '0' if serialize   # the value is not structure: sites differ only in their cell
         # flink (line + a distance set by the enclosing frame) is a hole in pool mode (hole?), so not structure; KORUBY_POOL=0 bakes it.
         return '0' if self.name == 'flink' && pool_mode?
         case @type
@@ -827,6 +850,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
                  "        for (uint32_t _i = 0; _i < #{f}_cnt; _i++) { if (_i) fprintf(fp, \", \"); DUMP(fp, #{f}[_i], oneline); }\n" \
                  "        fprintf(fp, \"]\");"
         end
+        return "        fputs(\"<#{self.name}>\", fp);" if serialize
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *'
           "        fprintf(fp, \"<cc>\");"
@@ -841,13 +865,21 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # Pool mode: everything the SD used to read from the NODE at runtime.
       # (Symbol literals are decided at emission time — see build_specializer.)
       def hole?
-        return false if child? || children?
+        return false if child? || children? || serialize
         sym? || self.name == 'line' || self.name == 'flink' || CACHE_TYPES.include?(@type) ||
           %w[void\ * const\ char\ * korb_value].include?(@type) || node?
       end
 
       def build_specializer(name)
         return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{hint_fn}(n));" if tyhint?
+        if serialize   # the hole is the field: the value as a symbol literal's, or the cell's address to read through
+          return nil, (pool_mode? ? "#if ARO_GC_HAS_PIN_SPACE\n" \
+                                    "    fprintf(fp, \"        (#{@type})HOLE_U64(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.#{self.name}\", -1));\n" \
+                                    "#else\n" \
+                                    "    fprintf(fp, \"        *(#{@type} *)HOLE_PTR(%u)\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{name}.#{self.name}\", -1));\n" \
+                                    "#endif"
+                                  : "    fprintf(fp, \"        #{serialize.upcase}_GET(n->u.#{name}.#{self.name})\");")
+        end
         # The frame link already has a hole, allocated by the @framehdr cursor
         # advance that stores it (see build_children_specializer): reuse that
         # index so the SD materializes the value once, not twice.
@@ -954,10 +986,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         %w[node_str_freeze_lit bytes] => 'len',
         %w[node_str_enc bytes]    => 'len',
         %w[node_aref_str bytes]   => 'len',
-        %w[node_bignum digits]    => 'len',
         %w[node_regexp bytes]     => 'len',
-        %w[node_rational_big num] => 'nlen',
-        %w[node_rational_big den] => 'dlen',
       }.freeze
 
       # void* operands → emit helper + optional count expression (%{f} = field).
@@ -999,6 +1028,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           return "    koruby_emit_children(fp, #{field}, #{field}_cnt);"
         end
         return "    koruby_emit_intern(fp, #{field});" if sym?
+        return "    koruby_emit_serialized(fp, \"#{serialize}\", #{serialize}_dump, #{serialize.upcase}_GET(#{field}));" if serialize
         case storage_type
         when 'korb_value'
           "    koruby_emit_value(fp, #{field});"

@@ -88,6 +88,15 @@ node_lit(CTX *c, NODE *n, korb_value *slots, korb_value v)
     return RESULT_OK(v);
 }
 
+// A literal whose value is an object built at load time (Bignum, boxed Float, Rational, Complex): the node holds
+// the value itself, the object being pinned (docs/literal_serialize.md §7.3; without a pinned space the glue reads a cell).
+NODE_DEF @nogc
+node_lit_obj(CTX *c, NODE *n, korb_value *slots, korb_value v@serialize(korb_lit))
+{
+    (void)c; (void)n; (void)slots;
+    return RESULT_OK(v);
+}
+
 // String literal: a fresh KorbString per evaluation (Ruby semantics).
 // `bytes` may contain NULs (the specializer emits a runtime reference,
 // never a baked C literal — see koruby_gen.rb).
@@ -205,22 +214,6 @@ node_str_enc(CTX *c, NODE *n, korb_value *slots, const char *bytes, uint32_t len
     return r;
 }
 
-// Integer literal beyond Fixnum range (e.g. 10**100 written literally).  The
-// korb_value (a heap Bignum) can't be baked into an SD, so we bake the source digits
-// (`digits`, base 0 = auto-detect 0x/0b/0o/_) and build the Bignum on the first eval only;
-// later evals return that same object (CRuby: `def f = 1<<70+1; f.equal?(f)`), kept in once_vals (a GC root).
-NODE_DEF @noinline
-node_bignum(CTX *c, NODE *n, korb_value *slots, const char *digits, uint32_t len)
-{
-    const korb_value hit = korb_once_get(c->vm, n);
-    if (hit) return RESULT_OK(hit);
-    korb_value out;
-    if (UNLIKELY(!korb_str_to_int(c, slots, digits, len, 0, &out)))
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid integer literal");
-    korb_once_set(c->vm, n, out);
-    return RESULT_OK(out);
-}
-
 #ifndef NODE_SKIP_COLD
 // node_regexp's first run: build the Regexp and keep it in once_vals
 RESULT
@@ -286,46 +279,6 @@ node_backref(CTX *c, NODE *n, korb_value *slots, uint32_t kind)
     return korb_backref(c, slots, (int)kind);
 }
 
-// Float literal (immediate flonum when representable, else heap-boxed).
-NODE_DEF
-node_float(CTX *c, NODE *n, korb_value *slots, double v)
-{
-    (void)n;
-    const korb_value imm = korb_d2flo(v);                 /* flonum-representable → immediate (no alloc) */
-    if (LIKELY(imm)) return RESULT_OK(imm);
-    return RESULT_OK(korb_flit_get(c, slots, v));    /* non-flonum (2.0/-2.0/±0.0/huge) → pooled box, not re-boxed each eval */
-}
-
-// Rational literal `2r` / `1.5r` → a fresh Rational(num/den) per evaluation.
-NODE_DEF
-node_rational(CTX *c, NODE *n, korb_value *slots, uint64_t num, uint64_t den)
-{
-    (void)n;
-    return korb_rat_new(c, slots, (korb_sword_t)num, (korb_sword_t)den);
-}
-
-// Rational literal whose numerator/denominator exceed Fixnum (e.g. 999...r):
-// the korb_values can't be baked, so bake the decimal digit strings + rebuild.
-NODE_DEF @noinline
-node_rational_big(CTX *c, NODE *n, korb_value *slots, const char *num, uint32_t nlen, const char *den, uint32_t dlen)
-{
-    (void)n;
-    korb_value nv, dv;
-    if (UNLIKELY(!korb_str_to_int(c, slots, num, nlen, 10, &nv)))
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid rational literal");
-    slots[0] = nv;                                       /* root num across den parse (bignum alloc) */
-    if (UNLIKELY(!korb_str_to_int(c, slots + 1, den, dlen, 10, &dv)))
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "invalid rational literal");
-    return korb_rat_new_v(c, slots + 1, slots[0], dv);
-}
-
-// Imaginary literal `3i` / `1.5i` / `2ri` → Complex(0, <numeric>) per evaluation.
-NODE_DEF
-node_imaginary(CTX *c, NODE *n, korb_value *slots, korb_ref im@child)
-{
-    (void)n;
-    return korb_cpx_new(c, slots, LONG2FIX(0), KORB_REF_GET(im));
-}
 
 // Parse-time-unsupported construct (M0 subset boundary): the file still
 // parses and runs up to this point, then raises NotImplementedError —
