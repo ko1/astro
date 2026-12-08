@@ -1128,7 +1128,7 @@ static RESULT korb_hash_yield(CTX *c, korb_value *slots, NODE *block, korb_value
  * the remaining pairs as an Array of [k,v]. */
 static RESULT korb_m_hash_drop_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
-    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "no block given");
+    if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "drop_while", 10)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     const uint32_t np = korb_entry_params_cnt(block);            /* gather the [k,v] pair for a 1-param block */
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                 /* result pairs (rooted) */
     korb_ref out = KORB_REF_AT(&slots[0]);

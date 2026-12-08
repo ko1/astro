@@ -66,6 +66,12 @@ const char *korb_enum_called_name(const CTX *c, korb_value recv, const char *met
         const RESULT dr_ = target(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself); \
         if (up_) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */ \
         return dr_; }
+/* same, but no block (and no args) is an Enumerator over the Set itself, named as called (map / collect ...) */
+#define KORB_SET_DELEG_ENUM(name, target, what) \
+    KORB_SET_DELEG_BLK(name##_el, target) \
+    static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
+        if (UNLIKELY(block == NULL) && KORB_SLICE_LEN(a) == 0) REQUIRE_BLOCK(what); \
+        return name##_el(c, slots, self, a, block, def_env, cself); }
 #define KORB_SET_DELEG(name, target) \
     static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         slots[0] = SELF_SET->elems; return target(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
