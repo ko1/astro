@@ -1665,9 +1665,11 @@ static RESULT korb_m_re_match_q(CTX *c, korb_value *slots, korb_ref self, korb_s
         subj = v;
     }
     slots[1] = subj;
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, slots + 2, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     size_t startb = 0;
     if (KORB_SLICE_LEN(a) >= 2) {                    /* optional char start position */
-        korb_sword_t pos = 0; if (korb_to_index(KORB_SLICE_GET(a, 1), &pos)) {
+        korb_sword_t pos = posl; {
             const long ncp = korb_re_ncp(c->vm, slots[1]);
             if (pos < 0) pos += ncp;
             if (pos < 0 || pos > ncp) return RESULT_OK(KORB_FALSE);
@@ -2359,10 +2361,8 @@ static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_
  * once out of range on either side there is no match at all.  Returns false when
  * the position cannot be used, else the (non-negative) character offset. */
 static bool
-korb_re_start_char(CTX *c, korb_value subj, korb_value posv, long *out)
+korb_re_start_char(CTX *c, korb_value subj, korb_sword_t p, long *out)
 {
-    korb_sword_t p = 0;
-    if (!korb_to_index(posv, &p)) { *out = 0; return true; }   /* unusable → treat as 0, as before */
     if (p < 0) {
         const KorbString *const s = VAL2STR(subj);
         const uint32_t nch = korb_enc_charcount(c->vm, KORB_STR_ENC(subj), korb_str_ptr(s), s->len);
@@ -2390,8 +2390,10 @@ static RESULT korb_m_str_match(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (UNLIKELY(KORB_SLICE_LEN(a) > 2))   /* Regexp#match's own arity */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, slots + 2, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     long startc = 0;
-    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], KORB_SLICE_GET(a, 1), &startc))
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], posl, &startc))
         { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }   /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
@@ -2411,8 +2413,10 @@ static RESULT korb_m_str_match_q(CTX *c, korb_value *slots, korb_ref self, korb_
     slots[0] = subj; korb_value re; RESULT cr = korb_re_coerce_pat(c, slots + 1, KORB_SLICE_GET(a, 0), &re);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     slots[1] = re;
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, slots + 2, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     long startc = 0;
-    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], KORB_SLICE_GET(a, 1), &startc))
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], posl, &startc))
         return RESULT_OK(KORB_FALSE);                    /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));

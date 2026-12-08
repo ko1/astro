@@ -618,7 +618,7 @@ static RESULT korb_m_int_digits(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (UNLIKELY(!korb_to_index(bv, &base))) {       /* coerce the radix via #to_int (before self is read) */
             RESULT cr = korb_coerce_to_int(c, slots, &bv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(bv, &base)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(bv, &base)) return korb_raise_no_int(c, slots, bv);
         }
         if (base < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative radix");
         if (base < 2) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %ld", (long)base);

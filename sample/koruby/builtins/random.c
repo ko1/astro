@@ -164,7 +164,7 @@ static RESULT korb_rand_len_arg(CTX *c, korb_value *slots, korb_slice a, korb_sw
     korb_value nv = KORB_SLICE_GET(a, 0);
     CHECK(korb_coerce_to_int(c, slots, &nv));
     if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (!korb_to_index(nv, n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));   /* re-read: #to_int ran Ruby */
+    if (!korb_to_index(nv, n)) return korb_raise_no_int(c, slots, nv);   /* re-read: #to_int ran Ruby */
     return RESULT_OK(KORB_NIL);
 }
 /* Random.urandom(n) → n bytes of OS entropy as an ASCII-8BIT String. */

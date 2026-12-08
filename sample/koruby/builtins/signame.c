@@ -57,13 +57,8 @@ static int korb_signo_of(CTX *c, korb_value v) {
 
 static RESULT korb_m_signal_signame(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    slots[0] = KORB_SLICE_GET(a, 0);
-    CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));   /* #to_int is honoured */
-    if (!FIXNUM_P(slots[0]) && !KORB_BIGNUM_P(slots[0]))
-        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                          korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-    if (!FIXNUM_P(slots[0])) return RESULT_OK(KORB_NIL);       /* a Bignum is never a signal number */
-    const int want = (int)FIX2LONG(slots[0]);
+    int want;
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &want));   /* NUM2INT: #to_int, then the int range */
     static const struct { const char *n; int s; } tab[] = {
         {"EXIT", 0},                                          /* signal 0 has the reserved name EXIT */
         {"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"ILL", SIGILL},

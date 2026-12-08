@@ -1310,15 +1310,7 @@ static RESULT korb_m_process_spawn(CTX *c, korb_value *slots, korb_ref self, kor
  * else — silently falling back to "any child" would wait on the wrong process. */
 static RESULT korb_process_int_arg(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
     if (LIKELY(FIXNUM_P(v))) { *out = FIX2LONG(v); return RESULT_OK(KORB_NIL); }
-    if (!KORB_OBJECT_P(v) || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
-    slots[0] = v;
-    const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
-    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-    if (UNLIKELY(!FIXNUM_P(ir.value)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    *out = FIX2LONG(ir.value);
-    return RESULT_OK(KORB_NIL);
+    return korb_num2long(c, slots, v, out);   /* NUM2LONG: #to_int, a Float truncates, a Bignum is RangeError */
 }
 
 /* Process.wait(pid = -1) → pid ($? gets the status).  wait2 returns [pid, status]. */
@@ -1554,7 +1546,7 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
         /* a group send reaches us too, but only kill(2) reaches the others; our
            own copy stays pending (blocked) until the next check point */
         if (!group && target == getpid()) CHECK(korb_kill_self(c, slots, sig));   /* deliver to ourselves, don't die */
-        else if (kill(target, sig) != 0) return korb_raise_errno(c, slots, errno, "kill", "");
+        else if (kill(target, sig) != 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
         n++;
     }
     return RESULT_OK(LONG2FIX(n));
@@ -1848,20 +1840,22 @@ static RESULT korb_m_process_times(CTX *c, korb_value *slots, korb_ref self, kor
  * legitimate -1 is not mistaken for failure). */
 static RESULT korb_m_getpriority(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_sword_t which, who;
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &which));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &who));
     errno = 0;
-    const int pr = getpriority((int)FIX2LONG(KORB_SLICE_GET(a, 0)), (id_t)FIX2LONG(KORB_SLICE_GET(a, 1)));
+    const int pr = getpriority((int)which, (id_t)who);
     if (pr == -1 && errno != 0) return korb_raise_errno(c, slots, errno, "getpriority", "");
     return RESULT_OK(LONG2FIX((korb_sword_t)pr));
 }
 /* __setpriority(which, who, prio) → 0 */
 static RESULT korb_m_setpriority(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)) || !FIXNUM_P(KORB_SLICE_GET(a, 2)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    if (setpriority((int)FIX2LONG(KORB_SLICE_GET(a, 0)), (id_t)FIX2LONG(KORB_SLICE_GET(a, 1)),
-                    (int)FIX2LONG(KORB_SLICE_GET(a, 2))) != 0)
+    korb_sword_t which, who, prio;
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &which));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &who));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 2), &prio));
+    if (setpriority((int)which, (id_t)who, (int)prio) != 0)
         return korb_raise_errno(c, slots, errno, "setpriority", "");
     return RESULT_OK(LONG2FIX(0));
 }
@@ -1869,10 +1863,10 @@ static RESULT korb_m_setpriority(CTX *c, korb_value *slots, korb_ref self, korb_
 /* __getrlimit(resource) → [soft, hard] */
 static RESULT korb_m_getrlimit(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_sword_t res;
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &res));
     struct rlimit rl;
-    if (getrlimit((int)FIX2LONG(KORB_SLICE_GET(a, 0)), &rl) != 0)
+    if (getrlimit((int)res, &rl) != 0)
         return korb_raise_errno(c, slots, errno, "getrlimit", "");
     slots[0] = UNWRAP(korb_ary_new(c, slots, 2));
     korb_ref ar = KORB_REF_AT(&slots[0]);
@@ -1991,7 +1985,7 @@ static RESULT korb_m_process_setpgid(CTX *c, korb_value *slots, korb_ref self, k
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &pid));
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &pg));
     if (setpgid((pid_t)pid, (pid_t)pg) < 0)
-        return korb_raise_errno(c, slots, errno, "setpgid", "");
+        return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(0));
 }
 /* __set_id(which, id) — which: 0 uid, 1 euid, 2 gid, 3 egid. */

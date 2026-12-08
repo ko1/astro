@@ -717,7 +717,7 @@ static RESULT korb_ary_count_arg(CTX *c, korb_value *slots, const korb_value v, 
     if (!KORB_INTEGER_P(v)) {
         const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, slots[0]);
+        if (cr.value == KORB_FALSE) return korb_raise_no_int(c, slots + 1, iv);
     }
     if (!korb_to_index(iv, out)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     return RESULT_OK(KORB_NIL);
@@ -1342,10 +1342,11 @@ static RESULT korb_m_ary_combination(CTX *c, korb_value *slots, korb_ref self, k
 }
 static RESULT korb_m_ary_repeated(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool perm) {
     korb_sword_t want = 0;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
+    if (block == NULL && perm) return korb_ary_comb_enum(c, slots, self, a, "repeated_permutation");   /* CRuby checks the count lazily; repeated_combination eagerly */
+    if (KORB_SLICE_LEN(a) >= 1) {                         /* nil is a TypeError (CRuby) */
         CHECK(korb_ary_count_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
     }
-    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, perm ? "repeated_permutation" : "repeated_combination");
+    if (block == NULL) return korb_ary_comb_enum(c, slots, self, a, "repeated_combination");
     return korb_ary_tuples_stream(c, slots, self, want, perm ? 3 : 2, block, def_env, cself);
 }
 static RESULT korb_m_ary_repeated_combination(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_m_ary_repeated(c, slots, self, a, block, def_env, cself, false); }

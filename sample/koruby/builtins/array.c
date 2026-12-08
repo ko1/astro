@@ -554,13 +554,13 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
         if (UNLIKELY(!korb_to_index(iv, &start))) {        /* coerce start via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, slots, iv);
         }
         korb_value lv = KORB_SLICE_GET(a, 1);              /* after the start's #to_int (it may have moved) */
         if (UNLIKELY(!korb_to_index(lv, &dellen))) {       /* coerce length via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(lv, &dellen)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
+            if (!korb_to_index(lv, &dellen)) return korb_raise_no_int(c, slots, lv);
         }
         n = VAL2ARY(KORB_REF_GET(self))->len;             /* re-read after any dispatch */
         if (UNLIKELY(dellen < 0)) return RESULT_OK(KORB_NIL);   /* (start, negative len) → nil */
@@ -570,7 +570,7 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value *slots, korb_ref self, ko
         if (UNLIKELY(!korb_to_index(iv, &start))) {        /* coerce index via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, slots, iv);
             n = VAL2ARY(KORB_REF_GET(self))->len;
         }
         if (start < 0) start += n;
@@ -613,7 +613,7 @@ static RESULT korb_m_ary_pop(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (UNLIKELY(!korb_to_index(nv, &n))) {       /* coerce the count via #to_int */
             RESULT cr = korb_coerce_to_int(c, slots, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, nv);
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size");
         if (n > (korb_sword_t)SELF_ARY->len) n = (korb_sword_t)SELF_ARY->len;   /* clamp before narrowing */

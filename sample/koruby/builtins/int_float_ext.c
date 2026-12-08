@@ -157,7 +157,7 @@ static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(!korb_to_index(iv, &idx))) {            /* coerce position via #to_int */
         RESULT cr = korb_coerce_to_int(c, slots, &iv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (!korb_to_index(iv, &idx)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+        if (!korb_to_index(iv, &idx)) return korb_raise_no_int(c, slots, iv);
     }
     uint32_t k = KORB_SLICE_LEN(a) - 1;
     if (k == 0) return RESULT_OK(KORB_REF_GET(self));
@@ -484,9 +484,8 @@ static RESULT korb_m_ary_replace(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_hash_drop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value nv = KORB_SLICE_GET(a, 0);
     korb_sword_t n;
-    if (UNLIKELY(!korb_to_index(nv, &n))) return korb_raise_no_int(c, slots, nv);
+    if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int; Bignum is RangeError */
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
     uint32_t len = VAL2HASH(KORB_REF_GET(self))->len;
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
@@ -976,7 +975,7 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
             slots[0] = cv;                                /* the original, rooted for the message */
             RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots + 1, slots[0]);
+            if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots + 1, cv);
             KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         }
     }
@@ -1105,7 +1104,7 @@ static RESULT korb_m_ary_fetch_values(CTX *c, korb_value *slots, korb_ref self, 
             korb_value iv2 = slots[1];
             RESULT cr = korb_coerce_to_int(c, slots + 2, &iv2);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(iv2, &idx)) return korb_raise_no_int(c, slots, slots[1]);
+            if (!korb_to_index(iv2, &idx)) return korb_raise_no_int(c, slots, iv2);
         }
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
         korb_sword_t n = ary->len, orig = idx;

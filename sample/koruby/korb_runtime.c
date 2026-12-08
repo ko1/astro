@@ -24885,7 +24885,7 @@ static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
         const korb_value v = KORB_SLICE_GET(args, i);
         if (FIXNUM_P(v)) a[i] = (long)FIX2LONG(v);
         else if (KORB_STRING_P(v) && i > 0) { KORB_CHECK_FROZEN(c, slots, v); a[i] = (long)(uintptr_t)korb_str_ptr(VAL2STR(KORB_SLICE_GET(args, i))); }   /* a chilled warning may GC */
-        else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
+        else { korb_sword_t lv; CHECK(korb_num2long(c, slots, v, &lv)); a[i] = (long)lv; }   /* NUM2LONG: #to_int, a Float truncates */
     }
 #ifndef KORB_WASI
     const long r = syscall(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
