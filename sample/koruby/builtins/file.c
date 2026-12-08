@@ -962,7 +962,7 @@ static RESULT korb_file_size_of(CTX *c, korb_value *slots, korb_slice a, int mod
         uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
         if (plen == 0 || stat(path, &st) != 0) {
             if (query) return RESULT_OK(KORB_NIL);
-            return korb_raise_errno(c, slots, plen == 0 ? ENOENT : errno, "stat", path);
+            return korb_raise_errno(c, slots, plen == 0 ? ENOENT : errno, "rb_file_s_size", path);
         }
     }
     if (query && st.st_size == 0) return RESULT_OK(KORB_NIL);
@@ -1039,7 +1039,7 @@ static RESULT korb_m_file_utime(CTX *c, korb_value *slots, korb_ref self, korb_s
         KORB_PATH_ARG(c, slots, a, i, pv);
         uint32_t plen; const char *const path = korb_str_cstr_len(pv, &plen);
         if (utimensat(AT_FDCWD, path, ts, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0)
-            return korb_raise_errno(c, slots, errno, "utime", path);
+            return korb_raise_errno(c, slots, errno, "apply2files", path);
         n++;
     }
     return RESULT_OK(LONG2FIX(n));
@@ -1054,7 +1054,7 @@ static RESULT korb_m_file_mkfifo(CTX *c, korb_value *slots, korb_ref self, korb_
     uint32_t plen; const char *const path = korb_str_cstr_len(pv, &plen);
     const mode_t m = (KORB_SLICE_LEN(a) >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1)))
                        ? (mode_t)FIX2LONG(KORB_SLICE_GET(a, 1)) : 0666;
-    if (mkfifo(path, m) != 0) return korb_raise_errno(c, slots, errno, "mkfifo", path);
+    if (mkfifo(path, m) != 0) return korb_raise_errno(c, slots, errno, "rb_file_s_mkfifo", path);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -1785,6 +1785,14 @@ korb_line_next(const char *buf, size_t len, size_t *pos, const char *sep, size_t
 
 /* File.readlines(path, sep = $/, limit = nil, chomp: false) → the records. */
 /* File.binread / IO.binread — same read, but the result is ASCII-8BIT. */
+/* two-path calls (rename / link / symlink) name "(src, dst)" in the message */
+static RESULT korb_raise_errno_pair(CTX *const c, korb_value *const slots, const int e, const char *const fn,
+                                    const char *const a, const char *const b) {
+    char pp[2 * 4096 + 8];
+    if (e == EEXIST) return korb_raise_errno(c, slots, e, "syserr_fail2_in", b);   /* CRuby names only the destination */
+    snprintf(pp, sizeof pp, "(%s, %s)", a, b);
+    return korb_raise_errno(c, slots, e, fn, pp);
+}
 /* File.rename(old, new) → 0 */
 static RESULT korb_m_file_rename(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
@@ -1796,7 +1804,7 @@ static RESULT korb_m_file_rename(CTX *c, korb_value *slots, korb_ref self, korb_
     char ob[PATH_MAX], nb[PATH_MAX];                   /* stack copies: rename(2) must not see moved buffers */
     snprintf(ob, sizeof ob, "%.*s", (int)VAL2STR(slots[0])->len, korb_str_ptr(VAL2STR(slots[0])));
     snprintf(nb, sizeof nb, "%.*s", (int)VAL2STR(slots[1])->len, korb_str_ptr(VAL2STR(slots[1])));
-    if (rename(ob, nb) != 0) return korb_raise_errno(c, slots + 2, errno, "rename", ob);
+    if (rename(ob, nb) != 0) return korb_raise_errno_pair(c, slots + 2, errno, "rb_file_s_rename", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -2152,7 +2160,7 @@ static RESULT korb_m_file_link(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
     if (!korb_file_pathbuf(c->vm, slots[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
-    if (link(ob, nb) != 0) return korb_raise_errno(c, slots, errno, "link", ob);
+    if (link(ob, nb) != 0) return korb_raise_errno_pair(c, slots, errno, "rb_file_s_link", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.symlink(old, new) → 0 (symbolic link). */
@@ -2164,7 +2172,7 @@ static RESULT korb_m_file_symlink(CTX *c, korb_value *slots, korb_ref self, korb
     CHECK(korb_file_path_arg(c, slots + 1, &nv)); slots[1] = nv;
     if (!korb_file_pathbuf(c->vm, slots[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, slots[1], nb, sizeof nb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
-    if (symlink(ob, nb) != 0) return korb_raise_errno(c, slots, errno, "symlink", ob);
+    if (symlink(ob, nb) != 0) return korb_raise_errno_pair(c, slots, errno, "rb_file_s_symlink", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.readlink(path) → the symlink's target. */
@@ -2175,7 +2183,7 @@ static RESULT korb_m_file_readlink(CTX *c, korb_value *slots, korb_ref self, kor
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     const ssize_t n = readlink(pb, buf, sizeof buf - 1);
-    if (n < 0) return korb_raise_errno(c, slots, errno, "readlink", pb);
+    if (n < 0) return korb_raise_errno(c, slots, errno, "rb_readlink", pb);
     return korb_str_new(c, slots, buf, (uint32_t)n);
 }
 static RESULT korb_time_make_ns(CTX *c, korb_value *slots, korb_value cls, double sec_int, long nsec, bool utc);   /* fwd (time.c, same TU) */
@@ -2431,7 +2439,7 @@ static RESULT korb_file_time_impl(CTX *c, korb_value *slots, korb_slice a, int w
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
-    if (stat(pb, &st) != 0) return korb_raise_errno(c, slots, errno, "stat", pb);
+    if (stat(pb, &st) != 0) return korb_raise_errno(c, slots, errno, which == 0 ? "rb_file_s_atime" : which == 1 ? "rb_file_s_ctime" : "rb_file_s_mtime", pb);
     const struct timespec ts = which == 0 ? st.st_atim : which == 1 ? st.st_ctim : st.st_mtim;
     /* the sub-second part is what File.mtime "with microseconds" checks */
     return korb_time_make_ns(c, slots, korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4)),
@@ -2446,7 +2454,7 @@ static RESULT korb_m_file_truncate(CTX *c, korb_value *slots, korb_ref self, kor
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
     const korb_value lv = KORB_SLICE_GET(a, 1);
     if (!FIXNUM_P(lv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    if (truncate(pb, (off_t)FIX2LONG(lv)) != 0) return korb_raise_errno(c, slots, errno, "truncate", pb);
+    if (truncate(pb, (off_t)FIX2LONG(lv)) != 0) return korb_raise_errno(c, slots, errno, "rb_file_s_truncate", pb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.absolute_path?(path) → true iff `path` is an absolute path. */
@@ -2668,7 +2676,7 @@ static RESULT korb_dir_list(CTX *c, korb_value *slots, korb_slice a, bool with_d
     DIR *d = opendir(path);
     char pcopy[PATH_MAX]; const char *rp;
     if (!d && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; d = opendir(path); }
-    if (!d) return korb_raise_errno(c, slots, errno, "opendir", path);
+    if (!d) return korb_raise_errno(c, slots, errno, "dir_initialize", path);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 16));
     korb_ref arr = KORB_REF_AT(&slots[0]);
     /* names come from the OS: the `encoding:` option (or the locale) says what
@@ -2689,7 +2697,7 @@ static RESULT korb_m_dir_chroot(CTX *c, korb_value *slots, korb_ref self, korb_s
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);               /* stack copy: chroot(2) after any GC */
-    if (chroot(pb) != 0) return korb_raise_errno(c, slots, errno, "chroot", pb);
+    if (chroot(pb) != 0) return korb_raise_errno(c, slots, errno, "dir_s_chroot", pb);
     return RESULT_OK(LONG2FIX(0));
 }
 static RESULT korb_m_dir_entries(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)self; return korb_dir_list(c, slots, a, true); }
@@ -3461,7 +3469,7 @@ static RESULT korb_m_dir_chdir(CTX *c, korb_value *slots, korb_ref self, korb_sl
     RESULT err; const char *path = korb_path_arg(c, slots, a, &err); if (!path) return err;
     char old[8192];
     if (block != NULL && !getcwd(old, sizeof old)) old[0] = '\0';
-    if (chdir(path) != 0) return korb_raise_errno(c, slots, errno, "chdir", path);
+    if (chdir(path) != 0) return korb_raise_errno(c, slots, errno, block != NULL ? "dir_chdir0" : "chdir_path", path);
     if (block == NULL) return RESULT_OK(LONG2FIX(0));
     slots[0] = KORB_SLICE_GET(a, 0);   /* block arg = the path String itself (no re-alloc — str_new from the arg's interior would use a moved pointer) */
     RESULT br = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);

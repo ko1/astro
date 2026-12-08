@@ -20,8 +20,6 @@ require 'astrogen'
 ASTroGen.value_type = 'korb_value'
 
 class KorubyNodeDef < ASTroGen::NodeDef
-  # the statement-chain annotation (`korb_value x@eval_seq`); the one place its name is spelled
-  EVAL_SEQ_ANN = 'eval_seq'
   # EXPERIMENT KORB_TYHINT: Hopt = structural hash + the storageless type hints (node_hopt.c, .hopt_func);
   # the code store's PGC mode names SDs by it (PGSD_<Hopt>) and finds them again through hopt_index.txt.
   register_gen_task :hopt,
@@ -225,7 +223,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     # The _H twin of EVAL_<node>: the same body with each lazy operand read at each use; SD translation units only.
     def build_eval_body
-      s = seq_op ? without_seq_links { super } : super
+      s = super
       return s unless lazy_flink?
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
       lazy_ops.each do |op|
@@ -237,168 +235,29 @@ class KorubyNodeDef < ASTroGen::NodeDef
       "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#{undefs}\n#endif"
     end
 
-    # Same as the base, but the operand-name suffix set also accepts @eval_all
-    # (placed before @eval so it wins the alternation on "@eval_all").
+    # The base suffixes (@ref / @eval_all / @eval_seq / @eval) plus `@count_profile`.
+    def operand_suffix_re = /(?:@ref|@eval_all|@eval_seq|@eval)?(?:@count_profile)?/
+
     def parse_operands(str)
-      suffix_re = /(?:@ref|@eval_all|@#{EVAL_SEQ_ANN}|@eval)?(?:@count_profile)?/
-      owner = self
-      @operands = str.split(',').tap do
-        @prefix_args = it.shift(common_param_count)
-      end.map do
-        raise "removed annotation (use @eval / @eval_all): #{it.strip}" if it =~ /@child(?:ren)?\b/
+      str.split(',').each do
         raise "removed annotation (the type decides: korb_id / korb_id_list / korb_lit): #{it.strip}" if it =~ /@sym\b|@serialize\(/
-        case it.strip
-        when /(.+)\s+([a-zA-Z_][a-zA-Z0-9_]*#{suffix_re.source})$/
-          op = self.class::Operand.new $1, $2
-        when /(.+\*)([a-zA-Z_][a-zA-Z0-9_]*#{suffix_re.source})$/
-          op = self.class::Operand.new $1, $2
-        else
-          raise "ill-formed field: #{it}"
-        end
-        op.owner = owner
-        op
       end
-      # @eval_seq: the node is one link of a statement chain, stored as two lazy children (head, tail = the next link or the last statement);
+      super
       # `@eval_seq@count_profile` counts the tail's dispatches (each link's, as master's `NODE *b@count_profile`)
-      if (i = @operands.index(&:eval_seq?))
-        links = %w[head tail].map { |nm| Operand.new('NODE *', nm).tap { it.owner = owner; it.seq_link = true } }
-        links[1].count_profile = @operands[i].count_profile?
-        @operands[i, 0] = links
+      if (op = seq_op)
+        @operands.find { it.seq_link? && it.name == 'tail' }.count_profile = op.count_profile?
       end
       @operands
     end
 
-    def seq_op = @operands.find(&:eval_seq?)
-
-    # the links are storage only; the body sees the last statement's value
-    def without_seq_links
-      all = @operands
-      @operands = all.reject(&:seq_link?)
-      yield
-    ensure
-      @operands = all
-    end
-
-    # the body must only pass the value on: interp jumps down the chain and never runs it per link
-    def check_eval_seq_body
-      body = @body.gsub(%r{//[^\n]*}, '').gsub(/\(void\)\s*\w+\s*;/, '').gsub(/\s+/, '')
-      ok = "RESULT_OK(#{seq_op.name})"
-      raise "#{@name}: an @#{EVAL_SEQ_ANN} body must be `return RESULT_OK(#{seq_op.name});`" unless ["return#{ok};", "return(#{ok});"].include?(body)
-    end
-
-    # interp walks the chain in one frame: the first link unrolled, then a loop; the last statement is a jmp to its dispatcher
-    # (the body only passes the value on).  A tail stays in the loop only while its dispatcher is this one, so a counting
-    # (profile), trace or SD dispatcher on a link still runs, as with master's jmp per link.
-    def build_eval_seq_dispatch
-      check_eval_seq_body
-      d = "DISPATCH_#{@name}"
-      <<~C
-      static #{result_type} #{d}(#{@prefix_args.join(', ')});
-      static __attribute__((no_stack_protector)) __attribute__((optimize("no-tree-sra"))) #{result_type}
-      #{d}(#{@prefix_args.join(', ')})
-      {
-      #{dispatch_prologue}    const NODE *s = n;
-          { NODE *const _hd = s->u.#{@name}.head; CHECK((*_hd->head.dispatcher)(c, _hd, slots)); s = s->u.#{@name}.tail; }
-          if (s->head.dispatcher != #{d}) return (*s->head.dispatcher)(c, (NODE *)s, slots);
-          do {
-              NODE *const _hd = s->u.#{@name}.head;
-              CHECK((*_hd->head.dispatcher)(c, _hd, slots));
-              s = s->u.#{@name}.tail;
-          } while (s->head.dispatcher == #{d});
-          return (*s->head.dispatcher)(c, (NODE *)s, slots);
-      }
-      C
-    end
-
-    # SD: follow the chain while the tail is another link (the node budget counts each link, as the chain's own SDs did)
-    # and lay the statements out flat in one SD; past the budget the rest stays with its dispatcher.
-    # KORUBY_POOL=0 (A/B only) reads the nodes at run time through a cursor `_q` walking the links.
-    def build_eval_seq_specializer
-      check_eval_seq_body
-      pool = pool_mode?
-      hd = "u.#{@name}.head"; tl = "u.#{@name}.tail"
-      stmt = lambda do |pre, field, path|
-        next <<~C.chomp unless pool
-                if (#{field}->head.flags.no_inline) fprintf(fp, "    #{pre}_q->#{path}->head.dispatcher(c, _q->#{path}, slots));\\n");
-                else fprintf(fp, "    #{pre}%s(c, _q->#{path}, slots));\\n", #{field}->head.dispatcher_name);
-        C
-        <<~C.chomp
-                if (#{field}->head.flags.no_inline) {
-                    const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "#{path}", -1);
-                    fprintf(fp, "    NODE *const _cn%u = (NODE *)HOLE_PTR(%u);\\n    #{pre}(*_cn%u->head.dispatcher)(c, _cn%u, slots));\\n", _k, _k, _k, _k);
-                } else {
-                    const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "#{path}", -1);
-                    const uint32_t _o = astro_hole_sub(_hf, &_h, "#{path}", -1, #{field});
-                    fprintf(fp, "    #{pre}%s(c, (NODE *)HOLE_PTR(%u), slots, P + %u));\\n", #{field}->head.dispatcher_name, _k, _o);
-                }
-        C
-      end
-      decl = lambda do |field|
-        "        if (!#{field}->head.flags.no_inline) fprintf(fp, \"static inline #{result_type} %s(#{sd_inline_decl_params});\\n\", #{field}->head.dispatcher_name);"
-      end
-      <<~C
-      static void
-      SPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)
-      {
-          uint32_t _links = 0;
-          NODE *_s = n;
-          for (;;) {
-              SPECIALIZE(fp, _s->#{hd});
-              NODE *const _t = _s->#{tl};
-              if (_t->head.kind != n->head.kind || ASTRO_SPEC_INDIRECT(_t)) { SPECIALIZE(fp, _t); break; }
-              astro_spec_budget--;
-              _s = _t;
-              _links++;
-          }
-          const char *dispatcher_name = alloc_dispatcher_name(n);
-          n->head.dispatcher_name = dispatcher_name;
-      #{sd_pool_open}
-          if (astro_emit_sd_comments_p()) {
-              fprintf(fp, "// ");
-              DUMP(fp, n, true);
-              fprintf(fp, "\\n");
-          }
-          _s = n;
-          for (uint32_t _i = 0;; _i++) {
-      #{decl.("_s->#{hd}")}
-              if (_i == _links) break;
-              _s = _s->#{tl};
-          }
-      #{decl.("_s->#{tl}")}
-          if (!is_public) fprintf(fp, "static inline ASTRO_SD_INLINE_ATTR ");
-          fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
-      #{sd_signature_emitter}
-          fprintf(fp, "{\\n");
-      #{sd_pool_prologue_emitter}
-      #{pool ? '' : '    fprintf(fp, "    const NODE *_q = n;\\n");'}
-          _s = n;
-          for (uint32_t _i = 0;; _i++) {
-      #{stmt.("CHECK(", "_s->#{hd}", hd)}
-              if (_i == _links) break;
-      #{pool ? <<~P.chomp : '        fprintf(fp, "    _q = _q->' + tl + ';\\n");'}
-                struct astro_hole_op *const _dn = astro_hole_put(_hf);
-                _dn->op = ASTRO_HOLE_DOWN; _dn->path = "#{tl}"; _dn->idx = -1;
-      P
-              _s = _s->#{tl};
-          }
-      #{stmt.("korb_value _c_#{seq_op.name} = UNWRAP(", "_s->#{tl}", tl)}
-      #{pool ? <<~P.chomp : ''}
-          for (uint32_t _i = 0; _i < _links; _i++) astro_hole_put(_hf)->op = ASTRO_HOLE_UP;
-          _hf->depth += _links;   // the walker's stack also holds the links walked down
-      P
-          fprintf(fp, "    return EVAL_#{@name}(#{prefix_call_args.join(', ')}, _c_#{seq_op.name});\\n}\\n\\n");
-      #{sd_pool_close}}
-      C
-    end
+    # @eval_seq (lib/astrogen.rb): CHECK propagates a non-NORMAL RESULT without reading the value
+    def seq_check(call) = "CHECK(#{call})"
+    def seq_return_expr(name) = "RESULT_OK(#{name})"
+    # gcc 15's SRA of the RESULT turns the last statement's jmp into a call, so a long chain eats the C stack
+    def seq_dispatch_attrs = '__attribute__((optimize("no-tree-sra"))) '
 
     def compute_slot_count
-      if children_op
-        raise "#{@name}: @eval_all must be the only staged operand" unless @operands.none?(&:child?)
-        has_tmp = false
-        scan_body(@body || "") { |m| has_tmp ||= m.start_with?('$') }
-        raise "#{@name}: @eval_all node may not use $tmp slots" if has_tmp
-        return 0   # the staged count is dynamic; the prologue advances by it
-      end
+      return super if children_op
       validate_children!
       tmp_names = []
       child_names = @operands.select(&:child?).map(&:name)
@@ -482,18 +341,19 @@ class KorubyNodeDef < ASTroGen::NodeDef
     #   korb_ref — `slots[off] = UNWRAP(dispatch(child));`  (staged)
     #   korb_value     — `korb_value _c<i> = UNWRAP(dispatch(child));` (register)
     # Body args: KORB_REF_AT(&slots[off]) / _c<i>.
-    # DISPATCH for a @eval_all node: dynamic cursor advance + a staging loop
-    # (one EVAL/SD per node-type; the SD unrolls with a baked count).
-    def build_children_dispatch(kids)
-      f = "n->u.#{@name}.#{kids.name}"
-      body_args = comma_operands(@operands.map do |op|
-        if op.children?       then "_cnt"
-        elsif op.storageless? then op.dispatch_default_expr
-        elsif op.ref?         then "&n->u.#{@name}.#{op.name}"
-        elsif op.node?        then op.dispatch_node_args(@name)
-        else                       "n->u.#{@name}.#{op.name}"
-        end
-      end)
+    #
+    # @eval_all (lib/astrogen.rb builds the loop / unroll): the children are
+    # staged into the `_cnt` slots below the advanced cursor; the body gets
+    # only the count and reads the values from `slots`.
+    def eval_all_param(op) = "uint32_t #{op.name}_cnt"
+    def eval_all_body_arg(op) = "_cnt"
+    def eval_all_sd_body_arg(op) = 'fprintf(fp, "        %u", _cnt);'
+    def eval_all_slot = "slots[(intptr_t)_i - (intptr_t)_cnt]"
+    def eval_all_sd_slot = ["slots[%d]", "(int)_i - (int)_cnt"]
+    # the SD's EVAL may be its own SD's twin (korb_sdi)
+    def eval_all_sd_eval_name_expr = "korb_sdi_eval_name(n, \"#{sd_eval_name}\")"
+
+    def eval_all_dispatch_prologue(kids)
       # @framehdr: reserve KORB_FRAME_HDR meta cells BELOW the staged children
       # (the callee frame's EP / link / identity at base[-2]/base[-3]/base[-4]).
       # The cursor advances by cnt+HDR but only cnt children are dispatched.
@@ -507,31 +367,19 @@ class KorubyNodeDef < ASTroGen::NodeDef
       lk = frame_link_op
       link = lk ? "n->u.#{@name}.#{lk.name}" : '0'
       zero = framehdr ? "\n          slots[-(intptr_t)_cnt - 2] = #{link};" : ''
-      <<~C
-      static __attribute__((no_stack_protector)) #{result_type}
-      DISPATCH_#{@name}(#{@prefix_args.join(', ')})
-      {
-      #{dispatch_prologue}    const uint32_t _cnt = #{f}_cnt;
-          NODE *const *const _av = #{f};
-          slots += _cnt#{hdr};#{zero}
-          for (uint32_t _i = 0; _i < _cnt; _i++)
-              slots[(intptr_t)_i - (intptr_t)_cnt] = UNWRAP((*_av[_i]->head.dispatcher)(c, _av[_i], slots));
-          return EVAL_#{@name}(#{prefix_call_args.join(', ')}#{body_args});
-      }
-      C
+      "slots += _cnt#{hdr};#{zero}"
     end
 
     # @tailcall: gcc 15's SRA of the inlined EVAL's RESULT turns its last `return EVAL_ARG` into a call, so a long
     # chain (node_seq) eats the C stack; without SRA it is a jmp
     def build_eval_dispatch
-      return build_eval_seq_dispatch if seq_op
-      c = children_op || @operands.any? { it.child? || it.typed&.get } ? build_eval_dispatch_1 : super
+      return super if seq_op
+      c = !children_op && @operands.any? { it.child? || it.typed&.get } ? build_eval_dispatch_1 : super
       return c unless @option.include?('@tailcall')
       c.sub(/^static __attribute__\(\(no_stack_protector\)\) /) { "#{$&}__attribute__((optimize(\"no-tree-sra\"))) " }
     end
 
     def build_eval_dispatch_1
-      return build_children_dispatch(children_op) if children_op
       child_ops = @operands.select(&:child?)
 
       ref_slot = {}
@@ -632,9 +480,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     def build_hopt_func
       lines = @operands.reject(&:eval_seq?).map do |op|
         if op.children?
-          fld = "n->u.#{@name}.#{op.name}"
-          "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) h = hash_merge(h, hash_node_opt(#{fld}[_i]));\n" \
-          "    h = hash_merge(h, hash_uint32(#{fld}_cnt));"
+          "#{op.hash_stmt(@name, :hopt)};"
         elsif op.tyhint?   # EXPERIMENT PGSITE: a hint of 0 merges nothing, so an unhinted tree hashes as HASH_ does (Hopt == Horg)
           "    { const uint32_t _x = #{op.hint_fn}(n); if (_x) h = hash_merge(h, hash_uint32(_x)); }"
         else
@@ -653,147 +499,47 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Structural hash: @eval_all hashes each child + the count via a C loop
-    # (the base emits one hash_merge per operand, which can't express a loop).
+    # Structural hash: a @eval_all node also hashes its own-SD bit (korb_sdi)
     def build_hash_func
       return super unless children_op
-      lines = @operands.reject(&:storageless?).map do |op|
-        if op.children?
-          fld = "n->u.#{@name}.#{op.name}"
-          "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) h = hash_merge(h, hash_node(#{fld}[_i]));\n" \
-          "    h = hash_merge(h, hash_uint32(#{fld}_cnt));"
-        else
-          "    h = hash_merge(h, #{op.hash_call("n->u.#{@name}.#{op.name}", kind: :horg)});"
-        end
-      end
-      <<~C
-      static node_hash_t
-      HASH_#{name}(NODE *n)
-      {
-          node_hash_t h = hash_cstr(#{canonical_name.dump});
-      #{lines.join("\n")}
-          if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */
-          return h;
-      }
-      C
+      super.sub(/^    return h;$/) { "    if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */\n#{$&}" }
     end
 
-    # SD for a @eval_all node: recursively specialize each child, then emit a
-    # dispatcher that unrolls the staging with the baked count.
-    def build_children_specializer(kids)
-      if @option.include? '@noinline'
-        return "static void\nSPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)\n{\n    /* do nothing */\n}\n"
-      end
-      f = "n->u.#{@name}.#{kids.name}"
-      child_nodes = []
-      args = @operands.map do |op|
-        if op.children?
-          'fprintf(fp, "        %u", _cnt);'
-        else
-          cn, arg = op.build_specializer(@name)
-          child_nodes << cn if cn   # e.g. SPECIALIZE(block) for a lazy NODE* operand
-          arg
-        end
-      end
-      # cursor-advance line(s) emitted into the SD body.  @framehdr nodes must
-      # reserve KORB_FRAME_HDR meta cells below the staged children and write the
-      # link, exactly like the interpreted dispatcher (build_children_dispatch).
-      adv = if @option.include?('@framehdr')
-              # The frame link is the FIRST hole this SD allocates, so it is
-              # emitted here, before the children's — hole order is allocation
-              # order and the desc table is written from the same accumulator.
-              # KORUBY_FLINK=0 at codegen: store the plain zero the frame link
-              # replaced, everything else unchanged — an A/B for the store alone.
-              lk = frame_link_op
-              link_emit = if lk && ENV['KORUBY_FLINK'] != '0'
-                            if pool_mode?
-                              # The link goes to memory as an immediate: a
-                              # register-materialized hole (movabs, 10 bytes)
-                              # would cost more code than the zero store it
-                              # replaces, which shows up as I-cache in tight
-                              # loops.  korb_flink_make keeps the baked value
-                              # inside the signed 32-bit form this needs.
-                              'const uint32_t _flink_hole = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "u.' + @name + '.' + lk.name + '", -1);' + "\n" +
-                              '          fprintf(fp, "    HOLE_STORE32(%u, slots[-(intptr_t)%u - 2]);\\n", _flink_hole, _cnt);'
-                            else
-                              'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %" PRIu64 "U;\\n", _cnt, n->u.' + @name + '.' + lk.name + ');'
-                            end
-                          else
-                            'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'
-                          end
-              'fprintf(fp, "    slots += %u + KORB_FRAME_HDR;\\n", _cnt);' + "\n" +
-              '          ' + link_emit
-            else
-              'fprintf(fp, "    slots += %u;\\n", _cnt);'
-            end
-      # Staging of element _i: pool mode reads the child NODE * from a hole
-      # and passes the child SD its pool slice; otherwise the baked index.
-      stage = if pool_mode?
-        <<~C.chomp
-                  if (#{f}[_i]->head.flags.no_inline) {
-                      fprintf(fp, "    { NODE *const _cn = (NODE *)HOLE_PTR(%u); slots[%d] = UNWRAP((*_cn->head.dispatcher)(c, _cn, slots)); }\\n",
-                              astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT_AT, "u.#{@name}.#{kids.name}", (int32_t)_i),
-                              (int)_i - (int)_cnt);
-                  } else {
-                      const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT_AT, "u.#{@name}.#{kids.name}", (int32_t)_i);
-                      const uint32_t _o = astro_hole_sub(_hf, &_h, "u.#{@name}.#{kids.name}", (int32_t)_i, #{f}[_i]);
-                      fprintf(fp, "    slots[%d] = UNWRAP(%s(c, (NODE *)HOLE_PTR(%u), slots, P + %u));\\n",
-                              (int)_i - (int)_cnt, #{f}[_i]->head.dispatcher_name, _k, _o);
-                  }
-        C
-      else
-        <<~C.chomp
-                  /* no_inline child → indirect call via its stored dispatcher (index
-                   * baked); inlinable child → direct call to its baked SD name. */
-                  if (#{f}[_i]->head.flags.no_inline)
-                      fprintf(fp, "    slots[%d] = UNWRAP(#{f}[%u]->head.dispatcher(c, #{f}[%u], slots));\\n",
-                              (int)_i - (int)_cnt, _i, _i);
+    # SD prologue of a @eval_all node: the DISPATCH cursor advance with the
+    # count baked.  @framehdr nodes must reserve KORB_FRAME_HDR meta cells
+    # below the staged children and write the link, exactly like the
+    # interpreted dispatcher (eval_all_dispatch_prologue).
+    def eval_all_sd_prologue_emitter(kids)
+      return 'fprintf(fp, "    slots += %u;\\n", _cnt);' unless @option.include?('@framehdr')
+      # The frame link is the FIRST hole this SD allocates, so it is
+      # emitted here, before the children's — hole order is allocation
+      # order and the desc table is written from the same accumulator.
+      # KORUBY_FLINK=0 at codegen: store the plain zero the frame link
+      # replaced, everything else unchanged — an A/B for the store alone.
+      lk = frame_link_op
+      link_emit = if lk && ENV['KORUBY_FLINK'] != '0'
+                    if pool_mode?
+                      # The link goes to memory as an immediate: a
+                      # register-materialized hole (movabs, 10 bytes)
+                      # would cost more code than the zero store it
+                      # replaces, which shows up as I-cache in tight
+                      # loops.  korb_flink_make keeps the baked value
+                      # inside the signed 32-bit form this needs.
+                      'const uint32_t _flink_hole = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "u.' + @name + '.' + lk.name + '", -1);' + "\n" +
+                      '          fprintf(fp, "    HOLE_STORE32(%u, slots[-(intptr_t)%u - 2]);\\n", _flink_hole, _cnt);'
+                    else
+                      'fprintf(fp, "    slots[-(intptr_t)%u - 2] = %" PRIu64 "U;\\n", _cnt, n->u.' + @name + '.' + lk.name + ');'
+                    end
                   else
-                      fprintf(fp, "    slots[%d] = UNWRAP(%s(c, #{f}[%u], slots));\\n",
-                              (int)_i - (int)_cnt, #{f}[_i]->head.dispatcher_name, _i);
-        C
-      end
-      <<~C
-      static void
-      SPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)
-      {
-          const uint32_t _cnt = #{f}_cnt;
-          for (uint32_t _i = 0; _i < _cnt; _i++) SPECIALIZE(fp, #{f}[_i]);
-      #{child_nodes.join("\n")}
-          const char *dispatcher_name = alloc_dispatcher_name(n);
-          n->head.dispatcher_name = dispatcher_name;
-      #{sd_pool_open}
-          if (astro_emit_sd_comments_p()) {
-              fprintf(fp, "// ");
-              DUMP(fp, n, true);
-              fprintf(fp, "\\n");
-          }
-
-          for (uint32_t _i = 0; _i < _cnt; _i++)
-              if (!#{f}[_i]->head.flags.no_inline)
-                  fprintf(fp, "static inline #{result_type} %s(#{sd_inline_decl_params});\\n", #{f}[_i]->head.dispatcher_name);
-
-          if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
-          fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
-      #{sd_signature_emitter}
-          fprintf(fp, "{\\n");
-      #{sd_pool_prologue_emitter}
-          #{adv}
-          for (uint32_t _i = 0; _i < _cnt; _i++) {
-      #{stage}
-          }
-          fprintf(fp, "    return %s(#{prefix_call_args.join(', ')}, \\n", korb_sdi_eval_name(n, "#{sd_eval_name}"));
-      #{ args.map { |a| "    " + a }.join("\n    fprintf(fp, \",\\n\");\n") }
-          fprintf(fp, "\\n    );\\n");
-          fprintf(fp, "}\\n\\n");
-      #{sd_pool_close}}
-      C
+                    'fprintf(fp, "    slots[-(intptr_t)%u - 2] = 0;\\n", _cnt);'
+                  end
+      'fprintf(fp, "    slots += %u + KORB_FRAME_HDR;\\n", _cnt);' + "\n" +
+      '          ' + link_emit
     end
 
     # ---- SD emission: same shape, children direct-called by SD name ----
     def build_specializer
-      return build_eval_seq_specializer if seq_op
-      return build_children_specializer(children_op) if children_op
+      return super if seq_op || children_op
       child_ops = @operands.select(&:child?)
       ref_slot = {}
       ref_children.each_with_index { |op, i| ref_slot[op.name] = i }
@@ -885,22 +631,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
     end
 
     class Operand < ASTroGen::NodeDef::Node::Operand
-      attr_reader :type
-
-      # `@eval_all` — a variadic run of child nodes staged into consecutive
-      # slots (slots ABI only).  Storage is `NODE **<name>` + `uint32_t
-      # <name>_cnt`; the body receives only the count (`uint32_t <name>_cnt`),
-      # reading the staged values from `slots`.  Lets one node cover any arity
-      # (replaces the send0..3 family).  Must be the sole staged operand.
+      # `@eval_all` / `@eval_seq` are lib/astrogen.rb's (the values of a
+      # @eval_all go to the slots below the cursor, see eval_all_slot).
       def initialize(type, name)
         # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
         @count_profile = name.end_with?('@count_profile')
         name = name.sub(/@count_profile$/, '') if @count_profile
-        @children = name.end_with?('@eval_all')
-        name = name.sub(/@eval_all$/, '') if @children
-        # `korb_value x@eval_seq`: the body gets the chain's last value as x; the node keeps the links (see parse_operands)
-        @eval_seq = name.end_with?("@#{EVAL_SEQ_ANN}")
-        name = name.delete_suffix("@#{EVAL_SEQ_ANN}") if @eval_seq
         super(type, name)
       end
 
@@ -1048,48 +784,19 @@ class KorubyNodeDef < ASTroGen::NodeDef
         end
       end
 
-      def children? = @children
-      def eval_seq? = @eval_seq
-      attr_writer :seq_link
-      def seq_link? = @seq_link
       def count_profile? = @count_profile
       attr_writer :count_profile
       # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
-      def storageless? = tyhint? || eval_seq? || super
+      def storageless? = tyhint? || super
       def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 
-      def storage_type = children? ? 'NODE **' : typed&.field || super
+      def storage_type = typed&.field || super
 
       def eval_param
-        return "uint32_t #{name}_cnt" if children?
         return "#{typed.body} #{name}" if typed&.body
         super
-      end
-
-      def struct_field_join
-        return "NODE **#{name}; uint32_t #{name}_cnt" if children?
-        super
-      end
-
-      # allocator parameter list contribution (array ptr + count).
-      def join
-        return "NODE **#{name}, uint32_t #{name}_cnt" if children?
-        super
-      end
-
-      # not a single NODE* — structural passes handle it via the count loop.
-      def node? = children? ? false : super
-
-      # allocator assignments (two fields for @eval_all).
-      def alloc_assignment(node_name)
-        if children?
-          "    _n->u.#{node_name}.#{name} = #{name};\n" \
-          "    _n->u.#{node_name}.#{name}_cnt = #{name}_cnt;"
-        else
-          "    _n->u.#{node_name}.#{name} = #{name};"
-        end
       end
 
       def hash_call(val, kind: :horg)
@@ -1111,12 +818,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def build_dumper(node_name)
-        if children?
-          f = "n->u.#{node_name}.#{name}"
-          return "        fprintf(fp, \"[\");\n" \
-                 "        for (uint32_t _i = 0; _i < #{f}_cnt; _i++) { if (_i) fprintf(fp, \", \"); DUMP(fp, #{f}[_i], oneline); }\n" \
-                 "        fprintf(fp, \"]\");"
-        end
+        return super if children?
         return "        #{typed_c(:dump, "n->u.#{node_name}.#{name}", node_name)}" if typed
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *'

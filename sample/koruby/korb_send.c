@@ -4341,13 +4341,14 @@ korb_dm_call_check(CTX *const c, korb_value *const slots, const NODE *const iseq
     const uint32_t pc = iseq->u.node_entry.params_cnt;
     const bool has_rest = iseq->u.node_entry.rest_slot >= 0 || iseq->u.node_entry.rest_slot == -2;   /* -2: anonymous `*` */
     const bool variable = (iseq->u.node_entry.opt_defaults != NULL) || has_rest;
-    const uint32_t req = variable ? iseq->u.node_entry.req_cnt : pc;
+    const uint32_t req = variable ? iseq->u.node_entry.req_cnt + iseq->u.node_entry.post_cnt : pc;   /* posts are required too */
     if (UNLIKELY(npos < req || (!has_rest && npos > pc))) {
-        char exp[32];
+        char exp[32], rk[256];
         if (has_rest)       snprintf(exp, sizeof exp, "%u+", req);
         else if (req == pc) snprintf(exp, sizeof exp, "%u", req);
         else                snprintf(exp, sizeof exp, "%u..%u", req, pc);
-        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s)", npos, exp);
+        korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)iseq->u.node_entry.kw_info, rk, sizeof rk);
+        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s%s)", npos, exp, rk);
     }
     return RESULT_OK(KORB_NIL);
 }

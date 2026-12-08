@@ -34,13 +34,12 @@ node_scope(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, uint32_t en
 }
 
 NODE_DEF
-node_seq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, NODE *head, NODE *tail)
+node_seq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE last_value@eval_seq)
 {
-    // Discard head's value but propagate non-NORMAL state (e.g. RETURN
-    // inside an `if` whose branch is `head`).  UNWRAP returns from the
-    // current function on non-NORMAL.
-    (void)UNWRAP(EVAL_ARG(c, head));
-    return EVAL_ARG(c, tail);
+    // ASTroGen runs the chain (fields head, tail): each statement's
+    // non-NORMAL state returns through UNWRAP; the body only passes the
+    // last value on.
+    return RESULT_OK(last_value);
 }
 
 NODE_DEF

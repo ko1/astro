@@ -128,6 +128,72 @@ Operand-level annotation:
   lang_gen.rb (default: spill to `sp[slot]`, suitable for precise GC; a
   conservative-GC sample may return a C-local instead).
 
+  The three `@eval` family annotations share one contract: the generator
+  evaluates the children **before** the body, through each child's
+  dispatcher (`child_dispatch_args(slot, field)` gives the call's
+  arguments), and a non-NORMAL result leaves through the language's `UNWRAP`
+  macro (`({ RESULT r = …; if (r.state != NORMAL) return r; r.value; })`; a
+  language whose dispatchers return a plain value defines `UNWRAP(x)` as
+  `(x)`).
+
+  | annotation | storage in the node | the body gets | who decides where values live |
+  |---|---|---|---|
+  | `T x@eval` | `NODE *x` | `x`'s value | `child_storage_decl` / `child_storage_expr` / `slot_area_prologue` (default: C locals) |
+  | `NODE **xs@eval_all` | `NODE **xs` + `uint32_t xs_cnt` | what `eval_all_param` says | the language's `eval_all_*` hooks (required) |
+  | `T x@eval_seq` | `NODE *head` + `NODE *tail` | the last statement's value | nothing to decide |
+
+- `T x@eval_seq` — the node is one link of a statement chain. ASTroGen adds
+  two fields `head` (a statement) and `tail` (the next link, or the last
+  statement), so the allocator is `ALLOC_<node>(head, tail)`. The body must
+  only pass the value on — `return x;`, or `return <seq_return_expr(x)>;` —
+  because the interpreter does not run it per link: the DISPATCH runs `head`,
+  then loops down the chain while the tail's dispatcher is this same DISPATCH
+  (so a profiling / tracing / SD dispatcher swapped onto a link still runs),
+  and jumps to the last statement's dispatcher. The SD lays the chain out flat
+  while the node budget lasts (`ASTRO_SPEC_INDIRECT`, `astro_spec_budget` from
+  `astro_code_store.c`) and calls EVAL once with the last value. Hooks (all
+  optional): `seq_check(call)` — the statement that runs a non-last statement
+  for its exit check (default `(void)UNWRAP(call)`; koruby: `CHECK(call)`);
+  `seq_return_expr(name)` (default `name`; RESULT languages
+  `RESULT_OK(name)`); `seq_dispatch_attrs` (extra attributes on the DISPATCH,
+  koruby: gcc's `optimize("no-tree-sra")`). The SD marks inline SDs
+  `ASTRO_SD_INLINE_ATTR`; a sample without `astro_hole.h` defines it (empty is
+  fine). Example (sample/naruby):
+
+  ```c
+  NODE_DEF
+  node_seq(CTX * restrict c, NODE * restrict n, VALUE * restrict fp, VALUE last_value@eval_seq)
+  {
+      return RESULT_OK(last_value);
+  }
+  ```
+
+- `NODE **xs@eval_all` — a variadic run of children (one node for any
+  arity: argument lists, array literals). ASTroGen owns the parsing, the
+  storage (`NODE **xs` + `uint32_t xs_cnt`, two allocator parameters), the
+  hash (each child, then the count), DUMP, and the shape of the code: DISPATCH
+  sets `_cnt` and `_av`, runs the prologue hook, then
+  `for (_i < _cnt) <slot> = UNWRAP(child _i)`; the SD unrolls the same loop
+  with the count baked. **Where the values go and what the body receives
+  belong to the language**, through hooks on its `Node` subclass; using
+  `@eval_all` without them is a generation-time error. Only one `@eval_all`
+  per node, no other `@eval`, no `$tmp` slots. In the hooks `_i` is the child
+  index and `_cnt` the count:
+
+  | hook | returns | koruby |
+  |---|---|---|
+  | `eval_all_param(op)` | the body's parameter | `uint32_t argv_cnt` |
+  | `eval_all_body_arg(op)` | DISPATCH's argument for it | `_cnt` |
+  | `eval_all_dispatch_prologue(op)` | C run before the children (`""` for none) | `slots += _cnt;` (+ frame header) |
+  | `eval_all_slot` | lvalue for child `_i` | `slots[(intptr_t)_i - (intptr_t)_cnt]` |
+  | `eval_all_sd_slot` | `[printf format, C arg]` for that lvalue in the SD | `["slots[%d]", "(int)_i - (int)_cnt"]` |
+  | `eval_all_sd_prologue_emitter(op)` | C (inside SPECIALIZE_) printing the SD's prologue | `fprintf(fp, "    slots += %u;\n", _cnt);` |
+  | `eval_all_sd_body_arg(op)` | C printing the SD's argument for it | `fprintf(fp, "        %u", _cnt);` |
+  | `eval_all_sd_eval_name_expr` (optional) | C expression naming the EVAL the SD calls | `korb_sdi_eval_name(n, "EVAL_x")` |
+
+  `--build` embedding (`EMIT_AST`) of `@eval_all` is the language's too
+  (override `Operand#build_emit_ast`; the base raises UnsupportedOperand).
+
 ## Writing `context.h`
 
 Define the value type, execution context, and global options:
