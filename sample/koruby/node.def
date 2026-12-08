@@ -451,12 +451,13 @@ node_dollar_eq(CTX *c, NODE *n, korb_value *slots, uint32_t assigned, uint32_t l
 
 // ---- sequencing ------------------------------------------------------------
 
-NODE_DEF @tailcall
-node_seq(CTX *c, NODE *n, korb_value *slots, NODE *a, NODE *b)
+// a statement chain (head, tail = the next node_seq or the last statement); the value is the last one's.
+// interp jumps link to link; an SD lays the whole chain out flat.  The body may only pass the value on.
+NODE_DEF
+node_seq(CTX *c, NODE *n, korb_value *slots, korb_value last_value@eval_seq)
 {
-    (void)n;
-    CHECK(EVAL_ARG(c, a));
-    return EVAL_ARG(c, b);
+    (void)n; (void)slots;
+    return RESULT_OK(last_value);
 }
 
 // Coverage counters (inserted by parse.c only into files parsed while Coverage
