@@ -175,7 +175,7 @@ korb_time_zone_arg(CTX *c, korb_value *slots, korb_value zv, korb_value recv, do
     if (KORB_STRING_P(zv) && memchr(korb_str_ptr(VAL2STR(zv)), '\0', VAL2STR(zv)->len))   /* StringValueCStr comes first (CRuby) */
         return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "string contains null byte");
     if (KORB_STRING_P(zv) && !korb_str_ascii_compat(c->vm, zv))
-        return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "string should have ASCII compatible encoding");
+        return korb_raise_bad_utc_offset(c, slots + 2, zv);   /* utc_offset_arg: a non-ASCII-compatible string is just an invalid offset (CRuby) */
     if (KORB_FLOAT_P(zv) && korb_float_val(zv) != trunc(korb_float_val(zv))) {   /* 7245.5: exact, as its Rational (CRuby) */
         slots[2] = zv;
         const RESULT fr = korb_send(c, slots + 3, korb_intern_lit(c->vm, "to_r", 4), 0, 0);
