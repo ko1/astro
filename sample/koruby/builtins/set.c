@@ -465,10 +465,10 @@ static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_ary_sum_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
 static RESULT korb_m_ary_minmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
-KORB_SET_DELEG_BLK(korb_m_set_map, korb_m_ary_map)
-KORB_SET_DELEG_BLK(korb_m_set_select, korb_m_ary_select)
-KORB_SET_DELEG_BLK(korb_m_set_reject, korb_m_ary_reject)
-KORB_SET_DELEG_BLK(korb_m_set_find, korb_m_ary_find)
+KORB_SET_DELEG_ENUM(korb_m_set_map, korb_m_ary_map, "Set#map")
+KORB_SET_DELEG_ENUM(korb_m_set_select, korb_m_ary_select, "Set#select")
+KORB_SET_DELEG_ENUM(korb_m_set_reject, korb_m_ary_reject, "Set#reject")
+KORB_SET_DELEG_ENUM(korb_m_set_find, korb_m_ary_find, "Set#find")
 KORB_SET_DELEG_BLK(korb_m_set_sort, korb_m_ary_sort)
 KORB_SET_DELEG_BLK(korb_m_set_sum, korb_m_ary_sum_b)
 KORB_SET_DELEG_BLK(korb_m_set_count, korb_m_ary_count)
