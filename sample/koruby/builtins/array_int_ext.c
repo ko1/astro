@@ -1807,19 +1807,11 @@ static RESULT korb_m_hash_zip(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (!(KORB_ARRAY_P(aj) || KORB_RANGE_P(aj) || KORB_ARITHSEQ_P(aj))) deleg = true;
     }
     if (UNLIKELY(deleg)) {
-        slots[0] = KORB_REF_GET(self);                    /* a Hash / Enumerable argument: to_a.zip(*args) */
+        slots[0] = KORB_REF_GET(self);                    /* a Hash / Enumerable argument: to_a, then Enumerable#zip's rules */
         slots[0] = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_a", 4), 0, 0));
-        for (uint32_t i = 0; i < k; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-        return korb_send_impl(c, slots + 1 + k, korb_intern_lit(c->vm, "zip", 3), 0, k, block, def_env, cself);
+        return korb_m_ary_zip_core(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself, true);
     }
     uint32_t n = VAL2HASH(KORB_REF_GET(self))->len;
-    bool spread = false; uint32_t smax = UINT32_MAX;   /* a lambda gets the row spread (Enumerable#zip, not Array#zip), extras beyond its params dropped */
-    if (UNLIKELY(block != NULL && def_env == KORB_BLK_FWD && KORB_PROC_P(*cself) && VAL2PROC(*cself)->is_lambda && VAL2PROC(*cself)->iseq != NULL)) {
-        const NODE *const e = VAL2PROC(*cself)->iseq;
-        const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-        spread = var ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt >= 1 : e->u.node_entry.params_cnt > 1;
-        if (!(e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2)) smax = e->u.node_entry.params_cnt;
-    }
     slots[0] = (block == NULL) ? UNWRAP(korb_ary_new(c, slots, n)) : KORB_NIL;   /* dst (unused w/ block) */
     korb_ref dst = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; i < n; i++) {
@@ -1831,14 +1823,8 @@ static RESULT korb_m_hash_zip(CTX *c, korb_value *slots, korb_ref self, korb_sli
         CHECK(korb_ary_push_val(c, slots + 5, row, slots[3]));
         for (uint32_t j = 0; j < k; j++)
             CHECK(korb_ary_push_val(c, slots + 5, row, korb_zip_elem(KORB_SLICE_GET(a, j), i)));
-        if (UNLIKELY(spread)) {
-            slots[5] = slots[3];
-            for (uint32_t j = 0; j < k; j++) slots[6 + j] = korb_zip_elem(KORB_SLICE_GET(a, j), i);
-            RESULT r = korb_block_yield(c, slots + 6 + k, block, def_env, &slots[5], k + 1 < smax ? k + 1 : smax, cself);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        } else if (block != NULL) {
-            slots[5] = (k == 0) ? slots[3] : slots[4];   /* no other args → yield the bare [k,v] pair */
-            RESULT r = korb_block_yield(c, slots + 6, block, def_env, &slots[5], 1, cself);
+        if (block != NULL) {
+            RESULT r = korb_zip_en_yield(c, slots + 5, slots[4], block, def_env, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         } else {
             CHECK(korb_ary_push_val(c, slots + 5, dst, slots[4]));

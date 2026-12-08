@@ -495,7 +495,7 @@ module Enumerable
       r << row; i += 1
     end
     return r unless blk
-    if __fb_spread?(blk) then r.each { |row| blk.call(*row) } else r.each { |row| yield row } end   # each row is spread for a lambda
+    if blk.lambda? then r.each { |row| row.size == 1 ? blk.call(row[0]) : blk.send(:__zip_row, row) } else r.each { |row| yield(row.size == 1 ? row[0] : row) } end   # enum_yield_array
     nil
   end
   def filter_map(&blk); return __to_enum_sized(:filter_map) unless blk; r = []; each { |*ar| v = blk.call(*ar); r << v if v }; r; end

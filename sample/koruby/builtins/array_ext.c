@@ -1523,8 +1523,11 @@ static RESULT korb_m_ary_rotate(CTX *c, korb_value *slots, korb_ref self, korb_s
  * and return nil; otherwise collect rows into an array. dst lives at slots[1]
  * (block path leaves it nil/unused), rows built at slots[2]. */
 static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    return korb_m_ary_zip_core(c, slots, self, a, block, def_env, cself, false);
+}
+static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool en) {
     const uint32_t k = KORB_SLICE_LEN(a);
-    if (VAL2ARY(KORB_REF_GET(self))->len == 0)             /* empty self → no rows, and the args are never validated (CRuby) */
+    if (!en && VAL2ARY(KORB_REF_GET(self))->len == 0)    /* empty Array: no rows, args never validated (CRuby); Enumerable#zip validates them */
         return block != NULL ? RESULT_OK(KORB_NIL) : korb_ary_new(c, slots, 0);
     /* coerce each arg: Array/Range/ArithSeq stay as-is (korb_zip_elem indexes them
      * lazily, so infinite sequences don't materialize); a user object with #to_ary
@@ -1585,11 +1588,17 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
         if (block != NULL) {
             const KorbArray *const ra = VAL2ARY(slots[2]);
             RESULT r;
+            if (UNLIKELY(en)) r = korb_zip_en_yield(c, slots + 3, slots[2], block, def_env, cself);
+            else if (UNLIKELY(k == 0 && !(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda) && korb_entry_params_cnt(block) >= 2 &&
+                              !korb_entry_has_rest(block) && korb_entry_opt_defaults(block) == NULL)) {   /* arity > 1: yield_values(elt), a proc splats it */
+                slots[3] = korb_ary_ptr(ra)[0];
+                r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, cself);
+            } else
             if (UNLIKELY(ra->len > 8 && def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && korb_entry_params_cnt(block) >= 2 &&
                          !korb_entry_has_rest(block) && korb_entry_opt_defaults(block) == NULL &&
                          (uint32_t)korb_entry_params_cnt(block) != ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
                 return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)korb_entry_params_cnt(block));
-            if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
+            else if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
                          korb_entry_params_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
                          korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params gets the row spread (CRuby) */
                 const uint32_t rn = ra->len;

@@ -8,6 +8,18 @@ class Proc
     i
   end
   def to_proc; self; end
+  # Enumerable#zip's rb_yield_force_blockarg: a lambda takes a row (2+ values) like a proc: auto-splat, extras dropped, missing nil
+  def __zip_row(row)
+    ps = parameters
+    lead = ps.count { |t, _| t == :req || t == :opt }
+    rest = ps.any? { |t, _| t == :rest }
+    return call(row) unless lead >= 2 || (lead == 1 && rest)
+    a = rest ? row.dup : row.first(lead)
+    req = ps.count { |t, _| t == :req }
+    a << nil while a.size < req
+    call(*a)
+  end
+  private :__zip_row
   def clone = super()   # no arguments, not even freeze: (CRuby)
   # Mark this Proc so a bare kwargs Hash flows through *args.  CRuby warns (and
   # skips) when the shape cannot carry the flag: no *rest, or any keyword/

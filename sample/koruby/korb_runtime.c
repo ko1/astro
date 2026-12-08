@@ -21009,7 +21009,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FLOAT, "frozen?", korb_m_true_lit2, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "**", korb_m_flt_pow, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "-@", korb_m_flt_uminus, 0);
-    korb_def_cmethod(c, KORB_C_FLOAT, "pow", korb_m_flt_pow, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "angle", korb_m_flt_angle, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "arg", korb_m_flt_angle, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "phase", korb_m_flt_angle, 0);
@@ -21070,7 +21069,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RATIONAL, "marshal_dump", korb_m_rat_marshal_dump, 0);
     korb_cmethod_private(c->vm, KORB_C_RATIONAL, "marshal_dump");   /* a Marshal hook: private (CRuby) */
     korb_def_cmethod(c, KORB_C_RATIONAL, "**", korb_m_rat_pow_k, 1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "pow", korb_m_rat_pow, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_r", korb_m_rat_self, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "rationalize", korb_m_rat_rationalize, -1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "abs", korb_m_rat_abs_k, 0);
