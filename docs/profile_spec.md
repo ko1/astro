@@ -60,7 +60,7 @@ SD   = generate(計画)      生成の途中で計画を変えない
 
 ## 3. node.def の注釈
 
-プロファイル専用のオペランドは足さない。今ある `@child` / `@ref` / `@children` はそのまま使い、注釈を重ねる。
+プロファイル専用のオペランドは足さない。今ある `@eval` / `@ref` / `@eval_all` はそのまま使い、注釈を重ねる。
 
 ### 3.1 `@count_profile`（子に付ける。言語のコードは要らない）
 
@@ -84,7 +84,7 @@ kind は「**どの近道を試すか**」を選ぶ値。近道の中の検査�
 
 ```c
 NODE_DEF @kind_profile(ty)
-node_opt_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@child, korb_value rhs@child, uint64_t flink)
+node_opt_plus(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@eval, korb_value rhs@eval, uint64_t flink)
 {
     const korb_value l = KORB_REF_GET(lhs);
     if (LIKELY(!c->basic_op_redefined)) {                                /* 再定義の検査は残る */
@@ -414,6 +414,6 @@ begin; x; rescue; retry; end  # body は begin より多く走る
 
 ### A11（低）ASTroGen に入れる範囲
 
-条件付きの子と名前付きのスロットは、koruby に限らず使える。ただし koruby の `@children`（引数の並び）や `@sym` は言語独自の決まりなので、共通部分は小さくしておく。
+条件付きの子と名前付きのスロットは、koruby に限らず使える。ただし koruby の `@eval_all`（引数の並び）や `@sym` は言語独自の決まりなので、共通部分は小さくしておく。
 
 → §10 の分担のとおり。

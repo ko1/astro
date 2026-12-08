@@ -753,15 +753,15 @@ node_add(CTX *c, NODE *n, VALUE *sp, NODE *lv, NODE *rv)
 
 /* 良い例: l を sp[0] に spill */
 NODE_DEF
-node_add(CTX *c, NODE *n, VALUE *sp, VALUE lv@child, VALUE rv@child)
+node_add(CTX *c, NODE *n, VALUE *sp, VALUE lv@eval, VALUE rv@eval)
 {
-    /* @child operand は framework が sp[0..N-1] に snapshot してから渡す */
+    /* @eval operand は framework が sp[0..N-1] に snapshot してから渡す */
     return RESULT_OK(lv + rv);
 }
 ```
 
-ASTroGen の `@child` operand 機構が spill を自動化するので、 大半の NODE
-は単に `@child` を付ければよい。
+ASTroGen の `@eval` operand 機構が spill を自動化するので、 大半の NODE
+は単に `@eval` を付ければよい。
 
 ### (B) helper は VALUE * で受ける
 
@@ -800,7 +800,7 @@ baruby_str_concat(CTX *c, VALUE *lhs_ref, VALUE *rhs_ref) {
 - **stress mode**: `ASTRO_GC_STRESS=1` で毎 alloc に GC 発火。 stale pointer
   access が即 SIGSEGV になりやすく、 ルール遵守を強制検証する debug 手段。
 - **AOT SD**: framework-generated SD chain でも (A)(B) は守られている (= ASTroGen
-  が `@child` snapshot を sp[] に出力)。 手書き node_slowpath.c で抜けがちなので
+  が `@eval` snapshot を sp[] に出力)。 手書き node_slowpath.c で抜けがちなので
   注意。
 
 ### (C) 〜 (G): koruby で確かめた追加の規則 (2026-06〜11)

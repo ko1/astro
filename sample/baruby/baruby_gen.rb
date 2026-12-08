@@ -26,7 +26,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
       3
     end
 
-    # @child snapshot storage: libgc is conservative, so we don't need
+    # @eval snapshot storage: libgc is conservative, so we don't need
     # to spill children into a root-scanned slot area — the C stack is
     # scanned by libgc automatically.  The framework-default C locals
     # (`VALUE _c0;` via child_storage_decl / child_storage_expr) are
@@ -34,7 +34,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
     #
     # Net effect vs precise (baruby_precise):
     #   - no `sp[i] = ...` stores in the hot path (one MOV saved per
-    #     @child)
+    #     @eval)
     #   - the spill flows through register allocation; gcc may keep
     #     the value entirely in a register
 
@@ -68,7 +68,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
     # `astro_spec_dedup_has` to know whether the symbol is being
     # emitted in-file.
     def build_specializer
-      # Assign sp slots to @child operands (left-to-right) so their
+      # Assign sp slots to @eval operands (left-to-right) so their
       # build_specializer / setup emitters can reference the right slot
       # via child_storage_expr.  Mirrors the base ASTroGen::NodeDef::Node
       # behavior — baruby's override doesn't call super so we replicate.
@@ -84,7 +84,7 @@ class BaRubyNodeDef < ASTroGen::NodeDef
         args << arg
       end
 
-      # Pre-eval + spill setup statements for @child operands — emitted
+      # Pre-eval + spill setup statements for @eval operands — emitted
       # before the `return EVAL_xxx(...)` call in the generated SD body.
       # baruby (libgc) stores snapshots in C locals (see child_storage_decl
       # / child_storage_expr above) and the dispatcher call drops sp via

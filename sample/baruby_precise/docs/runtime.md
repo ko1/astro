@@ -137,7 +137,7 @@ ASTroGen は `node.def` を読んで以下を自動生成する:
 
 - `struct node_<kind>_struct` (= operand 構造体)
 - `ALLOC_node_<kind>(...)` (= ヒープ確保 + 初期化)
-- `DISPATCH_node_<kind>(c, n, sp)` (= 共通呼出 entry、 @child を eval
+- `DISPATCH_node_<kind>(c, n, sp)` (= 共通呼出 entry、 @eval を eval
   してから body に値で渡す)
 - `EVAL_node_<kind>(c, n, sp, ...)` (= ユーザが node.def に書いた本体)
 - `HASH_*` / `DUMP_*` / `SPECIALIZE_*` 等の構造ヘルパ
@@ -255,7 +255,7 @@ if (recv != NULL) {
 
 ```c
 NODE_DEF
-node_call_size(CTX *c, NODE *n, VALUE *sp, VALUE r@child) {
+node_call_size(CTX *c, NODE *n, VALUE *sp, VALUE r@eval) {
     if (IS_ARY(r)) return RESULT_OK(INT2VAL(VAL2ARY(r)->len));
     if (IS_STR(r)) return RESULT_OK(INT2VAL(VAL2STR(r)->len));
     fprintf(stderr, "no size for non-array/string\n");
@@ -263,10 +263,10 @@ node_call_size(CTX *c, NODE *n, VALUE *sp, VALUE r@child) {
 }
 ```
 
-`@child` annotation は ASTroGen への合図で「この operand は parser が
+`@eval` annotation は ASTroGen への合図で「この operand は parser が
 NODE * として渡すが、 dispatcher が pre-eval して body には VALUE
 として渡してね」。 framework が dispatch 時に sp を `slot_count`
-だけ進めて @child を sp[-N..-1] にスピルし、 body に値で渡す。
+だけ進めて @eval を sp[-N..-1] にスピルし、 body に値で渡す。
 
 文字列補間 `"a#{expr}b"` も parse 時に
 `node_add(node_add(str_lit("a"), node_call_to_s(expr)), str_lit("b"))`
@@ -381,7 +381,7 @@ framework の `EVAL_ARG(c, n)` は parent の sp をそのまま child に
     ((*n_node##_dispatcher)(c, n_node, new_sp))
 ```
 
-`@child` 化された operand なら framework が自動でこの規約に従う。
+`@eval` 化された operand なら framework が自動でこの規約に従う。
 手書き helper で eval する必要があるときだけ自前で
 `BARUBY_EVAL_ARG(c, child, sp + N)` を呼ぶ。
 

@@ -310,8 +310,8 @@ alloc_dispatcher_name_hash(NODE *n)
 //   EMIT off,size   pool[k++] = *(uintN *)((char *)n + off)
 //   ADDR off        pool[k++] = (uintptr_t)((char *)n + off)     (&n->u.X.ic)
 //   DOWN off        push n; n = *(NODE **)((char *)n + off)
-//   EMIT_AT off,i   pool[k++] = ((void **)((char *)n + off))[i]   (@children)
-//   DOWN_AT off,i   push n; n = ((NODE **)((char *)n + off))[i]  (@children)
+//   EMIT_AT off,i   pool[k++] = ((void **)((char *)n + off))[i]   (@eval_all)
+//   DOWN_AT off,i   push n; n = ((NODE **)((char *)n + off))[i]  (@eval_all)
 //   UP              n = pop
 //
 // Header: 4 bytes hole count, then 2 bytes maximum DOWN nesting (the walker
@@ -335,7 +335,7 @@ enum {
 // the store, which breaks cross builds (wasm32 has 4-byte pointers).
 struct astro_hole_op {
     uint8_t op;
-    int32_t idx;           // @children index, or -1
+    int32_t idx;           // @eval_all index, or -1
     const char *path;      // a string literal of the generated code ("" for ops with no field)
 };
 struct astro_hole_buf { struct astro_hole_op *v; uint32_t n, capa, depth; };
@@ -410,7 +410,7 @@ astro_hole_alloc(struct astro_hole_buf *const d, uint32_t *const h,
 }
 
 // Splice an inlined child's descriptor, wrapped in the navigation that reaches
-// it.  `idx` is used only for @children (DOWN_AT); pass 0 otherwise.
+// it.  `idx` is used only for @eval_all (DOWN_AT); pass 0 otherwise.
 __attribute__((unused))
 static uint32_t
 astro_hole_sub(struct astro_hole_buf *const d, uint32_t *const h,

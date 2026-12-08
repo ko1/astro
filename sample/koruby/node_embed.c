@@ -94,7 +94,7 @@ koruby_emit_value(FILE *fp, korb_value v)
     }
 }
 
-/* @children operand: prints BOTH ALLOC arguments (`<argv>, <cnt>`). */
+/* @eval_all operand: prints BOTH ALLOC arguments (`<argv>, <cnt>`). */
 void
 koruby_emit_children(FILE *fp, NODE **argv, uint32_t cnt)
 {

@@ -46,10 +46,10 @@ frame を koruby と同じく値スタックに置くのは、node の構造を�
 ## 3. 値スタックと node の子
 
 - frame・ローカル変数・frame のヘッダ・呼び出しの引数は koruby と同じく値スタックに置きます。
-- node の子のうち koruby で `korb_ref x@child` だったもの（演算子の左辺、splat の配列など。GC から守るためだけに slot に置いていた値）:
+- node の子のうち koruby で `korb_ref x@eval` だったもの（演算子の左辺、splat の配列など。GC から守るためだけに slot に置いていた値）:
   - `STAGE=0`（既定）: C のローカル `_c_x` で受けて、本体に `korb_value` で渡します。欄の確保（`slot_count`）は残すので、frame の位置と parser の計算は koruby と同じです。欄に書くのは、積んだ欄を受け手として読む核の関数を呼ぶ直前だけです（二項演算の遅い経路、class / module 本体、splat、`yield *a` など 25 node・32 か所、trial M3b）。
   - `STAGE=1`: koruby と同じく欄に書き、欄から読んだ値を本体に渡します（`coruby_gen.rb` の `stage_children?`、環境変数 `CORUBY_STAGE`）。比較のために残しています。
-- メソッドの引数（`@children`）は今も値スタックに積みます。積んだ場所が呼ばれた側の frame になるためです。
+- メソッドの引数（`@eval_all`）は今も値スタックに積みます。積んだ場所が呼ばれた側の frame になるためです。
 
 ## 4. カーソルの発行
 

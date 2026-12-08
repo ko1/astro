@@ -10,8 +10,8 @@
 
 #define TRANSDUCE(n) transduce(tc, (pm_node_t *)(n), indent+1)
 
-/* iter 72: chain-bumping wrapper for @child-parent ALLOC sites.  Each
- * @child operand at runtime is evaluated AFTER the dispatcher advances
+/* iter 72: chain-bumping wrapper for @eval-parent ALLOC sites.  Each
+ * @eval operand at runtime is evaluated AFTER the dispatcher advances
  * sp by parent.slot_count, so descendants see chain = parent_chain +
  * slot_count.  Wrap the whole ALLOC expression so chain is bumped
  * during the TRANSDUCE() arg evaluations and restored before/after.
@@ -41,7 +41,7 @@ static const char *pm_node_type_name(pm_node_type_t type);
  * post-parse walker (~170 lines of hand-written per-kind structural
  * recursion).  iter 72 eliminates the walker: chain_sum is threaded
  * through transduce via the WITH_CHILD_CHAIN macro (= bumped at each
- * @child-parent ALLOC site), and the partial bake `index - chain` is
+ * @eval-parent ALLOC site), and the partial bake `index - chain` is
  * stored at ALLOC time inside bake_lget / bake_lset / bake_call /
  * bake_call_static.  Each bake-target NODE is appended to its frame's
  * `bake_list`; at pop_frame the final locals_cnt (= max_cnt) is
@@ -53,8 +53,8 @@ static const char *pm_node_type_name(pm_node_type_t type);
  *   - node_call / node_call2 / node_call_static:
  *                             callee_fp_offset = arg_index - chain - locals_cnt
  *
- * The @child-parent ALLOC sites that need WITH_CHILD_CHAIN (one per
- * NODE kind with slot_count > 0): all @child binops (add/sub/mul/div/
+ * The @eval-parent ALLOC sites that need WITH_CHILD_CHAIN (one per
+ * NODE kind with slot_count > 0): all @eval binops (add/sub/mul/div/
  * mod/lshift, lt/le/gt/ge/eq/neq/spaceship), ary_lit_1..4, ary_push,
  * call_aget, call_aget2, call_aset, call_size, call_pop, call_push,
  * call_to_s, call_to_i, call_1..3 / pg_call1..3 args loop, node_return.
@@ -263,7 +263,7 @@ alloc_call_specialized(const char *fname, uint32_t call_arg_idx,
     NODE *cn;
     uint32_t *lc_target;
     /* iter 71: arg_index operand was removed from call_N — args are now
-     * @child operands spilled to sp[-N..-1] by framework's @child dispatch. */
+     * @eval operands spilled to sp[-N..-1] by framework's @eval dispatch. */
     (void)call_arg_idx;
     switch (args_cnt) {
       case 0:
@@ -410,7 +410,7 @@ struct transduce_context {
     bool verbose;
     /* iter 72: accumulated slot_count from current body root to current
      * transduce position.  Pushed/popped via WITH_CHILD_CHAIN macro at
-     * each @child-parent ALLOC site.  Used by bake_X helpers to compute
+     * each @eval-parent ALLOC site.  Used by bake_X helpers to compute
      * (index - chain) at parse time. */
     int32_t chain_sum;
     /* iter 72: process-scope bake list (= shared by all frames).
@@ -816,7 +816,7 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
               // which exceeds anything ordinary code uses.
               uint32_t save = arg_index(tc);
               for (int i = 0; i < 4; i++) increment_arg_index(tc);
-              /* All binops have slot_count = 2 (= @child lv + @child rv). */
+              /* All binops have slot_count = 2 (= @eval lv + @eval rv). */
               int32_t _saved_chain = tc->chain_sum;
               tc->chain_sum = _saved_chain + 2;
               NODE *l = TRANSDUCE(lhs);
@@ -884,7 +884,7 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
                   for (uint32_t i = 0; i < args_cnt; i++) {
                       increment_arg_index(tc);
                   }
-                  /* iter 72: call_N / pg_call_N の args は @child なので
+                  /* iter 72: call_N / pg_call_N の args は @eval なので
                    * runtime で sp += args_cnt 後に eval される。 parse
                    * chain も args_cnt bump。 */
                   int32_t _saved_chain = tc->chain_sum;
@@ -1075,13 +1075,13 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
 
           // body_locals MUST be max_cnt (parser's high-water mark for
           // arg/scratch slots) — NOT just n->locals.size.  Reason: the
-          // body uses fp[locals_cnt..] AS ITS sp[] scratch.  @child
+          // body uses fp[locals_cnt..] AS ITS sp[] scratch.  @eval
           // snapshots, nested call args, and binop reserves all bump
           // arg_index past n->locals.size during parser walk; max_cnt
           // captures the resulting high-water mark.  Sizing locals_cnt
           // to anything smaller causes runtime sp[i] writes to alias
           // with the body's argument-slot region (fp[args_idx + i]),
-          // clobbering args between an outer @child snapshot and a
+          // clobbering args between an outer @eval snapshot and a
           // nested call's lset chain.  Slight over-allocation (fp frame
           // a few slots wider than strictly necessary) is harmless.
           uint32_t body_locals = max_cnt;
@@ -1367,7 +1367,7 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
           pm_local_variable_operator_write_node_t *n = (pm_local_variable_operator_write_node_t *)(node);
           uint32_t lvar_idx = lvar_index(tc, n->name);
           /* iter 72: binop の lhs (= lget) と rhs (= n->value) は両方
-           * @child なので chain += 2 が必要。 PM_CALL_NODE binop 経路と
+           * @eval なので chain += 2 が必要。 PM_CALL_NODE binop 経路と
            * 同じ。 これを忘れると `j += 1` で lhs lget の sp_offset が
            * 2 ずれて type mismatch になる。 */
           int32_t _saved_chain = tc->chain_sum;
@@ -1579,7 +1579,7 @@ transduce(struct transduce_context *tc, pm_node_t *node, int indent) {
       case PM_RETURN_NODE: {
           pm_return_node_t *n = (pm_return_node_t *)(node);
           NODE *value;
-          /* iter 72: node_return has v@child (slot_count = 1). */
+          /* iter 72: node_return has v@eval (slot_count = 1). */
           if (n->arguments) {
               pm_arguments_node_t *args = (pm_arguments_node_t *)n->arguments;
               // Multiple values (`return a, b`) aren't representable in

@@ -1247,7 +1247,7 @@ void korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char
  *   base[-2] = EP       (open closure env / block PREV link)
  *   base[-3] = link     (where it was called from — see "Frame link" below)
  *   base[-4] = identity (what frame this is: method / block / file / C method)
- * @children call nodes reserve KORB_FRAME_HDR cells via the dispatcher; internal
+ * @eval_all call nodes reserve KORB_FRAME_HDR cells via the dispatcher; internal
  * dispatch (korb_send_impl/korb_call_impl) reserves them by shifting the frame.
  * Nothing is reserved ABOVE the locals: the frame is exactly its locals. */
 #define KORB_FRAME_HDR 3

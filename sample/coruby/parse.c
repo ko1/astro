@@ -2946,7 +2946,7 @@ transduce_call_with_block(struct kp_ctx *tc, const pm_call_node_t *cn, uint32_t 
 {
     /* def_env_off: cursor → caller frame base = -(chain + staging); staging =
      * argc.  bake_add fixes up by the caller's frame_size.  node_call_blk stages
-     * the args via argv@children (any fixed arity). */
+     * the args via argv@eval_all (any fixed arity). */
     uint32_t cnt = 1u + (uint32_t)argc;                 /* self receiver + args */
     NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * cnt);
     if (!argv) abort();
@@ -3818,7 +3818,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         }
         /* def_env_off: cursor → caller frame base = -(chain + staging); staging
          * = recv(1) + argc.  bake_add fixes up by the caller's frame_size.
-         * node_send_blk stages [recv, args...] via argv@children (any arity). */
+         * node_send_blk stages [recv, args...] via argv@eval_all (any arity). */
         uint32_t sc = 1u + (uint32_t)argc;
         int32_t self_off = -1 - tc->chain - (int32_t)sc - KORB_FRAME_HDR;   /* block's captured self, from the +HDR-shifted cursor */
         NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * sc);
@@ -5131,7 +5131,7 @@ transduce_module(struct kp_ctx *tc, const pm_module_node_t *mn)
     return _nmod;
 }
 
-/* Array literal `[e0, e1, ...]` → inside-out push chain (variadic @child is
+/* Array literal `[e0, e1, ...]` → inside-out push chain (variadic @eval is
  * unsupported).  Element i nests i pushes deep, so it transduces at the chain
  * depth matching its runtime cursor offset. */
 #define KP_ARY_CHUNK 256
@@ -7829,7 +7829,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
           if (wn == korb_intern(tc->c->vm, "$_", 2)) kp_note_lastline(tc); }
         if ((kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_write_node_t *)node)->name))
             == korb_intern(tc->c->vm, "$@", 2)) {                /* `$@ = v` → $!.set_backtrace(v) */
-            /* the value is an @child evaluated at this node's own cursor
+            /* the value is an @eval evaluated at this node's own cursor
              * (slot_count 0), so the chain must NOT shift */
             NODE *v = transduce(tc, ((const pm_global_variable_write_node_t *)node)->value);
             return ALLOC_node_errinfo_bt_set(tc->na, v);
@@ -7857,7 +7857,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 /* node_gvar_set stages its value child; the warn node stages
                  * ITS child one deeper (its own slot_count on top). */
                 WITH_CHAIN(tc, kind_node_gvar_set.slot_count,
-                           ({ NODE *inner = transduce(tc, gw->value);   /* @child: evaluated at this cursor */
+                           ({ NODE *inner = transduce(tc, gw->value);   /* @eval: evaluated at this cursor */
                               warn = ALLOC_node_deprecated_gvar_warn(tc->na, msgname, kp_line(tc, node),
                                                                      rn[1] == ';' || strcmp(rn, "$-F") == 0, inner); v2 = warn; }));
                 (void)v2;
