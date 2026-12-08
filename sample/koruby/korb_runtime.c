@@ -17488,7 +17488,11 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *restrict psl
     }
     slots[0] = pv;
     const RESULT r = korb_send_impl(c, slots + 1, to_proc, line, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(r.state != KORB_NORMAL)) {
+        /* the callee's link is a C frame (no line): the caller's frame is at this call site */
+        if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && line != 0) VAL2EXC(r.value)->line = line;
+        return r;
+    }
     if (UNLIKELY(!KORB_PROC_P(r.value)))
         return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Proc (%s#to_proc gives %s)",
                           pnm, pnm, korb_coerce_name(c, r.value));
