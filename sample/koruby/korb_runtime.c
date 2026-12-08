@@ -12789,10 +12789,21 @@ korb_respond_to_overridden_p(struct korb_vm *vm, korb_value dcls)
 /* Pointer variant: roots *selfp across the respond_to? dispatch and writes the
  * (possibly moved) receiver back, so a caller holding it in a plain local stays
  * valid.  slots needs >= 3 free cells. */
+/* rb_check_funcall asks an overridden #respond_to? first even when the method exists; cold: user objects only */
+static bool __attribute__((noinline))
+korb_rt_asked_true(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    const korb_value dcls = korb_dispatch_class(c, *selfp);
+    if (!KORB_CLASS_P(dcls) || !korb_respond_to_overridden_p(c->vm, dcls)) return true;
+    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+    const RESULT r = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "respond_to?", 11), 0, 2, NULL, NULL, NULL);
+    *selfp = slots[0];
+    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
 bool
 korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
-    if (korb_responds_to(c, *selfp, mid)) return true;
+    if (korb_responds_to(c, *selfp, mid)) return LIKELY(!KORB_OBJECT_P(*selfp)) || korb_rt_asked_true(c, slots, selfp, mid);
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls)) return false;
     korb_value rtm_def = KORB_NIL;
@@ -12990,7 +13001,7 @@ korb_check_funcall(CTX *c, korb_value *slots, korb_value *v, uint32_t mid)
 bool
 korb_responds_to_coerce(CTX *c, korb_value *slots, korb_value self, uint32_t mid)
 {
-    if (korb_responds_to(c, self, mid)) return true;
+    if (korb_responds_to(c, self, mid)) return LIKELY(!KORB_OBJECT_P(self)) || korb_rt_asked_true(c, slots, &self, mid);
     const korb_value dcls = korb_dispatch_class(c, self);
     if (!KORB_CLASS_P(dcls)) return false;
     /* Ask the object's own #respond_to? only when it (or #respond_to_missing?) is

@@ -4714,11 +4714,13 @@ static RESULT korb_duck_range(CTX *c, korb_value *slots, const korb_value v) {
     if (!KORB_OBJECT_P(v)) return RESULT_OK(KORB_NIL);
     static const char *const names[3] = { "begin", "end", "exclude_end?" };
     slots[0] = v;
-    for (int k = 0; k < 3; k++)
-        if (!korb_responds_to(c, slots[0], korb_intern_lit(c->vm, names[k], (uint32_t)strlen(names[k])))) return RESULT_OK(KORB_NIL);
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 3; k++) {   /* rb_check_funcall each in turn: #respond_to? (an override sees it), then the call */
         slots[4] = slots[0];
-        slots[1 + k] = UNWRAP(korb_send(c, slots + 5, korb_intern_lit(c->vm, names[k], (uint32_t)strlen(names[k])), 0, 0));
+        slots[1 + k] = slots[0];
+        const RESULT cr = korb_check_funcall(c, slots + 5, &slots[1 + k], korb_intern_lit(c->vm, names[k], (uint32_t)strlen(names[k])));
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE) return RESULT_OK(KORB_NIL);
+        slots[0] = slots[4];
     }
     return korb_range_new(c, slots + 4, KORB_REF_AT(&slots[1]), slots[2], KORB_TRUTHY(slots[3]) ? 1u : 0u);
 }
