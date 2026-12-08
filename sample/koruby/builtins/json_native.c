@@ -630,7 +630,7 @@ static void kjg_array(struct kjg *const g, const korb_value v)
     kjg_put(g, g->array_nl, g->array_nl_n);
     for (uint32_t i = 0; i < a->len && !g->fail; i++) {
         if (i > 0) { kjg_ch(g, ','); kjg_put(g, g->array_nl, g->array_nl_n); }
-        kjg_indent(g, g->depth);
+        if (g->array_nl_n) kjg_indent(g, g->depth);   /* json 3.2: indent only after a newline string */
         kjg_value(g, korb_ary_ptr(a)[i]);
     }
     g->depth--;
@@ -652,7 +652,7 @@ static void kjg_object(struct kjg *const g, const korb_value v)
         first_type = type;
         if (i > 0) kjg_ch(g, ',');
         kjg_put(g, g->object_nl, g->object_nl_n);
-        kjg_indent(g, g->depth);
+        if (g->object_nl_n) kjg_indent(g, g->depth);
         const unsigned char *kp; size_t kn; uint32_t enc;
         if (type == 1) { const KorbString *const s = VAL2STR(k); kp = (const unsigned char *)korb_str_ptr(s); kn = s->len; enc = KORB_STR_ENC(k); }
         else { const uint32_t id = SYM2ID(k); kp = (const unsigned char *)korb_sym_name(g->vm, id); kn = g->vm->sym_lens[id]; enc = g->vm->sym_encs[id]; }
