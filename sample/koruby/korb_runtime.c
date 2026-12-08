@@ -1857,7 +1857,7 @@ korb_to_index(korb_value v, korb_sword_t *out)
     if (FIXNUM_P(v))     { *out = FIX2LONG(v);          return true; }
     if (KORB_FLOAT_P(v)) {
         const double d = korb_float_val(v);             /* out of long range → not an index */
-        if (isnan(d) || d >= 9.223372036854776e18 || d <= -9.223372036854776e18) return false;
+        if (isnan(d) || d >= 0x1p63 || d < -0x1p63) return false;
         *out = (korb_sword_t)d; return true;
     }
     /* koruby's Fixnum is 62-bit, so 2**62 .. 2**63-1 are Bignums that still fit
@@ -14846,7 +14846,7 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
     if (KORB_STRING_P(l)) {
         korb_sword_t cnt;
         if (UNLIKELY(!korb_to_index(rhs, &cnt))) {       /* coerce the count via #to_int (lhs is a korb_ref → GC-safe) */
-            if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30: rb_num2long's RangeError */
+            if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) >= -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30: rb_num2long's RangeError */
                 char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
                 return korb_raise(c, slots, KORB_E_RANGE, line, "float %s out of range of integer", fb);
             }
@@ -14891,7 +14891,7 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "argument too big");
     }
     if (KORB_ARRAY_P(l) && (FIXNUM_P(rhs) || KORB_FLOAT_P(rhs))) {   /* Array * n → repeated array (Float coerced via to_int) */
-        if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30 */
+        if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) >= -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30 */
             char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
             return korb_raise(c, slots, KORB_E_RANGE, line, "float %s out of range of integer", fb);
         }
