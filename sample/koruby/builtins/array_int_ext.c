@@ -1201,6 +1201,7 @@ static inline RESULT korb_hash_yield_ys(CTX *c, const struct korb_yseq *ys, korb
 static RESULT korb_hash_enum_nb(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const char *meth) {
     const uint32_t n = KORB_SLICE_LEN(a);
     slots[0] = KORB_REF_GET(self);
+    meth = korb_enum_called_name(c, slots[0], meth);
     slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
     for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
     return korb_send_impl(c, slots + 2 + n, korb_intern_lit(c->vm, "__enum_nb", 9), 0, 1 + n, NULL, NULL, NULL);
@@ -1377,7 +1378,7 @@ static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self) {
 /* Hash#select / #reject: CRuby copies the table and drops pairs from the copy, so no key is re-hashed and
  * what the block does to self does not reach the result. */
 static RESULT korb_hash_filter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool keep, const char *meth) {
-    if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
+    if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); const char *const nm = korb_enum_called_name(c, slots[0], meth); slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm))); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_hash_copy_table(c, slots, self)));
     struct korb_yseq ys;                                  /* its frame is above the k, v kept in slots[0..1] */
     CHECK(korb_yseq_init(c, slots + 2, &ys, block, def_env, captured_self));

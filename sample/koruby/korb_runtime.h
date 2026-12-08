@@ -44,10 +44,12 @@
  * NotImplementedError when called without a block (eager Enumerator gap). */
 /* no block → return an Enumerator (to_enum(:method); the method name is the tail
  * of `what` after '#').  self must be the receiver korb_ref in scope. */
+const char *korb_enum_called_name(const CTX *c, korb_value recv, const char *meth);   /* builtins/enumerator.c: the alias a block-less call used */
 #define REQUIRE_BLOCK(what) \
     do { if (UNLIKELY(block == NULL)) { \
         const char *_wn__ = strrchr(what, '#'); _wn__ = _wn__ ? _wn__ + 1 : (what); \
         slots[0] = KORB_REF_GET(self); \
+        _wn__ = korb_enum_called_name(c, slots[0], _wn__); \
         slots[1] = ID2SYM(korb_intern(c->vm, _wn__, (uint32_t)strlen(_wn__))); \
         return korb_send(c, slots + 2, korb_intern(c->vm, "__to_enum_sized", 15), 0, 1); \
     } } while (0)

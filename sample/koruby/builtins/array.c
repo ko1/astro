@@ -1074,7 +1074,7 @@ static RESULT korb_int_iter_wide_x(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (block != NULL) return RESULT_OK(KORB_REF_GET(self));
     if (want_ary) return RESULT_OK(slots[2]);
-    slots[3] = UNWRAP(korb_enum_desc(c, slots + 3, KORB_REF_GET(self), meth));
+    slots[3] = UNWRAP(korb_enum_desc_args(c, slots + 3, KORB_REF_GET(self), meth, KORB_SLICE_MAKE(&slots[1], 1)));
     return korb_enum_new(c, slots + 4, slots[2], slots[3]);
 }
 static RESULT korb_int_iter_wide(CTX *c, korb_value *slots, korb_ref self, korb_value lim, NODE *block, korb_value *def_env, korb_value *cself, bool up, const char *meth) {
@@ -1144,7 +1144,8 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
         korb_ref dst = KORB_REF_AT(&slots[0]);
         if (up) for (korb_sword_t i = from; i <= to; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         else    for (korb_sword_t i = from; i >= to; i--) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), meth));
+        korb_value lim = lv;
+        slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), meth, KORB_SLICE_MAKE(&lim, 1)));
         const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* `.each {}` / `.with_index {}` give the receiver back, as times does */
     }

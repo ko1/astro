@@ -852,12 +852,33 @@ static RESULT korb_lazy_chain_or_run(CTX *c, korb_value *slots, korb_ref self, c
     return korb_lazy_drive_sink(c, slots + 1, KORB_REF_AT(&slots[0]), -1, &drop);
 }
 
+static bool korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v);   /* fwd (korb_runtime.c) */
+/* The name an alias was CALLED under, for the inspect desc: a C method running under a C frame whose receiver is recv
+ * and whose name is a known alias of `meth`.  Cold (Enumerator creation only); an unframed call keeps `meth`. */
+const char *korb_enum_called_name(const CTX *c, const korb_value recv, const char *const meth) {
+    static const char *const al[][2] = {
+        {"select", "filter"}, {"select", "find_all"}, {"map", "collect"}, {"flat_map", "collect_concat"}, {"select!", "filter!"},
+        {"map!", "collect!"}, {"each", "each_pair"}, {"find", "detect"}, {"index", "find_index"}, {"find_index", "index"},
+    };
+    const korb_value fl = c->cfunc_link;
+    if (fl == 0) return meth;
+    const korb_value *const base = korb_flink_ptr(fl);
+    const korb_value id = korb_id_get(base);
+    if ((id & 7u) != KORB_FID_CFUNC || base[-1] != recv) return meth;
+    const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u);
+    const char *const nm = korb_sym_name(c->vm, m->mid);
+    for (size_t i = 0; i < sizeof al / sizeof al[0]; i++)
+        if (!strcmp(al[i][0], meth) && !strcmp(al[i][1], nm)) return al[i][1];
+    return meth;
+}
 /* build the inspect desc "#<Enumerator: RECV:meth(args)>" (no koruby alloc during print). */
 static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args) {
+    meth = korb_enum_called_name(c, recv, meth);
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
     if (ms) {
-        fputs("#<Enumerator: ", ms); korb_fprint_inspect(c, ms, recv); fprintf(ms, ":%s", meth);
         const uint32_t n = KORB_SLICE_LEN(args);
+        fputs("#<Enumerator: ", ms); if (n != 0 || !KORB_OBJECT_P(recv) || !korb_fprint_user_inspect(c, slots, ms, recv)) korb_fprint_inspect(c, ms, recv);   /* no args: slots is free scratch, so an object's (Struct's) #inspect runs */
+        fprintf(ms, ":%s", meth);
         /* a last non-empty Hash with only Symbol keys prints as keywords (CRuby's append_method_args) */
         const korb_value last = n ? KORB_SLICE_GET(args, n - 1) : KORB_NIL;
         bool kw = KORB_HASH_P(last) && VAL2HASH(last)->len > 0;

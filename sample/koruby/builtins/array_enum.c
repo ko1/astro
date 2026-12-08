@@ -675,6 +675,7 @@ static RESULT korb_m_ary_sort_by_bang(CTX *c, korb_value *slots, korb_ref self, 
 /* self.to_enum(:meth) — for no-block enumerator returns. */
 static RESULT korb_ary_to_enum(CTX *c, korb_value *slots, korb_ref self, const char *meth) {
     slots[0] = KORB_REF_GET(self);
+    meth = korb_enum_called_name(c, slots[0], meth);
     slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
     return korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1, NULL, NULL, NULL);
 }
