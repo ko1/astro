@@ -22409,6 +22409,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (e->msg != KORB_NIL && KORB_STRING_P(e->msg)) { msg = korb_str_ptr(VAL2STR(e->msg)); mlen = VAL2STR(e->msg)->len; }
         else { msg = cname; mlen = strlen(cname); }      /* default message = class name */
         if (mlen == 0) fputs(cname, fp);
+        else if (UNLIKELY(e->msg != KORB_NIL && KORB_STRING_P(e->msg) && memchr(msg, '\n', mlen))) { fprintf(fp, "#<%s:", cname); korb_fprint_inspect(c, fp, e->msg); fputc('>', fp); }   /* multi-line: quoted, as Exception#inspect */
         else { fprintf(fp, "#<%s: ", cname); fwrite(msg, 1, mlen, fp); fputc('>', fp); }
         free(cn);
         return;
