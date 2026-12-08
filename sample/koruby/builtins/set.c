@@ -2622,6 +2622,11 @@ static bool korb_const_name_head_upper_enc(struct korb_vm *const vm, const char 
     free(u);
     return up;
 }
+/* the name's length for the message: a NUL stays in an ASCII-compatible name (CRuby), UTF-16/32 stop at the first one */
+static uint32_t korb_const_err_len(struct korb_vm *const vm, const uint32_t id, const char *const nm) {
+    const uint32_t e = vm->sym_encs[id];
+    return e == KORB_ENC_UTF8 || e == KORB_ENC_USASCII || e == KORB_ENC_BINARY ? vm->sym_lens[id] : (uint32_t)strlen(nm);
+}
 /* Module#const_set(name, value) — koruby's const table is flat (global), so this
  * defines/overwrites the named constant. Returns the value. */
 static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2630,9 +2635,9 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
     const char *const cname = korb_sym_name(c->vm, id);   /* [A-Z][A-Za-z0-9_]* (or an uppercase non-ASCII head) */
     if (UNLIKELY(!korb_const_name_head_upper_enc(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id]) ||
                  c->vm->sym_lens[id] != strlen(cname)))   /* a NUL inside: UTF-16 / UTF-32 */
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname));
     if (UNLIKELY(!korb_const_name_rest_ok(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id])))   /* '=', '?', etc. */
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, (uint32_t)strlen(cname));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
         const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
         if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(att))
