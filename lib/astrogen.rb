@@ -75,14 +75,28 @@ module ASTroGen
           # an already-computed VALUE.  This is opt-in; without @eval the
           # existing `NODE *lhs` convention (lazy eval inside body via
           # EVAL_ARG) remains the default.
+          # `NODE **xs@eval_all`: a variadic run of children (fields xs + xs_cnt), each evaluated
+          # in order before the body; where the values go is the language's (Node#eval_all_* hooks).
+          @eval_all = name.end_with?('@eval_all')
+          name = name.delete_suffix('@eval_all') if @eval_all
+          # `T x@eval_seq`: the node is one link of a statement chain (fields head, tail = the next
+          # link or the last statement); the body gets the last statement's value as x.
+          @eval_seq = name.end_with?('@eval_seq')
+          name = name.delete_suffix('@eval_seq') if @eval_seq
           @child = name.end_with?('@eval')
           name = name.sub(/@eval$/, '') if @child
           @type = type.sub(/\s*\brestrict\s*/, '')
           @name = name
         end
 
+        attr_reader :type
         def ref? = @ref
         def child? = @child
+        def children? = @eval_all
+        def eval_seq? = @eval_seq
+        # head / tail of an @eval_seq node: storage only, the body does not see them
+        attr_writer :seq_link
+        def seq_link? = @seq_link
 
         # Pool mode (docs/idea_code_store.md §2.4): a `hole?` operand is not
         # read from the NODE by the SD but from the SD instance's hole table
@@ -96,6 +110,7 @@ module ASTroGen
         # author-written type is VALUE (body's view) but storage is NODE *.
         # All struct/alloc/hash/dump/specialize logic must use this.
         def storage_type
+          return 'NODE **' if children?
           child? ? 'NODE *' : @type
         end
 
@@ -104,6 +119,7 @@ module ASTroGen
           # passes (hash, dump, replace) should treat them as nodes.
           # The body-side view (VALUE) is handled separately in eval_param.
           return true if child?
+          return false if children?   # structural passes loop over the array instead
           !ref? && /NODE\s\*/ =~ @type
         end
 
@@ -112,7 +128,7 @@ module ASTroGen
         # the EVAL/DISPATCH signature as a parameter, with DISPATCH providing
         # a default value and SPECIALIZE providing a baked (possibly PGO-
         # derived) value.  Subclasses override based on operand type.
-        def storageless? = false
+        def storageless? = eval_seq?
 
         # For storageless operands: C expression emitted by DISPATCH as the
         # argument value.  Subclasses override.
@@ -121,7 +137,9 @@ module ASTroGen
         end
 
         def eval_param
-          if ref?
+          if children?
+            @owner.eval_all_param(self)
+          elsif ref?
             "#{@type} #{@name}"
           elsif child?
             # body receives the pre-evaluated VALUE; no dispatcher param
@@ -192,12 +210,29 @@ module ASTroGen
         # Parameter type/name for the allocator and any storage-shape context.
         # @eval uses storage_type (NODE *) since that's what AST passes in.
         def join
+          return "NODE **#{@name}, uint32_t #{@name}_cnt" if children?   # two allocator parameters
           "#{storage_type} #{@name}"
+        end
+
+        # The allocator's store(s) of this operand into the new node `_n`.
+        def alloc_assignment(node_name)
+          s = "    _n->u.#{node_name}.#{@name} = #{@name};"
+          children? ? "#{s}\n    _n->u.#{node_name}.#{@name}_cnt = #{@name}_cnt;" : s
+        end
+
+        # One HASH / HOPT statement without its last `;` (@eval_all: a loop over the children, then the count).
+        def hash_stmt(node_name, kind)
+          val = storageless? ? "n" : "n->u.#{node_name}.#{@name}"
+          return "    h = hash_merge(h, #{hash_call(val, kind: kind)})" unless children?
+          "    for (uint32_t _i = 0; _i < #{val}_cnt; _i++) h = hash_merge(h, #{kind == :hopt ? 'hash_node_opt' : 'hash_node'}(#{val}[_i]));\n" \
+          "    h = hash_merge(h, hash_uint32(#{val}_cnt))"
         end
 
         # For struct field: @ref strips the pointer — value is stored inline
         def struct_field_join
-          if ref?
+          if children?
+            "NODE **#{@name}; uint32_t #{@name}_cnt"
+          elsif ref?
             "#{@type.sub(/\s*\*\s*$/, '')} #{@name}"
           else
             join
@@ -252,6 +287,7 @@ module ASTroGen
         # override in their Operand subclass.
         def build_emit_ast name
           return nil if ref? || storageless?
+          raise UnsupportedOperand, "no emit_ast for @eval_all #{@name}" if children?
           field = "n->u.#{name}.#{self.name}"
           case storage_type
           when 'NODE *'
@@ -290,6 +326,12 @@ module ASTroGen
 
         def build_dumper name
           return nil if storageless?
+          if children?
+            f = "n->u.#{name}.#{self.name}"
+            return "        fprintf(fp, \"[\");\n" \
+                   "        for (uint32_t _i = 0; _i < #{f}_cnt; _i++) { if (_i) fprintf(fp, \", \"); DUMP(fp, #{f}[_i], oneline); }\n" \
+                   "        fprintf(fp, \"]\");"
+          end
           case storage_type
           when 'NODE *'
             "        DUMP(fp, n->u.#{name}.#{self.name}, oneline);"
@@ -535,6 +577,14 @@ module ASTroGen
       end
 
       def compute_slot_count
+        if children_op
+          raise "#{@name}: @eval_all must be the only staged operand" unless @operands.none?(&:child?)
+          raise "#{@name}: one @eval_all per node" if @operands.count(&:children?) > 1
+          has_tmp = false
+          scan_body(@body || "") { |m| has_tmp ||= m.start_with?('$') }
+          raise "#{@name}: @eval_all node may not use $tmp slots" if has_tmp
+          return 0   # the staged count is dynamic; the eval_all_dispatch_prologue hook claims it
+        end
         child_count = @operands.count(&:child?)
         tmp_names = []
         child_names = @operands.select(&:child?).map(&:name).to_set
@@ -566,11 +616,16 @@ module ASTroGen
         2
       end
 
+      # Operand-name suffix annotations accepted here:
+      #   @ref      — pointer to caller slot (existing)
+      #   @eval     — v2 strict-arg style: storage NODE *, body sees VALUE
+      #   @eval_all — a variadic run of children (before @eval so it wins the alternation)
+      #   @eval_seq — a statement-chain link
+      # A language with more suffixes overrides this.
+      def operand_suffix_re = /(?:@ref|@eval_all|@eval_seq|@eval)?/
+
       def parse_operands str
-        # Operand-name suffix annotations accepted here:
-        #   @ref    — pointer to caller slot (existing)
-        #   @eval  — v2 strict-arg style: storage NODE *, body sees VALUE
-        suffix_re = /(?:@ref|@eval)?/
+        suffix_re = operand_suffix_re
         owner = self
         @operands = str.split(',').tap do
           @prefix_args = it.shift(common_param_count)
@@ -588,7 +643,17 @@ module ASTroGen
                              # for child_storage_expr / child_storage_decl
           op
         end
+        # @eval_seq: the node stores the chain as two lazy children in front of the value operand
+        if (i = @operands.index(&:eval_seq?))
+          raise "#{@name}: one @eval_seq per node" if @operands.count(&:eval_seq?) > 1
+          links = %w[head tail].map { |nm| self.class::Operand.new('NODE *', nm).tap { it.owner = owner; it.seq_link = true } }
+          @operands[i, 0] = links
+        end
+        @operands
       end
+
+      def seq_op = @operands.find(&:eval_seq?)
+      def children_op = @operands.find(&:children?)
 
       def parse_body lines
         head = lines.shift.chomp
@@ -689,7 +754,7 @@ module ASTroGen
       end
 
       def build_eval_body
-        operands = @operands.map{it.eval_param}
+        operands = @operands.reject(&:seq_link?).map{it.eval_param}
         # Substitute `$<name>` references in the body to `sp[N]`.  @eval
         # operands get slots 0..K-1; author-declared `$<tmp>` get slots
         # K..K+M-1.  Existing NODE_DEFs without `$<name>` usage are
@@ -732,11 +797,7 @@ module ASTroGen
         {
             node_hash_t h = hash_cstr(#{canonical_name.dump});
         #{
-          @operands.reject(&:storageless?).map{
-            val = "n->u.#{@name}.#{it.name}"
-            hash_call = it.hash_call(val, kind: :horg)
-            "    h = hash_merge(h, #{hash_call})"
-          }.join(";\n")};
+          @operands.reject(&:storageless?).map{ it.hash_stmt(@name, :horg) }.join(";\n")};
             return h;
         }
         C
@@ -757,11 +818,7 @@ module ASTroGen
         {
             node_hash_t h = hash_cstr(#{@name.dump});
         #{
-          @operands.map{
-            val = it.storageless? ? "n" : "n->u.#{@name}.#{it.name}"
-            hash_call = it.hash_call(val, kind: :hopt)
-            "    h = hash_merge(h, #{hash_call})"
-          }.join(";\n")};
+          @operands.reject(&:eval_seq?).map{ it.hash_stmt(@name, :hopt) }.join(";\n")};
             return h;
         }
         C
@@ -827,7 +884,7 @@ module ASTroGen
             _n->head.flags.is_specializing = false;
             _n->head.flags.is_dumping = false;
             _n->head.flags.no_inline = #{no_inline? ? true : false};
-        #{alloc_ops.map{"    _n->u.#{name}.#{it.name} = #{it.name};"}.join("\n")}
+        #{alloc_ops.map{ it.alloc_assignment(name) }.join("\n")}
         #ifdef ASTRO_NODEHEAD_PARENT
         #{alloc_ops.map{"    if (_n->u.#{name}.#{it.name}) {_n->u.#{name}.#{it.name}->head.parent = _n;}" if it.node?}.join("\n")}
         #endif
@@ -839,7 +896,270 @@ module ASTroGen
         C
       end
 
+      # --------------------------------------------------------------------
+      # @eval_seq: `T x@eval_seq` makes the node one link of a statement
+      # chain (fields head, tail).  ASTroGen generates all of it; the body
+      # must only pass x on (`return x;`, see seq_return_expr) because the
+      # interpreter jumps down the chain and never runs it per link.  Early
+      # exit is the language's UNWRAP / seq_check contract.  The SD needs
+      # astro_code_store.c (ASTRO_SPEC_INDIRECT, astro_spec_budget).
+      # --------------------------------------------------------------------
+
+      # The statement that runs one non-last statement for its exit check (`call` is the dispatcher call).
+      def seq_check(call) = "(void)UNWRAP(#{call})"
+      # What the body returns for the value operand `name`.
+      def seq_return_expr(name) = name
+      # Extra attributes on the interpreter's DISPATCH (e.g. a gcc optimize flag), with a trailing space.
+      def seq_dispatch_attrs = ""
+
+      def check_eval_seq_body
+        body = @body.gsub(%r{//[^\n]*}, '').gsub(/\(void\)\s*\w+\s*;/, '').gsub(/\s+/, '')
+        ok = seq_return_expr(seq_op.name).gsub(/\s+/, '')
+        raise "#{@name}: an @eval_seq body must be `return #{seq_return_expr(seq_op.name)};`" unless ["return#{ok};", "return(#{ok});"].include?(body)
+      end
+
+      # interp walks the chain in one frame: the first link unrolled, then a loop; the last statement is a jmp to its dispatcher
+      # (the body only passes the value on).  A tail stays in the loop only while its dispatcher is this one, so a counting
+      # (profile), trace or SD dispatcher on a link still runs, as with a jmp per link.
+      def build_eval_seq_dispatch
+        check_eval_seq_body
+        d = "DISPATCH_#{@name}"
+        <<~C
+        static #{result_type} #{d}(#{@prefix_args.join(', ')});
+        static __attribute__((no_stack_protector)) #{seq_dispatch_attrs}#{result_type}
+        #{d}(#{@prefix_args.join(', ')})
+        {
+        #{dispatch_prologue}    const NODE *s = n;
+            { NODE *const _hd = s->u.#{@name}.head; #{seq_check("(*_hd->head.dispatcher)(#{child_dispatch_args(nil, '_hd')})")}; s = s->u.#{@name}.tail; }
+            if (s->head.dispatcher != #{d}) return (*s->head.dispatcher)(#{child_dispatch_args(nil, '(NODE *)s')});
+            do {
+                NODE *const _hd = s->u.#{@name}.head;
+                #{seq_check("(*_hd->head.dispatcher)(#{child_dispatch_args(nil, '_hd')})")};
+                s = s->u.#{@name}.tail;
+            } while (s->head.dispatcher == #{d});
+            return (*s->head.dispatcher)(#{child_dispatch_args(nil, '(NODE *)s')});
+        }
+        C
+      end
+
+      # SD: follow the chain while the tail is another link (the node budget counts each link)
+      # and lay the statements out flat in one SD; past the budget the rest stays with its dispatcher.
+      # Without pool mode the SD reads the nodes at run time through a cursor `_q` walking the links.
+      def build_eval_seq_specializer
+        check_eval_seq_body
+        pool = pool_mode?
+        hd = "u.#{@name}.head"; tl = "u.#{@name}.tail"
+        # wrap: the statement around a dispatcher call
+        stmt = lambda do |wrap, field, path|
+          next <<~C.chomp unless pool
+                  if (#{field}->head.flags.no_inline) fprintf(fp, "    #{wrap.("_q->#{path}->head.dispatcher(#{child_dispatch_args(nil, "_q->#{path}")})")}\\n");
+                  else fprintf(fp, "    #{wrap.("%s(#{child_dispatch_args(nil, "_q->#{path}")})")}\\n", #{field}->head.dispatcher_name);
+          C
+          <<~C.chomp
+                  if (#{field}->head.flags.no_inline) {
+                      const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "#{path}", -1);
+                      fprintf(fp, "    NODE *const _cn%u = (NODE *)HOLE_PTR(%u);\\n    #{wrap.("(*_cn%u->head.dispatcher)(#{child_dispatch_args(nil, '_cn%u')})")}\\n", _k, _k, _k, _k);
+                  } else {
+                      const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, "#{path}", -1);
+                      const uint32_t _o = astro_hole_sub(_hf, &_h, "#{path}", -1, #{field});
+                      fprintf(fp, "    #{wrap.("%s(#{child_dispatch_args(nil, '(NODE *)HOLE_PTR(%u)')}, P + %u)")}\\n", #{field}->head.dispatcher_name, _k, _o);
+                  }
+          C
+        end
+        check = ->(call) { "#{seq_check(call)};" }
+        last = ->(call) { "#{seq_op.type} _c_#{seq_op.name} = UNWRAP(#{call});" }
+        decl = lambda do |field|
+          "        if (!#{field}->head.flags.no_inline) fprintf(fp, \"static inline #{result_type} %s(#{sd_inline_decl_params});\\n\", #{field}->head.dispatcher_name);"
+        end
+        <<~C
+        static void
+        SPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)
+        {
+            uint32_t _links = 0;
+            NODE *_s = n;
+            for (;;) {
+                SPECIALIZE(fp, _s->#{hd});
+                NODE *const _t = _s->#{tl};
+                if (_t->head.kind != n->head.kind || ASTRO_SPEC_INDIRECT(_t)) { SPECIALIZE(fp, _t); break; }
+                astro_spec_budget--;
+                _s = _t;
+                _links++;
+            }
+            const char *dispatcher_name = alloc_dispatcher_name(n);
+            n->head.dispatcher_name = dispatcher_name;
+        #{sd_pool_open}
+            if (astro_emit_sd_comments_p()) {
+                fprintf(fp, "// ");
+                DUMP(fp, n, true);
+                fprintf(fp, "\\n");
+            }
+            _s = n;
+            for (uint32_t _i = 0;; _i++) {
+        #{decl.("_s->#{hd}")}
+                if (_i == _links) break;
+                _s = _s->#{tl};
+            }
+        #{decl.("_s->#{tl}")}
+            if (!is_public) fprintf(fp, "static inline ASTRO_SD_INLINE_ATTR ");
+            fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
+        #{sd_signature_emitter}
+            fprintf(fp, "{\\n");
+        #{sd_pool_prologue_emitter}
+        #{pool ? '' : '    fprintf(fp, "    const NODE *_q = n;\\n");'}
+            _s = n;
+            for (uint32_t _i = 0;; _i++) {
+        #{stmt.(check, "_s->#{hd}", hd)}
+                if (_i == _links) break;
+        #{pool ? <<~P.chomp : '        fprintf(fp, "    _q = _q->' + tl + ';\\n");'}
+                  struct astro_hole_op *const _dn = astro_hole_put(_hf);
+                  _dn->op = ASTRO_HOLE_DOWN; _dn->path = "#{tl}"; _dn->idx = -1;
+        P
+                _s = _s->#{tl};
+            }
+        #{stmt.(last, "_s->#{tl}", tl)}
+        #{pool ? <<~P.chomp : ''}
+            for (uint32_t _i = 0; _i < _links; _i++) astro_hole_put(_hf)->op = ASTRO_HOLE_UP;
+            _hf->depth += _links;   // the walker's stack also holds the links walked down
+        P
+            fprintf(fp, "    return EVAL_#{@name}(#{prefix_call_args.join(', ')}, _c_#{seq_op.name});\\n}\\n\\n");
+        #{sd_pool_close}}
+        C
+      end
+
+      # --------------------------------------------------------------------
+      # @eval_all: `NODE **xs@eval_all` — each child is evaluated in order
+      # before the body.  ASTroGen owns the parsing, the storage (`NODE **xs`
+      # + `uint32_t xs_cnt`), hash / dump, and the DISPATCH loop / SD unroll;
+      # WHERE the values go and what the body gets is the language's, through
+      # the hooks below.  A language without them cannot use @eval_all.
+      # Names visible to the hooks: `_i` (child index), `_cnt` (child count).
+      # --------------------------------------------------------------------
+      def eval_all_hook_missing(hook) = raise("#{@name}: @eval_all needs the language's #{hook} hook (lib/astrogen.rb, docs/usage.md)")
+      # The body's parameter for `op` (e.g. "uint32_t argv_cnt").
+      def eval_all_param(op) = eval_all_hook_missing(:eval_all_param)
+      # DISPATCH: the body's argument for `op`.
+      def eval_all_body_arg(op) = eval_all_hook_missing(:eval_all_body_arg)
+      # DISPATCH: C statement(s) after `_cnt` / `_av` are set, before the children run ("" for none).
+      def eval_all_dispatch_prologue(op) = eval_all_hook_missing(:eval_all_dispatch_prologue)
+      # DISPATCH: the lvalue that receives child `_i`'s value.
+      def eval_all_slot = eval_all_hook_missing(:eval_all_slot)
+      # SPECIALIZE: [printf format, C argument] for that lvalue with `_i` / `_cnt` baked.
+      def eval_all_sd_slot = eval_all_hook_missing(:eval_all_sd_slot)
+      # SPECIALIZE: C statements printing the SD's prologue (the DISPATCH prologue with `_cnt` baked).
+      def eval_all_sd_prologue_emitter(op) = eval_all_hook_missing(:eval_all_sd_prologue_emitter)
+      # SPECIALIZE: a C statement printing the body's argument for `op`.
+      def eval_all_sd_body_arg(op) = eval_all_hook_missing(:eval_all_sd_body_arg)
+      # SPECIALIZE: C expression for the name of the EVAL function the SD calls.
+      def eval_all_sd_eval_name_expr = "\"EVAL_#{@name}\""
+
+      def build_eval_all_dispatch(kids)
+        f = "n->u.#{@name}.#{kids.name}"
+        body_args = comma_operands(@operands.map do |op|
+          if op.children?       then eval_all_body_arg(op)
+          elsif op.storageless? then op.dispatch_default_expr
+          elsif op.ref?         then "&n->u.#{@name}.#{op.name}"
+          elsif op.node?        then op.dispatch_node_args(@name)
+          else                       "n->u.#{@name}.#{op.name}"
+          end
+        end)
+        pro = eval_all_dispatch_prologue(kids)
+        <<~C
+        static __attribute__((no_stack_protector)) #{result_type}
+        DISPATCH_#{@name}(#{@prefix_args.join(', ')})
+        {
+        #{dispatch_prologue}    const uint32_t _cnt = #{f}_cnt;
+            NODE *const *const _av = #{f};
+        #{pro.empty? ? '' : "    #{pro}\n"}    for (uint32_t _i = 0; _i < _cnt; _i++)
+                #{eval_all_slot} = UNWRAP((*_av[_i]->head.dispatcher)(#{child_dispatch_args(nil, '_av[_i]')}));
+            return EVAL_#{@name}(#{prefix_call_args.join(', ')}#{body_args});
+        }
+        C
+      end
+
+      # SD: recursively specialize each child, then a dispatcher that unrolls the staging with the baked count.
+      def build_eval_all_specializer(kids)
+        if @option.include? '@noinline'
+          return "static void\nSPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)\n{\n    /* do nothing */\n}\n"
+        end
+        f = "n->u.#{@name}.#{kids.name}"
+        child_nodes = []
+        args = @operands.map do |op|
+          if op.children?
+            eval_all_sd_body_arg(op)
+          else
+            cn, arg = op.build_specializer(@name)
+            child_nodes << cn if cn   # e.g. SPECIALIZE(block) for a lazy NODE* operand
+            arg
+          end
+        end
+        slot_fmt, slot_arg = eval_all_sd_slot
+        # Staging of element _i: pool mode reads the child NODE * from a hole
+        # and passes the child SD its pool slice; otherwise the baked index.
+        stage = if pool_mode?
+          <<~C.chomp
+                    if (#{f}[_i]->head.flags.no_inline) {
+                        fprintf(fp, "    { NODE *const _cn = (NODE *)HOLE_PTR(%u); #{slot_fmt} = UNWRAP((*_cn->head.dispatcher)(#{child_dispatch_args(nil, '_cn')})); }\\n",
+                                astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT_AT, "u.#{@name}.#{kids.name}", (int32_t)_i),
+                                #{slot_arg});
+                    } else {
+                        const uint32_t _k = astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT_AT, "u.#{@name}.#{kids.name}", (int32_t)_i);
+                        const uint32_t _o = astro_hole_sub(_hf, &_h, "u.#{@name}.#{kids.name}", (int32_t)_i, #{f}[_i]);
+                        fprintf(fp, "    #{slot_fmt} = UNWRAP(%s(#{child_dispatch_args(nil, '(NODE *)HOLE_PTR(%u)')}, P + %u));\\n",
+                                #{slot_arg}, #{f}[_i]->head.dispatcher_name, _k, _o);
+                    }
+          C
+        else
+          <<~C.chomp
+                    /* no_inline child → indirect call via its stored dispatcher (index
+                     * baked); inlinable child → direct call to its baked SD name. */
+                    if (#{f}[_i]->head.flags.no_inline)
+                        fprintf(fp, "    #{slot_fmt} = UNWRAP(#{f}[%u]->head.dispatcher(#{child_dispatch_args(nil, "#{f}[%u]")}));\\n",
+                                #{slot_arg}, _i, _i);
+                    else
+                        fprintf(fp, "    #{slot_fmt} = UNWRAP(%s(#{child_dispatch_args(nil, "#{f}[%u]")}));\\n",
+                                #{slot_arg}, #{f}[_i]->head.dispatcher_name, _i);
+          C
+        end
+        <<~C
+        static void
+        SPECIALIZE_#{@name}(FILE *fp, NODE *n, bool is_public)
+        {
+            const uint32_t _cnt = #{f}_cnt;
+            for (uint32_t _i = 0; _i < _cnt; _i++) SPECIALIZE(fp, #{f}[_i]);
+        #{child_nodes.join("\n")}
+            const char *dispatcher_name = alloc_dispatcher_name(n);
+            n->head.dispatcher_name = dispatcher_name;
+        #{sd_pool_open}
+            if (astro_emit_sd_comments_p()) {
+                fprintf(fp, "// ");
+                DUMP(fp, n, true);
+                fprintf(fp, "\\n");
+            }
+
+            for (uint32_t _i = 0; _i < _cnt; _i++)
+                if (!#{f}[_i]->head.flags.no_inline)
+                    fprintf(fp, "static inline #{result_type} %s(#{sd_inline_decl_params});\\n", #{f}[_i]->head.dispatcher_name);
+
+            if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+            fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
+        #{sd_signature_emitter}
+            fprintf(fp, "{\\n");
+        #{sd_pool_prologue_emitter}
+            #{eval_all_sd_prologue_emitter(kids)}
+            for (uint32_t _i = 0; _i < _cnt; _i++) {
+        #{stage}
+            }
+            fprintf(fp, "    return %s(#{prefix_call_args.join(', ')}, \\n", #{eval_all_sd_eval_name_expr});
+        #{ args.map { |a| "    " + a }.join("\n    fprintf(fp, \",\\n\");\n") }
+            fprintf(fp, "\\n    );\\n");
+            fprintf(fp, "}\\n\\n");
+        #{sd_pool_close}}
+        C
+      end
+
       def build_eval_dispatch
+        return build_eval_seq_dispatch if seq_op
+        return build_eval_all_dispatch(children_op) if children_op
         # @eval operands need pre-evaluation in DISPATCH: each child is
         # dispatched first, its result spilled to sp[i], then passed as a
         # plain VALUE to EVAL.  This implements v2 strict-arg / ANF style
@@ -939,6 +1259,8 @@ module ASTroGen
       end
 
       def build_specializer
+        return build_eval_seq_specializer if seq_op
+        return build_eval_all_specializer(children_op) if children_op
         # Assign sp slots to @eval operands (left-to-right ordering).
         child_ops = @operands.select(&:child?)
         child_ops.each_with_index { |op, i| op.sp_slot = i }
