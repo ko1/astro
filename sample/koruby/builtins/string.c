@@ -2182,6 +2182,14 @@ static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, boo
     /* a Bignum IS an Integer, just past the index range — the caller's RangeError,
      * never a conversion mismatch, and nothing to ask #to_int about. */
     if (KORB_BIGNUM_P(*v)) return RESULT_OK(KORB_FALSE);
+    if (raise_mismatch && KORB_FLOAT_P(*v)) {          /* rb_num2long reads a Float itself: RangeError, not Float#to_int's FloatDomainError */
+        const double d = korb_float_val(*v);
+        if (UNLIKELY(!(d >= -9223372036854775808.0 && d < 9223372036854775808.0))) {
+            char b[40];
+            korb_float_range_str(d, b, sizeof b);
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
+        }
+    }
     slots[0] = *v;                                    /* root the receiver across respond_to?/to_int dispatch */
     if (!korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_int", 6))) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
     *v = slots[0];                                    /* the probe may have moved it */

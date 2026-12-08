@@ -248,6 +248,15 @@ static RESULT korb_enum_size_arg(CTX *c, korb_value *slots, korb_value *const sz
         *szp = LONG2FIX((korb_sword_t)korb_float_val(sz));
         return RESULT_OK(KORB_NIL);
     }
+    if (KORB_FLOAT_P(sz)) {                              /* rb_to_int calls Float#to_int: FloatDomainError (not NUM2LONG's RangeError) */
+        const double d = korb_float_val(sz);
+        if (!isfinite(d)) return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+        slots[0] = sz;                                   /* a huge finite Float: Float#to_int gives a Bignum */
+        const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        *szp = r.value;
+        return RESULT_OK(KORB_NIL);
+    }
     const char *const nm = korb_coerce_name(c, sz);      /* interned: names the original after the conversion */
     CHECK(korb_coerce_to_int_pub(c, slots, szp));
     if (!KORB_INTEGER_P(*szp))
