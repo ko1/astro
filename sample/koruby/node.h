@@ -251,6 +251,9 @@ void korb_node_walk(struct Node *n, node_walk_fn_t fn, void *a);   /* pre-order;
 /* korb_prof.c: profile P (docs/profile_spec.md), KORUBY_PROFILE */
 struct korb_prof;
 struct korb_prof *korb_prof_open(const char *path, const char *script, bool collect);
+char *korb_prof_app_path(const char *script);
+struct korb_prof *korb_prof_open_app(const char *script);
+void korb_prof_app_save(const struct korb_prof *p, const char *script);
 void korb_prof_install(struct Node *ast, uint32_t from);
 void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *ast);
 struct korb_prof_record;

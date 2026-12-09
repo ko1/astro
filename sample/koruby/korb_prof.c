@@ -330,6 +330,51 @@ korb_prof_open(const char *const path, const char *const script, const bool coll
     return p;
 }
 
+/* <app>.prof beside the main script: the P a bake marked its SDs from, so a run of the app puts on the same D (same H).
+ * The SDs are in the shared code store; D is the app's own.  NULL for -e / stdin. */
+char *
+korb_prof_app_path(const char *const script)
+{
+    if (!script || strcmp(script, "-e") == 0 || strcmp(script, "-") == 0) return NULL;
+    char *const rp = realpath(script, NULL);
+    if (!rp) return NULL;
+    const size_t n = strlen(rp) + sizeof(".prof.tmp");
+    char *const s = malloc(n);
+    if (!s) abort();
+    snprintf(s, n, "%s.prof", rp);
+    free(rp);
+    return s;
+}
+/* a run of the app: its P, or NULL (no P = no D: the AOT SDs) */
+struct korb_prof *
+korb_prof_open_app(const char *const script)
+{
+    char *const path = korb_prof_app_path(script);
+    if (!path || access(path, R_OK) != 0) { free(path); return NULL; }
+    struct korb_prof *const p = korb_prof_open(path, script, false);
+    free(path);
+    return p;
+}
+/* a bake: p == NULL (an AOT bake) removes the app's P; else writes p's bytes (temp + rename, after the SDs are built) */
+void
+korb_prof_app_save(const struct korb_prof *const p, const char *const script)
+{
+    char *const path = korb_prof_app_path(script);
+    if (!path) return;
+    if (!p || !p->map) { unlink(path); free(path); return; }
+    const size_t pl = strlen(path);
+    char *const tmp = malloc(pl + 8);
+    if (!tmp) abort();
+    snprintf(tmp, pl + 8, "%s.tmp", path);
+    FILE *const f = fopen(tmp, "wb");
+    const bool ok = f && fwrite(p->map, 1, p->map_len, f) == p->map_len;
+    if ((f && fclose(f) != 0) || !ok || rename(tmp, path) != 0) {
+        fprintf(stderr, "koruby: profile: cannot write %s\n", path);
+        unlink(tmp);
+    }
+    free(tmp); free(path);
+}
+
 /* ---- ΔP of this run ---- */
 static uint64_t korb_prof_sat_add(const uint64_t a, const uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
 /* the kind join (§4): word = value << 2 | poly << 1 | visited */
