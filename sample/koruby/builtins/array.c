@@ -878,12 +878,14 @@ static RESULT korb_m_ary_each_slice(CTX *c, korb_value *slots, korb_ref self, ko
     if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);
     /* each slice is cut from the live array when it is due (the block may change it) */
     slots[0] = KORB_CSELF_VAL(captured_self);                     /* rooted across the slice allocs */
+    struct korb_yseq ys;                                          /* its frame sits above the slice in slots[1] */
+    CHECK(korb_yseq_init(c, slots + 2, &ys, block, def_env, &slots[0]));
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; ) {
         const uint32_t room = VAL2ARY(KORB_REF_GET(self))->len - i;
         slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (korb_sword_t)room < n ? room : (uint32_t)n));
         for (korb_sword_t j = 0; j < n && i < VAL2ARY(KORB_REF_GET(self))->len; j++, i++)
             CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
-        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, &slots[0]));
+        CHECK(korb_yseq_call(c, &ys, &slots[1], 1));
     }
     return RESULT_OK(KORB_REF_GET(self));    /* Ruby 4.0: block form returns the receiver */
 }
