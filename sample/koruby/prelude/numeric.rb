@@ -116,7 +116,7 @@ class Numeric
   end
   alias __num_remainder remainder   # Integer#remainder(a coercible object) goes here
   private :__num_remainder
-  def fdiv(other); self.to_f.fdiv(other); end
+  def fdiv(other); Float(self) / other; end   # num_fdiv: rb_Float(x) / y (no #to_f is a TypeError)
   # CRuby num_quo converts through rb_convert_type, so a #to_r that returns a
   # non-Rational is a TypeError rather than silently going on.
   def quo(other)
