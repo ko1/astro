@@ -1407,6 +1407,7 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);   /* names the range (CRuby) */
         return korb_m_ary_each_slice(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     }
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                 /* array of slices */
@@ -1623,13 +1624,13 @@ static RESULT korb_m_range_minmax_cmp(CTX *c, korb_value *slots, korb_ref self, 
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_minmax(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
 }
-static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT r, const char *meth, korb_slice a);   /* fwd (array_enum.c) */
 static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_cons", a, block, def_env, cself);
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
-    if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form → self (the range) */
-    return korb_enum_redesc(c, slots, self, r, "each_cons", a);
+    if (r.state != KORB_NORMAL) return r;
+    if (block != NULL) return RESULT_OK(KORB_REF_GET(self));   /* block form → self (the range) */
+    return korb_enum_live(c, slots, KORB_REF_GET(self), "each_cons", a);   /* names the range (CRuby) */
 }
 static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(block != NULL && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "uniq", a, block, def_env, cself);
@@ -1830,8 +1831,9 @@ static RESULT korb_m_range_each_wi(CTX *c, korb_value *slots, korb_ref self, kor
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
+        if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_with_index", a);   /* names the range (CRuby) */
         RESULT r = korb_m_ary_each_wi(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
-        return (r.state == KORB_NORMAL && block != NULL) ? RESULT_OK(KORB_REF_GET(self)) : r;
+        return (r.state == KORB_NORMAL) ? RESULT_OK(KORB_REF_GET(self)) : r;
     }
     if (block == NULL) {                              /* → Enumerator of [elem, index] pairs */
         slots[0] = UNWRAP(korb_ary_new(c, slots, (uint32_t)(hi > lo ? hi - lo : 0)));

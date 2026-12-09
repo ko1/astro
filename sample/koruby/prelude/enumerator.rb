@@ -241,8 +241,8 @@ class Enumerator
   alias_method :__c_rewind, :rewind
   private :__c_rewind
 
-  def __c_ext? = (((m = __enum_mode) == 0 || m == 2) && !@__ext_started)   # a feed moved it onto the Fiber
-  private :__c_ext?
+  def __c_ext? = (((m = __enum_mode) == 0 || m == 2 || (m == 3 && __live_c?)) && !@__ext_started)   # a feed moved it onto the Fiber
+  private :__c_ext?, :__live_c?
 
   # external iteration changes the enumerator's state: a frozen one refuses (rb_check_frozen)
   private def __check_frozen_ext = (raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?)

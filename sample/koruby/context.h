@@ -399,6 +399,7 @@ typedef struct KorbEnumerator {
     uint8_t  size_inf : 1;           /* 1 → #size is Float::INFINITY (can't be stored in the immediate `size` slot) */
     uint8_t  size_unknown : 1;       /* 1 → #size is nil even though `values` is materialized (String#gsub's enumerator) */
     uint8_t  lazy : 1;               /* 1 → an Enumerator::Lazy over any source kind (orthogonal to `mode`) */
+    uint8_t  live : 1;               /* 1 → korb_enum_live's to_enum over a builtin: C may run the builtin itself (korb_enum_live_src) */
     korb_value ARO_GC_EDGE values;
     korb_value ARO_GC_EDGE desc;
     korb_value ARO_GC_EDGE source;        /* lazy/cycle: the underlying Array/Range */

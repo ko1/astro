@@ -831,7 +831,9 @@ static RESULT korb_enum_live(CTX *c, korb_value *slots, const korb_value recv, c
     slots[0] = recv;
     slots[1] = ID2SYM(korb_intern(c->vm, name, (uint32_t)strlen(name)));
     for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
-    return korb_send(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
+    const RESULT r = korb_send(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_ENUM_P(r.value) && VAL2ENUM(r.value)->mode == 3) VAL2ENUM(r.value)->live = 1;
+    return r;
 }
 static RESULT korb_each_args_cold(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const NODE *block, const char *name) {
     const uint32_t n = KORB_SLICE_LEN(a);
