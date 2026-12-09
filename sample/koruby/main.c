@@ -2628,7 +2628,7 @@ main(int argc, char *argv[])
     if (node_stats) { korb_stats_arena = c->vm->node_arena; atexit(korb_node_stats_exit); }
     {
         const char *const bind = getenv("KORUBY_BIND");
-        if (bind && strcmp(bind, "lazy") == 0) {
+        if (bind && strcmp(bind, "lazy") == 0 && !OPTION.plain) {   /* --plain binds nothing of the program */
             c->vm->lazy = calloc(1, sizeof(*c->vm->lazy));
             if (!c->vm->lazy) { fprintf(stderr, "koruby: out of memory (lazy bind)\n"); return 1; }
             OPTION.bind_lazy = true;
