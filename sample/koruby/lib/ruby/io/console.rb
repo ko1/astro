@@ -103,8 +103,8 @@ class IO
 
   # VT100 sequences (console.c on a non-Windows terminal); each answers self
   def beep = (write("\a"); self)
-  def goto(row, col) = (write("\e[#{Integer(row) + 1};#{Integer(col) + 1}H"); self)
-  def goto_column(col) = (write("\e[#{Integer(col) + 1}G"); self)
+  def goto(row, col) = (write("\e[#{__num2long(row) + 1};#{__num2long(col) + 1}H"); self)
+  def goto_column(col) = (write("\e[#{__num2long(col, true) + 1}G"); self)
   def cursor=(pos)
     row, col = pos
     goto(row, col)
@@ -113,15 +113,32 @@ class IO
   def cursor_down(n) = __csi_move(n, "B", "A")
   def cursor_right(n) = __csi_move(n, "C", "D")
   def cursor_left(n) = __csi_move(n, "D", "C")
-  def erase_line(mode) = (write("\e[#{Integer(mode)}K"); self)
-  def erase_screen(mode) = (write("\e[#{Integer(mode)}J"); self)
+  def erase_line(mode) = (write("\e[#{__erase_mode(mode, 2, "line")}K"); self)
+  def erase_screen(mode) = (write("\e[#{__erase_mode(mode, 3, "screen")}J"); self)
   def clear_screen = (erase_screen(2); goto(0, 0))
   def scroll_forward(n) = __csi_move(n, "S", "T")
   def scroll_backward(n) = __csi_move(n, "T", "S")
   def hide_cursor = (write("\e[?25l"); self)
   def show_cursor = (write("\e[?25h"); self)
+  # NUM2LONG (NUM2ULONG for a column): to_int, no String; a Bignum is a RangeError
+  private def __num2long(x, unsigned = false)
+    unless x.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{x.nil? || x == true || x == false ? x.inspect : x.class} into Integer" unless x.respond_to?(:to_int)
+      x = x.to_int
+    end
+    if unsigned ? (x > 2**64 - 1 || x < -2**63) : (x > 2**63 - 1 || x < -2**63)
+      raise RangeError, "bignum too big to convert into '#{unsigned ? "unsigned long" : "long"}'"
+    end
+    x
+  end
+  private def __erase_mode(mode, max, what)
+    return 0 if mode.nil?
+    raise RangeError, "bignum too big to convert into 'long'" if mode.is_a?(Integer) && !mode.between?(-2**63, 2**63 - 1)
+    raise ArgumentError, "wrong #{what} erase mode: #{mode}" unless mode.is_a?(Integer) && mode.between?(0, max)
+    mode
+  end
   private def __csi_move(n, fwd, back)
-    n = Integer(n)
+    n = __num2long(n)
     write(n >= 0 ? "\e[#{n}#{fwd}" : "\e[#{-n}#{back}") unless n.zero?
     self
   end
