@@ -14674,7 +14674,10 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
         const char *const rcls = korb_coerce_name(c, rhs);   /* name it before any dispatch moves it */
         korb_value o = rhs;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (korb_responds_to_coerce_p(c, slots, &o, to_str)) {   /* immediates too: Integer#to_str may be user-defined */
+        const korb_value ocls = korb_dispatch_class(c, o);
+        /* an immediate answers only a class-level #to_str (a refinement's is invisible to C, as CRuby's) */
+        if ((KORB_OBJECT_P(o) || (KORB_CLASS_P(ocls) && korb_find_method_c(c->vm, ocls, to_str, NULL) != NULL)) &&
+            korb_responds_to_coerce_p(c, slots, &o, to_str)) {
             slots[0] = o;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
