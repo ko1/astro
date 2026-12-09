@@ -294,7 +294,8 @@ user 2026-12-09「まず、PGO で shape どうするか fix してから」。k
 
 ### 13.1 (a) ivar の IC を 4 entries に
 
-- `struct korb_ivgcache`（node_ivar_get）: entry 0〜3 =（shape_id, slot）を来た順に入れる。**順番は不変**: 外れたら walk して空いている最初の entry に入れる。当たりで何も書かない（LRU なし）。4 つ埋まった後の 5 つ目からは毎回 walk（`korb_shape_index_cached`）で、`mega` に 1 を立てる（1 回だけ書く）。send の IC（ic4）と同じ規則。
+- `struct korb_ivgcache`（node_ivar_get）: entry 0〜3 =（shape_id, slot）を来た順に入れる。**順番は不変**: 外れたら walk して空いている最初の entry に入れる。当たりで何も書かない（LRU なし）。4 つ埋まった後の 5 つ目からは walk（`korb_shape_index_cached`）で、`mega` に 1 を立てる。send の IC（ic4）と同じ規則。
+- mega の地点（D は付かない）だけ、外れの道（`korb_ivar_get_alt` に来たとき）で entry 0・1 を前の 2 entries の IC と同じく「最後の 2 つの shape」に書き換える（node の中で当たる。無い ivar は entry 1 だけ）。書かない版は railsbench の `--plain` 1 反復で master +9.7 M 命令、書く版 +3.7 M（trials の README）。
 - slot = -1 は「その shape にはその ivar が無い」（読むと nil）。今の 2 entries 版の 2 つ目の使い方と同じ。
 - 速い道は変えない: node の中で見るのは今と同じ entry 0・1。entry 2・3 は外れの関数（`korb_ivar_get_alt`）で見る。
 - クラスの受け手（`KORB_IVC_CLASS`、クラスの ivar は hash の中）は entry 0 が空かクラスのときだけ entry 0 に入れる（オブジェクトの shape の並びを崩さない）。
@@ -327,13 +328,14 @@ user 2026-12-09「まず、PGO で shape どうするか fix してから」。k
 ### 13.4 (d) 焼いた SD の読み方
 
 ```c
-for (k = 0; k < 4; k++)   /* 定数の回数、使わない entry は畳まれる */
-    if (pd.e[k].slot != KORB_SHAPE_NONE && sh == pd.e[k].id)
-        return pd.e[k].slot >= 0 ? iv[pd.e[k].slot] : nil;   /* slot は定数 */
+/* 4 つを手で並べる（ループにすると -O2 で展開されず、interp でも KORB_SHAPES_NONE を毎回スタックに書いて比べた） */
+if (LIKELY(pd.e[0].slot != KORB_SHAPE_NONE && sh == pd.e[0].id)) return pd.e[0].slot >= 0 ? iv[pd.e[0].slot] : nil;
+if (pd.e[1].slot != KORB_SHAPE_NONE && sh == pd.e[1].id) return …;   /* e[2]・e[3] も同じ。slot は定数 */
 /* 外れ: 今の道（IC の entry 0・1 → korb_ivar_get_alt） */
 ```
 
-- D の無い本体・interp では検査が全部畳まれ、今と同じ機械語になる（速い道に検査を足さない）。
+- D の無い本体・interp では検査が全部畳まれ、今と同じ機械語になる（速い道に検査を足さない）。確かめた: interp の `DISPATCH_node_ivar_get` は master と命令列が同じ（node の中の位置だけ違う）。SD には D の数だけ比較が出る（2 種類の地点: 即値の穴 2 つとの比較、slot は定数の位置の load）。
+- D の 1 つ目は LIKELY（無いと当たりが分岐の先に置かれて jmp で戻り、1 種類の地点で 1 回 +1 命令だった）。
 - D の近道は IC を読まない（IC への 2 段の load と slot の load が無くなり、比較 1 回と定数の位置の load）。外れたら今の道に落ちるので、プロファイルが外れても正しく遅くなるだけ。
 
 ### 13.5 (e) 結ぶとき
@@ -365,7 +367,7 @@ koruby で確かめたこと（`korb_runtime.c`）:
 
 - D の並び（来た順）を H に入れているので、同じ集合でも並びが違えば別の SD になる。並べ替える（digest 順）と並びの情報（先に来た = 多い、とは限らない）が消える。今は来た順。
 - ivar_set・ivar_arith（13.6）。send の地点の D（クラスを名前で、ic4 の entry 1〜3）も同じ形で足す。
-- mega の地点で 5 つ目以降を毎回 walk する費用（前の 2 entries の LRU より重くなる地点がありうる）。
+- mega の地点: 13.1 の書き換えで同じ shape が続く地点は master と同じ程度（マイクロで +0.5 命令）、6 種類を順に回す地点は master より 1 回 +22 命令（書き換えの費用）。
 
 ---
 
