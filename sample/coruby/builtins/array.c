@@ -577,13 +577,13 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(!korb_to_index(iv, &start))) {        /* coerce start via #to_int */
             RESULT cr = korb_coerce_to_int(c, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, iv);
         }
         korb_value lv = KORB_SLICE_GET(a, 1);              /* after the start's #to_int (it may have moved) */
         if (UNLIKELY(!korb_to_index(lv, &dellen))) {       /* coerce length via #to_int */
             RESULT cr = korb_coerce_to_int(c, &lv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(lv, &dellen)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 1));
+            if (!korb_to_index(lv, &dellen)) return korb_raise_no_int(c, lv);
         }
         n = VAL2ARY(self)->len;             /* re-read after any dispatch */
         if (UNLIKELY(dellen < 0)) return RESULT_OK(KORB_NIL);   /* (start, negative len) → nil */
@@ -593,7 +593,7 @@ static RESULT korb_m_ary_slice_bang(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(!korb_to_index(iv, &start))) {        /* coerce index via #to_int */
             RESULT cr = korb_coerce_to_int(c, &iv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(iv, &start)) return korb_raise_no_int(c, iv);
             n = VAL2ARY(self)->len;
         }
         if (start < 0) start += n;
@@ -636,7 +636,7 @@ static RESULT korb_m_ary_pop(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(!korb_to_index(nv, &n))) {       /* coerce the count via #to_int */
             RESULT cr = korb_coerce_to_int(c, &nv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 0));
+            if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, nv);
         }
         if (UNLIKELY(n < 0)) return korb_raise(c, KORB_E_ARGUMENT, 0, "negative array size");
         if (n > (korb_sword_t)SELF_ARY->len) n = (korb_sword_t)SELF_ARY->len;   /* clamp before narrowing */
@@ -682,9 +682,11 @@ static inline bool korb_eq_opaque(korb_value v) {
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    if (korb_responds_to(c, *selfp, mid)) return true;
+    const bool has = korb_responds_to(c, *selfp, mid);
+    if (has && LIKELY(!KORB_OBJECT_P(*selfp))) return true;
     const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls)) return false;
+    if (!KORB_CLASS_P(dcls)) return has;
+    if (has && !korb_respond_to_overridden_p(c->vm, dcls)) return true;   /* rb_respond_to asks an overridden #respond_to? even when the method exists */
     korb_value rtm_def = KORB_NIL;   /* a #respond_to_missing? override answers too (rb_respond_to; a proxy's to_ary: bindata) */
     const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
                          rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
@@ -700,9 +702,9 @@ static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid) {
  * cannot dispatch without a CTX). */
 /* A C method that recurses through element #== / #eql? runs no Ruby frame, so it checks the stacks itself */
 /* CORUBY-TODO(m3): macro: left */
-#define KORB_ARY_RECUR_GUARD(c) do { \
-        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (c)->slots_top + 64 > (c)->slots_limit)) \
-            return korb_raise((c), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
+#define KORB_ARY_RECUR_GUARD(c, slots) do { \
+        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (slots) + 64 > (c)->slots_limit)) \
+            return korb_raise((c), (slots), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
 static RESULT korb_m_ary_eq(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
@@ -853,9 +855,23 @@ static RESULT korb_m_ary_each(CTX *c, korb_value self, korb_slice a, NODE *block
         return korb_enum_each_like(c, er, self);
     }
     return korb_ary_each_yield(c, self, block, def_env, captured_self);
+}/* CORUBY-LEGACY(m3): left:i < n, i++) slots[2 + i] = KO | orb_send(c, slots + 2 + n, ko */
+
+
+/* each_entry / each_with_index / Hash#reverse_each take *args for #each: no block → an Enumerator holding them, a block → #each's arity error */
+static RESULT korb_each_args_cold(CTX *c, korb_value self, korb_slice a, const NODE *block, const char *name) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (block != NULL) return (KORB_PUBLISH(c, slots), korb_raise_argc(c, n, 0, 0));
+    slots[0] = self;
+    slots[1] = ID2SYM(korb_intern(c->vm, name, (uint32_t)strlen(name)));
+    for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+    return korb_send_sp(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
 }/* CORUBY-LEGACY(m3): cursor-io */
 
-
+#define KORB_EACH_ARGS_COLD(name) \
+    do { if (UNLIKELY(KORB_SLICE_LEN(a) != 0)) return korb_each_args_cold(c, self, a, block, name); } while (0)
 static RESULT korb_m_ary_reverse_each(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
@@ -964,51 +980,11 @@ static RESULT korb_m_ary_each_cons(CTX *c, korb_value self, korb_slice a, NODE *
     }
     return RESULT_OK(self);    /* Ruby 4.0: block form returns the receiver */
 }
-/* chunk_while { |prev, cur| } — split between elements where the block is false;
- * returns an Enumerator over the chunks.  Block yields each adjacent pair. */
 static RESULT korb_enum_new(CTX *c, korb_value vals, korb_value desc);
 static RESULT korb_enum_desc(CTX *c, korb_value recv, const char *meth);
-/* shared engine: chunk_while closes a chunk where the block is FALSE; slice_when
- * closes where it is TRUE (slice_when = chunk_while with the predicate negated). */
-static RESULT korb_ary_chunk_impl(CTX *c, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, bool slice_when, const char *desc) {
-    korb_value sv[3];
-    if (UNLIKELY(block == NULL)) return korb_raise(c, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
-    /* slots[0]=out (chunks), slots[1]=captured_self (root across yields/allocs),
-     * slots[2]=current chunk, yield args + scratch at slots+3. */
-    sv[0] = UNWRAP(korb_ary_new(c, 0));
-    sv[1] = KORB_CSELF_VAL(captured_self);
-    korb_value out = sv[0];
-    uint32_t len = VAL2ARY(self)->len;
-    if (len > 0) {
-        sv[2] = UNWRAP(korb_ary_new(c, 1));            /* current chunk */
-        korb_value cur = sv[2];
-        CHECK(korb_ary_push_val(c, cur, korb_ary_ptr(VAL2ARY(self))[0]));
-        for (uint32_t i = 1; i < len; i++) {
-            RESULT r = korb_block_yield2(c, block, def_env, korb_ary_ptr(VAL2ARY(self))[i - 1],
-                                         korb_ary_ptr(VAL2ARY(self))[i], &sv[1]);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool boundary = KORB_TRUTHY(r.value) ? slice_when : !slice_when;
-            if (boundary) {                                         /* close chunk */
-                CHECK(korb_ary_push_val(c, out, cur));
-                sv[2] = UNWRAP(korb_ary_new(c, 1));
-                cur = sv[2];
-            }
-            CHECK(korb_ary_push_val(c, cur, korb_ary_ptr(VAL2ARY(self))[i]));
-        }
-        CHECK(korb_ary_push_val(c, out, cur));
-    }
-    sv[2] = UNWRAP(korb_enum_desc(c, self, desc));
-    return korb_enum_new(c, out, sv[2]);
-}
-static RESULT korb_m_ary_chunk_while(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    (void)a; return korb_ary_chunk_impl(c, self, block, def_env, captured_self, false, "chunk_while");
-}
-static RESULT korb_m_ary_slice_when(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    (void)a; return korb_ary_chunk_impl(c, self, block, def_env, captured_self, true, "slice_when");
-}
 static RESULT korb_m_ary_each_wi(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     korb_value sv[3];
-    (void)a;
+    KORB_EACH_ARGS_COLD("each_with_index");
     if (block == NULL) {                              /* → Enumerator of [elem, index] pairs */
         sv[0] = UNWRAP(korb_ary_new(c, VAL2ARY(self)->len));
         korb_value pairs = sv[0];
@@ -1115,7 +1091,7 @@ static RESULT korb_int_iter_wide_x(CTX *c, korb_value self, korb_value lim, NODE
     }
     if (block != NULL) return RESULT_OK(self);
     if (want_ary) return RESULT_OK(sv[2]);
-    sv[3] = UNWRAP(korb_enum_desc(c, self, meth));
+    sv[3] = UNWRAP(korb_enum_desc_args(c, self, meth, KORB_SLICE_MAKE(&sv[1], 1)));
     return korb_enum_new(c, sv[2], sv[3]);
 }
 static RESULT korb_int_iter_wide(CTX *c, korb_value self, korb_value lim, NODE *block, korb_value *def_env, korb_value *cself, bool up, const char *meth) {
@@ -1186,7 +1162,8 @@ static RESULT korb_int_iter(CTX *c, korb_value self, korb_slice a, NODE *block, 
         korb_value dst = sv[0];
         if (up) for (korb_sword_t i = from; i <= to; i++) CHECK(korb_ary_push_val(c, dst, LONG2FIX(i)));
         else    for (korb_sword_t i = from; i >= to; i--) CHECK(korb_ary_push_val(c, dst, LONG2FIX(i)));
-        sv[1] = UNWRAP(korb_enum_desc(c, self, meth));
+        korb_value lim = lv;
+        sv[1] = UNWRAP(korb_enum_desc_args(c, self, meth, KORB_SLICE_MAKE(&lim, 1)));
         const RESULT er = korb_enum_new(c, dst, sv[1]);
         return korb_enum_each_like(c, er, self);   /* `.each {}` / `.with_index {}` give the receiver back, as times does */
     }

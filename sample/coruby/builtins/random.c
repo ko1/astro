@@ -164,7 +164,7 @@ static RESULT korb_rand_len_arg(CTX *c, korb_slice a, korb_sword_t *const n) {
     korb_value nv = KORB_SLICE_GET(a, 0);
     CHECK(korb_coerce_to_int(c, &nv));
     if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (!korb_to_index(nv, n)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 0));   /* re-read: #to_int ran Ruby */
+    if (!korb_to_index(nv, n)) return korb_raise_no_int(c, nv);   /* re-read: #to_int ran Ruby */
     return RESULT_OK(KORB_NIL);
 }
 /* Random.urandom(n) → n bytes of OS entropy as an ASCII-8BIT String. */
@@ -282,10 +282,10 @@ static korb_sword_t korb_rand_below(KorbMT *st, uintptr_t n) {
 static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a);   /* fwd */
 /* After a call that may collect: the state of Random `owner` again (it lives in a movable String; nil = the default
  * generator, which does not move and keeps `st`). */
-#define KORB_RNG_REFIND(c_, owner_, st_) do { \
+#define KORB_RNG_REFIND(c_, slots_, owner_, st_) do { \
     if ((owner_) != KORB_NIL) { \
         (st_) = korb_rng_of((c_), (owner_)); \
-        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
+        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), (slots_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
 /* draw an Integer in [0, n) for a Bignum n (rejection sampling on whole limbs). */
 static RESULT korb_rand_below_big(CTX *c, KorbMT *st, const korb_mp_t n) {
     /* CRuby's limited_big_rand on limit = n - 1: 32-bit words from the top, the
@@ -421,8 +421,10 @@ static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slic
         korb_sword_t n;
         if (!KORB_FLOAT_P(sv[2]) && !korb_to_index(sv[2], &n)) {   /* Date#- gives a Rational; ask for #to_int */
             const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
-            if (korb_responds_to(c, sv[2], to_int)) {
-                sv[3] = sv[2];
+            sv[3] = sv[2];
+            const bool asked = korb_responds_to_coerce_p(c, &sv[3], to_int);
+            sv[2] = sv[3];
+            if (asked) {
                 const RESULT ir = korb_send(c, sv[3], to_int, 0, 0, NULL);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
                 sv[2] = ir.value;

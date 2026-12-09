@@ -1137,19 +1137,17 @@ static RESULT korb_ext_str_conv(CTX *c, korb_value *sp, uint32_t from)
         return RESULT_OK(sp[0]);
     }
     bool ok = false;
-    const RESULT r = (KORB_PUBLISH(c, sp + 1), korb_tc_convert(c, sp[0], korb_enc_name_of(c->vm, from),
-                                     korb_enc_name_of(c->vm, to), &ok));
+    const RESULT r = korb_tc_convert(c, sp + 1, sp[0], korb_enc_name_of(c->vm, from),
+                                     korb_enc_name_of(c->vm, to), &ok);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     sp[0] = r.value;                               /* left alone when not convertible (CRuby) */
     return RESULT_OK(sp[0]);
 }
 
 /* korb_str_new + korb_ext_str_conv; sp[0..] is scratch and holds the result. */
-static RESULT korb_ext_str_new(CTX *c, const char *p, uint32_t len, uint32_t from)
+static RESULT korb_ext_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len, uint32_t from)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *sp = c->slots_top; /* CORUBY-LEGACY(m3): hand */
-    sp[0] = UNWRAP((KORB_PUBLISH(c, sp), korb_str_new(c, p, len)));
+    sp[0] = UNWRAP(korb_str_new(c, sp, p, len));
     return korb_ext_str_conv(c, sp, from);
 }
 

@@ -930,6 +930,7 @@ typedef struct KorbClass {
     uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
     uint8_t  exc_builtin;            /* a builtin exception class (the table in korb_runtime.c), etype or not: a user #initialize on it is sent by korb_raise */
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
+    uint8_t  kernel_copy;            /* Kernel.dup (delegate.rb): its includers have #send / #public_send */
     uint32_t new_kind_serial;        /* method_serial the new_kind above was classified at: a later `def self.new`
                                       * (or an rspec stub) turns a plain class into a special one */
     struct korb_method *new_init;    /* EXPERIMENT NEWFAST: the initialize a new_kind 1 class's (or a plain Struct class's built-in) new runs,
@@ -1368,7 +1369,9 @@ struct korb_method {
     uint8_t  no_block;       /* ISEQ: declared `&nil` (Ruby 4.1) — passing a block is an ArgumentError.
                               * Sits in the pad before `body` so no other field's offset moves. */
     uint8_t  ruby2_kw;       /* Module#ruby2_keywords: a kwargs Hash this method collects into its
-                              * *rest keeps the persistent R2K mark, so re-splatting it is keywords. */
+                              * *rest keeps the persistent R2K mark, so re-splatting it is keywords.
+                              * KORB_R2K_FWD: `def m(a, ...)` — the Hash never fills a positional parameter. */
+#define KORB_R2K_FWD 2u
     uint8_t  mro_occ;        /* which occurrence of `owner` in the receiver's MRO this entry runs as
                               * (0 = first).  Nonzero only on the copies korb_method_occ makes. */
     uint8_t  core;           /* defined by the prelude: a redefinition gets a fresh entry (a frame may be running it) */
@@ -1506,7 +1509,6 @@ typedef struct korb_incl {
     uint32_t    hmask, hcnt;
 } korb_incl;
 
-struct korb_pg_file { struct Node *ast; const char *name; };   /* EXPERIMENT PGCOLD */
 struct korb_noderow { const void *key; korb_value val; };
 struct korb_nodetab { struct korb_noderow *rows; uint32_t cnt, cap; };   /* keyed by node address; rows die with the node's unit */
 /* the regex library's entry points (koruby_regex.so): it cannot reach koruby's heap */
@@ -1520,6 +1522,24 @@ typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, u
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
+/* node.def operand types handled by type (koruby_gen.rb OPERAND_TYPES); korb_lit is korb_lit_slot_t below */
+typedef uint32_t korb_id;               /* an interned symbol ID */
+typedef uint32_t korb_line;             /* a source line, for diagnostics only (korb_flink is the frame link word) */
+typedef const char *korb_id_list;       /* korb_id[] packed in bytes; its length is another operand */
+typedef const char *korb_id_scope;      /* node_binding's [L, ns..., (korb_id, depth, slot)*] */
+/* literal table: a GC root per literal object, owner NULL = free.  `v` first (a cell's address is &v). */
+#define KORB_LIT_CHUNK 254
+struct korb_lit_cell { korb_value v; void *owner; };   /* owner: the node's field; free: the next free cell | 1 */
+#define KORB_LIT_FREE_P(cell) (((uintptr_t)(cell)->owner & 1) != 0)
+struct korb_lit_chunk { struct korb_lit_chunk *next; uint32_t used; struct korb_lit_cell cells[KORB_LIT_CHUNK]; };
+#if ARO_GC_HAS_PIN_SPACE
+typedef korb_value korb_lit_slot_t;    /* the object is pinned: the node holds the value, the cell only roots it */
+#define KORB_LIT_GET(f) (f)
+#else
+typedef korb_value *korb_lit_slot_t;   /* the object moves: the node holds its cell */
+#define KORB_LIT_GET(f) (*(f))
+#endif
+struct korb_lit_pend { korb_value *cell; char *bytes; uint32_t len; };
 struct korb_vm {
     /* symbol intern table: id -> name (libc strings, never freed).  `sym_lens`
      * caches each name's length; `sym_hash` is an open-addressing index
@@ -1681,11 +1701,11 @@ struct korb_vm {
      * const_missing → Object.const_get (delegate.rb's `case target when Object`). */
     uint32_t *cidx;
     uint32_t  cidx_mask, cidx_n;
-    /* boxed Float-literal pool: non-flonum literals (2.0/-2.0/out-of-range) are
-     * boxed once and reused (deduped by bit value) instead of heap-boxed on every
-     * eval.  Root-scanned by AROH_VISIT_ROOTS so the boxes are GC-forwarded. */
-    korb_value    *flit_vals;
-    uint32_t  flit_cnt, flit_capa;
+    /* literal table (docs/literal_serialize.md): one cell per node_lit_obj.  Chunked: a cell never moves. */
+    struct korb_lit_chunk *lit_chunks;
+    struct korb_lit_pend *lit_pend;   /* cells registered by a parse, not filled yet (korb_lit_fill) */
+    uint32_t  lit_pend_cnt, lit_pend_capa;
+    struct korb_lit_cell *lit_free;   /* released cells: the scan for one was quadratic in a loop of evals */
     /* frozen String-literal pool (--enable-frozen-string-literal / the magic
      * comment): equal literals share one frozen object, as CRuby's fstring
      * table does.  Root-scanned alongside flit_vals. */
@@ -1934,9 +1954,8 @@ struct korb_vm {
      * megamorphic and ~7M/run; the fast path collapses the [] + meth_call double
      * dispatch into a single recv.mid send. */
     bool method_aref_redefined;
-    /* EXPERIMENT KORB_TYHINT: observe operand kinds per node_opt_eq / node_opt_aref site (KORUBY_TYHINT); the observed
-     * nodes, for the exit dump and the bake */
-    bool ty_observe;
+    bool ty_observe;     /* a KORUBY_PROFILE collecting run: kind sites record every operand pair (korb_ty_observe) */
+    bool site_observe;   /* a KORUBY_PROFILE collecting run: send / call sites record their cache category */
     struct korb_dc_ent *dc_tab; uint32_t dc_cap, dc_n; uint64_t dc_calls, dc_patches, dc_unbound, dc_resets;   /* dc_*: EXPERIMENT acct48 (direct entry calls) */
     uint8_t tz_known;   /* tzset() ran since ENV last changed: a local Time skips it (glibc re-stats /etc/localtime each call; sequel 8k an iteration) */
     uint8_t dc_check; struct korb_dc_chk *dc_chk; uint32_t dc_chk_cap, dc_chk_n; uint64_t dc_conflicts;   /* KORUBY_DC_CHECK: a call instruction reached for two callees */
@@ -1948,9 +1967,8 @@ struct korb_vm {
     uint32_t bonsai_nkeys, bonsai_grafted, bonsai_nsites, bonsai_sites_capa; int32_t bonsai_nid;
     struct korb_bonsai_site *bonsai_sites;
 #endif
-    struct Node **ty_nodes; uint32_t ty_n, ty_capa;
-    struct korb_pg_file *pg_files; uint32_t pg_files_n, pg_files_capa;   /* EXPERIMENT PGCOLD: loaded files' top levels, baked at exit */
-    double pg_emit_s;                                              /* EXPERIMENT PGCOLD: time in astro_cs_compile (C emission) */
+    struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
+    double pg_emit_s;   /* a bake's time in astro_cs_compile at load (C emission) */
     /* set when Integer#[] is redefined: node_opt_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path
      * computes (n>>i)&1 inline, skipping the send + dispatch + builtin. */
@@ -2218,7 +2236,6 @@ struct CTX_struct {
     korb_value *slots_top;        /* GC scan upper bound; written ONLY by korb_alloc */
     korb_value *slots_limit;      /* overflow check bound (frame push compares) */
     korb_value *slots_high_water; /* highest published top — see AROH_VISIT_ROOTS */
-    const char *cstack_main_lo, *cstack_main_hi;   /* coruby: the process stack, for the conservative root scan */
     const char *cstack_limit;/* native C stack floor + margin — the AST walker
                               * recurses on the C stack, so frame push checks
                               * this too (CRuby-style machine stack check) */
@@ -2343,11 +2360,11 @@ struct CTX_struct {
     korb_value     throw_tag;     /* active `throw` tag while a KORB_THROW unwinds (GC-visited) */
     /* the containers #hash is working on, outermost first (rooted cells), and the green thread of each: a
      * cycle back to an outer one ends the inner calls (CRuby's rb_exec_recursive_outer) */
-    korb_value     hash_outer[64];
+    korb_ref       hash_outer[64];
     const void    *hash_outer_owner[64];
     uint32_t       hash_outer_n;
     uint32_t       hash_cycle_min;  /* outermost hash_outer index a cycle reached (UINT32_MAX: none) */
-    korb_value     seteq_pair[32][2];   /* the Set#== pairs being compared (rooted cells), and each one's green thread */
+    korb_ref       seteq_pair[32][2];   /* the Set#== pairs being compared (rooted cells), and each one's green thread */
     const void    *seteq_owner[32];
     uint32_t       seteq_n;
     korb_value    *catch_tags;    /* stack of tags of the active `catch` blocks (GC-visited) */
@@ -2530,36 +2547,6 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
 #define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)
 #define AROH_MAJOR_END(c) korb_node_gc_end(c)
 /* CORUBY-TODO(m3): macro: left */
-/* coruby: publish the value-stack cursor before ordinary C runs (the GC scans the value stack up to it,
- * and korb_send / legacy bodies stage above it).  CORUBY_CHECK_PUBLISH traps a cursor outside the stack. */
-#ifdef CORUBY_CHECK_PUBLISH
-static inline korb_value *
-korb_publish_check(const CTX *c, korb_value *p, const char *file, int line)
-{
-    if (UNLIKELY(p < c->slots - 4 || p > c->slots_limit + 4096)) {
-        fprintf(stderr, "coruby: published cursor %p outside the value stack [%p, %p] at %s:%d\n",
-                (void *)p, (void *)c->slots, (void *)c->slots_limit, file, line);
-        abort();
-    }
-    return p;
-}
-#  define KORB_PUBLISH(c, p) ((c)->slots_top = korb_publish_check((c), (p), __FILE__, __LINE__))
-#else
-#  define KORB_PUBLISH(c, p) ((c)->slots_top = (p))
-#endif
-
-/* coruby: a legacy body (koruby's code on the value stack from c->slots_top) puts the top back when it returns,
- * so a loop of calls from ordinary C does not climb the stack.  Nothing above the entry top is live by then. */
-struct korb_pub_guard { CTX *c; korb_value *top; };
-static inline void korb_pub_restore(const struct korb_pub_guard *g) { g->c->slots_top = g->top; }
-#define KORB_LEGACY_ENTRY(c) \
-    const struct korb_pub_guard korb_pg_ __attribute__((cleanup(korb_pub_restore))) = { (c), (c)->slots_top }
-
-/* coruby: conservative roots (builtins/fiber.c).  The value stacks are read word by word through the backend's
- * address -> object map too, so nothing the mutator leaves there needs to be a well-formed value. */
-void korb_cons_range(CTX *c, void *ctx, void (*fn)(void *, void **), const void *lo, const void *hi);
-void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
-#define KORB_CONS_CELL(c, ctx, ev, p) korb_cons_range((c), (ctx), (void (*)(void *, void **))(ev), (p), (p) + 1)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
     if (korb_node_gc_tracing) korb_node_gc_roots(c);                           \
     if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), ARO_NOGC_FN(korb_nogc_visit, (void (*)(void *, void **))(edge_visit))); \
@@ -2572,7 +2559,7 @@ void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
      * toplevel frame sits at c->slots, so those four lie below it (every other   \
      * frame's are inside the range already). */                                  \
     for (korb_value *_p = (c)->slots - 4; _p < _aro_top; _p++) {                  \
-        KORB_CONS_CELL((c), (ctx), edge_visit, _p);                            \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                            \
     }                                                                        \
     for (uint32_t _oi = 0; _oi < (c)->vm->orphan_cnt; _oi++) {               \
         /* a replaced `def`: in a major GC it is a root only while a frame names it (korb_orphan_ephemerons) */ \
@@ -2603,10 +2590,10 @@ void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
         if (AROH_IS_GC_OBJECT((c)->vm->const_owners[_ci])) continue;         \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->const_vals[_ci]);     \
     }                                                                        \
-    /* boxed Float-literal pool: forward each box so cached entries stay live */ \
-    for (uint32_t _fi = 0; _fi < (c)->vm->flit_cnt; _fi++) {                 \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->flit_vals[_fi]);      \
-    }                                                                        \
+    /* literal table: an unfilled or released cell is 0 */                   \
+    for (struct korb_lit_chunk *_lc = (c)->vm->lit_chunks; _lc != NULL; _lc = _lc->next) \
+        for (uint32_t _li = 0; _li < _lc->used; _li++)                       \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_lc->cells[_li].v);        \
     /* frozen String-literal pool: same rule */                              \
     for (uint32_t _si = 0; _si < (c)->vm->fstr_cnt; _si++) {                 \
         if ((c)->vm->fstr_pin[_si])                                          \
@@ -2712,7 +2699,7 @@ void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
      * between its top and its high water was not fixed up by this collection either. */            \
     if ((c)->vm->running_fiber != NULL && (c)->vm->main_slots != NULL) {      \
         for (korb_value *_p = (c)->vm->main_slots - 4; _p < (c)->vm->main_slots_top; _p++) \
-            KORB_CONS_CELL((c), (ctx), edge_visit, _p);                         \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                         \
         for (korb_value *_p = (c)->vm->main_slots_top; _p < (c)->vm->main_slots_hw; _p++) *_p = 0; \
     }                                                                        \
     /* every live fiber's transfer/captured_self roots + (suspended) value    \
@@ -2738,7 +2725,7 @@ void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
         if (_fr->vslots != NULL && _fr != (c)->vm->running_fiber &&              \
             (_fr->fstate == 2 || _fr->fstate == 1)) {                            \
             for (korb_value *_p = _fr->vslots - 4; _p < _fr->vslots_top; _p++)         \
-                KORB_CONS_CELL((c), (ctx), edge_visit, _p);                     \
+                ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
             for (korb_value *_p = _fr->vslots_top; _p < _fr->vslots_hw; _p++) *_p = 0; \
         }                                                                    \
     }                                                                        \
@@ -2767,14 +2754,13 @@ void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
         }                                                                    \
         if (_t != (c)->vm->cur_thread && _t->started && (_t->state != KORB_TH_DEAD || _t->fork_orphan)) { \
             for (korb_value *_p = _t->saved_base - 4; _p < _t->saved_top; _p++)    \
-                KORB_CONS_CELL((c), (ctx), edge_visit, _p);                     \
+                ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
             {   /* its own stack, or (suspended inside a fiber) the root stack it parked */ \
                 korb_value *const _hw = _t->saved_hw ? _t->saved_hw : _t->saved_main_hw; \
                 for (korb_value *_p = _t->saved_top; _p < _hw; _p++) *_p = 0;  \
             }                                                                \
         }                                                                    \
     }                                                                        \
-    korb_cons_cstacks((c), (ctx), (void (*)(void *, void **))(edge_visit));   /* coruby: C stacks, registers */ \
 } while (0)
 
 /* CORUBY-TODO(m3): macro: left */

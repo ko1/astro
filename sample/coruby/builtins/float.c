@@ -371,12 +371,23 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value self, korb_slice a) {
 /* Comparable#between?(min, max): short-circuits like CRuby — compare to min
  * first, return false if self < min before ever touching max (so a bad max with
  * self already below min is NOT an error). */
+static RESULT korb_comparable_cmp(CTX *c, korb_value self, korb_value other, int *out);   /* fwd (set.c) */
 static RESULT korb_num_between(CTX *c, korb_value self, korb_value lo, korb_value hi) {
+    korb_value sv[2];
     int c1 = korb_cmp_full(c, self, lo);
-    if (UNLIKELY(c1 == 2)) return korb_raise_cmperr(c, 0, self, lo, false);
+    if (UNLIKELY(c1 == 2)) {                           /* a user object bound: Integer#<=> coerces it (NaN <=> x is nil, no coerce) */
+        if (KORB_FLOAT_P(self) && isnan(korb_float_val(self))) return korb_raise_cmperr(c, 0, self, lo, false);
+        sv[0] = self; sv[1] = hi;
+        CHECK(korb_comparable_cmp(c, self, lo, &c1));
+        self = sv[0]; hi = sv[1];
+        if (c1 == 2) return korb_raise_cmperr(c, 0, self, lo, false);
+    }
     if (c1 < 0) return RESULT_OK(KORB_FALSE);
     int c2 = korb_cmp_full(c, self, hi);
-    if (UNLIKELY(c2 == 2)) return korb_raise_cmperr(c, 0, self, hi, false);
+    if (UNLIKELY(c2 == 2)) {
+        CHECK(korb_comparable_cmp(c, self, hi, &c2));
+        if (c2 == 2) return korb_raise_cmperr(c, 0, self, hi, false);
+    }
     return RESULT_OK(c2 <= 0 ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_int_between(CTX *c, korb_value self, korb_slice a) {
@@ -498,6 +509,7 @@ static RESULT korb_m_int_truncate(CTX *c, korb_value self, korb_slice a) { retur
  * bound compared as a double rounds 2**63-1 up to 2**63 -- liquid's `slice`
  * filter clamps to exactly that and retried forever when clamp returned the
  * value unchanged.  2 = incomparable. */
+static RESULT korb_m_cmpbl_clamp(CTX *c, korb_value self, korb_slice a);   /* fwd (set.c) */
 static int korb_int_clamp_cmp(korb_value a, korb_value b) {
     if (FIXNUM_P(a) && FIXNUM_P(b)) { const korb_sword_t x = FIX2LONG(a), y = FIX2LONG(b); return (x > y) - (x < y); }
     if (KORB_INTEGER_P(a) && KORB_INTEGER_P(b)) return korb_int_cmp(a, b);
@@ -525,17 +537,18 @@ static RESULT korb_m_int_clamp(CTX *c, korb_value self, korb_slice a) {
     } else { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     if (lo != KORB_NIL && hi != KORB_NIL) {            /* CRuby: min must be <= max */
         const int lh = korb_int_clamp_cmp(lo, hi);
+        if (UNLIKELY(lh == 2)) return korb_m_cmpbl_clamp(c, self, a);   /* a user object bound: Comparable's <=> path */
         if (UNLIKELY(lh == 1)) return korb_raise(c, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     }
     const korb_value sv = self;
     if (lo != KORB_NIL) {                              /* nil bound = unbounded on that side */
         const int cl = korb_int_clamp_cmp(sv, lo);
-        if (UNLIKELY(cl == 2)) return korb_raise_cmperr(c, 0, sv, lo, false);
+        if (UNLIKELY(cl == 2)) return korb_m_cmpbl_clamp(c, self, a);
         if (cl < 0) return RESULT_OK(lo);
     }
     if (hi != KORB_NIL) {
         const int ch = korb_int_clamp_cmp(sv, hi);
-        if (UNLIKELY(ch == 2)) return korb_raise_cmperr(c, 0, sv, hi, false);
+        if (UNLIKELY(ch == 2)) return korb_m_cmpbl_clamp(c, self, a);
         if (ch > 0) return RESULT_OK(hi);
     }
     return RESULT_OK(self);
@@ -618,9 +631,10 @@ static RESULT korb_m_int_digits(CTX *c, korb_value self, korb_slice a) {
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value bv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(bv, &base))) {       /* coerce the radix via #to_int (before self is read) */
-            RESULT cr = korb_coerce_to_int(c, &bv);
+            RESULT cr = korb_coerce_to_int_rb(c, &bv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (!korb_to_index(bv, &base)) return korb_raise_no_int(c, KORB_SLICE_GET(a, 0));
+            if (KORB_BIGNUM_P(bv)) { sv[0] = bv; return korb_m_int_digits(c, self, KORB_SLICE_MAKE(&sv[0], 1)); }   /* 1e30.to_int */
+            if (!korb_to_index(bv, &base)) return korb_raise_no_int(c, bv);
         }
         if (base < 0) return korb_raise(c, KORB_E_ARGUMENT, 0, "negative radix");
         if (base < 2) return korb_raise(c, KORB_E_ARGUMENT, 0, "invalid radix %ld", (long)base);

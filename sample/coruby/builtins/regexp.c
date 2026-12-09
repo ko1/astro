@@ -136,10 +136,36 @@ static bool korb_re_pp_utf8(const unsigned long cp, uint32_t *const fixed, const
     return cp < 0x80 || korb_re_pp_pin(fixed, KORB_ENC_UTF8, "UTF-8 character in non UTF-8 regexp", err);
 }
 
+/* Non-Unicode encodings have no \p{Script}/general-category tables (JIS ones keep the scripts). */
+static bool korb_re_pp_prop_bad(const struct korb_vm *const vm, const uint32_t enc, const unsigned char *n, size_t nl)
+{
+    const char *const en = korb_enc_name_of(vm, enc);
+    const bool jis = !strcmp(en, "EUC-JP") || !strcmp(en, "Shift_JIS") || !strcmp(en, "Windows-31J");
+    if (!jis && strncmp(en, "ISO-8859", 8) && strncmp(en, "Windows-125", 11) && strncmp(en, "KOI8", 4) &&
+        strcmp(en, "GBK") && strcmp(en, "Big5") && strcmp(en, "EUC-KR") && strcmp(en, "US-ASCII") && strcmp(en, "BINARY") && strcmp(en, "ASCII-8BIT"))
+        return false;
+    char nm[16];
+    size_t k = 0;
+    if (nl && *n == '^') { n++; nl--; }
+    for (size_t i = 0; i < nl; i++) {
+        if (n[i] == ' ' || n[i] == '-' || n[i] == '_') continue;
+        if (k + 1 >= sizeof nm) return true;
+        nm[k++] = (char)tolower(n[i]);
+    }
+    nm[k] = 0;
+    static const char *const posix[] = {"alpha", "alnum", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit", "word", NULL};
+    static const char *const jisn[] = {"hiragana", "katakana", "han", "latin", "greek", "cyrillic", NULL};
+    for (const char *const *q = posix; *q; q++) if (!strcmp(nm, *q)) return false;
+    if (jis) for (const char *const *q = jisn; *q; q++) if (!strcmp(nm, *q)) return false;
+    return true;
+}
+
 /* NULL when the pattern reads in `enc` (*fixed = the encoding its non-ASCII
- * content pins it to, UINT32_MAX for none), else CRuby's reason. */
-const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
-                                     const uint32_t enc, const bool extended, uint32_t *const fixed)
+ * content pins it to, UINT32_MAX for none), else CRuby's reason (a bad property
+ * name is written into whybuf when given). */
+const char *korb_re_preprocess_check_ex(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
+                                        const uint32_t enc, const bool extended, uint32_t *const fixed,
+                                        char *const whybuf, const size_t whyn)
 {
     *fixed = UINT32_MAX;
     if (!korb_enc_ascii_compat_idx(vm, enc)) { *fixed = enc; return NULL; }
@@ -148,6 +174,8 @@ const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char 
     const char *err = NULL;
     int in_class = 0;
     bool has_property = false;
+    const unsigned char *bad_n = NULL;
+    size_t bad_nl = 0;
     while (p < end) {
         int chlen = korb_re_pp_mbclen(enc, trans, p, (size_t)(end - p));
         if (chlen <= 0) return "invalid multibyte character";
@@ -228,13 +256,39 @@ const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char 
             break;
           case 'p': case 'P':
             if (*fixed == UINT32_MAX) has_property = true;
+            if (p < end) {
+                const unsigned char *n = p;
+                size_t nl = 1;
+                if (*p == '{') {
+                    const unsigned char *q = ++n;
+                    while (q < end && *q != '}') q++;
+                    if (q == end) break;
+                    nl = (size_t)(q - n);
+                    p = q + 1;
+                } else p++;
+                if (bad_n == NULL && korb_re_pp_prop_bad(vm, enc, n, nl)) {
+                    bad_n = n;
+                    bad_nl = nl;
+                    if (nl && *n == '^') { bad_n++; bad_nl--; }   /* CRuby names it without one leading ^ */
+                }
+            }
             break;
           default:
             break;
         }
     }
+    if (bad_n != NULL && *fixed != KORB_ENC_UTF8) {   /* a \u elsewhere makes the pattern UTF-8, which has the tables */
+        if (whybuf == NULL) return "invalid character property name";
+        snprintf(whybuf, whyn, "invalid character property name {%.*s}", (int)bad_nl, (const char *)bad_n);
+        return whybuf;
+    }
     if (has_property && *fixed == UINT32_MAX) *fixed = enc;
     return NULL;
+}
+const char *korb_re_preprocess_check(const struct korb_vm *const vm, const char *const bytes, const uint32_t len,
+                                     const uint32_t enc, const bool extended, uint32_t *const fixed)
+{
+    return korb_re_preprocess_check_ex(vm, bytes, len, enc, extended, fixed, NULL, 0);
 }
 /* CRuby's message shape for a regexp/subject encoding mismatch. */
 static RESULT korb_re_raise_enc_mismatch(CTX *c, uint32_t renc, uint32_t senc)
@@ -823,7 +877,7 @@ static RESULT korb_re_slice(CTX *c, korb_value *subjslot, long b, long e) {
     const long n = (long)VAL2STR(*subjslot)->len;        /* a subject shortened since the match: stay inside it */
     if (e > n) e = n;
     if (b > e) b = e;
-    return korb_str_slice_new(c, *subjslot, (uint32_t)b, (uint32_t)(e - b));
+    return korb_str_slice_new(c, KORB_REF_AT(subjslot), (uint32_t)b, (uint32_t)(e - b));
 }
 
 /* byte offset → character index within `s`.  For single-byte encodings
@@ -981,11 +1035,24 @@ static bool korb_md_key_enc_ok(CTX *c, korb_value mdv, korb_value k) {
 /* IndexError for an unknown group name; a NUL in the name shows as `\0` (CRuby) */
 static RESULT korb_idx_name_err(CTX *c, const char *nm, uint32_t nl);
 static RESULT korb_idx_name_err_k(CTX *c, const char *nm, uint32_t nl, const korb_value key) {
-    /* a key in a non-ASCII-compatible encoding (UTF-16 "a" is bytes a\0): CRuby shows its characters, which for ASCII
-     * names are the bytes without the NULs */
-    if (KORB_STRING_P(key) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(key))) {
-        char buf[256]; uint32_t o = 0;
-        for (uint32_t i = 0; i < nl && o < sizeof buf; i++) if (nm[i] != '\0') buf[o++] = nm[i];
+    if (KORB_STRING_P(key) && KORB_STR_ENC(key) != KORB_ENC_UTF8) {
+        /* rb_str_inspect style: a valid char of a Unicode encoding is \uXXXX, of another multibyte one \x{CP}, else \xNN */
+        const uint32_t senc = KORB_STR_ENC(key);
+        const bool acompat = korb_enc_ascii_compat_idx(c->vm, senc);
+        char buf[1024]; size_t o = 0;
+        for (uint32_t i = 0; i < nl && o + 24 < sizeof buf; ) {
+            const unsigned char b = (unsigned char)nm[i];
+            if (acompat && b < 0x80) { if (b == '\0') { buf[o++] = '\\'; buf[o++] = '0'; } else buf[o++] = (char)b; i++; continue; }
+            const uint32_t cl = korb_str_char_bytes(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i);
+            if (cl >= (acompat ? 2u : 1u) && i + cl <= nl && korb_enc_bytes_valid(c->vm, senc, nm + i, cl)) {
+                uint32_t ul; const uint32_t cp = korb_enc_codepoint_at(c->vm, senc, (const unsigned char *)nm + i, 0, nl - i, &ul);
+                if (cp == 0) { buf[o++] = '\\'; buf[o++] = '0'; }
+                else if (cp < 0x80) buf[o++] = (char)cp;
+                else if (!acompat) o += (size_t)snprintf(buf + o, sizeof buf - o, cp < 0x10000 ? "\\u%04X" : "\\u{%X}", cp);
+                else o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x{%X}", cp);
+                i += cl;
+            } else { o += (size_t)snprintf(buf + o, sizeof buf - o, "\\x%02X", b); i++; }
+        }
         return korb_raise(c, KORB_E_INDEX, 0, "undefined group name reference: %.*s", (int)o, buf);
     }
     return korb_idx_name_err(c, nm, nl);
@@ -1623,9 +1690,11 @@ static RESULT korb_m_re_match_q(CTX *c, korb_value self, korb_slice a) {
         subj = v;
     }
     sv[1] = subj;
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     size_t startb = 0;
     if (KORB_SLICE_LEN(a) >= 2) {                    /* optional char start position */
-        korb_sword_t pos = 0; if (korb_to_index(KORB_SLICE_GET(a, 1), &pos)) {
+        korb_sword_t pos = posl; {
             const long ncp = korb_re_ncp(c->vm, sv[1]);
             if (pos < 0) pos += ncp;
             if (pos < 0 || pos > ncp) return RESULT_OK(KORB_FALSE);
@@ -2332,10 +2401,8 @@ static RESULT korb_re_coerce_pat(CTX *c, korb_value pv, korb_value *out) {
  * once out of range on either side there is no match at all.  Returns false when
  * the position cannot be used, else the (non-negative) character offset. */
 static bool
-korb_re_start_char(CTX *c, korb_value subj, korb_value posv, long *out)
+korb_re_start_char(CTX *c, korb_value subj, korb_sword_t p, long *out)
 {
-    korb_sword_t p = 0;
-    if (!korb_to_index(posv, &p)) { *out = 0; return true; }   /* unusable → treat as 0, as before */
     if (p < 0) {
         const KorbString *const s = VAL2STR(subj);
         const uint32_t nch = korb_enc_charcount(c->vm, KORB_STR_ENC(subj), korb_str_ptr(s), s->len);
@@ -2366,8 +2433,10 @@ static RESULT korb_m_str_match(CTX *c, korb_value self, korb_slice a, NODE *bloc
     }
     if (UNLIKELY(KORB_SLICE_LEN(a) > 2))   /* Regexp#match's own arity */
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a)));
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK((KORB_PUBLISH(c, slots + 2), korb_num2long(c, KORB_SLICE_GET(a, 1), &posl))); }   /* #to_int, TypeError / RangeError */
     long startc = 0;
-    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], KORB_SLICE_GET(a, 1), &startc))
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], posl, &startc))
         { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }   /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK((KORB_PUBLISH(c, slots + 2), korb_re_check_subject(c, slots[0])));
@@ -2388,8 +2457,10 @@ static RESULT korb_m_str_match_q(CTX *c, korb_value self, korb_slice a) {
     sv[0] = subj; korb_value re; RESULT cr = korb_re_coerce_pat(c, KORB_SLICE_GET(a, 0), &re);
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     sv[1] = re;
+    korb_sword_t posl = 0;
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     long startc = 0;
-    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, sv[0], KORB_SLICE_GET(a, 1), &startc))
+    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, sv[0], posl, &startc))
         return RESULT_OK(KORB_FALSE);                    /* out of range → no match */
     size_t startb = korb_re_startb(c->vm, sv[0], startc);
     CHECK(korb_re_check_subject(c, sv[0]));
@@ -2688,6 +2759,9 @@ RESULT korb_re_str_gsub(CTX *c, korb_value self, korb_slice a, korb_value re, bo
         if (KORB_STRING_P(rv)) { const KorbString *rs = VAL2STR(rv); rn = rs->len; rep = malloc(rn ? rn : 1); memcpy(rep, korb_str_ptr(rs), rn);
                                  rep_enc = KORB_STR_ENC(rv); rep_asc = korb_str_ascii_only_p(c->vm, rv); }
         else if (KORB_HASH_P(rv)) { hashrep = rv; slots[2] = rv; }
+        else if (KORB_OBJECT_P(rv) && ({ const RESULT hr_ = (KORB_PUBLISH(c, slots + 3), korb_coerce_to_hash_x(c, &rv, true));   /* rb_check_hash_type before StringValue */
+                                          if (UNLIKELY(hr_.state != KORB_NORMAL)) { free(src); return hr_; }
+                                          hr_.value == KORB_TRUE; })) { hashrep = rv; slots[2] = rv; }
         else {                          /* coerce replacement via #to_str */
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
             if (KORB_OBJECT_P(rv) && (KORB_PUBLISH(c, slots + 3), korb_responds_to_coerce_p(c, &rv, to_str))) {
@@ -3244,6 +3318,10 @@ static RESULT korb_m_re_new(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return (KORB_PUBLISH(c, slots), korb_raise_argc(c, 0, 1, 2));
+    if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) {   /* arity before the source is converted; a trailing timeout: hash is not positional */
+        const uint32_t np = KORB_SLICE_LEN(a) - (korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u);
+        if (np > 2) return (KORB_PUBLISH(c, slots), korb_raise_argc(c, np, 1, 2));
+    }
     if (UNLIKELY(korb_sub_overrides_init_p(c, self,
                                            korb_builtin_class_obj(c->vm, KORB_C_REGEXP)))) {
         /* Regexp subclass with its own #initialize: give it an uninitialized
@@ -3340,12 +3418,21 @@ static RESULT korb_m_re_new(CTX *c, korb_value self, korb_slice a) {
     }
     if (UNLIKELY(flags & 128u) && korb_re_has_u80(korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len))   /* /n: no non-ASCII \u (CRuby) */
         return (KORB_PUBLISH(c, slots), korb_re_raise_desc(c, "incompatible character encoding", slots[0]));
+    if (UNLIKELY(flags & 128u) && KORB_STR_ENC(slots[0]) != KORB_ENC_BINARY && !korb_str_bytes_ascii(slots[0]))   /* /n over a raw non-ASCII source (CRuby) */
+        return (KORB_PUBLISH(c, slots), korb_re_raise_desc(c, "/.../n has a non escaped non ASCII character in non ASCII-8BIT script", slots[0]));
     if (!(flags & (64u | 128u | 256u | 512u))) {          /* rb_reg_preprocess: bad escapes, and what pins the encoding */
         const KorbString *const ps = VAL2STR(slots[0]);
         uint32_t fixed;
-        const char *const why = korb_re_preprocess_check(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed);
+        char whybuf[160];
+        const char *const why = korb_re_preprocess_check_ex(c->vm, korb_str_ptr(ps), ps->len, KORB_STR_ENC(slots[0]), (flags & 8u) != 0, &fixed, whybuf, sizeof whybuf);
         if (UNLIKELY(why != NULL)) return (KORB_PUBLISH(c, slots), korb_re_raise_desc(c, why, slots[0]));
         if (fixed != UINT32_MAX && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) flags |= KORB_RE_FIXENC;
+        if (fixed == KORB_ENC_UTF8 && KORB_STR_ENC(slots[0]) != KORB_ENC_UTF8 && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0]))) {   /* \u in an EUC-JP etc. source makes it UTF-8 */
+            const RESULT ur = (KORB_PUBLISH(c, slots + 1), korb_str_dup_pub(c, &slots[0]));
+            if (UNLIKELY(ur.state != KORB_NORMAL)) return ur;
+            slots[0] = ur.value;
+            KORB_STR_ENC_SET(slots[0], KORB_ENC_UTF8);
+        }
     }
     const uint32_t src_enc = KORB_STR_ENC(slots[0]);   /* the error message keeps this, not the US-ASCII retag below */
     /* CRuby tags a 7-bit ASCII pattern US-ASCII, and #source reports that — so
@@ -3472,7 +3559,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     if (n == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0))) { sv[3] = KORB_SLICE_GET(a, 0); n = VAL2ARY(sv[3])->len; }
     /* CORUBY-TODO(m3): macro: left */
-#define KORB_UNION_ITEM(i) (sv[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(sv[3]))[(i)] : KORB_SLICE_GET(a, (i)))
+#define KORB_UNION_ITEM(i) (slots[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(slots[3]))[(i)] : KORB_SLICE_GET(a, (i)))
     if (n == 0) fputs("(?!)", ms);
     if (n == 1) {                                       /* a single Regexp argument IS the union (CRuby) */
         sv[4] = KORB_UNION_ITEM(0);

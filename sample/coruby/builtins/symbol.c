@@ -589,6 +589,9 @@ static RESULT korb_m_meth_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     slots[0] = m->recv;                                  /* recv below the args */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
     korb_flink_hand_on_cframe(c, slots);
+    if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
+        return korb_send_alias_tramp(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl_sp(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);   /* forward the block to the method */
 }
 static RESULT korb_m_meth_recv(CTX *c, korb_value self, korb_slice a) {
@@ -669,7 +672,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
         if (p->meth != 0) {                              /* Method#to_proc: Method#call on the captured definition */
             slots[0] = p->meth;
             for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-            return (KORB_PUBLISH(c, slots + 1 + argc), korb_m_meth_call(c, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself));
+            return korb_m_meth_call(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
         }
         if (p->self != KORB_NIL) {                       /* bound receiver: recv.mid(args...) */
             slots[0] = p->self;
@@ -716,19 +719,19 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     RESULT r;
     if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
     else if (is_lam) {   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
         /* korb_block_yield marks a simple-shaped block for its fast path at its first yield; a lambda only ever called gets
          * its mark here, so the next `.call` runs it in place (korb_proc_call_inl) */
         if (UNLIKELY(!entry->head.flags.yield_simple) && entry != KORB_BLK_CPROC && !refined &&
             !(c->vm->refine_cross_cnt != 0 && korb_refine_cross_p(c->vm, entry)) && korb_block_shape_simple(entry))
             entry->head.flags.yield_simple = true;
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     }
     else if (UNLIKELY(argc >= 2 && korb_kwargs_hash_p(slots[argc]) && VAL2HASH(slots[argc])->len == 0))   /* `**{}`: no autosplat (CRuby) */
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0);
     else
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_c(c, entry, denv, &slots[1], argc, &slots[0]));
+        r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's
@@ -940,6 +943,7 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
 /* Proc#arity: #required positional, negated as -(req+1) when optional/rest make
  * it variable.  (Symbol#to_proc → -2, matching CRuby.) */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
+static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
 static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c);
     (void)c;(void)a;
@@ -948,6 +952,7 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
         if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
+            km = korb_dm_mproc_target(c, km);             /* a define_method(&meth) method reports the captured Method's */
             return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
         }
         return RESULT_OK(LONG2FIX(-2));                   /* Symbol#to_proc */
@@ -1021,6 +1026,7 @@ static RESULT korb_conv_unknown_kw(CTX *c, const KorbHash *const h, const int32_
 static RESULT korb_m_proc_parameters(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[3];
     KORB_CFUNC_SIGS_ENSURE(c);
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a) - (KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u), 0, 0);   /* lambda: only */
     /* Capture everything off the proc BEFORE the first alloc — korb_ary_new GCs
      * and may move the KorbObject, so `p` must not be dereferenced afterwards.
      * pi (node param_info) and the booleans are all stable values. */
@@ -1137,10 +1143,21 @@ static korb_sword_t korb_method_arity(const struct korb_method *km) {
       }
     }
 }
+/* define_method(:x, &meth.to_proc): arity / parameters are the captured Method's (CRuby) */
+static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km) {
+    if (km != NULL && km->kind == KORB_METHOD_DM && KORB_PROC_P(km->dm_proc)) {
+        const KorbProc *const p = VAL2PROC(km->dm_proc);
+        if (p->iseq == NULL && p->meth != 0 && KORB_METHOD_P(p->meth)) {
+            const struct korb_method *const t = korb_meth_resolve(c, VAL2METH(p->meth));
+            if (t != NULL) return t;
+        }
+    }
+    return km;
+}
 static RESULT korb_m_meth_arity(CTX *c, korb_value self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c);
     (void)a;
-    const struct korb_method *km = korb_meth_resolve(c, VAL2METH(self));
+    const struct korb_method *km = korb_dm_mproc_target(c, korb_meth_resolve(c, VAL2METH(self)));
     return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
 }
 /* Method/UnboundMethod#source_location → [file, line] of the def, or nil for a
@@ -1571,7 +1588,7 @@ static RESULT korb_m_meth_parameters(CTX *c, korb_value self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c);
     (void)a;
     const bool missing = VAL2METH(self)->missing;
-    const struct korb_method *const km = korb_meth_resolve(c, VAL2METH(self));
+    const struct korb_method *const km = korb_dm_mproc_target(c, korb_meth_resolve(c, VAL2METH(self)));
     sv[0] = UNWRAP(korb_ary_new(c, 4));
     korb_value res = sv[0];
     if (missing) { CHECK(korb_param_push(c, res, "rest")); return RESULT_OK(res); }   /* method_missing forwards everything */
@@ -1810,6 +1827,9 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value self, korb_slice a,
     slots[0] = KORB_SLICE_GET(a, 0);                                /* recv */
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
     korb_flink_hand_on_cframe(c, slots);
+    if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
+        return korb_send_alias_tramp(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl_sp(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);
 }
 

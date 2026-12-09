@@ -302,25 +302,6 @@ korb_float_box(CTX *c, double d)
     return RESULT_OK((korb_value)f);
 }
 
-/* Float-literal pool: return a boxed Float for `d`, reusing an existing box with
- * the same bit pattern (so a non-flonum literal like 2.0 in a loop is boxed once,
- * not on every eval).  The pool is root-scanned, so cached boxes survive GC. */
-korb_value korb_flit_get(CTX *c, double d) {
-    struct korb_vm *const vm = c->vm;
-    union { double d; uint64_t u; } key; key.d = d;
-    for (uint32_t i = 0; i < vm->flit_cnt; i++) {            /* dedup by exact bits (handles -0.0 / NaN) */
-        union { double d; uint64_t u; } e; e.d = VAL2FLT(vm->flit_vals[i])->val;
-        if (e.u == key.u) return vm->flit_vals[i];
-    }
-    const korb_value boxed = korb_float_box(c, d).value;     /* may GC (aborts on OOM); pool/const roots already forwarded */
-    if (vm->flit_cnt == vm->flit_capa) {
-        vm->flit_capa = vm->flit_capa ? vm->flit_capa * 2 : 8;
-        vm->flit_vals = realloc(vm->flit_vals, sizeof(korb_value) * vm->flit_capa);
-    }
-    vm->flit_vals[vm->flit_cnt++] = boxed;
-    return boxed;
-}
-
 /* Frozen String-literal pool: one shared frozen String per (bytes, encoding),
  * like CRuby's fstring table.  Every evaluation of a frozen literal looks it up
  * (a node cannot hold a korb_value), so the pool is hashed: a linear scan made a
@@ -515,6 +496,8 @@ static RESULT korb_m_builtin_class_aref(CTX *c, korb_value self, korb_slice a); 
 static void korb_cref_pop(CTX *c);    /* fwd */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *v);   /* fwd (string.c) — #to_int coercion, usable from the main body */
 static RESULT korb_coerce_to_int_x(CTX *c, korb_value *v, bool raise_mismatch);   /* fwd (string.c) — false: a wrong-typed #to_int is a plain FALSE, not a raise */
+static RESULT korb_coerce_to_int_asked(CTX *c, korb_value *v, bool raise_mismatch);   /* fwd (string.c) */
+static RESULT korb_coerce_to_str_asked(CTX *c, korb_value *v);   /* fwd (string.c) */
 static RESULT korb_coerce_to_hash(CTX *c, korb_value *v);   /* fwd (string.c) — #to_hash coercion */
 static RESULT korb_coerce_to_hash_x(CTX *c, korb_value *v, bool nil_ok);   /* fwd — nil_ok: rb_check_hash_type semantics */
 static RESULT korb_coerce_to_ary(CTX *c, korb_value *v);   /* fwd (string.c) — #to_ary coercion */
@@ -898,20 +881,6 @@ static RESULT korb_send_impl_vis_sp(CTX *c, korb_value *slots, uint32_t mid, uin
 static inline RESULT korb_send_impl_sp(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                                     NODE *block, korb_value *def_env, korb_value *captured_self) {
     return korb_send_impl_vis_sp(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);
-}
-static inline RESULT korb_send_impl(CTX *c, korb_value recv, uint32_t mid, uint32_t line, uint32_t argc, const korb_value *argv,
-                                    NODE *block, korb_value *def_env, korb_value *captured_self) {
-    korb_value *const top = c->slots_top;
-    const RESULT r = korb_send_impl_sp(c, korb_stage_send(c, recv, argc, argv), mid, line, argc, block, def_env, captured_self);
-    c->slots_top = top;
-    return r;
-}
-static inline RESULT korb_send_impl_vis(CTX *c, korb_value recv, uint32_t mid, uint32_t line, uint32_t argc, const korb_value *argv,
-                                        NODE *block, korb_value *def_env, korb_value *captured_self, korb_value caller_self) {
-    korb_value *const top = c->slots_top;
-    const RESULT r = korb_send_impl_vis_sp(c, korb_stage_send(c, recv, argc, argv), mid, line, argc, block, def_env, captured_self, caller_self);
-    c->slots_top = top;
-    return r;
 }
 static bool korb_exact_class_p(CTX *c, korb_value v, int cls);   /* fwd (builtins/array.c) */
 static RESULT korb_block_to_proc(CTX *c, NODE *block, korb_value *def_env, korb_value *cself);   /* defined below */
@@ -1456,7 +1425,7 @@ static RESULT korb_m_cpx_to_rat_via(CTX *c, korb_value self, korb_slice a, const
     for (uint32_t j = 0; j < argc; j++) slots[1 + j] = KORB_SLICE_GET(a, j);
     return korb_send_sp(c, slots + 1 + argc, korb_intern(c->vm, meth, mlen), 0, argc);
 }
-static RESULT korb_m_cpx_rationalize(CTX *c, korb_value self, korb_slice a) { return korb_m_cpx_to_rat_via(c, self, a, "rationalize", 11, true); }
+static RESULT korb_m_cpx_rationalize(CTX *c, korb_value self, korb_slice a) { KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1); return korb_m_cpx_to_rat_via(c, self, a, "rationalize", 11, true); }
 static RESULT korb_m_cpx_to_r(CTX *c, korb_value self, korb_slice a) { return korb_m_cpx_to_rat_via(c, self, a, "to_r", 4, false); }/* CORUBY-LEGACY(m3): cursor-io */
 
 /* a Complex part as a double: a builtin number directly, a user Numeric (SimpleRat) through #to_f (CRuby's f_to_f) */
@@ -1966,6 +1935,17 @@ korb_num_to_d(korb_value v, double *out)
     return false;
 }
 
+/* NUM2DBL / Float(): a Rational with a Bignum part is num.to_f / den.to_f (rat2dbl_without_to_f), not the exact Rational#to_f */
+static bool
+korb_num2dbl_conv(const korb_value v, double *out)
+{
+    if (UNLIKELY(KORB_RATIONAL_P(v)) && UNLIKELY(!FIXNUM_P(VAL2RAT(v)->num) || !FIXNUM_P(VAL2RAT(v)->den))) {
+        double n, d;
+        if (korb_num_to_d(VAL2RAT(v)->num, &n) && korb_num_to_d(VAL2RAT(v)->den, &d)) { *out = n / d; return true; }
+    }
+    return korb_num_to_d(v, out);
+}
+
 /* Index coercion: Integer as-is, Float truncated via to_int (CRuby Array#[] etc). */
 static inline bool
 korb_to_index(korb_value v, korb_sword_t *out)
@@ -1973,7 +1953,7 @@ korb_to_index(korb_value v, korb_sword_t *out)
     if (FIXNUM_P(v))     { *out = FIX2LONG(v);          return true; }
     if (KORB_FLOAT_P(v)) {
         const double d = korb_float_val(v);             /* out of long range → not an index */
-        if (isnan(d) || d >= 9.223372036854776e18 || d <= -9.223372036854776e18) return false;
+        if (isnan(d) || d >= 0x1p63 || d < -0x1p63) return false;
         *out = (korb_sword_t)d; return true;
     }
     /* koruby's Fixnum is 62-bit, so 2**62 .. 2**63-1 are Bignums that still fit
@@ -2133,7 +2113,7 @@ static RESULT korb_name_err_with(CTX *c, const RESULT ne, const korb_value name,
 }
 /* An operator the receiver does not have ("undefined method '+' for nil"), with the #name / #receiver / #args
  * a missed send carries.  `arg` is KORB_UNDEF for a unary operator. */
-static const char *korb_nomethod_recv_desc(CTX *c, korb_value v, char *buf, size_t sz);   /* fwd */
+static const char *korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz);   /* fwd */
 RESULT
 korb_raise_op_nomethod(CTX *c, uint32_t line, const char *op, korb_value recv, korb_value arg)
 {
@@ -5038,7 +5018,8 @@ korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uin
         penc = KORB_ENC_BINARY;
     }
     uint32_t pfix, afix = UINT32_MAX;
-    const char *const why = korb_re_preprocess_check(vm, korb_str_ptr(ps), ps->len, penc, (flags & 8u) != 0, &pfix);
+    char whybuf[160];
+    const char *const why = korb_re_preprocess_check_ex(vm, korb_str_ptr(ps), ps->len, penc, (flags & 8u) != 0, &pfix, whybuf, sizeof whybuf);
     if (UNLIKELY(why != NULL)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "%s", why));
     if (pfix != UINT32_MAX) {
         const KorbString *const as = VAL2STR(KORB_REF_GET(aref));
@@ -6053,11 +6034,8 @@ static RESULT korb_m_struct_each_pair(CTX *c, korb_value self, korb_slice a, NOD
 static RESULT korb_m_ary_select(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* array_enum.c */
 /* rb_struct_select: the member values, not #each */
 static RESULT korb_m_struct_select(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    korb_value sv[2];
-    if (block == NULL) {
-        sv[0] = self; sv[1] = ID2SYM(korb_intern_lit(c->vm, "select", 6));
-        return korb_send(c, sv[0], korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1, &sv[1]);
-    }
+    korb_value sv[1];
+    if (block == NULL) REQUIRE_BLOCK("Struct#select");
     sv[0] = UNWRAP(korb_m_struct_to_a(c, self, a));
     return korb_m_ary_select(c, sv[0], a, block, def_env, cself);
 }
@@ -6162,17 +6140,15 @@ static inline bool korb_struct_kw_call_p(uint8_t kwinit_flag, uint32_t argc, kor
  * raises "unknown keywords: …" after the walk.  *hslot = the kwargs hash; s = 4 free slots (+ call scratch); obj = the Struct instance.  TRUE = *hslot is the
  * Symbol-keyed rebuild; FALSE = every key was a Symbol. */
 __attribute__((noinline, cold)) RESULT
-korb_struct_kw_rekey(CTX *const c, korb_value *const hslot, const korb_value obj, const uint32_t line)
+korb_struct_kw_rekey(CTX *const c, korb_value *const s, korb_value *const hslot, const korb_value obj, const uint32_t line)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *s = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     struct korb_vm *const vm = c->vm;
     const KorbHash *kh = VAL2HASH(*hslot);
     bool any_nonsym = false;
     for (uint32_t i = 0; i < kh->len; i++) if (!SYMBOL_P(korb_hash_pairs(kh)[2 * i])) { any_nonsym = true; break; }
     if (!any_nonsym) return RESULT_OK(KORB_FALSE);
     const uint32_t n = kh->len;
-    s[0] = UNWRAP((KORB_PUBLISH(c, s + 3), korb_hash_new(c, n)));
+    s[0] = UNWRAP(korb_hash_new(c, s + 3, n));
     char unk[256]; size_t un = 0; unk[0] = '\0';
     for (uint32_t i = 0; i < n; i++) {
         kh = VAL2HASH(*hslot);                                         /* re-read: #to_int / the allocations below can move it */
@@ -6193,10 +6169,10 @@ korb_struct_kw_rekey(CTX *const c, korb_value *const hslot, const korb_value obj
             korb_sword_t idx;
             const char *const tn = korb_coerce_name(c, key);           /* before #to_int can move it */
             if (!korb_to_index(key, &idx)) {
-                CHECK((KORB_PUBLISH(c, s + 3), korb_coerce_to_int_pub(c, &key)));
+                CHECK(korb_coerce_to_int_pub(c, s + 3, &key));
                 if (UNLIKELY(!korb_to_index(key, &idx)))
-                    return KORB_BIGNUM_P(key) ? (KORB_PUBLISH(c, s + 3), korb_raise_no_int(c, key))
-                                              : (KORB_PUBLISH(c, s + 3), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn));
+                    return KORB_BIGNUM_P(key) ? korb_raise_no_int(c, s + 3, key)
+                                              : korb_raise(c, s + 3, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", tn);
             }
             mm = VAL2ARY(VAL2CLASS(korb_obj_real_klass(obj))->members);
             const korb_sword_t ix = idx < 0 ? idx + (korb_sword_t)mm->len : idx;
@@ -6207,9 +6183,9 @@ korb_struct_kw_rekey(CTX *const c, korb_value *const hslot, const korb_value obj
             if (un < sizeof unk - 64) un += (size_t)snprintf(unk + un, sizeof unk - un, "%s%s", un ? ", " : "", kn ? kn : korb_type_name(key));
             continue;
         }
-        CHECK((KORB_PUBLISH(c, s + 3), korb_hash_set(c, s[0], s[2], s[1])));
+        CHECK(korb_hash_set(c, s + 3, KORB_REF_AT(&s[0]), KORB_REF_AT(&s[2]), s[1]));
     }
-    if (un > 0) return (KORB_PUBLISH(c, s + 3), korb_raise(c, KORB_E_ARGUMENT, line, "unknown keywords: %s", unk));
+    if (un > 0) return korb_raise(c, s + 3, KORB_E_ARGUMENT, line, "unknown keywords: %s", unk);
     *hslot = s[0];
     return RESULT_OK(KORB_TRUE);
 }
@@ -6239,6 +6215,8 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value self, korb_slice a) {
             }
         }
     } else if (UNLIKELY(argc > mlen)) {
+        if (VAL2CLASS(klass0)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
+            return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", argc);
         return korb_raise(c, KORB_E_ARGUMENT, 0, "struct size differs");
     }
     for (uint32_t i = 0; ; i++) {
@@ -6636,8 +6614,10 @@ static RESULT korb_struct_inspect_impl(CTX *c, korb_value self, const char *kind
     fputc('>', ms);
     fclose(ms);
     RESULT r = (KORB_PUBLISH(c, slots), korb_str_new(c, buf ? buf : "", (uint32_t)sz));
-    if (UNLIKELY(oenc != KORB_ENC_UTF8 && oenc != KORB_ENC_USASCII) && LIKELY(r.state == KORB_NORMAL) && !korb_str_bytes_ascii_p(buf, (uint32_t)sz))
-        KORB_STR_ENC_SET(r.value, oenc);
+    if (LIKELY(r.state == KORB_NORMAL)) {   /* CRuby builds it in a BINARY buffer: ASCII-only stays BINARY, else the first non-ASCII piece's encoding */
+        if (korb_str_bytes_ascii_p(buf, (uint32_t)sz)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
+        else if (UNLIKELY(oenc != KORB_ENC_UTF8 && oenc != KORB_ENC_USASCII)) KORB_STR_ENC_SET(r.value, oenc);
+    }
     free(buf);
     return r;
 }
@@ -7025,7 +7005,7 @@ RESULT __attribute__((noinline)) korb_close_ret(CTX *c, korb_value *scratch, kor
     scratch[1] = korb_ep_get(frame_base);              /* root the env (EP cell) across alloc */
     const uint32_t n = VAL2ENV(scratch[1])->n;
     if (n == 0) { VAL2ENV(scratch[1])->closed = 1; return r; }   /* identity-only: nothing to copy */
-    KorbArrayItems *vals = (KORB_PUBLISH(c, scratch + 2), korb_alloc(c, sizeof(KorbArrayItems) + (size_t)n * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY));
+    KorbArrayItems *vals = korb_alloc(c, scratch + 2, sizeof(KorbArrayItems) + (size_t)n * sizeof(korb_value), KORB_OBJ_VALUE_ARRAY);
     KorbEnv *e = VAL2ENV(scratch[1]);                  /* re-read after GC */
     for (uint32_t j = 0; j < n; j++) ARO_STORE(c, e, &korb_items_data(vals)[j], e->loc[j]);
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->vals, (korb_value)(uintptr_t)vals);
@@ -8764,10 +8744,10 @@ korb_m_class_new_alias(CTX *c, korb_value self, korb_slice a,
     if (dk->is_data && dk->members != KORB_NIL && n > 0 && !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {
         /* rb_data_s_new: positional values reach #initialize as member keywords */
         for (uint32_t i = 0; i < n; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
-        slots[0] = UNWRAP((KORB_PUBLISH(c, slots + 3 + n), korb_hash_new(c, n)));
+        slots[0] = UNWRAP(korb_hash_new(c, slots + 3 + n, n));
         for (uint32_t i = 0; i < n; i++) {
             slots[1] = korb_ary_ptr(VAL2ARY(VAL2CLASS(self)->members))[i];
-            CHECK((KORB_PUBLISH(c, slots + 3 + n), korb_hash_set(c, slots[0], slots[1], slots[3 + i])));
+            CHECK(korb_hash_set(c, slots + 3 + n, slots[0], slots[1], slots[3 + i]));
         }
         ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_KWARGS;
         const RESULT ar = (KORB_PUBLISH(c, slots + 2), korb_m_class_allocate(c, self, KORB_SLICE_MAKE(NULL, 0)));
@@ -9646,6 +9626,7 @@ korb_class_dup(CTX *c, korb_value src)
     const KorbClass *const s = VAL2CLASS(sv[0]);
     d->is_module = s->is_module;
     d->is_data = s->is_data;
+    d->kernel_copy = s->kernel_copy || sv[0] == c->vm->kernel_mod;
     {   /* String.dup builds Strings: remember which builtin it copies */
         const enum korb_class b = korb_builtin_base_class(c->vm, sv[0]);
         d->dup_base = (b != KORB_NCLASS && b != KORB_C_OBJECT) ? (uint8_t)(b + 1) : 0;
@@ -10105,7 +10086,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
     m->cvar_cref = (c->cvar_cref != KORB_NIL && KORB_CLASS_P(c->eval_cref) && VAL2CLASS(c->eval_cref)->is_singleton) ? c->cvar_cref : KORB_NIL;
     m->uses_block = (uint8_t)(uses_block & KORB_DEFF_USES_BLOCK);
     m->uses_backref = (uint8_t)(((uses_block & KORB_DEFF_USES_BACKREF) ? 1u : 0u) | ((uses_block & KORB_DEFF_USES_LASTLINE) ? 2u : 0u));
-    m->ruby2_kw = (uint8_t)((uses_block & KORB_DEFF_FWD_ALL) != 0);   /* `def m(...)` carries keywords through its synth *rest */
+    m->ruby2_kw = (uses_block & KORB_DEFF_FWD_ALL) ? (uint8_t)(1u | KORB_R2K_FWD) : 0;   /* `def m(...)` carries keywords through its synth *rest */
     m->blk_unused = (uint8_t)((uses_block & KORB_DEFF_BLK_UNUSED) != 0);
     uses_block &= ~KORB_DEFF_BLK_UNUSED;
     m->no_block = korb_pi_no_block(param_info);
@@ -10195,7 +10176,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
     return m;
 }
 
-static bool korb_cur_pos(CTX *c, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits, uint32_t *file_sym, uint32_t *line);
+static bool korb_cur_pos(CTX *c, korb_value *scratch, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits, uint32_t *file_sym, uint32_t *line);
 /* CRuby warns when a program redefines or undefines the identity primitives.
  * `undef` also warns about #initialize (undefining only). */
 void korb_warn_serious_link(CTX *c, uint32_t mid, bool undefining, const korb_value *link);   /* below */
@@ -10315,7 +10296,7 @@ korb_fire_def_hook(CTX *c, korb_value mod, uint32_t mid, const char *hook, uint3
  * singleton_method_added instead, like CRuby. */
 korb_value korb_object_class(const struct korb_vm *const vm) { return korb_builtin_class_obj(vm, KORB_C_OBJECT); }
 
-static bool korb_cur_pos(CTX *c, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits,
+static bool korb_cur_pos(CTX *c, korb_value *scratch, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits,
                          uint32_t *file_sym, uint32_t *line);   /* fwd */
 /* Warning[cat] (Warning::CATEGORIES__ read directly; cold) */
 static bool korb_warning_category_on(CTX *c, const char *cat)
@@ -10995,7 +10976,7 @@ static inline struct korb_method *
 korb_send_user_defined(struct korb_vm *vm, korb_value klass, uint32_t mid);
 static const char *
 korb_super_desc(CTX *c, korb_value v, char *buf, size_t bsz);
-static RESULT korb_cproc_call_blk(CTX *c, korb_value procv,
+static RESULT korb_cproc_call_blk(CTX *c, korb_value *restrict slots, korb_value procv,
                                   const korb_value *restrict argv, uint32_t argc,
                                   NODE *block, korb_value *def_env, korb_value *cself);
 static __attribute__((no_stack_protector)) RESULT
@@ -11055,7 +11036,7 @@ korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, u
 RESULT
 korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r);
 __attribute__((noinline)) RESULT
-korb_entry_exit(CTX *c, uint32_t locals_cnt, RESULT r);
+korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);
 __attribute__((noinline, cold)) RESULT
 korb_entry_overflow(CTX *c);
 __attribute__((no_stack_protector)) RESULT
@@ -11185,13 +11166,12 @@ korb_raise_argc(CTX *c, const uint32_t n, const uint32_t lo, const uint32_t hi)
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (lo == hi) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u)", n, lo));
+    if (hi == UINT32_MAX) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u+)", n, lo));
     return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", n, lo, hi));
 }
-
 __attribute__((noinline)) RESULT
 korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
 {
-    /* coruby: core — the call site gets patched to call the dispatcher directly with these same arguments */
     const node_dispatcher_func_t d = body->head.dispatcher;
 #ifdef KORB_WASI
     (void)ic; return (*d)(c, body, slots);   /* no return address, no code patching */
@@ -13086,8 +13066,7 @@ korb_respond_to_overridden_p(struct korb_vm *vm, korb_value dcls)
 {
     const struct korb_method *const m = korb_find_method_c(vm, dcls, korb_intern_lit(vm, "respond_to?", 11), NULL);
     return m != NULL && !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_obj_respond_to);
-}/* CORUBY-LEGACY(m3): cursor-io */
-
+}
 /* like korb_responds_to but also honors a user-defined #respond_to_missing?
  * (the type-conversion protocols — #to_str/#to_ary/#to_int/#to_hash — check
  * respond_to? before dispatching, so a proxy/delegator/mock that answers via
@@ -13097,12 +13076,23 @@ korb_respond_to_overridden_p(struct korb_vm *vm, korb_value dcls)
 /* Pointer variant: roots *selfp across the respond_to? dispatch and writes the
  * (possibly moved) receiver back, so a caller holding it in a plain local stays
  * valid.  slots needs >= 3 free cells. */
+/* rb_check_funcall asks an overridden #respond_to? first even when the method exists; cold: user objects only */
+static int korb_user_respond_to(CTX *c, korb_value *v, const uint32_t mid, RESULT *err);   /* fwd */
+static bool __attribute__((noinline))
+korb_rt_asked_true(CTX *c, korb_value *selfp, uint32_t mid)
+{
+    const korb_value dcls = korb_dispatch_class(c, *selfp);
+    if (!KORB_CLASS_P(dcls) || !korb_respond_to_overridden_p(c->vm, dcls)) return true;
+    RESULT err;
+    return korb_user_respond_to(c, selfp, mid, &err) == 1;   /* honors a 1-parameter #respond_to? */
+}/* CORUBY-LEGACY(m3): cursor-io */
+
 bool
 korb_responds_to_coerce_p(CTX *c, korb_value *selfp, uint32_t mid)
 {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    if (korb_responds_to(c, *selfp, mid)) return true;
+    if (korb_responds_to(c, *selfp, mid)) return LIKELY(!KORB_OBJECT_P(*selfp)) || (KORB_PUBLISH(c, slots), korb_rt_asked_true(c, selfp, mid));
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls)) return false;
     korb_value rtm_def = KORB_NIL;
@@ -13112,6 +13102,7 @@ korb_responds_to_coerce_p(CTX *c, korb_value *selfp, uint32_t mid)
     const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
                          rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
     if (!(custom_rt || has_rtm)) return false;
+    if (custom_rt) { RESULT err; return (KORB_PUBLISH(c, slots), korb_user_respond_to(c, selfp, mid, &err)) == 1; }
     slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
     /* implicit conversions see private methods too (CRuby's rb_check_funcall),
      * so #respond_to_missing? is asked with include_all = true */
@@ -13126,6 +13117,10 @@ korb_responds_to_coerce_p(CTX *c, korb_value *selfp, uint32_t mid)
 void __attribute__((cold, noinline))
 korb_hw_check(const CTX *const c)
 {
+    if (c->vm->lit_pend_cnt != 0) {   /* a parse exit without korb_lit_fill: its literal nodes would return 0 */
+        fprintf(stderr, "[BUG] KORUBY_HW_CHECK: %u literal cells still unfilled at a GC\n", c->vm->lit_pend_cnt);
+        abort();
+    }
     const korb_value *const hw = c->slots_high_water;
     const korb_value *const end = hw + c->vm->hw_check < c->slots_limit ? hw + c->vm->hw_check : c->slots_limit;
     for (const korb_value *p = hw; p < end; p++) {
@@ -13307,7 +13302,7 @@ korb_responds_to_coerce(CTX *c, korb_value self, uint32_t mid)
 {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    if (korb_responds_to(c, self, mid)) return true;
+    if (korb_responds_to(c, self, mid)) return LIKELY(!KORB_OBJECT_P(self)) || (KORB_PUBLISH(c, slots), korb_rt_asked_true(c, &self, mid));
     const korb_value dcls = korb_dispatch_class(c, self);
     if (!KORB_CLASS_P(dcls)) return false;
     /* Ask the object's own #respond_to? only when it (or #respond_to_missing?) is
@@ -13600,6 +13595,7 @@ korb_init_exception_classes(CTX *c)
          * ancestors/rescue-class checks; the runtime doesn't raise them itself. */
         { "LoadError",           KORB_E_LOADERR,    "ScriptError" },
         { "SyntaxError",         KORB_E_SYNTAX,     "ScriptError" },
+        { "AbstractMethodError", -1,                "ScriptError" },   /* Feature #18915 */
         { "NoMemoryError",       -1,                "Exception" },
         { "SecurityError",       -1,                "Exception" },
         { "SystemExit",          -1,                "Exception" },
@@ -13664,7 +13660,7 @@ korb_range_new_at(CTX *c, korb_value bref, korb_value end, uint32_t exclude_end,
             RESULT cr = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "<=>", 3), 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value == KORB_NIL) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "bad value for range"));
-            bref = slots[0]; end = slots[1];   /* re-read after dispatch (GC) */
+            bref = KORB_REF_AT(&slots[0]); end = slots[1];   /* re-read after dispatch (GC) */
             slots += 2;                                       /* consume the begin/end staging cells (bref points into them) */
         }
     }
@@ -13816,7 +13812,7 @@ static const char *
 korb_class_display_name(CTX *c, korb_value *scratch, korb_value cls, char *buf, size_t sz)
 {
     scratch[0] = cls;                                    /* root across the dispatch */
-    RESULT nr = korb_send_sp(c, scratch + 1, korb_intern_lit(c->vm, "name", 4), 0, 0);
+    RESULT nr = korb_send(c, scratch + 1, korb_intern_lit(c->vm, "name", 4), 0, 0);
     if (nr.state == KORB_NORMAL && KORB_STRING_P(nr.value)) {   /* an empty name prints empty (CRuby) */
         snprintf(buf, sz, "%.*s", (int)VAL2STR(nr.value)->len, korb_str_ptr(VAL2STR(nr.value)));
         return buf;
@@ -13879,10 +13875,8 @@ korb_raise_not_sym(CTX *c, korb_value v)
 
 static const char *korb_etype_name(unsigned int etype);   /* fwd (defined below) */
 static const char *
-korb_recv_desc(CTX *c, korb_value v, char *buf, size_t sz)
+korb_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (KORB_CLASS_P(v)) {
         const char *const kind = VAL2CLASS(v)->is_module ? "module" : "class";
         char nm[192];
@@ -13937,10 +13931,8 @@ korb_recv_desc(CTX *c, korb_value v, char *buf, size_t sz)
 /* NoMethodError's receiver text: korb_recv_desc, except an object that has a
  * singleton class reads "#<Foo:0x…>" (CRuby). */
 static const char *
-korb_nomethod_recv_desc(CTX *c, korb_value v, char *buf, size_t sz)
+korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (v == c->vm->top_self) { snprintf(buf, sz, "main"); return buf; }   /* name_err_mesg_to_str */
     const korb_value sing = KORB_OBJECT_P(v) ? korb_own_singleton_class(c->vm, v) : KORB_NIL;
     if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
@@ -13951,7 +13943,7 @@ korb_nomethod_recv_desc(CTX *c, korb_value v, char *buf, size_t sz)
             return buf;
         }
     }
-    c->slots_top = scratch; return korb_recv_desc(c, v, buf, sz);
+    return korb_recv_desc(c, scratch, v, buf, sz);
 }
 
 
@@ -14285,7 +14277,7 @@ korb_pat_responds_to(CTX *c, korb_value *cur, korb_value subjref, uint32_t mid, 
     }
     cur[0] = subjref;
     cur[1] = ID2SYM(mid);
-    const RESULT r = korb_send_sp(c, cur + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1);
+    const RESULT r = korb_send(c, cur + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     *out = KORB_TRUTHY(r.value);
     return RESULT_OK(KORB_NIL);
@@ -14353,9 +14345,9 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_value subjref, bool *ok, cons
     CHECK(korb_pat_responds_to(c, cur, subjref, mid_dc, ok));
     if (!*ok) return RESULT_OK(KORB_NIL);
     cur[0] = subjref;                     /* receiver */
-    RESULT dr = korb_send_sp(c, cur + 1, mid_dc, line, 0);
+    RESULT dr = korb_send(c, cur + 1, mid_dc, line, 0);
     if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
-    if (!KORB_ARRAY_P(dr.value)) return (KORB_PUBLISH(c, cur), korb_raise(c, KORB_E_TYPE, line, "deconstruct must return Array"));
+    if (!KORB_ARRAY_P(dr.value)) return korb_raise(c, cur, KORB_E_TYPE, line, "deconstruct must return Array");
     cur[0] = dr.value;
     if (root) dc[1] = dr.value;
     return RESULT_OK(KORB_NIL);
@@ -14379,7 +14371,7 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_value s
     }
     if (!user) { *out = korb_case_eq(c, pat, subjref); return RESULT_OK(KORB_NIL); }
     cur[0] = pat; cur[1] = subjref;
-    const RESULT er = korb_send_sp(c, cur + 2, c->vm->mid_eqq, line, 1);
+    const RESULT er = korb_send(c, cur + 2, c->vm->mid_eqq, line, 1);
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
     *out = KORB_TRUTHY(er.value);
     return RESULT_OK(KORB_NIL);
@@ -14445,7 +14437,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
         }
         for (uint32_t i = 0; i < p->n; i++) {
             cur[1] = korb_ary_ptr(VAL2ARY(cur[0]))[i];    /* element at cur[1]; cur[0] keeps the array rooted */
-            RESULT r = korb_pat_match_1(c, base, cur + 2, cur[1], p->elems[i]);
+            RESULT r = korb_pat_match_1(c, base, cur + 2, KORB_REF_AT(&cur[1]), p->elems[i]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
         }
@@ -14470,14 +14462,14 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
             if ((p->npost == 1 && p->bind_off != INT32_MIN) || p->npost == 2 || (p->n == 0 && p->npost != 1)) {   /* `**nil` needs every key; `in {}` too (but `{**}` is []) */
                 cur[1] = KORB_NIL;
             } else {
-                cur[1] = UNWRAP((KORB_PUBLISH(c, cur + 1), korb_ary_new(c, p->n)));
-                korb_value kh = cur[1];
-                for (uint32_t i = 0; i < p->n; i++) { cur[2] = p->keys[i]; CHECK((KORB_PUBLISH(c, cur + 3), korb_ary_push_val(c, kh, cur[2]))); }
+                cur[1] = UNWRAP(korb_ary_new(c, cur + 1, p->n));
+                korb_value kh = KORB_REF_AT(&cur[1]);
+                for (uint32_t i = 0; i < p->n; i++) { cur[2] = p->keys[i]; CHECK(korb_ary_push_val(c, cur + 3, kh, cur[2])); }
             }
-            RESULT dr = korb_send_sp(c, cur + 2, mid_dk, p->line, 1);
+            RESULT dr = korb_send(c, cur + 2, mid_dk, p->line, 1);
             if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
             if (!KORB_HASH_P(dr.value))                   /* CRuby: TypeError, not a plain non-match */
-                return (KORB_PUBLISH(c, cur), korb_raise(c, KORB_E_TYPE, p->line, "deconstruct_keys must return Hash"));
+                return korb_raise(c, cur, KORB_E_TYPE, p->line, "deconstruct_keys must return Hash");
             cur[0] = dr.value;
         }
         if (p->n == 0 && p->npost == 0) {                 /* `in {}` matches only an empty hash */
@@ -14491,7 +14483,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
             if (plain_h) idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]);
             else {
                 cur[1] = cur[0]; cur[2] = p->keys[i];
-                const RESULT kr = korb_send_sp(c, cur + 3, korb_intern_lit(c->vm, "key?", 4), p->line, 1);
+                const RESULT kr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "key?", 4), p->line, 1);
                 if (UNLIKELY(kr.state != KORB_NORMAL)) return kr;
                 idx = KORB_TRUTHY(kr.value) ? 0 : -1;
             }
@@ -14502,33 +14494,33 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
             if (plain_h) cur[1] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1];
             else {
                 cur[1] = cur[0]; cur[2] = p->keys[i];
-                const RESULT vr = korb_send_sp(c, cur + 3, korb_intern_lit(c->vm, "[]", 2), p->line, 1);
+                const RESULT vr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "[]", 2), p->line, 1);
                 if (UNLIKELY(vr.state != KORB_NORMAL)) return vr;
                 cur[1] = vr.value;
             }
-            RESULT r = korb_pat_match_1(c, base, cur + 2, cur[1], p->elems[i]);
+            RESULT r = korb_pat_match_1(c, base, cur + 2, KORB_REF_AT(&cur[1]), p->elems[i]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
         }
         if (p->npost == 2) {                              /* **nil: forbid any unmatched entries */
             if (VAL2HASH(cur[0])->len != p->n) {
                 if (p->n == 0) { korb_pat_note(c, 8, cur[0]); return RESULT_OK(KORB_FALSE); }
-                cur[1] = UNWRAP((KORB_PUBLISH(c, cur + 1), korb_hash_new(c, 4)));   /* the entries left over, for the message */
-                korb_value rh = cur[1];
+                cur[1] = UNWRAP(korb_hash_new(c, cur + 1, 4));   /* the entries left over, for the message */
+                korb_value rh = KORB_REF_AT(&cur[1]);
                 for (uint32_t i = 0; i < VAL2HASH(cur[0])->len; i++) {
                     const korb_value k = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i];
                     bool matched = false;
                     for (uint32_t j = 0; j < p->n; j++) if (k == p->keys[j]) { matched = true; break; }
                     if (matched) continue;
                     cur[2] = k; cur[3] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i + 1];
-                    CHECK((KORB_PUBLISH(c, cur + 4), korb_hash_set(c, rh, cur[2], cur[3])));
+                    CHECK(korb_hash_set(c, cur + 4, rh, KORB_REF_AT(&cur[2]), cur[3]));
                 }
                 korb_pat_note(c, 8, rh);
                 return RESULT_OK(KORB_FALSE);
             }
         } else if (p->npost == 1 && p->bind_off != INT32_MIN) {   /* **rest: bind a Hash of the unmatched entries */
-            cur[1] = UNWRAP((KORB_PUBLISH(c, cur + 1), korb_hash_new(c, 4)));
-            korb_value rh = cur[1];
+            cur[1] = UNWRAP(korb_hash_new(c, cur + 1, 4));
+            korb_value rh = KORB_REF_AT(&cur[1]);
             for (uint32_t i = 0; i < VAL2HASH(cur[0])->len; i++) {
                 const korb_value k = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i];
                 bool matched = false;
@@ -14536,7 +14528,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
                 if (matched) continue;
                 cur[2] = k;                               /* root key + value across hash_set GC */
                 cur[3] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * i + 1];
-                CHECK((KORB_PUBLISH(c, cur + 4), korb_hash_set(c, rh, cur[2], cur[3])));
+                CHECK(korb_hash_set(c, cur + 4, rh, KORB_REF_AT(&cur[2]), cur[3]));
             }
             base[p->bind_off] = rh;
         }
@@ -14563,22 +14555,22 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
             bool all = true;
             for (uint32_t i = 0; i < p->n; i++) {
                 cur[1] = korb_ary_ptr(VAL2ARY(cur[0]))[s + i];
-                RESULT r = korb_pat_match_1(c, base, cur + 2, cur[1], p->elems[i]);
+                RESULT r = korb_pat_match_1(c, base, cur + 2, KORB_REF_AT(&cur[1]), p->elems[i]);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (r.value != KORB_TRUE) { all = false; break; }
             }
             if (!all) continue;
             if (p->bind_off != INT32_MIN) {                /* bind *left = [0..s) */
-                cur[1] = UNWRAP((KORB_PUBLISH(c, cur + 1), korb_ary_new(c, s)));
-                korb_value lh = cur[1];
-                for (uint32_t i = 0; i < s; i++) { cur[2] = korb_ary_ptr(VAL2ARY(cur[0]))[i]; CHECK((KORB_PUBLISH(c, cur + 3), korb_ary_push_val(c, lh, cur[2]))); }
+                cur[1] = UNWRAP(korb_ary_new(c, cur + 1, s));
+                korb_value lh = KORB_REF_AT(&cur[1]);
+                for (uint32_t i = 0; i < s; i++) { cur[2] = korb_ary_ptr(VAL2ARY(cur[0]))[i]; CHECK(korb_ary_push_val(c, cur + 3, lh, cur[2])); }
                 base[p->bind_off] = lh;
             }
             if (right_off != INT32_MIN) {                  /* bind *right = [s+n..len) */
                 const uint32_t rstart = s + p->n;
-                cur[1] = UNWRAP((KORB_PUBLISH(c, cur + 1), korb_ary_new(c, len - rstart)));
-                korb_value rh = cur[1];
-                for (uint32_t i = rstart; i < len; i++) { cur[2] = korb_ary_ptr(VAL2ARY(cur[0]))[i]; CHECK((KORB_PUBLISH(c, cur + 3), korb_ary_push_val(c, rh, cur[2]))); }
+                cur[1] = UNWRAP(korb_ary_new(c, cur + 1, len - rstart));
+                korb_value rh = KORB_REF_AT(&cur[1]);
+                for (uint32_t i = rstart; i < len; i++) { cur[2] = korb_ary_ptr(VAL2ARY(cur[0]))[i]; CHECK(korb_ary_push_val(c, cur + 3, rh, cur[2])); }
                 base[right_off] = rh;
             }
             return RESULT_OK(KORB_TRUE);
@@ -14611,7 +14603,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
             bool has_dc = false; CHECK(korb_pat_deconstruct(c, cur, subjref, &has_dc, p->line));   /* → cur[0] */
             if (!has_dc) { korb_pat_note(c, 4, subjref); return RESULT_OK(KORB_FALSE); }
         }
-        korb_value aref = cur[0];          /* the subject array, parked + rooted at cur[0] */
+        korb_value aref = KORB_REF_AT(&cur[0]);          /* the subject array, parked + rooted at cur[0] */
         korb_value *const cur2 = cur + 1;                     /* working slots above the parked array */
         const uint32_t len = VAL2ARY(aref)->len;
         if (len < p->n + p->npost) {
@@ -14621,23 +14613,23 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_value subjref, 
         }
         for (uint32_t i = 0; i < p->n; i++) {            /* pre */
             cur2[0] = korb_ary_ptr(VAL2ARY(aref))[i];
-            RESULT r = korb_pat_match_1(c, base, cur2 + 1, cur2[0], p->elems[i]);
+            RESULT r = korb_pat_match_1(c, base, cur2 + 1, KORB_REF_AT(&cur2[0]), p->elems[i]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
         }
         if (p->bind_off != INT32_MIN) {                  /* bind *rest to a fresh sub-array (array stays rooted) */
             const uint32_t rest_len = len - p->n - p->npost;
-            cur2[0] = UNWRAP((KORB_PUBLISH(c, cur2), korb_ary_new(c, rest_len)));
-            korb_value rest = cur2[0];
+            cur2[0] = UNWRAP(korb_ary_new(c, cur2, rest_len));
+            korb_value rest = KORB_REF_AT(&cur2[0]);
             for (uint32_t i = 0; i < rest_len; i++) {
                 cur2[1] = korb_ary_ptr(VAL2ARY(aref))[p->n + i];   /* re-read (push may GC) */
-                CHECK((KORB_PUBLISH(c, cur2 + 2), korb_ary_push_val(c, rest, cur2[1])));
+                CHECK(korb_ary_push_val(c, cur2 + 2, rest, cur2[1]));
             }
             base[p->bind_off] = rest;
         }
         for (uint32_t i = 0; i < p->npost; i++) {        /* post (from the tail) */
             cur2[0] = korb_ary_ptr(VAL2ARY(aref))[len - p->npost + i];
-            RESULT r = korb_pat_match_1(c, base, cur2 + 1, cur2[0], p->elems[p->n + i]);
+            RESULT r = korb_pat_match_1(c, base, cur2 + 1, KORB_REF_AT(&cur2[0]), p->elems[p->n + i]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (r.value != KORB_TRUE) return RESULT_OK(KORB_FALSE);
         }
@@ -14821,7 +14813,7 @@ korb_cmp_slow(CTX *c, korb_value l, korb_value r, int op, uint32_t line)
             const bool t = op == 0 ? cmp < 0 : op == 1 ? cmp <= 0 : op == 2 ? cmp > 0 : cmp >= 0;
             return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
         }
-        /* coruby: nothing moves, l and r are still good (koruby re-read them here) */
+        l = slots[0]; r = slots[1];                      /* the dispatch may have moved them */
     }
     if (KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_STRING_P(l) || SYMBOL_P(l)) {
         /* numeric/String/Symbol vs incomparable → ArgumentError.  A NUMERIC left
@@ -15104,8 +15096,8 @@ korb_ivar_arith_rest(CTX *c, int32_t self_off, uint32_t name,
     else {
         korb_value *sp = slots;
         const korb_ref lref = SLOTS_PUSH(sp, cur);   /* root it: the ladder below can GC */
-        val = UNWRAP(sub ? (KORB_PUBLISH(c, sp), korb_minus_slow(c, KORB_REF_GET(lref), rhs, line))
-                         : (KORB_PUBLISH(c, sp), korb_plus_slow(c, KORB_REF_GET(lref), rhs, line)));
+        val = UNWRAP(sub ? korb_minus_slow(c, sp, KORB_REF_GET(lref), rhs, line)
+                         : korb_plus_slow(c, sp, KORB_REF_GET(lref), rhs, line));
     }
     return (KORB_PUBLISH(c, slots), korb_ivar_set(c, slots[self_off], ID2SYM(name), val));
 }/* CORUBY-LEGACY(m3): left:alue self = slots[self_off], */
@@ -15179,7 +15171,7 @@ korb_mul_slow(CTX *c, korb_value lhs, korb_value rhs, uint32_t line)
     if (KORB_STRING_P(l)) {
         korb_sword_t cnt;
         if (UNLIKELY(!korb_to_index(rhs, &cnt))) {       /* coerce the count via #to_int (lhs is a korb_ref → GC-safe) */
-            if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30: rb_num2long's RangeError */
+            if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) >= -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30: rb_num2long's RangeError */
                 char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
                 return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, line, "float %s out of range of integer", fb));
             }
@@ -15224,7 +15216,7 @@ korb_mul_slow(CTX *c, korb_value lhs, korb_value rhs, uint32_t line)
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "argument too big"));
     }
     if (KORB_ARRAY_P(l) && (FIXNUM_P(rhs) || KORB_FLOAT_P(rhs))) {   /* Array * n → repeated array (Float coerced via to_int) */
-        if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) > -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30 */
+        if (KORB_FLOAT_P(rhs) && !(korb_float_val(rhs) >= -0x1p63 && korb_float_val(rhs) < 0x1p63)) {   /* NaN, ±Inf, 1e30 */
             char fb[40]; korb_float_range_str(korb_float_val(rhs), fb, sizeof fb);
             return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, line, "float %s out of range of integer", fb));
         }
@@ -16248,11 +16240,9 @@ korb_caller_pos(CTX *c, const korb_value *const link, uint32_t *const file_sym, 
  * staged (`carry`, c->carry_base taken at entry, and its line bits).  `scratch`
  * is a free value-stack cell for the synthesized link. */
 static bool
-korb_cur_pos(CTX *c, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits,
+korb_cur_pos(CTX *c, korb_value *scratch, const korb_value *link, const korb_value *carry, uint32_t carry_line_bits,
              uint32_t *const file_sym, uint32_t *const line)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (link != NULL) return korb_caller_pos(c, link, file_sym, line);
     if (carry == NULL || carry >= scratch) return false;
     *scratch = korb_flink_make_wide_bits(carry_line_bits, (uint64_t)(scratch - carry));
@@ -16595,16 +16585,6 @@ korb_capture_backtrace(CTX *c, const korb_value *fbase)
     return korb_capture_backtrace_core(c, slots, fbase, true);
 }
 /* A thread's uncaught raise: its bottom is the block, no '<main>' below it (the joiner's frames are not its). */
-/* For plain-C callers (the exception is in a C local, nothing published): park it at the top of the value stack, where korb_capture_backtrace reads it. */
-RESULT
-korb_capture_backtrace_exc(CTX *c, const korb_value exc, const korb_value *fbase)
-{
-    korb_value *const top = c->slots_top;
-    top[0] = exc;
-    const RESULT r = korb_capture_backtrace(c, fbase);
-    c->slots_top = top;
-    return r;
-}
 RESULT
 korb_capture_backtrace_thread(CTX *c, korb_value *slots)
 {
@@ -17303,17 +17283,15 @@ static void korb_warn_deprecated_at(CTX *c, const char *file, uint32_t line, con
 /* Where the mutation was written: the call site of the C method called ON this String (its self cell),
  * else the frame an operator node (`s << x`) staged for its deopt.  `scratch`: one free cell. */
 static const char *
-korb_unchill_pos(CTX *c, const korb_value v, uint32_t *const line)
+korb_unchill_pos(CTX *c, korb_value *const scratch, const korb_value v, uint32_t *const line)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     const korb_value cl = c->cfunc_link;
     uint32_t fs = 0;
     if ((cl & 7u) == 7u) {
         const korb_value *const base = (const korb_value *)(uintptr_t)(cl & ~(korb_value)7u);
         if (base[-1] == v && korb_caller_pos(c, base + KORB_FLINK_OFF, &fs, line)) return korb_sym_name(c->vm, fs);
     }
-    if (c->carry_base != NULL && (KORB_PUBLISH(c, scratch), korb_cur_pos(c, NULL, c->carry_base, c->carry_line_bits, &fs, line)))
+    if (c->carry_base != NULL && korb_cur_pos(c, scratch, NULL, c->carry_base, c->carry_line_bits, &fs, line))
         return korb_sym_name(c->vm, fs);
     return NULL;
 }
@@ -17455,15 +17433,12 @@ korb_raise_frozen_at(CTX *c, korb_value v, uint32_t line)
     if (v == KORB_NIL || v == KORB_TRUE || v == KORB_FALSE) {
         const char *const cn = (v == KORB_NIL) ? "NilClass" : (v == KORB_TRUE) ? "TrueClass" : "FalseClass";
         const char *const iv = (v == KORB_NIL) ? "nil" : (v == KORB_TRUE) ? "true" : "false";
-        /* evaluate the inner call first: the callee reads slots[0] from c->slots_top (nested PUBLISH order slip) */
-        const RESULT fe = (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s: %s", cn, iv));
-        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, fe));
+        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s: %s", cn, iv))));
     }
-    if (UNLIKELY(c->in_frozen_msg)) {                   /* re-entered from the object's own #inspect */
-        const RESULT fe = (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s",
-                              korb_coerce_name(c, slots[0])));
-        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c, fe));
-    }
+    if (UNLIKELY(c->in_frozen_msg))                     /* re-entered from the object's own #inspect */
+        return (KORB_PUBLISH(c, slots), korb_frozen_with_recv(c,
+                   (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_FROZEN, line, "can't modify frozen %s",
+                              korb_coerce_name(c, slots[0])))));
     c->in_frozen_msg = true;
     char *const kbuf = (KORB_PUBLISH(c, slots + 1), korb_class_label(c, slots[0]));
     if (KORB_OBJECT_P(slots[0])) {                     /* an object renders through its own #inspect */
@@ -17757,7 +17732,7 @@ static RESULT korb_thread_alloc_handle(CTX *c);   /* thread.c: 未初期化 thre
 static RESULT korb_raise_thread_error(CTX *c, const char *msg);   /* thread.c */
 static RESULT korb_thread_init_body(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);
 static RESULT korb_condvar_s_new(CTX *c);    /* thread.c */
-static RESULT korb_cproc_yield(CTX *c, korb_value procv,
+static RESULT korb_cproc_yield(CTX *c, korb_value *restrict slots, korb_value procv,
                                const korb_value *restrict argv, uint32_t argc);   /* fwd: Method/Symbol#to_proc body */
 
 /* Invoke a resolved method `m` on the staged receiver (send layout: recv at
@@ -17867,7 +17842,8 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *restrict pslot, uint32_t line) 
     if (LIKELY(KORB_PROC_P(pv)) || pv == KORB_NIL) return RESULT_OK(pv);
     const uint32_t to_proc = korb_intern_lit(c->vm, "to_proc", 7);
     const char *const pnm = korb_coerce_name(c, pv);   /* interned: outlives the dispatch */
-    if (UNLIKELY(!korb_responds_to_coerce_p(c, &pv, to_proc))) {
+    /* CRuby's &obj calls an existing #to_proc without asking an overridden #respond_to? */
+    if (UNLIKELY(!korb_responds_to(c, pv, to_proc) && !korb_responds_to_coerce_p(c, &pv, to_proc))) {
         /* rb_check_funcall: an own #method_missing (with the default #respond_to_missing?) is asked too */
         const korb_value k = korb_dispatch_class(c, pv);
         const struct korb_method *const mm = KORB_CLASS_P(k) ? korb_class_find_method(k, c->vm->mid_method_missing, NULL) : NULL;
@@ -17876,7 +17852,11 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *restrict pslot, uint32_t line) 
     }
     sv[0] = pv;
     const RESULT r = korb_send_impl(c, sv[0], to_proc, line, 0, NULL, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(r.state != KORB_NORMAL)) {
+        /* the callee's link is a C frame (no line): the caller's frame is at this call site */
+        if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && line != 0) VAL2EXC(r.value)->line = line;
+        return r;
+    }
     if (UNLIKELY(!KORB_PROC_P(r.value)))
         return korb_raise(c, KORB_E_TYPE, line, "can't convert %s into Proc (%s#to_proc gives %s)",
                           pnm, pnm, korb_coerce_name(c, r.value));
@@ -17889,7 +17869,7 @@ RESULT korb_blockarg_to_proc(CTX *c, korb_value *restrict pslot, uint32_t line) 
  * fresh from the FWD-rooted slot by the caller, so a GC move before this is safe.
  * Args are copied high-to-low so an argv that aliases the cursor below isn't clobbered. */
 static RESULT korb_m_meth_call(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd (symbol.c) */
-static RESULT korb_cproc_yield(CTX *c, korb_value procv,
+static RESULT korb_cproc_yield(CTX *c, korb_value *restrict slots, korb_value procv,
                                const korb_value *restrict argv, uint32_t argc) {
     return korb_cproc_call_blk(c, procv, argv, argc, NULL, NULL, NULL);
 }
@@ -17948,12 +17928,12 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
         if (rest_named) {                               /* the middle slice as an Array */
             const uint32_t rloc = *cur++;               /* the rest leaf's local index */
             korb_value *const acur = stage + n;
-            RESULT ra = (KORB_PUBLISH(c, acur), korb_ary_new(c, surplus ? surplus : 4));
+            RESULT ra = korb_ary_new(c, acur, surplus ? surplus : 4);
             if (UNLIKELY(ra.state != KORB_NORMAL)) { bf[1 + rloc] = KORB_NIL; }
             else {
                 acur[0] = ra.value;
                 for (uint32_t j = 0; j < surplus; j++)
-                    (void)(KORB_PUBLISH(c, acur + 1), korb_ary_push_val(c, acur[0], stage[nl + j]));
+                    (void)korb_ary_push_val(c, acur + 1, KORB_REF_AT(&acur[0]), stage[nl + j]);
                 bf[1 + rloc] = acur[0];
             }
             (*loc)++;
@@ -17978,6 +17958,13 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
     return cur;
 }
 static uint32_t korb_entry_post_cnt(NODE *entry)  { return entry->u.node_entry.post_cnt; }    /* trailing required params */
+/* 1 when the entry has a required keyword (CRuby counts it as one more positional in arity) */
+static uint32_t korb_entry_req_kw_cnt(NODE *entry) {
+    if (entry == KORB_BLK_CPROC) return 0;   /* a method / symbol proc has no entry */
+    const struct korb_kw_info *const kw = (const struct korb_kw_info *)entry->u.node_entry.kw_info;
+    for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) return 1;
+    return 0;
+}
 static struct Node **korb_entry_opt_defaults(NODE *entry) { return (struct Node **)entry->u.node_entry.opt_defaults; }
 static uint32_t korb_entry_req_cnt(NODE *entry) { return entry->u.node_entry.req_cnt; }
 static const struct korb_kw_info *korb_entry_kw_info(NODE *entry) { return (const struct korb_kw_info *)entry->u.node_entry.kw_info; }
@@ -18068,7 +18055,7 @@ korb_block_arity_raise(CTX *const c, NODE *const block, korb_value *const bf, co
     bf[-1] = prev;
     bf[-2] = korb_block_flink(c, block, prev, bf - 2, cb);
     for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;    /* the cursor sits above them: no stale cells */
-    const RESULT r = (KORB_PUBLISH(c, bf + 1 + blocals), korb_raise(c, KORB_E_ARGUMENT, 0, "%s", buf));
+    const RESULT r = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "%s", buf);
     if (LIKELY(KORB_EXC_P(r.value))) {
         uint32_t fsym, dline;
         if (korb_get_srcloc(c->vm, block, &fsym, &dline)) VAL2EXC(r.value)->line = dline;
@@ -18140,7 +18127,7 @@ korb_block_leave_cold(CTX *const c, RESULT r, struct Node *const block,
         if (home != NULL && home >= c->slots && home < c->slots_limit) c->return_target = home;
         else {   /* the home returned: LocalJumpError, scratch above the finished block frame */
             c->return_target = NULL;
-            return (KORB_PUBLISH(c, (korb_value *)(uintptr_t)base + korb_entry_locals_cnt(block) + 4), korb_raise_return_lje_pub(c, r.value, 0));
+            return korb_raise_return_lje_pub(c, (korb_value *)(uintptr_t)base + korb_entry_locals_cnt(block) + 4, r.value, 0);
         }
     }
     if (r.state == KORB_RAISE) {
@@ -18321,7 +18308,7 @@ korb_block_yield(CTX *c, NODE *block, korb_value *def_env,
             VAL2ARY(argv[0])->len == np && np <= 8) {
             const korb_value pk = argv[0];
             for (uint32_t i = 0; i < np; i++) slots[i] = korb_ary_ptr(VAL2ARY(pk))[i];   /* spread into rooted cells */
-            return (KORB_PUBLISH(c, slots + np), korb_block_yield(c, block, def_env, slots, np, captured_self));
+            return korb_block_yield(c, slots + np, block, def_env, slots, np, captured_self);
         }
         return korb_block_arity_raise(c, block, bf, prev, c->carry_base, blocals,
                                       "wrong number of arguments (given %u, expected %u)", argc, np);
@@ -18471,7 +18458,7 @@ korb_yseq_run(CTX *c, const struct korb_yseq *ys, korb_value *const bf)
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, false);
     if (UNLIKELY(korb_frame_escaped(bf + 1)))
         r = korb_close_ret(c, bf + 1 + ys->blocals, bf + 1, r);
-    return (KORB_PUBLISH(c, ys->slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, ys->slots, r);
 }
 /* a forwarded Proc, or one Array spread over `|a, b|` */
 static __attribute__((noinline)) RESULT
@@ -18500,7 +18487,7 @@ korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint3
         if (ys->mode != 0 && !(one_to_many && !KORB_ARRAY_P(argv[0])))   /* a non-Array one may need #to_ary */
             return korb_yseq_call_wide(c, ys, argv, argc);
         for (uint32_t k = 0; k < argc; k++) ys->slots[k] = argv[k];   /* the callers' argv is a C array: root it first */
-        return (KORB_PUBLISH(c, ys->slots + argc), korb_block_yield(c, ys->block, ys->def_env, ys->slots, argc, ys->cself));
+        return korb_block_yield(c, ys->slots + argc, ys->block, ys->def_env, ys->slots, argc, ys->cself);
     }
     korb_value *const bf = ys->slots + 3;
     bf[-3] = (korb_value)(uintptr_t)ys->block + KORB_FID_BLOCK;
@@ -18662,7 +18649,7 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
             korb_value *const ps = park ? slots + 1 : slots;
             if (park) slots[0] = (korb_value)(uintptr_t)def_env;
             korb_value recv = argv[0];                        /* parked in ps[0] by the probe below */
-            const bool resp = (KORB_PUBLISH(c, ps), korb_check_funcall_respond_to(c, &recv, to_ary));
+            const bool resp = korb_check_funcall_respond_to(c, ps, &recv, to_ary);
             if (park) def_env = (korb_value *)(uintptr_t)slots[0];
             if (resp) {
                 ps[0] = recv;                            /* re-park: the probe may have moved it */
@@ -18672,8 +18659,8 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
                     return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, ar) : ar;
                 if (ar.value != KORB_NIL) {
                     if (UNLIKELY(!KORB_ARRAY_P(ar.value))) {
-                        const RESULT tr = (KORB_PUBLISH(c, ps + 1), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
-                                                     korb_coerce_name(c, ps[0]), korb_coerce_name(c, ps[0]), korb_coerce_name(c, ar.value)));
+                        const RESULT tr = korb_raise(c, ps + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
+                                                     korb_coerce_name(c, ps[0]), korb_coerce_name(c, ps[0]), korb_coerce_name(c, ar.value));
                         if (park) def_env = (korb_value *)(uintptr_t)slots[0];
                         return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, tr) : tr;
                     }
@@ -18752,10 +18739,10 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
         for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;
         const uint32_t surplus = (srcn > nfront + npost) ? (srcn - nfront - npost) : 0;
         korb_value *const rcur = stage + srcn;                                    /* alloc above the staged source */
-        rcur[0] = UNWRAP((KORB_PUBLISH(c, rcur), korb_ary_new(c, surplus ? surplus : 4)));
+        rcur[0] = UNWRAP(korb_ary_new(c, rcur, surplus ? surplus : 4));
         korb_ref rarr = KORB_REF_AT(&rcur[0]);
         for (uint32_t i = 0; i < surplus; i++)
-            CHECK((KORB_PUBLISH(c, rcur + 1), korb_ary_push_val(c, KORB_REF_GET(rarr), stage[nfront + i])));  /* stage rooted below rcur */
+            CHECK(korb_ary_push_val(c, rcur + 1, KORB_REF_GET(rarr), stage[nfront + i]));  /* stage rooted below rcur */
         /* front (req + opt): provided arg, else an optional's default (evaluated
          * after the rest array so rcur+1 scratch is free; rest array stays rooted
          * at rcur[0]), else nil for a missing required (block-lenient). */
@@ -18872,14 +18859,14 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
         /* CRuby raises these in the block's own frame, at the line it starts */
         for (uint32_t j = 0; j < kw->count; j++)
             if (!(j < 64 && (present & (1ull << j))) && !kw->entries[j].deflt) {
-                const RESULT kr = (KORB_PUBLISH(c, bf + 1 + blocals), korb_raise_missing_kw(c, NULL, 0, 0, kw, present));
+                const RESULT kr = korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present);
                 return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
             }
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
             char ukb[512];
             const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
             if (UNLIKELY(ukn != 0)) {
-                const RESULT kr = (KORB_PUBLISH(c, bf + 1 + blocals), korb_raise(c, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb));
+                const RESULT kr = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
                 return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
             }
         }
@@ -18892,7 +18879,7 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
         if (kw->kwrest_slot >= 0) {                      /* collect undeclared keys into **rest (like korb_invoke_method) */
             korb_value *cur = bf + 1 + blocals;              /* scratch above the block frame */
             bf[1 + kw->kwrest_slot] = has_kw_hash ? argv[orig_argc - 1] : KORB_NIL;   /* not kwhash: the defaults ran Ruby; parked for the alloc below */
-            cur[0] = UNWRAP((KORB_PUBLISH(c, cur), korb_hash_new(c, 4)));
+            cur[0] = UNWRAP(korb_hash_new(c, cur, 4));
             korb_ref kr = KORB_REF_AT(&cur[0]);
             const korb_value kh = bf[1 + kw->kwrest_slot];
             if (kh != KORB_NIL) {
@@ -18904,7 +18891,7 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
                     if (declared) continue;
                     cur[1] = key;
                     const korb_value val = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i + 1];
-                    CHECK((KORB_PUBLISH(c, cur + 2), korb_hash_set(c, KORB_REF_GET(kr), cur[1], val)));
+                    CHECK(korb_hash_set(c, cur + 2, KORB_REF_GET(kr), cur[1], val));
                 }
             }
             bf[1 + kw->kwrest_slot] = KORB_REF_GET(kr);
@@ -18922,7 +18909,7 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
             if (bp_denv == KORB_BLK_FWD && bp_self != NULL && KORB_PROC_P(*bp_self))
                 bf[1 + bps] = *bp_self;
             else
-                bf[1 + bps] = UNWRAP((KORB_PUBLISH(c, bf + 1 + blocals), korb_make_proc(c, bp_blk, bp_denv, *bp_self, 0)));
+                bf[1 + bps] = UNWRAP(korb_make_proc(c, bf + 1 + blocals, bp_blk, bp_denv, *bp_self, 0));
         }
     }
     bf[0] = fwd ? VAL2PROC(*captured_self)->self : *captured_self;   /* block's lexical self → B[-1] (bottom header; re-read fresh) */
@@ -19764,6 +19751,7 @@ static void korb_aseq_params(const KorbArithSeq *as, korb_value *beginv, korb_va
 
 static RESULT korb_time_make(CTX *c, korb_value cls, double epoch, bool utc);   /* fwd (time.c) — used by File::Stat */
 static RESULT korb_coerce_to_int(CTX *c, korb_value *v);   /* fwd (string.c) — used by integer.c / float.c */
+static RESULT korb_coerce_to_int_rb(CTX *c, korb_value *v);   /* fwd (string.c) — rb_to_int for Integer#digits */
 /* Regexp-pattern String operations live in builtins/regexp.c (included after
  * string.c); forward-declare the entry points string.c delegates to. */
 RESULT korb_re_str_gsub(CTX *c, korb_value self, korb_slice a, korb_value re, bool global, bool in_place, NODE *block, korb_value *def_env, korb_value *cself);
@@ -19780,13 +19768,14 @@ static RESULT korb_exc_build_with_cause(CTX *c, korb_slice args);
 static uint32_t korb_tc_encode_name(const char *enc, uint32_t cp, unsigned char *out);
 static uint32_t korb_tc_bytes_chr(const char *enc, uint32_t v, unsigned char *out, bool *unicode);
 #include "builtins/bignum.c"
+#include "builtins/lit.c"
 #include "builtins/integer.c"
 #include "builtins/float.c"
 #include "builtins/string.c"
 #include "builtins/transcode.c"
 /* node_eval.c-visible wrapper: GC-safe copy of a whole String (string.c's is static). */
 RESULT korb_str_dup_pub(CTX *c, korb_value *src) {
-    return korb_str_slice_new(c, *src, 0, VAL2STR(*src)->len);
+    return korb_str_slice_new(c, KORB_REF_AT(src), 0, VAL2STR(*src)->len);
 }/* CORUBY-LEGACY(m3): left:i < n, i++) slots[i] = KORB_S | orb_send(c, slots + n, mid, 0 */
 
 #include "builtins/symbol.c"
@@ -19885,7 +19874,7 @@ static RESULT korb_m_k_dn_chop(CTX *c, korb_value self, korb_slice a, NODE *bloc
 { (void)self; return korb_dn_call(c, a, block, def_env, cself, "chop"); }
 static RESULT korb_m_k_dash_n_define(CTX *c, korb_value self, korb_slice a)   /* self: Kernel */
 {
-    (void)self; (void)a;
+    (void)slots; (void)self; (void)a;
     const korb_value k = c->vm->kernel_mod;
     korb_class_def_cfn_blk(c, k, "sub", korb_m_k_dn_sub, -1);
     korb_class_def_cfn_blk(c, k, "gsub", korb_m_k_dn_gsub, -1);
@@ -20101,7 +20090,7 @@ static inline RESULT korb_hash_iter(CTX *c, korb_value self, korb_slice a, NODE 
 /* #each_entry is #each for these one-value iterators; only its Enumerator names itself */
 #define KORB_EACH_ENTRY_FN(f) static RESULT f##_entry(CTX *c, korb_value self, korb_slice a, NODE *block, \
                                                       korb_value *def_env, korb_value *cself) \
-    { const RESULT r = f(c, self, a, block, def_env, cself); return block ? r : korb_enum_redesc(c, self, r, "each_entry", a); }
+    { KORB_EACH_ARGS_COLD("each_entry"); const RESULT r = f(c, self, a, block, def_env, cself); return block ? r : korb_enum_redesc(c, self, r, "each_entry", a); }
 KORB_EACH_ENTRY_FN(korb_m_ary_each)
 KORB_EACH_ENTRY_FN(korb_m_hash_each)
 KORB_EACH_ENTRY_FN(korb_m_range_each)
@@ -20516,7 +20505,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "bsearch_index", korb_m_ary_bsearch_index, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "map!", korb_m_ary_map_bang, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "collect!", korb_m_ary_map_bang, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_entry", korb_m_ary_each_entry, 0);
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_entry", korb_m_ary_each_entry, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "sort_by", korb_m_ary_sort_by, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "sort_by!", korb_m_ary_sort_by_bang, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "min_by", korb_m_ary_min_by, -1);   /* -1: optional count arg */
@@ -20580,11 +20569,9 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "&", korb_m_ary_intersect, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "intersection", korb_m_ary_intersect, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each", korb_m_ary_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_with_index", korb_m_ary_each_wi, 0);
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_with_index", korb_m_ary_each_wi, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_slice", korb_m_ary_each_slice, 1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_cons", korb_m_ary_each_cons, 1);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "chunk_while", korb_m_ary_chunk_while, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "slice_when", korb_m_ary_slice_when, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "map", korb_m_ary_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "collect", korb_m_ary_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "select", korb_m_ary_select, 0);
@@ -20645,9 +20632,9 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_HASH, "to_hash", korb_m_hash_self, 0);
     korb_def_cmethod(c, KORB_C_HASH, "to_a", korb_m_hash_to_a, 0);
     korb_def_cmethod(c, KORB_C_HASH, "entries", korb_m_hash_to_a, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_entry", korb_m_hash_each_entry, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "reverse_each", korb_m_hash_reverse_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index__it, 0);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_entry", korb_m_hash_each_entry, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "reverse_each", korb_m_hash_reverse_each, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "each_with_index", korb_m_hash_each_with_index__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "cycle", korb_m_hash_cycle__it, -1);
     korb_def_cmethod(c, KORB_C_HASH, "tally", korb_m_hash_tally, -1);
     korb_def_cmethod(c, KORB_C_HASH, "invert", korb_m_hash_invert, 0);
@@ -20755,18 +20742,16 @@ korb_register_core_methods(CTX *c)
      * silently splat (`[1] + (1..2)`, `a, b = (1..2)`) where CRuby does not. */
     korb_def_cmethod(c, KORB_C_RANGE, "entries", korb_m_range_to_a, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each", korb_m_range_each, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_entry", korb_m_range_each_entry, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_index", korb_m_range_each_wi, 0);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_entry", korb_m_range_each_entry, -1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_index", korb_m_range_each_wi, -1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "filter_map", korb_m_range_filter_map, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep", korb_m_range_grep, -1);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep_v", korb_m_range_grep_v, -1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep", korb_m_range_grep, 1);
+    korb_def_cmethod_blk(c, KORB_C_RANGE, "grep_v", korb_m_range_grep_v, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "group_by", korb_m_range_group_by, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "map", korb_m_range_map, 0);
     korb_def_cmethod(c, KORB_C_RANGE, "overlap?", korb_m_range_overlap, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_with_object", korb_m_range_each_with_object, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "minmax", korb_m_range_minmax_cmp, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "chunk_while", korb_m_range_chunk_while, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "slice_when", korb_m_range_slice_when, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "each_cons", korb_m_range_each_cons, 1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "uniq", korb_m_range_uniq, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "sort", korb_m_range_sort_cmp, 0);   /* int range already ascending */
@@ -20832,7 +20817,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_METHOD, "===", korb_m_meth_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "call", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "[]", korb_m_proc_call, -1);
-    korb_def_cmethod_blk(c, KORB_C_PROC, "()", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "yield", korb_m_proc_call, -1);
     korb_def_cmethod_blk(c, KORB_C_PROC, "===", korb_m_proc_call, -1);
     korb_def_cmethod(c, KORB_C_PROC, "refined", korb_m_proc_refined, -1);
@@ -20860,8 +20844,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_METHOD, "eql?", korb_m_meth_eq, 1);
     korb_def_cmethod(c, KORB_C_METHOD, "hash", korb_m_meth_hash, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "unbind", korb_m_meth_unbind, 0);
-    korb_def_cmethod(c, KORB_C_METHOD, "bind", korb_m_meth_bind, 1);
-    korb_def_cmethod_blk(c, KORB_C_METHOD, "bind_call", korb_m_meth_bind_call, -1);
     korb_def_cmethod(c, KORB_C_METHOD, "parameters", korb_m_meth_parameters, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "source_location", korb_m_meth_source_location, 0);
     korb_def_cmethod(c, KORB_C_METHOD, "__source_range_info", korb_m_meth_source_range_info, 0);
@@ -21111,10 +21093,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_REGEXP, "eql?", korb_m_re_eq, 1);
     korb_def_cmethod(c, KORB_C_REGEXP, "hash", korb_m_re_hash, 0);
     korb_def_cmethod(c, KORB_C_REGEXP, "__match_byte", korb_m_re_match_byte, 2);   /* strscan: byte-offset match */
-    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_scan", korb_m_re_ss_scan, 2);
-    korb_def_cmethod(c, KORB_C_STRING, "_ss_scan", korb_m_str_ss_scan, 2);   /* EXPERIMENT SSSTR */
     korb_def_cmethod(c, KORB_C_CLASS, "__ss_install", korb_m_class_ss_install, 0);   /* EXPERIMENT SSCF */
-    korb_def_cmethod(c, KORB_C_REGEXP, "_ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
+    korb_def_cmethod(c, KORB_C_REGEXP, "__ss_g_set", korb_m_re_ss_g_set, 1);   /* EXPERIMENT SSCAN */   /* EXPERIMENT SSCAN: strscan scan / skip hit (public: a send of a private one built an argument Array) */
     korb_def_cmethod(c, KORB_C_STRING, "__enc_idx", korb_m_str_enc_idx, 0);   /* EXPERIMENT SSCAN */
     korb_def_cmethod(c, KORB_C_REGEXP, "__init_pattern", korb_m_re_init_pattern, -1);   /* the prelude's #initialize calls this */
     { struct korb_method *const mi = korb_class_own_method(korb_builtin_class_obj(c->vm, KORB_C_REGEXP),
@@ -21423,7 +21403,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FLOAT, "frozen?", korb_m_true_lit2, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "**", korb_m_flt_pow, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "-@", korb_m_flt_uminus, 0);
-    korb_def_cmethod(c, KORB_C_FLOAT, "pow", korb_m_flt_pow, 1);
     korb_def_cmethod(c, KORB_C_FLOAT, "angle", korb_m_flt_angle, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "arg", korb_m_flt_angle, 0);
     korb_def_cmethod(c, KORB_C_FLOAT, "phase", korb_m_flt_angle, 0);
@@ -21484,7 +21463,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RATIONAL, "marshal_dump", korb_m_rat_marshal_dump, 0);
     korb_cmethod_private(c->vm, KORB_C_RATIONAL, "marshal_dump");   /* a Marshal hook: private (CRuby) */
     korb_def_cmethod(c, KORB_C_RATIONAL, "**", korb_m_rat_pow_k, 1);
-    korb_def_cmethod(c, KORB_C_RATIONAL, "pow", korb_m_rat_pow, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "to_r", korb_m_rat_self, 0);
     korb_def_cmethod(c, KORB_C_RATIONAL, "rationalize", korb_m_rat_rationalize, -1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "abs", korb_m_rat_abs_k, 0);
@@ -21537,7 +21515,7 @@ korb_register_core_methods(CTX *c)
     /* Enumerator (eager) */
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "to_a", korb_m_enum_to_a_m, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "entries", korb_m_enum_to_a_m, -1);
-    korb_def_cmethod(c, KORB_C_ENUMERATOR, "force", korb_m_enum_to_a_m, -1);
+    korb_def_cmethod(c, KORB_C_ENUMERATOR, "__force", korb_m_enum_to_a_m, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "size", korb_m_enum_size, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__set_size", korb_m_enum_set_size, 1);
     /* NOT #to_s: CRuby's Enumerator#to_s is Object#to_s ("#<Enumerator:0x…>"),
@@ -21573,8 +21551,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "filter_map", korb_m_enum_filter_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "take_while", korb_m_enum_take_while, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "compact", korb_m_enum_compact, 0);   /* Enumerator::Lazy#compact */
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep", korb_m_enum_grep, -1);     /* lazy-aware grep / grep_v */
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep_v", korb_m_enum_grep_v, -1);
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep", korb_m_enum_grep, 1);     /* lazy-aware grep / grep_v */
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "grep_v", korb_m_enum_grep_v, 1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "flat_map", korb_m_enum_flat_map, 0);   /* lazy-aware flat_map */
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "collect_concat", korb_m_enum_flat_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_slice", korb_m_enum_each_slice, 1);
@@ -21585,8 +21563,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "uniq", korb_m_enum_uniq, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "zip", korb_m_enum_zip, -1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "find_index", korb_m_enum_find_index, -1);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "chunk_while", korb_m_enum_chunk_while, 0);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "slice_when", korb_m_enum_slice_when, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "tally", korb_m_enum_tally, -1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "lazy", korb_m_to_lazy, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__lazy_show", korb_m_lazy_show, 1);
@@ -21634,8 +21610,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_SET, "select", korb_m_set_select, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "filter", korb_m_set_select, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "reject", korb_m_set_reject, 0);
-    korb_def_cmethod_blk(c, KORB_C_SET, "find", korb_m_set_find, 0);
-    korb_def_cmethod_blk(c, KORB_C_SET, "detect", korb_m_set_find, 0);
+    korb_def_cmethod_blk(c, KORB_C_SET, "find", korb_m_set_find, -1);
+    korb_def_cmethod_blk(c, KORB_C_SET, "detect", korb_m_set_find, -1);
     korb_def_cmethod_blk(c, KORB_C_SET, "sort", korb_m_set_sort, 0);
     korb_def_cmethod_blk(c, KORB_C_SET, "sum", korb_m_set_sum, -1);
     korb_def_cmethod_blk(c, KORB_C_SET, "minmax", korb_m_set_minmax, 0);
@@ -22501,7 +22477,12 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             strcmp(korb_sym_name(c->vm, fsym), KORB_PRELUDE_FILE) != 0)   /* the prelude's stand for C procs: no location */
             fprintf(fp, "#<%s:0x%016lx %s:%u%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, fsym), line, lam);
         else if (p->iseq == NULL && p->self == KORB_NIL)   /* Symbol#to_proc → #<Proc:0x..(&:name) (lambda)> */
-            fprintf(fp, "#<%s:0x%016lx(&:%s)%s>", pn, korb_inspect_addr(c, v), korb_sym_name(c->vm, p->sym_mid), lam);
+        {   /* the Symbol's #inspect: (&:"a b") */
+            const uint32_t smid = p->sym_mid;
+            fprintf(fp, "#<%s:0x%016lx(&", pn, korb_inspect_addr(c, v));
+            korb_fprint_inspect_s(c, slots, fp, ID2SYM(smid));
+            fprintf(fp, ")%s>", lam);
+        }
         else
             fprintf(fp, "#<%s:0x%016lx%s>", pn, korb_inspect_addr(c, v), lam);
         free(kl);
@@ -22823,6 +22804,7 @@ korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         if (e->msg != KORB_NIL && KORB_STRING_P(e->msg)) { msg = korb_str_ptr(VAL2STR(e->msg)); mlen = VAL2STR(e->msg)->len; }
         else { msg = cname; mlen = strlen(cname); }      /* default message = class name */
         if (mlen == 0) fputs(cname, fp);
+        else if (UNLIKELY(e->msg != KORB_NIL && KORB_STRING_P(e->msg) && memchr(msg, '\n', mlen))) { fprintf(fp, "#<%s:", cname); korb_fprint_inspect(c, fp, e->msg); fputc('>', fp); }   /* multi-line: quoted, as Exception#inspect */
         else { fprintf(fp, "#<%s: ", cname); fwrite(msg, 1, mlen, fp); fputc('>', fp); }
         free(cn);
         return;
@@ -22934,6 +22916,7 @@ korb_eval_toplevel_wrap(CTX *c, const char *src, size_t len, const char *fname, 
     const uint32_t repo_before = code_repo_count();               /* bodies this file adds: [repo_before, count) */
     code_repo_window(c->vm->node_arena, true);
     NODE *ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
+    (KORB_PUBLISH(c, slots), korb_lit_fill(c));
     CHECK((KORB_PUBLISH(c, slots), korb_flush_parse_warnings_r(c)));
     if (UNLIKELY(ast == NULL)) {
         return (KORB_PUBLISH(c, slots), korb_raise_syntax_at(c, "syntax error", fname));   /* prism's diagnostics, as CRuby; #path = the file */
@@ -22973,7 +22956,7 @@ korb_eval_toplevel_wrap(CTX *c, const char *src, size_t len, const char *fname, 
         fb[-1] = cr.value;
         cur[0] = 0;
     } else {
-        RESULT mr = (KORB_PUBLISH(c, cur), korb_obj_new(c, KORB_NIL));    /* fresh `main` self */
+        RESULT mr = korb_obj_new(c, cur, KORB_NIL);    /* fresh `main` self */
         if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
         fb[-1] = mr.value;
     }
@@ -25342,7 +25325,7 @@ static RESULT korb_bi_syscall(CTX *c, korb_slice args)
         const korb_value v = KORB_SLICE_GET(args, i);
         if (FIXNUM_P(v)) a[i] = (long)FIX2LONG(v);
         else if (KORB_STRING_P(v) && i > 0) { KORB_CHECK_FROZEN(c, v); a[i] = (long)(uintptr_t)korb_str_ptr(VAL2STR(KORB_SLICE_GET(args, i))); }   /* a chilled warning may GC */
-        else return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
+        else { korb_sword_t lv; CHECK(korb_num2long(c, v, &lv)); a[i] = (long)lv; }   /* NUM2LONG: #to_int, a Float truncates */
     }
 #ifndef KORB_WASI
     const long r = syscall(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
@@ -25864,9 +25847,7 @@ bool korb_str_to_int(CTX *c, const char *s, uint32_t len, int base, korb_value *
 static void korb_free_charp_c(char *const *const p) { free(*p); }
 /* Parse one numeric component of a Complex literal (s[lo..hi)) into an
  * Integer / Float / Rational korb_value.  Empty or malformed → false. */
-static bool korb_cpx_component(CTX *c, const char *s, uint32_t lo, uint32_t hi, korb_value *out, bool *const zd) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
+static bool korb_cpx_component(CTX *c, korb_value *scratch, const char *s, uint32_t lo, uint32_t hi, korb_value *out, bool *const zd) {
     if (lo >= hi) return false;
     bool has_dot = false, has_slash = false, has_e = false;
     for (uint32_t k = lo; k < hi; k++) {
@@ -25886,12 +25867,12 @@ static bool korb_cpx_component(CTX *c, const char *s, uint32_t lo, uint32_t hi, 
     if (has_slash) {                                          /* Rational "n/d" */
         uint32_t sl = lo; while (sl < hi && s[sl] != '/') sl++;
         korb_value nv, dv;
-        if (!(KORB_PUBLISH(c, (scratch)), korb_str_to_int(c, s + lo, sl - lo, 10, &nv))) return false;
+        if (!korb_str_to_int(c, scratch, s + lo, sl - lo, 10, &nv)) return false;
         scratch[0] = nv;                                      /* root num across den parse / rat alloc */
-        if (!(KORB_PUBLISH(c, (scratch + 1)), korb_str_to_int(c, s + sl + 1, hi - sl - 1, 10, &dv))) return false;
+        if (!korb_str_to_int(c, scratch + 1, s + sl + 1, hi - sl - 1, 10, &dv)) return false;
         scratch[1] = dv;
         if (dv == LONG2FIX(0)) { *zd = true; return false; }   /* CRuby raises ZeroDivisionError, exception: false or not */
-        RESULT r = (KORB_PUBLISH(c, (scratch + 2)), korb_rat_new_v(c, scratch[0], scratch[1]));
+        RESULT r = korb_rat_new_v(c, scratch + 2, scratch[0], scratch[1]);
         if (r.state != KORB_NORMAL) return false;
         *out = r.value; return true;
     }
@@ -25913,18 +25894,19 @@ static bool korb_cpx_component(CTX *c, const char *s, uint32_t lo, uint32_t hi, 
         buf[bl] = '\0';
         char *ep; errno = 0; double d = strtod(buf, &ep);
         if (ep != buf + bl) return false;
-        RESULT r = (KORB_PUBLISH(c, (scratch)), korb_float_new(c, d));
+        RESULT r = korb_float_new(c, scratch, d);
         if (r.state != KORB_NORMAL) return false;
         *out = r.value; return true;
     }
-    return (KORB_PUBLISH(c, (scratch)), korb_str_to_int(c, s + lo, hi - lo, 10, out));   /* Integer */
+    return korb_str_to_int(c, scratch, s + lo, hi - lo, 10, out);   /* Integer */
 }
 
 /* Parse a Complex literal string into slots[0] (real) and slots[1] (imag).
  * Supports "a", "bi", "a+bi", "a-bi", "+bi", "-bi", "i", "-i" (with 'j'/'J' as
  * the engineers' spelling of the imaginary unit) and the polar form "m@a", with
  * Integer / Float / Rational components.  Returns false on any malformation. */
-static bool korb_parse_cpx_into(CTX *c, const char *s, uint32_t len, bool *const zd, korb_value *const sv) {
+static bool korb_parse_cpx(CTX *c, const char *s, uint32_t len, bool *const zd) {
+    korb_value sv[2];
     uint32_t lo = 0, hi = len;
     while (lo < hi && isspace((unsigned char)s[lo])) lo++;
     while (hi > lo && isspace((unsigned char)s[hi - 1])) hi--;
@@ -25973,14 +25955,6 @@ static bool korb_parse_cpx_into(CTX *c, const char *s, uint32_t len, bool *const
     }
     return korb_cpx_component(c, s, ilo, ihi, &sv[1], zd);
 }
-/* koruby's callers read the real and imaginary parts at the cursor they published (scratch[0..1]) */
-static bool korb_parse_cpx(CTX *c, const char *s, uint32_t len, bool *const zd) {
-    korb_value *const out = c->slots_top;
-    korb_value sv[2] = { KORB_NIL, KORB_NIL };
-    const bool ok = korb_parse_cpx_into(c, s, len, zd, sv);
-    out[0] = sv[0]; out[1] = sv[1];
-    return ok;
-}
 
 /* One String operand of Complex(), parsed strictly (CRuby's string_to_c_strict).
  * A literal with an exact-zero imaginary part reduces to its real part, so
@@ -25988,15 +25962,13 @@ static bool korb_parse_cpx(CTX *c, const char *s, uint32_t len, bool *const zd) 
  * exception: false.  `scratch` must not overlap the caller's parked operands —
  * korb_parse_cpx writes scratch[0..1]. */
 static RESULT
-korb_cpx_str_operand(CTX *c, korb_value sv, bool exc, korb_value *out, bool *ok)
+korb_cpx_str_operand(CTX *c, korb_value *scratch, korb_value sv, bool exc, korb_value *out, bool *ok)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *scratch = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     *ok = true;
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv)))) {
         char m[96];
         snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sv)));
-        return (KORB_PUBLISH(c, (scratch)), korb_raise_enc_compat_msg(c, m));
+        return korb_raise_enc_compat_msg(c, scratch, m);
     }
     /* copy the bytes out first: korb_parse_cpx allocates, which can move sv */
     char sbuf[128];
@@ -26009,25 +25981,25 @@ korb_cpx_str_operand(CTX *c, korb_value sv, bool exc, korb_value *out, bool *ok)
     for (uint32_t i = 0; fits && i < len; i++)
         if (UNLIKELY(buf[i] == '\0')) {
             if (!exc) { *ok = false; return RESULT_OK(KORB_NIL); }
-            return (KORB_PUBLISH(c, (scratch)), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
+            return korb_raise(c, scratch, KORB_E_ARGUMENT, 0, "string contains null byte");
         }
     bool zd = false;
-    if (fits && (KORB_PUBLISH(c, (scratch)), korb_parse_cpx(c, buf, len, &zd))) {
+    if (fits && korb_parse_cpx(c, scratch, buf, len, &zd)) {
         if (scratch[1] == LONG2FIX(0)) { *out = scratch[0]; return RESULT_OK(scratch[0]); }
-        const RESULT r = (KORB_PUBLISH(c, (scratch + 2)), korb_cpx_new(c, scratch[0], scratch[1]));
+        const RESULT r = korb_cpx_new(c, scratch + 2, scratch[0], scratch[1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         *out = r.value;
         return r;
     }
-    if (zd) return (KORB_PUBLISH(c, (scratch)), korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0"));
+    if (zd) return korb_raise(c, scratch, KORB_E_ZERODIV, 0, "divided by 0");
     if (!exc) { *ok = false; return RESULT_OK(KORB_NIL); }
     {   /* the literal is shown inspected ("1\n+2i"), as CRuby does */
-        const RESULT sr = (KORB_PUBLISH(c, (scratch)), korb_str_new(c, buf, len));
+        const RESULT sr = korb_str_new(c, scratch, buf, len);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         char *ib = NULL; size_t il = 0;
         FILE *const ims = open_memstream(&ib, &il);
         if (ims) { korb_fprint_inspect(c, ims, sr.value); fclose(ims); }
-        const RESULT er = (KORB_PUBLISH(c, (scratch)), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid value for convert(): %s", ib ? ib : "\"\""));
+        const RESULT er = korb_raise(c, scratch, KORB_E_ARGUMENT, 0, "invalid value for convert(): %s", ib ? ib : "\"\"");
         free(ib);
         return er;
     }
@@ -26301,6 +26273,7 @@ korb_eval_str_self(CTX *c, korb_value str, korb_value self_val, const char *fnam
     const uint32_t en = koruby_toplevel_local_cnt;           /* before a parse warning's Ruby parses again */
     const uint32_t *const es = koruby_toplevel_local_syms;
     slots[0] = str; slots[1] = self_val; slots[2] = cref;   /* a parse warning may run Warning.warn */
+    (KORB_PUBLISH(c, slots + 3), korb_lit_fill(c));
     CHECK((KORB_PUBLISH(c, slots + 3), korb_flush_parse_warnings_r(c)));
     str = slots[0]; self_val = slots[1]; cref = slots[2];
     if (UNLIKELY(ast == NULL)) return (KORB_PUBLISH(c, slots), korb_raise_syntax_at(c, "syntax error in eval string", fname));
@@ -26423,9 +26396,7 @@ korb_node_gc_purge(CTX *c)
     vm->srcrange_cnt = w;
     for (uint32_t k = 0; k < vm->once_cnt; k++)   /* slots are baked into nodes: emptied, not moved */
         if (vm->once_keys[k] != NULL && korb_node_dead_p(vm->node_arena, vm->once_keys[k])) { vm->once_keys[k] = NULL; vm->once_vals[k] = 0; vm->once_nfree++; }
-    w = 0;
-    for (uint32_t k = 0; k < vm->ty_n; k++) if (!korb_node_dead_p(vm->node_arena, vm->ty_nodes[k])) vm->ty_nodes[w++] = vm->ty_nodes[k];
-    vm->ty_n = w;
+    korb_lit_sweep(vm);
     if (vm->optent_cap) {
         struct korb_optent *const old = vm->optent_tab;
         const uint32_t oc = vm->optent_cap;
@@ -26535,14 +26506,14 @@ korb_orphan_sweep(CTX *c)
     }
     free(freed);
 }
-/* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai, PGCOLD). */
+/* Units may go only when nothing walks every node at exit (a bake) or keys a side table by node (bonsai). */
 bool
 korb_node_gc_allowed(const CTX *c)
 {
 #if KORB_BONSAI_TRACE
     if (c->vm->bonsai_keys != NULL) return false;
 #endif
-    return !OPTION.baking && c->vm->pg_files_n == 0;
+    return !OPTION.baking;
 }/* CORUBY-LEGACY(m3): left:*const fb = slots + 4,  */
 
 
@@ -26570,7 +26541,7 @@ korb_eval_run(CTX *c, NODE *ast, korb_value *cur, const char *fname, korb_value 
     if (UNLIKELY(korb_frame_escaped(fb))) r = korb_close_ret(c, cur, fb, r);   /* the frame dies: close its env */
     if (UNLIKELY(r.state == KORB_RAISE)) {             /* while the eval's file is still the current one */
         cur[0] = r.value;                               /* park above the frame (slots[0] is its header): capture allocates */
-        (void)(KORB_PUBLISH(c, cur), korb_capture_backtrace(c, fb));       /* from the eval frame on, through Kernel#eval into its callers */
+        (void)korb_capture_backtrace(c, cur, fb);       /* from the eval frame on, through Kernel#eval into its callers */
         r.value = cur[0];
     }
     c->vm->cur_load_file = saved_load;
@@ -26754,6 +26725,7 @@ korb_eval_binding_core(CTX *c, korb_value *src_slot, korb_value *bind_slot,
     free(zsuper_args);
     c->vm->parse_anon_cref = false;
     c->vm->parse_cref_top = false;
+    (KORB_PUBLISH(c, slots), korb_lit_fill(c));
     const RESULT wr = (KORB_PUBLISH(c, slots), korb_flush_parse_warnings_r(c));
     free(decl); free(outer_names); free(outer_cnt);
     if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
@@ -26841,7 +26813,7 @@ korb_eval_binding_core(CTX *c, korb_value *src_slot, korb_value *bind_slot,
     /* a `return` in the string, bare or from a block of it (aimed at this eval frame): the binding's method's */
     if (UNLIKELY(er.state == KORB_RETURN && (c->return_target == NULL || c->return_target == fb))) {
         korb_value *const tgt = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
-        if (tgt == KORB_RETURN_LAMBDA_GONE) er = (KORB_PUBLISH(c, cur), korb_raise_return_lje_pub(c, er.value, 0));   /* raised in the eval frame: its backtrace below */
+        if (tgt == KORB_RETURN_LAMBDA_GONE) er = korb_raise_return_lje_pub(c, cur, er.value, 0);   /* raised in the eval frame: its backtrace below */
         else c->return_target = tgt;
     }
     if (UNLIKELY(bk != UINT32_MAX)) {
@@ -26865,7 +26837,7 @@ korb_eval_binding_core(CTX *c, korb_value *src_slot, korb_value *bind_slot,
     korb_cref_pop(c);   /* pushed unconditionally, so pop unconditionally */
     if (UNLIKELY(er.state == KORB_RAISE)) {
         cur[0] = er.value;                          /* park: capture allocates */
-        (void)(KORB_PUBLISH(c, cur), korb_capture_backtrace(c, fb));   /* from the eval frame on, through Kernel#eval into its callers */
+        (void)korb_capture_backtrace(c, cur, fb);   /* from the eval frame on, through Kernel#eval into its callers */
         er.value = cur[0];
     }
     c->vm->cur_load_file = saved_load;
@@ -26879,7 +26851,7 @@ korb_eval_binding_core(CTX *c, korb_value *src_slot, korb_value *bind_slot,
     for (uint32_t i = 0; i < ncnt; i++) {           /* write back: existing → env, new → extra hash */
         const int j = outer_levels ? -1 : korb_bind_find_x(EVAL_BIND, nsyms[i], true);
         if (j >= 0) { korb_bind_env_set(c, EVAL_BIND, (uint32_t)j, fb[i]); continue; }
-        CHECK((KORB_PUBLISH(c, fb + L + 1), korb_bind_extra_set(c, bind_slot, nsyms[i], fb[i])));
+        CHECK(korb_bind_extra_set(c, fb + L + 1, bind_slot, nsyms[i], fb[i]));
     }
     #undef EVAL_BIND
     return RESULT_OK(fb[L]);
@@ -26950,12 +26922,12 @@ korb_m_bind_eval(CTX *c, korb_value self, korb_slice a)
         if (korb_caller_pos(c, a.p - 3, &fs, &ln) && fs != 0) {
             const int len = snprintf(buf, sizeof buf, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
             if (len > 0 && (size_t)len < sizeof buf) {
-                c->slots_top = w + 3; w[2] = UNWRAP(korb_str_new(c, buf, (uint32_t)len));
+                w[2] = UNWRAP(korb_str_new(c, w + 3, buf, (uint32_t)len));
                 n = 3;
             }
         }
     }
-    c->slots_top = w + n; return korb_bi_eval_body(c, KORB_SLICE_MAKE(w, n));
+    return korb_bi_eval_body(c, w + n, KORB_SLICE_MAKE(w, n));
 }
 /* eval(src, b, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (its __FILE__ keeps it, CRuby) */
 static RESULT
@@ -27065,6 +27037,7 @@ korb_bi_eval_body_in(CTX *c, korb_slice args)
     code_repo_window(c->vm->node_arena, true);
     NODE *ast = koruby_parse_source_at(c, korb_str_ptr(s), s->len, fname, eline, false,
                                        korb_enc_name_of(c->vm, KORB_STR_ENC(sv)), 0, NULL, 0, true);   /* immortal AST; no GC */
+    (KORB_PUBLISH(c, slots), korb_lit_fill(c));
     CHECK((KORB_PUBLISH(c, slots), korb_flush_parse_warnings_r(c)));
     if (UNLIKELY(ast == NULL)) return (KORB_PUBLISH(c, slots), korb_raise_syntax_at(c, "syntax error in eval string", fname));
     korb_load_time_specialize(c, ast, repo_before, fname);   /* AOT: bind (+ compile when producing), as a loaded file */
@@ -27079,7 +27052,7 @@ korb_bi_eval_body_in(CTX *c, korb_slice args)
     memset(fb, 0, (size_t)locals * sizeof(korb_value));      /* zero its locals */
     korb_id_set(fb, korb_fid_main(0, true));            /* no file of its own: c->vm->script_name names an eval */
     fb[KORB_FLINK_OFF] = korb_flink_cur_cframe(c, fb);  /* the eval builtin's own frame: the walk goes on into its caller */
-    RESULT mr = (KORB_PUBLISH(c, cur), korb_obj_new(c, KORB_NIL));         /* fresh `main` self */
+    RESULT mr = korb_obj_new(c, cur, KORB_NIL);         /* fresh `main` self */
     if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
     fb[-1] = mr.value;                          /* self cell (base[-1]) */
     return (KORB_PUBLISH(c, slots), korb_eval_run(c, ast, cur, fname, KORB_NIL));
@@ -27283,7 +27256,7 @@ korb_bi_integer(CTX *c, korb_slice args)
         korb_value v = sv[0];
         /* a wrong-typed #to_int must not raise here: CRuby goes on to #to_str and
          * #to_i (Integer(obj) is 42 when #to_int gives "s" but #to_str gives "42") */
-        RESULT ci = korb_coerce_to_int_x(c, &v, false);   /* dispatches #to_int */
+        RESULT ci = ovr ? korb_coerce_to_int_asked(c, &v, false) : korb_coerce_to_int_x(c, &v, false);   /* dispatches #to_int; ovr: already asked */
         if (UNLIKELY(ci.state != KORB_NORMAL)) {
             if (ci.state != KORB_RAISE) return exc ? ci : RESULT_OK(KORB_NIL);   /* CRuby's rb_protect drops only the raise; #to_str / #to_i follow */
         }
@@ -27479,7 +27452,7 @@ korb_bi_string(CTX *c, korb_slice args)
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
         korb_value sv = a0;
-        const RESULT sr = korb_coerce_to_str(c, &sv);
+        const RESULT sr = ovr_rt ? korb_coerce_to_str_asked(c, &sv) : korb_coerce_to_str(c, &sv);   /* ovr_rt: already asked */
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (sr.value == KORB_TRUE) return RESULT_OK(sv);
         a0 = sv;                                          /* the probe dispatched: re-read */
@@ -27542,7 +27515,7 @@ korb_bi_float(CTX *c, korb_slice args)
     if (KORB_FLOAT_P(a0)) return RESULT_OK(a0);
     if (FIXNUM_P(a0)) return korb_float_new(c, (double)FIX2LONG(a0));
     if (KORB_BIGNUM_P(a0)) return korb_float_new(c, korb_big_to_d(a0));
-    if (KORB_RATIONAL_P(a0)) { double d; (void)korb_num_to_d(a0, &d); return korb_float_new(c, d); }
+    if (KORB_RATIONAL_P(a0)) { double d; (void)korb_num2dbl_conv(a0, &d); return korb_float_new(c, d); }
     if (KORB_STRING_P(a0)) {
         if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(a0))))   /* rb_must_asciicompat raises even with exception: false */
         {
@@ -28275,14 +28248,14 @@ korb_exc_build_with_cause(CTX *c, korb_slice args)
             korb_value *const na = slots + 1;           /* slots[0] roots the cause, na[0..n) the args, na[n..n+2) scratch */
             slots[0] = cause_val;
             for (uint32_t k = 0; k < n; k++) na[k] = KORB_SLICE_GET(args, k);
-            na[n - 1] = UNWRAP((KORB_PUBLISH(c, (na + n)), korb_hash_new(c, 4)));
+            na[n - 1] = UNWRAP(korb_hash_new(c, na + n, 4));
             const uint32_t len = VAL2HASH(KORB_SLICE_GET(args, n - 1))->len;
             for (uint32_t k = 0; k < len; k++) {
                 const KorbHash *const src = VAL2HASH(KORB_SLICE_GET(args, n - 1));   /* re-read: korb_hash_set may GC */
                 if ((int32_t)k == ci) continue;
                 na[n] = korb_hash_pairs(src)[2 * k];
                 na[n + 1] = korb_hash_pairs(src)[2 * k + 1];
-                CHECK((KORB_PUBLISH(c, (na + n + 2)), korb_hash_set(c, na[n - 1], na[n], na[n + 1])));
+                CHECK(korb_hash_set(c, na + n + 2, na[n - 1], na[n], na[n + 1]));
             }
             cause_val = slots[0];
             args = KORB_SLICE_MAKE(na, n);
@@ -28381,7 +28354,7 @@ korb_bi_raise(CTX *c, korb_slice args)
         if (fb != NULL && KORB_EXC_P(sv[0]) && VAL2EXC(sv[0])->backtrace == KORB_NIL) {   /* CRuby's is set at the raise */
             c->vm->bt_cnt = 0;
             if (VAL2EXC(sv[0])->line == 0) VAL2EXC(sv[0])->line = rline;
-            (void)korb_capture_backtrace_exc(c, sv[0], fb);
+            (void)korb_capture_backtrace(c, fb);
         }
         CHECK(korb_trace_event_at(c, KORB_TRE_RAISE, fb, fb ? fb[-1] : KORB_NIL, sv[0], rline));
         r.value = sv[0];
@@ -29105,6 +29078,7 @@ static RESULT korb_bi_cov_line_stub(CTX *c, korb_slice a) {
     NODE *const ast = koruby_parse_source(c, src, len, path, false);   /* the AST is immortal and never runs */
     vm->cov_state = st; vm->cov_stub = false; vm->cov_methods = meths; vm->cov_branches = brs;
     free(src);
+    korb_lit_fill(c);
     korb_flush_parse_warnings(c);
     if (ast == NULL || vm->cov_n != n0 + 1) {
         while (vm->cov_n > n0) { struct korb_cov_file *const f = &vm->cov_files[--vm->cov_n]; free(f->path); free(f->lines); free(f->meths); free(f->first); free(f->brs); }
@@ -29360,8 +29334,6 @@ korb_ctx_new(void)
             pthread_attr_destroy(&attr);
         }
         if (stack_addr && stack_size > 0) {
-            c->cstack_main_lo = (const char *)stack_addr;
-            c->cstack_main_hi = (const char *)stack_addr + stack_size;
             size_t margin = stack_size / 8;
             if (margin < (size_t)512 << 10) margin = (size_t)512 << 10;
             c->cstack_limit = (const char *)stack_addr + margin;
@@ -29388,8 +29360,6 @@ korb_ctx_new(void)
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_HW_CHECK"); c->vm->hw_check = e ? (uint32_t)strtoul(e, NULL, 10) : 0; }   /* see AROH_VISIT_ROOTS */
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
-    /* EXPERIMENT KORB_TYHINT; TYOBS: only a baking run (or a dump) reads the observations, a consuming run's interpreted sites paid a call each */
-    { const char *const e = getenv("KORUBY_TYHINT"); c->vm->ty_observe = e && *e && strcmp(e, "0") != 0 && (OPTION.baking || getenv("KORUBY_TYHINT_DUMP") != NULL); }
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
 #ifndef KORB_WASI
@@ -30090,7 +30060,7 @@ korb_ivar_set_alt(CTX *c, korb_value *selfp, uint32_t name, korb_value val, stru
     if (LIKELY(KORB_OBJECT_P(*selfp))) {
         const KorbObject *const o = VAL2OBJ(*selfp);
         const uint32_t before = o->shape_id;
-        RESULT r = korb_ivar_set(c, *(selfp), ID2SYM(name), val);  /* may transition/grow */
+        RESULT r = korb_ivar_set(c, KORB_REF_AT(selfp), ID2SYM(name), val);  /* may transition/grow */
         if (LIKELY(r.state == KORB_NORMAL)) {             /* refill from the (re-read) object's new shape */
             const KorbObject *const o2 = VAL2OBJ(*selfp);
             const int32_t idx = korb_shape_index(c->vm, o2->shape_id, name);
@@ -30111,7 +30081,7 @@ korb_ivar_set_alt(CTX *c, korb_value *selfp, uint32_t name, korb_value val, stru
         }
     }
     if (AROH_IS_GC_OBJECT(*selfp))   /* class / exception / container / heap object → side storage (cold) */
-        return korb_ivar_set(c, *(selfp), ID2SYM(name), val);
+        return korb_ivar_set(c, KORB_REF_AT(selfp), ID2SYM(name), val);
     return korb_raise_frozen_at(c, *selfp, line);   /* immediates are frozen (CRuby's FrozenError) */
 }
 

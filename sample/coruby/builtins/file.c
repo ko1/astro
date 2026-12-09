@@ -146,7 +146,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     korb_value sv[1];
     korb_value v = KORB_SLICE_GET(a, idx);
     if (LIKELY(KORB_STRING_P(v))) {
-        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_SLICE_SET(a, idx, v); }
+        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_REF_SET(KORB_SLICE_GET(a, idx), v); }
         CHECK(korb_path_enc_check(c, v)); return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
     }
     const char *const tname = korb_coerce_name(c, v);   /* interned: capture before any dispatch can move `v` */
@@ -166,7 +166,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     if (UNLIKELY(!KORB_STRING_P(v)))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tname);
     if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) v = UNWRAP(korb_path_to_os(c, v));
-    KORB_SLICE_SET(a, idx, v);     /* keep the coerced String where the caller reads it */
+    KORB_REF_SET(KORB_SLICE_GET(a, idx), v);     /* keep the coerced String where the caller reads it */
     CHECK(korb_path_enc_check(c, v));
     return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
 }
@@ -638,7 +638,7 @@ static RESULT korb_m_file_basename(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (UNLIKELY(cr.value != KORB_TRUE))
             return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
-        KORB_SLICE_SET(a, 1, sv_[0]);
+        KORB_REF_SET(KORB_SLICE_GET(a, 1), sv_[0]);
         KORB_PATH_ARG(c, a, 0, pv);              /* re-read: the coercion may have moved it */
     }
     if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {   /* the suffix: ASCII-compatible, no NUL */
@@ -866,7 +866,7 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value self, korb_slice a) {
                     sv[0] = cv;
                     RESULT sr = korb_send_impl(c, sv[0], korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                    if (KORB_STRING_P(sr.value)) { KORB_SLICE_SET(a, i, sr.value); break; }
+                    if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_GET(a, i), sr.value); break; }
                     if (sr.value != KORB_NIL) {
                         const char *const tn = korb_coerce_name(c, sv[0]);
                         return m == 1 ? korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tn, tn, mids[m], korb_coerce_name(c, sr.value))
@@ -982,7 +982,7 @@ static RESULT korb_file_size_of(CTX *c, korb_slice a, int mode) {
         uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
         if (plen == 0 || stat(path, &st) != 0) {
             if (query) return RESULT_OK(KORB_NIL);
-            return korb_raise_errno(c, plen == 0 ? ENOENT : errno, "stat", path);
+            return korb_raise_errno(c, plen == 0 ? ENOENT : errno, "rb_file_s_size", path);
         }
     }
     if (query && st.st_size == 0) return RESULT_OK(KORB_NIL);
@@ -1003,6 +1003,7 @@ static RESULT korb_m_file_executable_p(CTX *c, korb_value self, korb_slice a) { 
 /* File.chown / File.lchown(owner, group, *paths) — nil/-1 for "leave unchanged". */
 static RESULT korb_file_chown_impl(CTX *c, korb_slice a, const bool follow) {
     korb_value sv[1];
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 2, UINT32_MAX);   /* owner, group, *files */
     long idv[2];
     for (int k = 0; k < 2; k++) {                        /* nil → -1 (unchanged); else NUM2UIDT: #to_int, RangeError past a long */
         if (KORB_SLICE_GET(a, k) == KORB_NIL) { idv[k] = -1; continue; }
@@ -1060,7 +1061,7 @@ static RESULT korb_m_file_utime(CTX *c, korb_value self, korb_slice a) {
         KORB_PATH_ARG(c, a, i, pv);
         uint32_t plen; const char *const path = korb_str_cstr_len(pv, &plen);
         if (utimensat(AT_FDCWD, path, ts, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0)
-            return korb_raise_errno(c, errno, "utime", path);
+            return korb_raise_errno(c, errno, "apply2files", path);
         n++;
     }
     return RESULT_OK(LONG2FIX(n));
@@ -1075,7 +1076,7 @@ static RESULT korb_m_file_mkfifo(CTX *c, korb_value self, korb_slice a) {
     uint32_t plen; const char *const path = korb_str_cstr_len(pv, &plen);
     const mode_t m = (KORB_SLICE_LEN(a) >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1)))
                        ? (mode_t)FIX2LONG(KORB_SLICE_GET(a, 1)) : 0666;
-    if (mkfifo(path, m) != 0) return korb_raise_errno(c, errno, "mkfifo", path);
+    if (mkfifo(path, m) != 0) return korb_raise_errno(c, errno, "rb_file_s_mkfifo", path);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -1220,7 +1221,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; int xflags; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; bool xset; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1271,10 +1272,37 @@ static RESULT korb_open_enc_name(CTX *c, korb_value v, char *out, size_t cap) {
 
 /* mode / encoding out of one options Hash (also used for an open_args element) */
 static RESULT korb_open_bom_warn(CTX *c, const char *ename, const korb_value *link);   /* fwd */
+static RESULT korb_io_check_bt_opts(CTX *c, const char *mode, korb_value opts);   /* fwd */
+/* an encoding name in open options: an unknown one only warns and is ignored (-1), like rb_io_extract_modeenc */
+static RESULT korb_open_enc_idx(CTX *c, const char *const name, const korb_value *const link, int *const out) {
+    korb_value sv[2];
+    *out = -1;
+    if (korb_enc_index_known(c->vm, name) != UINT32_MAX) { *out = (int)korb_enc_index_for_name(c->vm, name); return RESULT_OK(KORB_NIL); }
+    bool known = false;
+    sv[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+    const RESULT nr = korb_str_new(c, name, (uint32_t)strlen(name));
+    if (nr.state == KORB_NORMAL) {
+        sv[1] = nr.value;
+        const RESULT fr = korb_send(c, sv[0], korb_intern_lit(c->vm, "__find_or_nil", 13), 0, 1, &sv[1]);
+        known = fr.state == KORB_NORMAL && fr.value != KORB_NIL;
+    }
+    if (known) { *out = (int)korb_enc_index_for_name(c->vm, name); return RESULT_OK(KORB_NIL); }
+    return korb_warn_caller_r(c, link, "Unsupported encoding %.200s ignored", name);
+}
+
+static RESULT korb_io_mode_coerce(CTX *c, korb_value *mv, char *mode, size_t cap);   /* fwd (io.c) */
+/* an Integer mode / flags goes through a C int (NUM2INT) */
+static RESULT korb_mode_int_check(CTX *c, const korb_value v) {
+    korb_sword_t n;
+    if (UNLIKELY(korb_big_over_long(v))) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (korb_to_index(v, &n) && UNLIKELY(n > INT_MAX || n < INT_MIN))
+        return korb_raise(c, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)n, n < 0 ? "small" : "big");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_open_args_hash(CTX *c, korb_value h, struct korb_open_args *o, const korb_value *link) {
     korb_value sv[1];
     sv[0] = h;                                      /* park: an encoding's #to_s and the BOM warning may GC */
-    const KorbHash *const hh = VAL2HASH(h);
+    const KorbHash *hh = VAL2HASH(h);
     bool mode_has_enc = false;
     {   /* newline: wins over the *_newline: flags; nil means not given (CRuby) */
         const int32_t nx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "newline", 7)));
@@ -1308,13 +1336,25 @@ static RESULT korb_open_args_hash(CTX *c, korb_value h, struct korb_open_args *o
             mode_has_enc = strchr(o->mode, ':') != NULL;
         }
         else if (FIXNUM_P(mv)) {
-            o->mflags = (int)FIX2LONG(mv);
+            CHECK(korb_mode_int_check(c, mv));
+            o->mflags = (int)FIX2LONG(mv); o->mset = true;
             snprintf(o->mode, sizeof o->mode, "%s", (o->mflags & O_APPEND) ? "a" : (o->mflags & 3) == O_WRONLY ? "w" : (o->mflags & 3) == O_RDWR ? "r+" : "r");
         }
+        else if (UNLIKELY(mv != KORB_NIL)) {                /* #to_str, then #to_int (rb_io_extract_modeenc); a Bignum is RangeError */
+            korb_value mv2 = mv;
+            CHECK(korb_io_mode_coerce(c, &mv2, o->mode, sizeof o->mode));
+            hh = VAL2HASH(sv[0]);                        /* #to_str / #to_int ran Ruby */
+            if (FIXNUM_P(mv2)) { o->mflags = (int)FIX2LONG(mv2); o->mset = true; }
+            else mode_has_enc = strchr(o->mode, ':') != NULL;
+        }
     }
+    CHECK(korb_io_check_bt_opts(c, o->mode, h));
     {
         const int32_t fx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
-        if (fx >= 0 && FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1])) o->xflags = (int)FIX2LONG(korb_hash_pairs(hh)[2 * fx + 1]);
+        if (fx >= 0 && (FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1]) || KORB_BIGNUM_P(korb_hash_pairs(hh)[2 * fx + 1]))) {
+            CHECK(korb_mode_int_check(c, korb_hash_pairs(hh)[2 * fx + 1]));
+            o->xflags = (int)FIX2LONG(korb_hash_pairs(hh)[2 * fx + 1]); o->xset = true;
+        }
     }
     static const struct { const char *nm; uint32_t len; } ek[] = {
         { "encoding", 8 }, { "external_encoding", 17 }, { "internal_encoding", 17 } };
@@ -1326,14 +1366,14 @@ static RESULT korb_open_args_hash(CTX *c, korb_value h, struct korb_open_args *o
         char nm[64];
         CHECK(korb_open_enc_name(c, korb_hash_pairs(VAL2HASH(sv[0]))[2 * ix + 1], nm, sizeof nm));
         if (!nm[0]) continue;
-        if (i == 2) { o->enc2 = (int)korb_enc_index_for_name(c->vm, nm); continue; }   /* internal_encoding: */
+        if (i == 2) { CHECK(korb_open_enc_idx(c, nm, link, &o->enc2)); continue; }   /* internal_encoding: */
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
         if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
-        if (colon) { *colon = '\0'; if (colon[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon + 1); }
-        o->enc = (int)korb_enc_index_for_name(c->vm, en);
+        if (colon) { *colon = '\0'; if (colon[1]) CHECK(korb_open_enc_idx(c, colon + 1, link, &o->enc2)); }
+        CHECK(korb_open_enc_idx(c, en, link, &o->enc));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1346,22 +1386,22 @@ korb_io_check_bt_opts(CTX *c, const char *mode, korb_value opts) {
     const int32_t bi = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
     const int32_t ti = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "textmode", 8)));
     if (bi < 0 && ti < 0) return RESULT_OK(KORB_NIL);
-    bool mode_b = false, mode_t = false;
+    bool fb = false, ft = false;
     for (const char *p = mode; p && *p && *p != ':'; p++) {
-        if (*p == 'b') mode_b = true;
-        else if (*p == 't') mode_t = true;
+        if (*p == 'b') fb = true;
+        else if (*p == 't') ft = true;
     }
-    /* restating the SAME kind the mode already carries is "specified twice";
-     * naming the other kind alongside it is "both ... specified" */
-    if (mode_b) return korb_raise(c, KORB_E_ARGUMENT, 0, bi >= 0 ? "binmode specified twice"
-                                                                       : "both textmode and binmode specified");
-    if (mode_t) return korb_raise(c, KORB_E_ARGUMENT, 0, ti >= 0 ? "textmode specified twice"
-                                                                       : "both textmode and binmode specified");
-    if (bi >= 0 && ti >= 0) {
-        const korb_value bv = korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1];
-        const korb_value tv = korb_hash_pairs(VAL2HASH(opts))[2 * ti + 1];
-        if (KORB_TRUTHY(bv) || KORB_TRUTHY(tv))
-            return korb_raise(c, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
+    /* rb_io_extract_modeenc: textmode: first, then binmode:; a nil value is "not given" */
+    const korb_value tv = ti >= 0 ? korb_hash_pairs(VAL2HASH(opts))[2 * ti + 1] : KORB_NIL;
+    if (tv != KORB_NIL) {
+        if (ft) return korb_raise(c, KORB_E_ARGUMENT, 0, "textmode specified twice");
+        if (fb) return korb_raise(c, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
+        if (KORB_TRUTHY(tv)) ft = true;
+    }
+    const korb_value bv = bi >= 0 ? korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1] : KORB_NIL;
+    if (bv != KORB_NIL) {
+        if (fb) return korb_raise(c, KORB_E_ARGUMENT, 0, "binmode specified twice");
+        if (ft) return korb_raise(c, KORB_E_ARGUMENT, 0, "both textmode and binmode specified");
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1400,8 +1440,8 @@ korb_io_open_args(CTX *c, korb_value opts, const char *defmode, struct korb_open
     o->bin = false;
     o->wnl = 0;
     o->iflags = -1;
-    o->mflags = -1;
-    o->xflags = -1;
+    o->mflags = -1; o->mset = false;
+    o->xflags = -1; o->xset = false;
     if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
     const int32_t ox = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "open_args", 9)));
     if (ox >= 0 && KORB_ARRAY_P(korb_hash_pairs(VAL2HASH(opts))[2 * ox + 1])) {
@@ -1428,9 +1468,10 @@ korb_io_open_args(CTX *c, korb_value opts, const char *defmode, struct korb_open
         char *ename = colon + 1;
         if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
-        if (colon2) { *colon2 = '\0'; if (colon2[1]) o->enc2 = (int)korb_enc_index_for_name(c->vm, colon2 + 1); }
-        if (*ename) o->enc = (int)korb_enc_index_for_name(c->vm, ename);
+        if (colon2) { *colon2 = '\0'; if (colon2[1]) CHECK(korb_open_enc_idx(c, colon2 + 1, link, &o->enc2)); }
+        if (*ename) CHECK(korb_open_enc_idx(c, ename, link, &o->enc));
     }
+    if (o->enc == (int)KORB_ENC_BINARY) o->enc2 = -1;   /* no transcoding from binary (rb_io_ext_int_to_encs) */
     /* CRuby's validate_enc_binmode (a "BOM|" prefix does not exempt it) */
     if (UNLIKELY(o->enc >= 0 && o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
                  (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL) && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc)))
@@ -1443,19 +1484,10 @@ static bool korb_mode_writable(const char *m) { return m[0] == 'w' || m[0] == 'a
 
 /* One optional Integer argument (length / offset), with #to_int coercion. */
 static RESULT korb_io_int_arg(CTX *c, korb_value v, bool *given, korb_sword_t *out) {
-    korb_value sv[1];
     *given = false;
     if (v == KORB_NIL) return RESULT_OK(KORB_NIL);
-    if (korb_to_index(v, out)) { *given = true; return RESULT_OK(KORB_NIL); }   /* a Fixnum, or a Bignum that still fits a long (2**63-1) */
-    if (KORB_BIGNUM_P(v)) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (!KORB_OBJECT_P(v) || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
-        return korb_raise_no_int(c, v);
-    sv[0] = v;
-    const RESULT r = korb_send(c, sv[0], korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (!FIXNUM_P(r.value))
-        return korb_raise_no_int(c, sv[0]);   /* the send may have moved v */
-    *out = FIX2LONG(r.value); *given = true;
+    CHECK(korb_num2long(c, v, out));   /* #to_int, Rational, Bignum / Float RangeError, CRuby's messages */
+    *given = true;
     return RESULT_OK(KORB_NIL);
 }
 
@@ -1486,6 +1518,16 @@ static uint32_t korb_file_pos_argc(const korb_slice a) {
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1))) n--;
     return n;
 }
+/* readers given an Integer mode: / flags: open with exactly those flags first (CRuby), so ENOTDIR etc. surface */
+static RESULT korb_read_int_flags_probe(CTX *c, const struct korb_open_args *const oa, const char *const path) {
+    if (LIKELY(!oa->mset && !oa->xset)) return RESULT_OK(KORB_NIL);
+    const int fl = (oa->mset ? oa->mflags : O_RDONLY) | (oa->xset ? oa->xflags : 0);
+    const int pfd = open(path, fl | O_CLOEXEC, 0666);
+    if (pfd < 0) return korb_raise_errno(c, errno, "rb_sysopen", path);
+    close(pfd);
+    if ((fl & O_ACCMODE) == O_WRONLY || (fl & O_ACCMODE) == O_ACCMODE) return korb_raise(c, KORB_E_IOERROR, 0, "not opened for reading");
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_m_file_read(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[2];
     (void)self;
@@ -1500,6 +1542,10 @@ static RESULT korb_m_file_read(CTX *c, korb_value self, korb_slice a) {
     struct korb_open_args oa;
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
     CHECK(korb_io_open_args(c, opts, "r", &oa, a.p + KORB_FLINK_OFF));
+    if (UNLIKELY(oa.mset || oa.xset)) {
+        uint32_t ql; const char *const qp = korb_str_cstr_len(sv[0], &ql);
+        CHECK(korb_read_int_flags_probe(c, &oa, qp));
+    }
     if (UNLIKELY(!korb_mode_readable(oa.mode))) {      /* CRuby opens first: "w" truncates, then the read fails */
         int fl;
         if (korb_io_mode_to_flags(oa.mode, &fl)) {
@@ -1626,8 +1672,22 @@ static RESULT korb_m_file_write(CTX *c, korb_value self, korb_slice a) {
      * meant to leave the rest of the file alone */
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the offset's #to_int may GC */
     CHECK((KORB_PUBLISH(c, slots + 1), korb_io_open_args(c, opts, has_off ? "r+" : "w", &oa, a.p + KORB_FLINK_OFF)));
-    if (UNLIKELY(!korb_mode_writable(oa.mode)))
+    int xbase = O_RDONLY;                              /* flags: is OR'd into the open flags first, its access bits decide writable (CRuby) */
+    bool wok = korb_mode_writable(oa.mode);
+    if (UNLIKELY(oa.xset)) {
+        if (oa.mset) xbase = oa.mflags;
+        else if (has_off && strcmp(oa.mode, "r+") == 0) xbase = O_WRONLY | O_CREAT;   /* the default with an offset */
+        else if (!korb_io_mode_to_flags(oa.mode, &xbase)) xbase = O_WRONLY;
+        const int xacc = (xbase | oa.xflags) & O_ACCMODE;
+        wok = xacc == O_WRONLY || xacc == O_RDWR;
+    }
+    if (UNLIKELY(!wok)) {      /* CRuby opens first (ENOENT), then the write fails */
+        uint32_t rl; const char *const rpath = korb_str_cstr_len(slots[0], &rl);
+        const int rfd = open(rpath, (oa.xset ? xbase : oa.mset ? oa.mflags : O_RDONLY) | (oa.xset ? oa.xflags : 0), 0666);
+        if (rfd < 0) return (KORB_PUBLISH(c, slots + 1), korb_raise_errno_enc(c, errno, "rb_sysopen", rpath, KORB_STR_ENC(slots[0])));
+        close(rfd);
         return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_IOERROR, 0, "not opened for writing"));
+    }
     slots[1] = KORB_SLICE_GET(a, 1);
     if (!KORB_STRING_P(slots[1])) {                    /* CRuby writes obj.to_s */
         RESULT sr = korb_send_sp(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
@@ -1660,10 +1720,11 @@ static RESULT korb_m_file_write(CTX *c, korb_value self, korb_slice a) {
             perm = (mode_t)FIX2LONG(korb_hash_pairs(oh)[2 * pi + 1]);
     }
     uint32_t plen; const char *path = korb_str_cstr_len(slots[0], &plen);   /* re-read: they may have moved */
-    const int oflags = (oa.mflags >= 0 ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
+    const int oflags = oa.xset ? (xbase | oa.xflags)   /* flags: ORs into the mode's own open flags (CRuby) */
+                       : (oa.mset ? oa.mflags     /* an Integer mode is used as it is (CRuby) */
                         : (O_WRONLY | O_CREAT | (oa.mode[0] == 'a' ? O_APPEND : (oa.mode[0] == 'w' ? O_TRUNC : 0))
                            | (strchr(oa.mode, 'x') != NULL ? O_EXCL : 0)))
-                       | (oa.xflags > 0 ? oa.xflags : 0);
+                       | (oa.xset ? oa.xflags : 0);
     int fd = open(path, oflags, perm);
     char pcopy[PATH_MAX]; const char *rp;
     if (fd < 0 && (rp = (KORB_PUBLISH(c, slots + 2), korb_gc_for_fd_path(c, errno, path, pcopy, sizeof pcopy))) != NULL) { path = rp; fd = open(path, oflags, perm); }
@@ -1727,20 +1788,10 @@ korb_io_line_args(CTX *c, korb_slice a, uint32_t from, struct korb_line_args *o)
     }
     if (lim != KORB_NIL) {
         korb_sword_t n2;
-        if (UNLIKELY(KORB_BIGNUM_P(lim)))
-            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
         if (FIXNUM_P(lim)) n2 = FIX2LONG(lim);
-        else if (!korb_to_index(lim, &n2)) {
-            if (!KORB_OBJECT_P(lim) || !korb_responds_to(c, lim, korb_intern_lit(c->vm, "to_int", 6)))
-                return (KORB_PUBLISH(c, slots), korb_raise_no_int(c, lim));
-            slots[0] = lim;
-            const RESULT ir = korb_send_sp(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (!FIXNUM_P(ir.value))
-                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
-            n2 = FIX2LONG(ir.value);
-        }
-        o->limit = n2 < 0 ? -1 : n2;                                   /* a negative limit means "no limit" */
+        else CHECK((KORB_PUBLISH(c, slots), korb_num2long(c, lim, &n2)));   /* rb_num2long: #to_int, Rational, CRuby's messages */
+        if (n2 > INT32_MAX) n2 = INT32_MAX;              /* no String is longer; the readers cast the limit to uint32 */
+        o->limit = n2 < 0 ? -1 : n2;                                  /* a negative limit means "no limit" */
         if (sep != KORB_UNDEF) sep = KORB_SLICE_GET(a, from);      /* from the args: re-read, the #to_int above ran Ruby */
     }
     if (sep == KORB_NIL) { o->slurp = true; slots[0] = KORB_NIL; return RESULT_OK(KORB_NIL); }
@@ -1820,6 +1871,14 @@ korb_line_next(const char *buf, size_t len, size_t *pos, const char *sep, size_t
 
 /* File.readlines(path, sep = $/, limit = nil, chomp: false) → the records. */
 /* File.binread / IO.binread — same read, but the result is ASCII-8BIT. */
+/* two-path calls (rename / link / symlink) name "(src, dst)" in the message */
+static RESULT korb_raise_errno_pair(CTX *const c, const int e, const char *const fn,
+                                    const char *const a, const char *const b) {
+    char pp[2 * 4096 + 8];
+    if (e == EEXIST) return korb_raise_errno(c, e, "syserr_fail2_in", b);   /* CRuby names only the destination */
+    snprintf(pp, sizeof pp, "(%s, %s)", a, b);
+    return korb_raise_errno(c, e, fn, pp);
+}
 /* File.rename(old, new) → 0 */
 static RESULT korb_m_file_rename(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[2];
@@ -1832,7 +1891,7 @@ static RESULT korb_m_file_rename(CTX *c, korb_value self, korb_slice a) {
     char ob[PATH_MAX], nb[PATH_MAX];                   /* stack copies: rename(2) must not see moved buffers */
     snprintf(ob, sizeof ob, "%.*s", (int)VAL2STR(sv[0])->len, korb_str_ptr(VAL2STR(sv[0])));
     snprintf(nb, sizeof nb, "%.*s", (int)VAL2STR(sv[1])->len, korb_str_ptr(VAL2STR(sv[1])));
-    if (rename(ob, nb) != 0) return korb_raise_errno(c, errno, "rename", ob);
+    if (rename(ob, nb) != 0) return korb_raise_errno_pair(c, errno, "rb_file_s_rename", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -1866,6 +1925,7 @@ static RESULT korb_io_lines_mode_check(CTX *c, korb_slice a, const char *path) {
     CHECK((KORB_PUBLISH(c, slots), korb_io_open_args(c, last, "r", &oa, a.p + KORB_FLINK_OFF)));
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);
+    if (UNLIKELY(oa.mset || oa.xset)) CHECK((KORB_PUBLISH(c, slots), korb_read_int_flags_probe(c, &oa, pb)));
     if (UNLIKELY(oa.iflags >= 0) && korb_mode_readable(oa.mode)) {   /* O_NOFOLLOW and the like: the open itself must fail */
         const int pfd = open(pb, oa.iflags & ~(O_TRUNC | O_CREAT), 0666);
         if (pfd < 0) return (KORB_PUBLISH(c, slots), korb_raise_errno(c, errno, "rb_sysopen", pb));
@@ -2208,7 +2268,7 @@ static RESULT korb_m_file_link(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_file_path_arg(c, &nv)); sv[1] = nv;
     if (!korb_file_pathbuf(c->vm, sv[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, sv[1], nb, sizeof nb))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
-    if (link(ob, nb) != 0) return korb_raise_errno(c, errno, "link", ob);
+    if (link(ob, nb) != 0) return korb_raise_errno_pair(c, errno, "rb_file_s_link", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.symlink(old, new) → 0 (symbolic link). */
@@ -2221,7 +2281,7 @@ static RESULT korb_m_file_symlink(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_file_path_arg(c, &nv)); sv[1] = nv;
     if (!korb_file_pathbuf(c->vm, sv[0], ob, sizeof ob) || !korb_file_pathbuf(c->vm, sv[1], nb, sizeof nb))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
-    if (symlink(ob, nb) != 0) return korb_raise_errno(c, errno, "symlink", ob);
+    if (symlink(ob, nb) != 0) return korb_raise_errno_pair(c, errno, "rb_file_s_symlink", ob, nb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.readlink(path) → the symlink's target. */
@@ -2232,7 +2292,7 @@ static RESULT korb_m_file_readlink(CTX *c, korb_value self, korb_slice a) {
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
     const ssize_t n = readlink(pb, buf, sizeof buf - 1);
-    if (n < 0) return korb_raise_errno(c, errno, "readlink", pb);
+    if (n < 0) return korb_raise_errno(c, errno, "rb_readlink", pb);
     return korb_str_new(c, buf, (uint32_t)n);
 }
 static RESULT korb_time_make_ns(CTX *c, korb_value cls, double sec_int, long nsec, bool utc);   /* fwd (time.c, same TU) */
@@ -2490,7 +2550,7 @@ static RESULT korb_file_time_impl(CTX *c, korb_slice a, int which) {
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
     struct stat st;
-    if (stat(pb, &st) != 0) return korb_raise_errno(c, errno, "stat", pb);
+    if (stat(pb, &st) != 0) return korb_raise_errno(c, errno, which == 0 ? "rb_file_s_atime" : which == 1 ? "rb_file_s_ctime" : "rb_file_s_mtime", pb);
     const struct timespec ts = which == 0 ? st.st_atim : which == 1 ? st.st_ctim : st.st_mtim;
     /* the sub-second part is what File.mtime "with microseconds" checks */
     return korb_time_make_ns(c, korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4)),
@@ -2503,9 +2563,9 @@ static RESULT korb_m_file_truncate(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_file_path_arg(c, &pv)); (void)(pv);
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into String");
-    const korb_value lv = KORB_SLICE_GET(a, 1);
-    if (!FIXNUM_P(lv)) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    if (truncate(pb, (off_t)FIX2LONG(lv)) != 0) return korb_raise_errno(c, errno, "truncate", pb);
+    korb_sword_t len;
+    CHECK(korb_num2long(c, KORB_SLICE_GET(a, 1), &len));   /* NUM2OFFT */
+    if (truncate(pb, (off_t)len) != 0) return korb_raise_errno(c, errno, "rb_file_s_truncate", pb);
     return RESULT_OK(LONG2FIX(0));
 }
 /* File.absolute_path?(path) → true iff `path` is an absolute path. */
@@ -2740,7 +2800,7 @@ static RESULT korb_dir_list(CTX *c, korb_slice a, bool with_dots) {
     DIR *d = opendir(path);
     char pcopy[PATH_MAX]; const char *rp;
     if (!d && (rp = (KORB_PUBLISH(c, slots), korb_gc_for_fd_path(c, errno, path, pcopy, sizeof pcopy))) != NULL) { path = rp; d = opendir(path); }
-    if (!d) return (KORB_PUBLISH(c, slots), korb_raise_errno(c, errno, "opendir", path));
+    if (!d) return (KORB_PUBLISH(c, slots), korb_raise_errno(c, errno, "dir_initialize", path));
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, 16)));
     korb_ref arr = KORB_REF_AT(&slots[0]);
     /* names come from the OS: the `encoding:` option (or the locale) says what
@@ -2761,7 +2821,7 @@ static RESULT korb_m_dir_chroot(CTX *c, korb_value self, korb_slice a) {
     RESULT err; const char *path = korb_path_arg(c, a, &err); if (!path) return err;
     char pb[PATH_MAX];
     snprintf(pb, sizeof pb, "%s", path);               /* stack copy: chroot(2) after any GC */
-    if (chroot(pb) != 0) return korb_raise_errno(c, errno, "chroot", pb);
+    if (chroot(pb) != 0) return korb_raise_errno(c, errno, "dir_s_chroot", pb);
     return RESULT_OK(LONG2FIX(0));
 }/* CORUBY-LEGACY(m3): cursor-io */
 
@@ -2968,9 +3028,10 @@ static RESULT korb_m_dir_path(CTX *c, korb_value self, korb_slice a) {
  * #to_s, which is Object's. */
 static RESULT korb_m_dir_inspect(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
-    (void)a; korb_value *slots = c->slots_top; /* CORUBY-LEGACY(m3): hand */
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    (void)a;
     const korb_value pv = korb_ivar_get(c, self, ID2SYM(korb_dir_path_id(c)));
-    if (!KORB_STRING_P(pv)) return korb_send_impl(c, self, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL, NULL);
+    if (!KORB_STRING_P(pv)) return korb_send_impl_sp(c, slots, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
     char nm[192];
     korb_cvar_class_name(c, korb_dispatch_class(c, self), nm, sizeof nm);
     slots[0] = pv;                                   /* root the path across the alloc below */
@@ -3046,7 +3107,7 @@ static RESULT korb_m_dir_i_children(CTX *c, korb_value self, korb_slice a) {
  * separate. */
 struct korb_glob {
     CTX *c;
-    korb_value arr;                     /* the result array (rooted by the caller) */
+    korb_ref arr;                     /* the result array (rooted by the caller) */
     int fnm;                           /* fnmatch(3) flags */
     bool dotmatch;
     const char *base;                  /* "" = the process cwd */
@@ -3492,7 +3553,7 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_slice a,
     if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return (KORB_PUBLISH(c, slots), korb_ary_new(c, 0)); }
 
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, 8)));
-    struct korb_glob g = { c, slots[0], 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
+    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     /* FNM_CASEFOLD does nothing in Dir.glob on Linux (CRuby: only on case-insensitive filesystems) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;           /* no FNM_DOTMATCH → '*' skips a leading '.' */
@@ -3569,7 +3630,7 @@ static RESULT korb_m_dir_chdir(CTX *c, korb_value self, korb_slice a,
     RESULT err; const char *path = korb_path_arg(c, a, &err); if (!path) return err;
     char old[8192];
     if (block != NULL && !getcwd(old, sizeof old)) old[0] = '\0';
-    if (chdir(path) != 0) return korb_raise_errno(c, errno, "chdir", path);
+    if (chdir(path) != 0) return korb_raise_errno(c, errno, block != NULL ? "dir_chdir0" : "chdir_path", path);
     if (block == NULL) return RESULT_OK(LONG2FIX(0));
     sv[0] = KORB_SLICE_GET(a, 0);   /* block arg = the path String itself (no re-alloc — str_new from the arg's interior would use a moved pointer) */
     RESULT br = korb_block_yield(c, block, def_env, &sv[0], 1, captured_self);
@@ -3582,6 +3643,7 @@ static RESULT korb_m_dir_chdir(CTX *c, korb_value self, korb_slice a,
  * the previous directory afterwards and returns the block's value. */
 static RESULT korb_m_dir_fchdir(CTX *c, korb_value self, korb_slice a,
                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, 1);
     (void)self;
     korb_sword_t fd = -1;
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || !korb_to_index(KORB_SLICE_GET(a, 0), &fd)))
@@ -3685,7 +3747,6 @@ void korb_init_file(CTX *c) {
     korb_class_def_cfn(c, sv[2], "world_writable?", korb_m_stat_wwritable_p, 0);
     korb_class_def_cfn(c, sv[2], "zero?",     korb_m_stat_zero_p,   0);
     korb_class_def_cfn(c, sv[2], "owned?",    korb_m_stat_owned_p,  0);
-    korb_class_def_cfn(c, sv[2], "grouped?",  korb_m_stat_grouped_p, 0);
     korb_class_def_cfn(c, sv[2], "grpowned?", korb_m_stat_grouped_p, 0);
     korb_class_def_cfn(c, sv[2], "initialize", korb_m_stat_initialize, 1);
     korb_class_def_cfn(c, sv[2], "<=>",       korb_m_stat_spaceship, 1);

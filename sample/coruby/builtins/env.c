@@ -3,7 +3,7 @@
  * Included into korb_runtime.c after math.c, so it shares its static helpers
  * (korb_def_modfunc_vis, korb_str_cstr_len, UNWRAP/CHECK, ...). */
 
-extern char **environ;/* CORUBY-LEGACY(m3): left: slots[park] = v, | orb_send(c, slots + park + 1,;cursor-io */
+extern char **environ;/* CORUBY-LEGACY(m3): left: slots[park] = v, | coerce_p(c, slots + park + 1,;cursor-io */
 
 
 /* arg → a NUL-terminated env name, coercing with #to_str.  The (possibly
@@ -14,15 +14,17 @@ static bool korb_env_coerce_at(CTX *c, const uint32_t park, korb_value v, RESULT
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (UNLIKELY(!KORB_STRING_P(v))) {
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (AROH_IS_GC_OBJECT(v) && korb_responds_to(c, v, to_str)) {
-            slots[park] = v;
+        slots[park] = v;
+        const bool asked = AROH_IS_GC_OBJECT(v) && korb_responds_to_coerce_p(c, slots + park + 1, &slots[park], to_str);
+        v = slots[park];
+        if (asked) {
             const RESULT r = korb_send_sp(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
-            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise_conv_mismatch(c, slots[park], r.value, "String", "to_str")); return false; }
+            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
             v = r.value;
         }
         if (UNLIKELY(!KORB_STRING_P(v))) {
-            *err = (KORB_PUBLISH(c, slots + park), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v)));
+            *err = korb_raise(c, slots + park, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
             return false;
         }
     }
@@ -36,12 +38,12 @@ ARO_BORROW static const char *korb_env_check_at(CTX *c, const uint32_t park, RES
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     const korb_value v = slots[park];
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v)))) {   /* UTF-16 / ISO-2022-JP: not an OS string */
-        *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise(c, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
-                          park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v))));
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: ASCII incompatible encoding: %s",
+                          park == 1 ? "value" : "name", korb_enc_name_of(c->vm, KORB_STR_ENC(v)));
         return NULL;
     }
     if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(v)), '\0', VAL2STR(v)->len) != NULL)) {   /* park 1 is the value of ENV[]= */
-        *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise(c, KORB_E_ARGUMENT, 0, "bad environment variable %s: contains null byte", park == 1 ? "value" : "name"));
+        *err = korb_raise(c, slots + park + 1, KORB_E_ARGUMENT, 0, "bad environment variable %s: contains null byte", park == 1 ? "value" : "name");
         return NULL;
     }
     err->state = KORB_NORMAL;
@@ -72,8 +74,8 @@ ARO_BORROW static const char *korb_env_value_arg(CTX *c, korb_value v, RESULT *e
  * The bytes are copied before any of that runs, so the caller's environ /
  * getenv pointer is not held across it.  sp[0..] is scratch and holds the
  * result. */
-static RESULT korb_env_str_new(CTX *c, const char *p, uint32_t len) {
-    const RESULT r = korb_ext_str_new(c, p, len, c->vm->enc_locale);
+static RESULT korb_env_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len) {
+    const RESULT r = korb_ext_str_new(c, sp, p, len, c->vm->enc_locale);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* CRuby: every ENV name / value is frozen */
     return r;
@@ -291,6 +293,8 @@ static RESULT korb_m_env_class(CTX *c, korb_value self, korb_slice a) {
 /* Define the top-level ARGV array (the script's command-line arguments) and $0.
  * Called from main once the args are known. */
 void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     korb_value *slots = c->slots;
     slots[0] = (KORB_PUBLISH(c, slots), korb_ary_new(c, (uint32_t)(n > 0 ? n : 1))).value;
     korb_ref arr = KORB_REF_AT(&slots[0]);
