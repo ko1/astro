@@ -6,8 +6,8 @@
 1. [P1][L] H を 1 つにする PGO（観測を H に混ぜ、Hopt・PGSD・hopt_index.txt を消す。設計 ~/ruby/src/trials/2026-12-07-astro-pgo-design/README.md）を試作 → agent h1proto
 2. [P1][M] coruby を作り直す（型名の node.def、@eval_seq の astrogen 移し）→ agent coruby-resync
 3. [P2] codex レビューの残り 2〜5（下の項）は 1 の後にもう一度レビューする（前提が変わるため、それまで着手しない）
-4. [P1][S] KORUBY_POOL=0 の警告 15 と AOT の module 本体 compile-miss（888 行付近の項）→ agent pool0fix
-5. 【12/09 bugfix1209 で両方直した（branch、lead の監査待ち）】[P1] 不具合: AOT の compile-miss がまれに出る件（下の 2026-12-08 lead の項）、require したファイルのトップレベルのブロックの Proc の生リンク（健全性の節）→ agent bugfix1209
+4. 【12/09 済み（merge）、残り: POOL=0 の make test → agent pool0gate】[P1][S] KORUBY_POOL=0 の警告 15 と AOT の module 本体 compile-miss。警告は 12/08 の korb_flink 型化で既に 0。compile-miss の原因はハッシュでなく loader-only の織り込み（_desc が無い）で、POOL=0 の node_head.h に `#undef ASTRO_NODEHEAD_POOL` を出して直した。記録 ~/ruby/src/trials/2026-12-09-koruby-pool0-fix/README.md
+5. 【12/09 済み、merge 2f91b2f00（optcarrot.sh の共有 bundle が原因、Proc は深さ 1 だけ。残り: 入れ子のトップレベルのブロック、他の tools の /tmp 共有パス）】[P1] 不具合: AOT の compile-miss がまれに出る件（下の 2026-12-08 lead の項）、require したファイルのトップレベルのブロックの Proc の生リンク（健全性の節）→ agent bugfix1209
 
 **[P1] user 依頼（2026-12-08）: 「1、2、4、5、6を最優先でTodo に書いて、さっさと進めてください」** — 12/08 に決めた設計の変更の残り（最優先）:
 1. 【12/08 済み 8f5f7132d】[P1][M] `uint32_t line` / `uint64_t flink` を型（`korb_line` / `korb_flink`）にし、koruby_gen.rb の名前での特別扱い（`self.name == 'line'` / `'flink'`）を OPERAND_TYPES の表に移す（user「名前だと被るかもしれないからねえ」）。pool / 非 pool の両方（KORUBY_POOL=0 は論文用に残す）。→ agent typed-lf

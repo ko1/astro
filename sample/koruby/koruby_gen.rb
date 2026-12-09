@@ -93,6 +93,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
     self.class::Node.new($1, $2, option)
   end
 
+  # Without holes there is no _desc and no relocation to weave from: node.h's pool-mode switch must not stay on.
+  def build_head = self.class::Node.pool_mode? ? super : "#{super}\n#undef ASTRO_NODEHEAD_POOL\n"
+
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
 
