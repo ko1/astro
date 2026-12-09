@@ -27,6 +27,7 @@
  *    ├ 受け手の klass 語が ic->klass と一致し入口あり → korb_invoke_entry_ic（node.h, inline）→ 呼び先の入口 SD
  *    └ korb_send_alt（外れ側、全サイトで 1 つ）
  *        ├ 型札で当たり: 組み込みの受け手の Ruby メソッド → korb_send_entry_hit / C メソッド → korb_send_cfunc_hit
+ *        ├ 多相（pmulti）の地点の 2〜4 個目のクラス: ic->more（entry 1〜3）→ korb_ptab_call。5 個目からは vm->ptab
  *        └ korb_send_cached: 鍵（受け手の klass 語）の比較 1 回のあと、ic の
  *            種類で呼び方を選ぶ（C メソッド、Klass.new = korb_new_with_init、省略可能引数 =
  *            korb_invoke_opt、define_method = korb_invoke_dm_simple、attr_writer、kw の既定値、private / protected =
@@ -139,6 +140,10 @@ korb_send_new_hit(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uin
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_refno(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                 struct korb_inlcache *ic, korb_value caller_self);   /* fwd */
+static inline const struct korb_ic_ent *
+korb_ic_more_at(const struct korb_ic_ent *more, korb_value klass, uint32_t mid, uint32_t argc);   /* fwd */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, struct korb_method *m, struct Node *body);   /* fwd */
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
@@ -150,6 +155,12 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_
             if (ic->ekey != KORB_IC_NONE) return korb_send_entry_hit(c, slots, ic, argc, mid);   /* an immediate's Ruby method */
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
+    }
+    if (ic->more != NULL && LIKELY(c->refinements == KORB_NIL)) {   /* a pmulti site's entries 1-3 before korb_send_cached's key */
+        const korb_value recv = slots[-(korb_sword_t)argc - 1];
+        const korb_value k = LIKELY(AROH_IS_GC_OBJECT(recv)) ? korb_hdr_klass(recv) : c->vm->sdi_cls[recv & 63u];
+        const struct korb_ic_ent *const e = korb_ic_more_at(ic->more, k, mid, argc);
+        if (e != NULL) return korb_ptab_call(c, slots, mid, flink, argc, e->m, e->body);
     }
     if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
     if (UNLIKELY(ic->kind == KORB_IC_REFNO)) return korb_send_refno(c, slots, mid, flink, argc, ic, caller_self);
@@ -204,37 +215,82 @@ korb_ptab_find(const CTX *const c, const struct korb_inlcache *const ic, const k
     const struct korb_ptab_ent *const e = korb_ptab_slot(vm, ic, klass);
     return (e->serial == vm->method_serial && e->ic == ic && e->klass == klass && e->mid == mid && e->argc == argc) ? e : NULL;
 }
+/* a pmulti site's entries 1-3 (ic->more): the first three other classes since the last flush, which is also what keeps
+ * them current (as entry 0); the rest go to vm->ptab.  Filled only outside refinements, so a hit needs none in scope. */
+static inline const struct korb_ic_ent *
+korb_ic_more_at(const struct korb_ic_ent *const more, const korb_value klass, const uint32_t mid, const uint32_t argc)
+{
+    const uint64_t key = KORB_IC_ENT_KEY(mid, argc);
+    for (uint32_t i = 0; i < KORB_IC_MORE; i++)
+        if (more[i].klass == klass && more[i].key == key) return &more[i];
+    return NULL;
+}
+static bool
+korb_ic_more_put(struct korb_vm *const vm, struct korb_inlcache *const ic, const korb_value klass, struct korb_method *const m,
+                 const korb_value def_class, const uint32_t mid, const uint32_t argc, struct Node *const body)
+{
+    if (ic->reg_next == KORB_IC_NOREG || ic->reg_next == NULL) return false;   /* only a listed cache is flushed */
+    struct korb_ic_ent *more = ic->more;
+    if (more == NULL) {
+        if ((more = malloc(KORB_IC_MORE * sizeof *more)) == NULL) return false;
+        for (uint32_t i = 0; i < KORB_IC_MORE; i++) more[i].klass = KORB_IC_NONE;
+        ic->more = more;
+    }
+    for (uint32_t i = 0; i < KORB_IC_MORE; i++) {
+        if (more[i].klass != KORB_IC_NONE) continue;
+        more[i] = (struct korb_ic_ent){ .klass = klass, .key = KORB_IC_ENT_KEY(mid, argc), .m = m, .def_class = def_class, .body = body };
+        return true;
+    }
+    return false;   /* full: kept as they are (a profile reads the first four classes) */
+}
 /* the pair a miss resolved, kept when a call can go straight to it (the entry for this argc, or a C method taking it)
- * as an instance cache hit would; marked looked, so a change of it bumps method_serial */
-static const struct korb_ptab_ent *
-korb_ptab_put(CTX *const c, const struct korb_inlcache *const ic, const korb_value klass, struct korb_method *const m,
-              const korb_value def_class, const uint32_t mid, const uint32_t argc, const korb_value *const slots, const bool bare)
+ * as an instance cache hit would: in the site's own entries, then vm->ptab; marked looked, so a change of it flushes */
+static bool
+korb_ptab_put(CTX *const c, struct korb_inlcache *const ic, const korb_value klass, struct korb_method *const m,
+              const korb_value def_class, const uint32_t mid, const uint32_t argc, const korb_value *const slots, const bool bare,
+              struct Node **const body_out)
 {
     struct korb_vm *const vm = c->vm;
     if (!KORB_CLASS_P(klass) || (m->visibility != 0 && !bare) || (vm->trace_mask & KORB_TRE_CFUNCS) ||
-        (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL)) return NULL;
+        (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL)) return false;
     struct Node *body = NULL;
     if (argc != 0 && korb_kwargs_hash_p(slots[-1])) {   /* a keywords site: no entry (korb_ic_kwsite) */
     } else if (m->simple_entry != NULL && argc == (uint32_t)m->params_cnt) body = m->simple_entry;
     else if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) body = m->opt_entries[argc - m->req_cnt];
     if (body == NULL && !(m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) && !(bare && m->uses_block)))
-        return NULL;
-    if (vm->ptab == NULL && (vm->ptab = calloc(KORB_PTAB_N, sizeof *vm->ptab)) == NULL) return NULL;
+        return false;
+    *body_out = body;
     korb_mid_looked(vm, mid); korb_class_mark_looked(klass, mid);
+    if (c->refinements == KORB_NIL && korb_ic_more_put(vm, ic, klass, m, def_class, mid, argc, body)) return true;
+    if (vm->ptab == NULL && (vm->ptab = calloc(KORB_PTAB_N, sizeof *vm->ptab)) == NULL) return false;
     struct korb_ptab_ent *const e = korb_ptab_slot(vm, ic, klass);
     e->serial = vm->method_serial; e->ic = ic; e->klass = klass; e->m = m; e->def_class = def_class; e->body = body;
     e->mid = mid; e->argc = argc;
-    return e;
+    return true;
 }
 static __attribute__((noinline, no_stack_protector)) RESULT
-korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_ptab_ent *const e)
+korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, struct korb_method *const m, struct Node *const body)
 {
-    if (e->body == NULL) return korb_cfunc_call(c, slots, mid, flink, argc, e->m);
+    if (body == NULL) return korb_cfunc_call(c, slots, mid, flink, argc, m);
     if (argc != 0) korb_kwargs_unmark_pos(c, slots, &slots[-1]);
-    korb_id_set(slots - argc, (korb_value)((uintptr_t)e->m | KORB_FID_METHOD));
-    const RESULT r = (*e->body->head.dispatcher)(c, e->body, slots);
+    korb_id_set(slots - argc, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
+    const RESULT r = (*body->head.dispatcher)(c, body, slots);
     if (LIKELY(r.state == KORB_NORMAL)) return r;
     return korb_call_ret_cold_e(c, r, slots, argc);
+}
+/* a pmulti site's other class: its own entries, then vm->ptab */
+static inline bool
+korb_poly_find(const CTX *const c, const struct korb_inlcache *const ic, const korb_value klass, const uint32_t mid, const uint32_t argc,
+               struct korb_method **const m_out, struct Node **const body_out)
+{
+    if (ic->more != NULL && LIKELY(c->refinements == KORB_NIL)) {
+        const struct korb_ic_ent *const e = korb_ic_more_at(ic->more, klass, mid, argc);
+        if (e != NULL) { *m_out = e->m; *body_out = e->body; return true; }
+    }
+    const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, klass, mid, argc);
+    if (pe == NULL) return false;
+    *m_out = pe->m; *body_out = pe->body;
+    return true;
 }
 
 /* `key` is another class than a live instance cache's and reaches the cached method itself (a base class's method on the
@@ -265,8 +321,8 @@ korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint
         /* writes the word; a class without its metaclass gets one in korb_send_cached_full */
         if (UNLIKELY(key == KORB_NIL) && AROH_IS_GC_OBJECT(recv) && !KORB_CLASS_P(recv)) key = korb_dispatch_class(c, recv);
         if (ic->pmulti && ic->klass != key && key != KORB_NIL) {   /* a polymorphic site's other class */
-            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key, mid, argc);
-            if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);
+            struct korb_method *pm; struct Node *pb;
+            if (korb_poly_find(c, ic, key, mid, argc, &pm, &pb)) return korb_ptab_call(c, slots, mid, flink, argc, pm, pb);
         }
         if ((ic->klass == key && key != KORB_NIL) || korb_ic_same_method(c, ic, key, mid)) {
             if (LIKELY(ic->kind == KORB_IC_INSTANCE)) {
@@ -500,8 +556,9 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink,
     }
     if (ic->kind == KORB_IC_INSTANCE && ic->klass != KORB_IC_NONE && ic->klass != klass && ic->m != m &&
         (!korb_site_refined(c) || korb_refsite_plain_p(c, mid, m))) {   /* another class, another method (REFSITE: a refined site's only if plain) */
-        const struct korb_ptab_ent *const pe = ic->pmulti ? korb_ptab_put(c, ic, klass, m, def_class, mid, argc, slots, false) : NULL;
-        if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);   /* the cache keeps its class */
+        struct Node *pb;
+        if (ic->pmulti && korb_ptab_put(c, ic, klass, m, def_class, mid, argc, slots, false, &pb))
+            return korb_ptab_call(c, slots, mid, flink, argc, m, pb);   /* the cache keeps its class */
         ic->pmulti = 1;   /* the first such change refills: a site whose class changed for good gets its fast path back */
     }
     const bool refsite = korb_site_refined(c);
@@ -1438,8 +1495,8 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, s
         if (UNLIKELY(!KORB_CLASS_P(key) || (vm->trace_mask & KORB_TRE_CFUNCS)))   /* C methods traced: korb_call_impl reaches korb_dispatch_method */
             return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
         if (ic->pmulti) {   /* a polymorphic site's other class, as korb_send_cached */
-            const struct korb_ptab_ent *const pe = korb_ptab_find(c, ic, key, mid, argc);
-            if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);
+            struct korb_method *pm; struct Node *pb;
+            if (korb_poly_find(c, ic, key, mid, argc, &pm, &pb)) return korb_ptab_call(c, slots, mid, flink, argc, pm, pb);
         }
         if (korb_ic_same_method(c, ic, key, mid)) {   /* another class reaching the cached method: keep the key */
             if (LIKELY(ic->ekey != KORB_IC_NONE)) return korb_invoke_entry_ic_c(c, slots, ic, argc);
@@ -1448,8 +1505,9 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, s
             def_class = KORB_NIL;
             m = korb_mcache_find(vm, key, mid, &def_class);
             if (m != NULL && ic->kind == KORB_IC_INSTANCE && ic->klass != KORB_IC_NONE && ic->klass != key && ic->m != m) {
-                const struct korb_ptab_ent *const pe = ic->pmulti ? korb_ptab_put(c, ic, key, m, def_class, mid, argc, slots, true) : NULL;
-                if (pe != NULL) return korb_ptab_call(c, slots, mid, flink, argc, pe);
+                struct Node *pb;
+                if (ic->pmulti && korb_ptab_put(c, ic, key, m, def_class, mid, argc, slots, true, &pb))
+                    return korb_ptab_call(c, slots, mid, flink, argc, m, pb);
                 ic->pmulti = 1;
             }
             ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
