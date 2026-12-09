@@ -1189,14 +1189,14 @@ astro_cs_compile(NODE *entry, const char *file)
 // astro_cs_build: compile all SD_*.c → all.so
 // ---------------------------------------------------------------------------
 
-static void
+static bool
 astro_cs_build_target(const char *extra_cflags, const char *target)
 {
 #if ASTRO_CS_NO_DLOPEN
     // No subprocesses and nothing to dlopen: the emitted SD_*.c are picked up
     // by the host toolchain after the run (see the sample's wasm build).
     (void)extra_cflags; (void)target;
-    return;
+    return true;
 #else
     char makefile_path[ASTRO_CS_PATH_MAX];
     astro_cs_path(makefile_path, sizeof(makefile_path),
@@ -1219,7 +1219,7 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     FILE *fp = fopen(makefile_path, "w");
     if (!fp) {
         fprintf(stderr, "astro_cs_build: cannot create Makefile\n");
-        return;
+        return false;
     }
 
     fprintf(fp, "CC ?= gcc\n");
@@ -1391,11 +1391,12 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     if (ret != 0) {
         fprintf(stderr, "astro_cs_build: make failed (exit %d)\n", ret);
     }
+    return ret == 0;
 #endif
 }
 
-void
-astro_cs_build(const char *extra_cflags)
+bool
+astro_cs_build_ok(const char *extra_cflags)
 {
 #if ASTRO_LOADER_SUPPORTED
     // Record the store's kind before the make: a consumer must not read a
@@ -1415,12 +1416,17 @@ astro_cs_build(const char *extra_cflags)
     // loader-only store has no other code, so they are not optional there.
     const char *patch = getenv("ASTRO_CS_PATCH");
     if (astro_cs_loader_only || (patch && patch[0] && strcmp(patch, "0") != 0))
-        astro_cs_build_target(extra_cflags, "all.so patch");
-    else
-        astro_cs_build_target(extra_cflags, "all.so");
+        return astro_cs_build_target(extra_cflags, "all.so patch");
+    return astro_cs_build_target(extra_cflags, "all.so");
 #else
-    astro_cs_build_target(extra_cflags, "all.so");
+    return astro_cs_build_target(extra_cflags, "all.so");
 #endif
+}
+
+void
+astro_cs_build(const char *extra_cflags)
+{
+    (void)astro_cs_build_ok(extra_cflags);
 }
 
 // Compile SD_*.c → o/*.o in parallel WITHOUT linking all.so.  For exe builds
@@ -1431,18 +1437,18 @@ astro_cs_build(const char *extra_cflags)
 void
 astro_cs_build_objs(const char *extra_cflags)
 {
-    astro_cs_build_target(extra_cflags, "objs");
+    (void)astro_cs_build_target(extra_cflags, "objs");
 }
 
 // ---------------------------------------------------------------------------
 // astro_cs_reload: close and reopen all.so
 // ---------------------------------------------------------------------------
 
-void
-astro_cs_reload(void)
+bool
+astro_cs_reload_ok(void)
 {
 #if ASTRO_CS_NO_DLOPEN
-    return;   // nothing was built in-process; the static table is fixed at link
+    return true;   // nothing was built in-process; the static table is fixed at link
 #else
     // Don't dlclose the old handle — previously specialized nodes may still
     // hold function pointers into it.  We also can't just re-dlopen
@@ -1474,7 +1480,7 @@ astro_cs_reload(void)
         // EXDEV (cross-filesystem) fallback: copy.
         char cmd[ASTRO_CS_PATH_MAX * 2 + 16];
         snprintf(cmd, sizeof(cmd), "cp -f %s %s", all_path, gen_path);
-        if (system(cmd) != 0) return;
+        if (system(cmd) != 0) return false;
     }
 
     void *new_handle = dlopen(gen_path, RTLD_LAZY);
@@ -1495,7 +1501,14 @@ astro_cs_reload(void)
         fprintf(stderr, "astro_cs_reload: dlopen failed for %s: %s\n",
                 gen_path, err ? err : "(no dlerror)");
     }
+    return new_handle != NULL;
 #endif
+}
+
+void
+astro_cs_reload(void)
+{
+    (void)astro_cs_reload_ok();
 }
 
 // ---------------------------------------------------------------------------

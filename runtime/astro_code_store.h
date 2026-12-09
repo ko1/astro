@@ -38,6 +38,8 @@ void astro_cs_compile(NODE *entry, const char *file);
 // Build all SD_*.c in store_dir into all.so (make -j).
 // extra_cflags: additional compiler flags (e.g., Ruby include paths). Can be NULL.
 void astro_cs_build(const char *extra_cflags);
+// The same, false when the Makefile could not be written or make failed.
+bool astro_cs_build_ok(const char *extra_cflags);
 
 // Compile SD_*.c → o/*.o in parallel without linking all.so — for exe builds
 // that link the objects themselves.  Environment CC / CFLAGS override the
@@ -46,6 +48,8 @@ void astro_cs_build_objs(const char *extra_cflags);
 
 // Reload all.so (dlclose + dlopen). Use after build to apply immediately.
 void astro_cs_reload(void);
+// The same, false when the new all.so could not be opened.
+bool astro_cs_reload_ok(void);
 
 // Register a secondary "preload" shared object whose SD_<hash> symbols are
 // searched as a fallback when the primary all.so does not provide them.  This
