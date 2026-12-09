@@ -1140,7 +1140,7 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
     if (block == NULL) {                              /* → Enumerator over the range's elements */
-        if (SELF_RANGE->rend == KORB_NIL) {           /* endless: a lazy-sized Enumerator (Infinity), not to_a */
+        if (SELF_RANGE->rend == KORB_NIL || korb_range_endless_p(SELF_RANGE)) {   /* endless / too long: a lazy-sized Enumerator, not to_a */
             slots[0] = KORB_REF_GET(self);
             slots[1] = ID2SYM(korb_intern_lit(c->vm, "map", 3));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
@@ -2019,7 +2019,7 @@ static RESULT korb_m_range_reject(CTX *c, korb_value *slots, korb_ref self, korb
 
 static RESULT korb_m_range_find(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
-    if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "find", a, block, def_env, captured_self);
+    if (UNLIKELY(block != NULL && korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "find", a, block, def_env, captured_self);   /* no block: the enumerator below, named find / detect */
     if (UNLIKELY(block == NULL)) {
         slots[0] = KORB_REF_GET(self);
         { const char *const nm = korb_enum_called_name(c, slots[0], "find"); slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm))); }

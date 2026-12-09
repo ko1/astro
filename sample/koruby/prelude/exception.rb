@@ -452,6 +452,7 @@ class Object
   # #size is the receiver's — except for the predicate-driven ones, where how
   # many elements survive is not knowable up front.
   private def __to_enum_sized(meth, *args)   # ruby2_keywords below
+    meth = meth.name.delete_prefix("__enum_").to_sym if meth.name.start_with?("__enum_")   # Range's builtins call the Enumerable alias: the enumerator is the builtin's own
     e = to_enum(meth, *args)
     return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object || meth == :each_entry || meth == :each_with_index || meth == :reverse_each)   # each_with_object's arg is the memo; the others' args go to #each, so the size stays the receiver's
     case meth
