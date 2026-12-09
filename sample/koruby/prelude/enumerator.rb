@@ -297,7 +297,9 @@ class Enumerator
   # A copy runs its own external iteration: the Fiber and the value it has
   # buffered belong to the original (CRuby resets them in initialize_copy).
   def initialize_copy(other)
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen? && !other.equal?(self)
+    return self if other.equal?(self)   # rb_obj_init_copy
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise TypeError, "initialize_copy should take same class object" unless other.class == self.class
     raise TypeError, "can't copy execution context" if other.instance_variable_defined?(:@__ext_fiber) && other.instance_variable_get(:@__ext_fiber)&.alive?
     # the C external iteration (eager / cycle): started by next or peek, live until its StopIteration (CRuby's fiber)
     if other.__send__(:__c_ext?) && (other.__send__(:__enum_started?) || other.instance_variable_get(:@__c_peeked)) &&

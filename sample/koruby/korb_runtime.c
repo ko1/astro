@@ -2417,6 +2417,7 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
     return korb_str_plus_ref(c, slots, aref, pref);
 }
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* builtins/set.c: Kernel#to_s */
+static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* builtins/set.c */
 static RESULT korb_m_meth_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* Method / UnboundMethod#inspect */
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     return korb_m_obj_to_s(c, slots, self, a);
@@ -20390,6 +20391,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RANGE, "begin", korb_m_range_begin, 0);
     korb_def_cmethod(c, KORB_C_RANGE, "initialize", korb_m_range_initialize, -1);
     { struct korb_method *const mi = korb_cmethod_slot(c->vm, KORB_C_RANGE, "initialize"); if (mi) mi->visibility = 1; }
+    korb_def_cmethod(c, KORB_C_RANGE, "initialize_copy", korb_m_range_initialize_copy, 1);
+    { struct korb_method *const mi = korb_cmethod_slot(c->vm, KORB_C_RANGE, "initialize_copy"); if (mi) mi->visibility = 1; }
     korb_def_cmethod(c, KORB_C_RANGE, "first", korb_m_range_first, -1);
     korb_def_cmethod(c, KORB_C_RANGE, "take", korb_m_range_take, 1);
     korb_def_cmethod(c, KORB_C_RANGE, "end", korb_m_range_end, 0);
