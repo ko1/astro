@@ -910,13 +910,13 @@ korb_prof_check_lines(char side, const struct korb_prof_mark *m, NODE *const one
     }
     fclose(f);
 }
-struct korb_lazy_ent { NODE *n; node_dispatcher_func_t orig; const struct korb_prof_record *r; uint32_t marks; };
+struct korb_lazy_ent { NODE *n; node_dispatcher_func_t orig; const struct korb_prof_record *r; uint32_t marks; bool poison; };
 struct korb_lazy_bind {
     struct korb_lazy_ent *v; uint32_t n, capa;
     uint32_t *tab, mask;                 /* NODE* -> v's index + 1 (0 = empty) */
     uint32_t top_bound, ran, bound;      /* tops bound at startup / load; bodies that ran, and those bound */
 };
-static void korb_lazy_add(const struct korb_vm *vm, NODE *n, const struct korb_prof_mark *m);
+static void korb_lazy_add(const struct korb_vm *vm, NODE *n, const struct korb_prof_mark *m, bool poison);
 /* astro_cs_load for a body; KORUBY_BIND_TRACE=<file> appends "H bound", so an eager and a lazy run compare (checkbind.rb) */
 static bool
 korb_bind_body(NODE *n)
@@ -1407,7 +1407,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
     if (!c->vm->prof) top = astro_cs_load(ast, NULL);
     if (top && c->vm->lazy) c->vm->lazy->top_bound++;
     for (uint32_t i = repo_from; i < to; i++) {
-        if (OPTION.bind_lazy) korb_lazy_add(c->vm, code_repo_body_at(i), pm ? &pm[i - repo_from] : NULL);
+        if (OPTION.bind_lazy) korb_lazy_add(c->vm, code_repo_body_at(i), pm ? &pm[i - repo_from] : NULL, false);
         else korb_bind_body(code_repo_body_at(i));
     }
     astro_hash_memo_end();
@@ -1459,7 +1459,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
     else if (OPTION.compiled_only && !ast->head.flags.no_inline) ast->head.dispatcher = korb_poison_dispatch;
     for (uint32_t i = 0; i < code_repo_count(); i++) {
         NODE *body = code_repo_body_at(i);
-        if (OPTION.bind_lazy) { korb_lazy_add(c->vm, body, pm && i >= pfrom && i < pto ? &pm[i - pfrom] : NULL); continue; }
+        if (OPTION.bind_lazy) { korb_lazy_add(c->vm, body, pm && i >= pfrom && i < pto ? &pm[i - pfrom] : NULL, OPTION.compiled_only); continue; }
         if (korb_bind_body(body)) swaps++;
         else if (OPTION.compiled_only && !body->head.flags.no_inline) body->head.dispatcher = korb_poison_dispatch;
     }
@@ -1705,7 +1705,7 @@ korb_synth_node_ready(const struct korb_vm *vm, NODE *n)
         if (i > 0 && korb_prof_body_ok(vm, i - 1)) m.r = korb_prof_find_rec(vm, vm->prof, n);
         if (m.r) m.marks = (uint32_t)korb_prof_apply(vm, vm->prof, n, m.r, NULL, NULL);
     }
-    if (OPTION.bind_lazy) { korb_lazy_add(vm, n, &m); return; }
+    if (OPTION.bind_lazy) { korb_lazy_add(vm, n, &m, false); return; }
     korb_bind_body(n);
     if (m.r) korb_prof_check_lines('R', &m, n, 0, 1);
     koruby_instantiate_sds(n, code_repo_count());
@@ -1737,7 +1737,7 @@ korb_lazy_rehash(struct korb_lazy_bind *lb)
     }
 }
 static void
-korb_lazy_add(const struct korb_vm *vm, NODE *n, const struct korb_prof_mark *m)
+korb_lazy_add(const struct korb_vm *vm, NODE *n, const struct korb_prof_mark *m, bool poison)
 {
     struct korb_lazy_bind *const lb = vm->lazy;
     if (n->head.dispatcher == korb_bind_first_dispatch || n->head.flags.is_specialized) return;   /* a repo duplicate, or bound */
@@ -1760,6 +1760,7 @@ korb_lazy_add(const struct korb_vm *vm, NODE *n, const struct korb_prof_mark *m)
     e->orig = n->head.dispatcher;
     e->r = m ? m->r : NULL;
     e->marks = m ? m->marks : 0;
+    e->poison = poison;   /* --compiled-only poisons what startup binds, as eager does (not a loaded file's bodies) */
     n->head.dispatcher = korb_bind_first_dispatch;
 }
 /* No cache flush: an inline cache calls ic->body->head.dispatcher, and korb_entry_call never binds a call to this one. */
@@ -1775,7 +1776,7 @@ korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots)
     const bool ok = korb_bind_body(n);
     astro_hash_memo_end();
     if (ok) { lb->bound++; koruby_instantiate_sds(n, code_repo_count()); }
-    else if (OPTION.compiled_only && !n->head.flags.no_inline) n->head.dispatcher = korb_poison_dispatch;
+    else if (e.poison && !n->head.flags.no_inline) n->head.dispatcher = korb_poison_dispatch;
     if (e.r) { const struct korb_prof_mark k = { e.r, e.marks }; korb_prof_check_lines('R', &k, n, 0, 1); }
     return (*n->head.dispatcher)(c, n, slots);
 }
