@@ -23,18 +23,13 @@ void DUMP(FILE *fp, NODE *n, bool oneline);
 NODE *OPTIMIZE(NODE *n);
 void SPECIALIZE(FILE *fp, NODE *n);
 
-/* M0 has no profile-guided hash; HORG/HOPT both fall back to the
- * structural hash (the code store references HOPT only when PG naming is
- * active, which M0 never enables). */
+/* one H (h1proto): D (kind hints, cold marks) is in HASH_; the code store's PG naming is never enabled */
 #define HORG(n) HASH(n)
-#define HOPT(n) hash_node_opt_root(n)   /* EXPERIMENT KORB_TYHINT: node_hopt.c (storageless type hints in the key) */
-node_hash_t hash_node_opt(struct Node *n);        /* node.c */
-node_hash_t hash_node_opt_root(struct Node *n);
+#define HOPT(n) HASH(n)
 
 #define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* a cold child (D from P): astro_code_store.c's SPECIALIZE */
 /* profile spec §6: a PGSD's inline/indirect choices are fixed before its key (node.c's korb_spec_plan) */
 bool korb_spec_plan(struct Node *entry, uint32_t budget);
-void korb_spec_plan_check(struct Node *e, node_hash_t a, uint32_t budget, unsigned *bad);
 #define ASTRO_SPEC_PLAN(e, budget) korb_spec_plan((e), (budget))
 #define ASTRO_SPEC_PLANNED_IND(n) ((n)->head.flags.plan_ind)
 #define DISPATCHER_NAME(n) \
@@ -62,13 +57,14 @@ struct NodeHead {
         bool lambda_lit : 1;        /* node_entry: a `-> {}` / `lambda {}` literal's body (an eval'd `return` stops there) */
         bool thread_body : 1;       /* node_entry: the block of a Thread.new — a `break` in it has nowhere to go */
         bool has_def : 1;           /* node_entry block: its own body runs a plain `def` (korb_note_blk_definee) */
-        bool ty_observed : 1;       /* ty_l / ty_r hold this site's kind: observed (collecting run) or D (bake) */
+        bool ty_observed : 1;       /* ty_l / ty_r hold this site's kind observed by a collecting run (K0, send sites) */
         bool pg_cold : 1;           /* D: a cold child — the bake leaves it to its dispatcher (korb_prof.c) */
         bool plan_ind : 1;          /* korb_spec_plan made this child indirect (cold, budget or cycle); its no_inline is the plan's */
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
         bool ty_poly : 1;           /* @kind_profile: the interp's slot saw two values (ty_hint reads 0) */
         uint8_t ty_hint;            /* @kind_profile: the interp's slot value (0 = unvisited or poly); not the bake's ty_l / ty_r */
+        uint8_t pg_hint;            /* D: the kind slot's value a profile put on this node (0 = generic); in H */
     } flags;
     const struct NodeKind *kind;
     node_hash_t hash_value;
@@ -253,10 +249,19 @@ enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, K
 void korb_node_walk(struct Node *n, node_walk_fn_t fn, void *a);   /* pre-order; fn returns "descend" */
 /* korb_prof.c: profile P (docs/profile_spec.md), KORUBY_PROFILE */
 struct korb_prof;
-struct korb_prof *korb_prof_open(const char *path, const char *script, bool collect);
+enum { KORB_PROF_OPEN_COLLECT, KORB_PROF_OPEN_BAKE, KORB_PROF_OPEN_APP };
+struct korb_prof *korb_prof_open(const char *path, uint64_t app_key, int mode);
+uint64_t korb_prof_app_key(const char *script);
+char *korb_prof_app_dest(const char *script);
+bool korb_prof_app_publish(const struct korb_prof *p, const char *dest);
+void korb_prof_app_drop(const char *dest, uint64_t app_key);
 void korb_prof_install(struct Node *ast, uint32_t from);
 void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *ast);
-int korb_prof_bake_mark(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, uint32_t *ncount, uint32_t *nkind);
+struct korb_prof_record;
+uint64_t korb_prof_rec_hn(const struct korb_prof_record *r);
+uint64_t korb_prof_rec_h(const struct korb_prof_record *r);
+const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, struct korb_prof *p, struct Node *b);
+int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
@@ -1233,6 +1238,7 @@ void koruby_emit_cstr_len(FILE *fp, const char *p, uint32_t len);
 #define KORB_SYMM_SDI_SHIFT   8       /* the first korb_sdi_tab index with this name */
 uint16_t *korb_sym_memo(struct korb_vm *vm, uint32_t mid);
 uint32_t code_repo_count(void);
+uint32_t code_repo_gen(void);   /* changes whenever a row is added or dropped */
 NODE *code_repo_body_at(uint32_t i);
 const char *code_repo_name_at(uint32_t i);
 bool code_repo_skip_specialize_at(uint32_t i);
@@ -2008,9 +2014,11 @@ korb_ty_kind(const korb_value v)
     if (f == KORB_OBJ_OBJECT) return KORB_TY_OBJ;
     return KORB_TY_OTHER;
 }
-/* the hint an observed site bakes: KORB_TY2(lhs kind, rhs kind), each 0 unless exactly one kind was seen; 0 = the generic body */
+/* D: the hint SPECIALIZE bakes and H merges (korb_prof.c puts it on); 0 = the generic body */
+static inline korb_tyhint_t korb_tyhint_of(const struct Node *n) { return n->head.flags.pg_hint; }
+/* what a K0 collecting run saw: KORB_TY2(lhs kind, rhs kind), each 0 unless exactly one kind was seen */
 static inline korb_tyhint_t
-korb_tyhint_of(const struct Node *n)
+korb_ty_seen(const struct Node *n)
 {
     if (!n->head.flags.ty_observed) return 0;
     const uint32_t l = n->head.flags.ty_l, r = n->head.flags.ty_r;
@@ -2024,17 +2032,7 @@ extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
-static inline korb_sitehint_t
-korb_sitehint_of(const struct Node *n)
-{
-    if (!n->head.flags.ty_observed) return 0;
-    const uint32_t l = n->head.flags.ty_l & 0x7fu;
-    if (__builtin_popcount(l) != 1) return 0;
-    const uint32_t cat = (uint32_t)__builtin_ctz(l) + 1;
-    if (cat == KORB_SH_ATTR_R) return cat;
-    if (cat == KORB_SH_CFUNC && n->head.kind == &kind_node_send) return cat;   /* node_call's self calls stay as they are */
-    return 0;
-}
+static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
 void korb_ty_observe(CTX *c, struct Node *n, unsigned lk, unsigned rk);   /* node.c */
 /* EXPERIMENT PGSITE: what a send / call site's cache did with this receiver (the producing run, interpreter only) */
 void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, korb_value recv);   /* node.c */
