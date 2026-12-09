@@ -1151,6 +1151,7 @@ static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* non-integer range → map over to_a */
+        if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "map", a, block, def_env, captured_self);   /* the block's break ends it */
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         return korb_m_ary_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self);
     }
@@ -1382,6 +1383,7 @@ static inline bool korb_range_endless_p(const KorbRange *r) {
     return (r->rend == KORB_NIL && r->rbegin != KORB_NIL) ||
            ((FIXNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rbegin)) && (KORB_BIGNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rend)) &&
             (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend))) ||
+           (FIXNUM_P(r->rbegin) && KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == INFINITY) ||   /* (1..Float::INFINITY) */
            (FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend) && FIX2LONG(r->rend) - FIX2LONG(r->rbegin) > (1 << 20));   /* (1..2**40): too long to build */
 }
 static RESULT
