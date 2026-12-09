@@ -7,6 +7,24 @@ class IO
     VERSION = "0.9.5".freeze
   end
 
+  # CRuby prepends this module: tty?(nil / :any ...) picks the platform's notion of a tty (only :any beyond the default off Windows)
+  platform_tty = Module.new do
+    def tty?(*modes)
+      mask = 0
+      modes.each do |m|
+        if m.nil? then mask |= 1
+        elsif !m.is_a?(Symbol) then raise TypeError, "wrong argument type #{m.class} (expected Symbol)"
+        elsif m == :any then mask |= 2
+        else raise ArgumentError, "unknown tty type: #{m.inspect}"
+        end
+      end
+      (mask & 1 != 0 || mask == 0) ? super() : false
+    end
+    alias_method :isatty, :tty?
+  end
+  platform_tty.set_temporary_name("IO::platform_tty")
+  prepend platform_tty
+
   def raw(min: nil, time: nil, intr: nil)
     saved = __tty_get
     __tty_mode(0, intr)
@@ -165,24 +183,32 @@ module IO::Console; end
 class IO::Console::Mode
   def self.__new(state) = allocate.tap { |m| m.__send__(:__init, state) }
   private def __init(state) = (@state = state)
-  private def __state = @state
-  def initialize_copy(o) = (super; @state = o.__send__(:__state).dup)
+  private def __state = __st
+  private def __st = (@state ||= ("\0" * 60).b)   # an allocated Mode is all zeros (struct termios is 60 bytes on Linux)
+  def initialize(*)   # CRuby undefines it
+    raise NoMethodError.new("undefined method 'initialize' for an instance of IO::Console::Mode", :initialize, receiver: self)
+  end
+  def initialize_copy(o)
+    raise TypeError, "wrong argument type #{o.class} (expected console-mode)" unless o.is_a?(IO::Console::Mode)
+    super
+    @state = o.__send__(:__state).dup
+  end
 
-  def echo = __termios_op(@state, 0, nil)
+  def echo = __termios_op(__st, 0, nil)
   alias echo? echo
   def echo=(flag)
-    @state = __termios_op(@state, 1, flag)
+    @state = __termios_op(__st, 1, flag)
   end
-  def min = __termios_op(@state, 2, nil)
+  def min = __termios_op(__st, 2, nil)
   def min=(n)
-    @state = __termios_op(@state, 3, Integer(n))
+    @state = __termios_op(__st, 3, Integer(n))
   end
-  def time = Rational(__termios_op(@state, 4, nil), 10)
+  def time = Rational(__termios_op(__st, 4, nil), 10)
   def time=(t)
-    @state = __termios_op(@state, 5, (t * 10).to_i)
+    @state = __termios_op(__st, 5, (t * 10).to_i)
   end
   def raw!(min: nil, time: nil, intr: nil)
-    @state = __termios_op(@state, 6, intr)
+    @state = __termios_op(__st, 6, intr)
     self.min = min if min
     self.time = time if time
     self

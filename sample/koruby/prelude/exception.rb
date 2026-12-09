@@ -687,7 +687,7 @@ class Binding
   def implicit_parameter_get(name)
     n = __implicit_param_name(name)
     unless n == :it ? (__it_flags & 1) != 0 : __lvars_own.include?(n)
-      raise NameError, "implicit parameter '#{n}' is not defined for #{inspect}"
+      raise NameError.new("implicit parameter '#{n}' is not defined for #{inspect}", n, receiver: self)
     end
     __lvget_implicit(n)   # local_variable_get rejects _1.._9 outright
   end
