@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Pure-Ruby port of json 3.0.2's ext/json/ext/parser/parser.c for koruby
+# Pure-Ruby port of json 3.2.0's ext/json/ext/parser/parser.c for koruby
 # (which has no C extensions).  It aims to be observably identical to the C
 # parser: accepted grammar, options, error classes, messages, #line, #column
 # and #json_path.  Differences from the C code are structural only:
@@ -10,7 +10,7 @@
 #   json_path is rebuilt from that stack when a ParserError is raised.
 # * Scanning works on a binary copy of the source with byte offsets, so
 #   positions, error fragments and line/column are byte-exact like C.
-# * JSON::ResumableParser is not ported.
+# * JSON::ResumableParser is in json/ext/resumable_parser.rb.
 module JSON
   module Ext
     class ParserConfig
@@ -37,7 +37,7 @@ module JSON
         unknown = nil
         opts.each do |key, val|
           case key
-          when :max_nesting then @max_nesting = val ? (Integer === val ? val : val.to_int) : 0
+          when :max_nesting then @max_nesting = val ? ParserConfig.__num2size(val, 'max_nesting') : 0
           when :allow_nan then @allow_nan = val ? true : false
           when :allow_trailing_comma then @allow_trailing_comma = val ? true : false
           when :allow_comments then @allow_comments = val ? true : false
@@ -45,7 +45,7 @@ module JSON
           when :allow_invalid_escape then @allow_invalid_escape = val ? true : false
           when :symbolize_names then @symbolize_names = val ? true : false
           when :freeze then @freeze = val ? true : false
-          when :on_load then @on_load = val ? val : nil
+          when :on_load then @on_load = val ? ParserConfig.__proc_config(val) : nil
           when :allow_duplicate_key then @allow_duplicate_key = val ? true : false
           when :decimal_class
             if val
@@ -91,6 +91,32 @@ module JSON
               (@allow_control_characters ? 32 : 0) | (@allow_invalid_escape ? 64 : 0) |
               (@allow_duplicate_key ? 128 : 0)
           end
+      end
+
+      # json_num2size(): NUM2INT() of a non-negative number
+      def self.__num2size(val, name) # :nodoc:
+        n =
+          case val
+          when Integer then val
+          when Float then val.to_i
+          else
+            unless val.respond_to?(:to_int)
+              raise TypeError, "no implicit conversion of #{__type_name(val)} into Integer"
+            end
+            val.to_int
+          end
+        raise RangeError, "integer #{n} too big to convert to 'int'" if n > 2147483647
+        raise RangeError, "integer #{n} too small to convert to 'int'" if n < -2147483648
+        raise ArgumentError, "#{name} must be >= 0 (got #{n})" if n < 0
+        n
+      end
+
+      # on_load: a Proc, or what #to_proc turns into one
+      def self.__proc_config(val) # :nodoc:
+        return val if Proc === val
+        pr = val.respond_to?(:to_proc) ? val.to_proc : nil
+        raise TypeError, 'on_load must be a Proc' unless Proc === pr
+        pr
       end
 
       def self.__type_name(obj) # :nodoc:
@@ -152,6 +178,7 @@ module JSON
           @len = @b.bytesize
           @pos = 0
           @nesting = 0
+          @resumable = false
         end
 
         # Phase of the innermost open container, for json_path (parser.c's
@@ -345,6 +372,8 @@ module JSON
           n = word.bytesize
           if @b.byteslice(pos, n) == word
             @pos = pos + n
+          elsif @len - pos < n && word.start_with?(@b.byteslice(pos, @len - pos))
+            raise_eos('unexpected token %s')
           else
             raise_syntax('unexpected token %s')
           end
@@ -371,7 +400,7 @@ module JSON
         end
 
         # Skips whitespace and comments; returns the next byte (nil at EOS).
-        def skip_ws
+        def skip_ws(resume_pos = nil)
           b = @b
           pos = @pos
           while true
@@ -380,7 +409,7 @@ module JSON
               pos += 1
             elsif c == 47
               @pos = pos
-              eat_comment
+              eat_comment(resume_pos)
               pos = @pos
             else
               @pos = pos
@@ -389,19 +418,22 @@ module JSON
           end
         end
 
-        def eat_comment
+        def eat_comment(resume_pos = nil)
           start = @pos
           raise_syntax('unexpected token %s') unless @allow_comments
+          rewind = resume_pos || start
           pos = start + 1
           c = @b.getbyte(pos)
           if c == 47 # '//'
             nl = @b.index("\n", pos)
+            # a resumable parse can't tell the comment ended: the newline may still arrive
+            raise_eos("unterminated comment, expected end of line", rewind) if !nl && @resumable
             @pos = nl ? nl + 1 : @len
           elsif c == 42 # '/*'
             pos += 1
             while true
               star = @b.index('*', pos)
-              raise_syntax("unterminated comment, expected closing '*/'", start) unless star
+              raise_eos("unterminated comment, expected closing '*/'", rewind) unless star
               pos = star + 1
               if @b.getbyte(pos) == 47
                 pos += 1
@@ -409,9 +441,17 @@ module JSON
               end
             end
             @pos = pos
+          elsif c.nil?
+            raise_eos('unexpected token %s', rewind)
           else
             raise_syntax('unexpected token %s', start)
           end
+        end
+
+        # parser.c's raise_eos_error_at(): the input ended inside a token.  A
+        # resumable parse waits for more input instead of failing.
+        def raise_eos(format, at = @pos)
+          raise_syntax(format, at)
         end
 
         # @pos at the opening quote.
@@ -447,12 +487,11 @@ module JSON
 
           unless stop
             @pos = @len
-            raise_syntax("unexpected end of input, expected closing \"")
+            raise_eos("unexpected end of input, expected closing \"")
           end
 
           str = unescape(start, stop)
           @pos = stop + 1
-          raise_syntax("unexpected end of input, expected closing \"") unless str
 
           str.force_encoding(UTF_8)
           if is_name
@@ -501,13 +540,13 @@ module JSON
               end
               append_utf8(buf, ch)
               p = pe += 1
-            when 0
-              return nil
             else
               c = b.getbyte(pe)
               if c < 0x20 && !@allow_control_characters
                 if c == 10
                   raise_syntax('Invalid unescaped newline character (\\n) in string: %s', pe - 1, true)
+                elsif c == 0
+                  raise_syntax('Invalid unescaped NULL character (\\0) in string: %s', pe - 1, true)
                 end
                 raise_syntax('invalid ASCII control character in string: %s', pe - 1, true)
               end
@@ -565,6 +604,9 @@ module JSON
           end
           ndigits = pos - dstart
           integer = true
+          frac_digits = 0
+          exp_neg = false
+          exp_digits = 0
 
           invalid = (first == 48 && ndigits > 1) || (negative && ndigits == 0)
           unless invalid
@@ -575,6 +617,7 @@ module JSON
               while (d = b.getbyte(pos)) && d >= 48 && d <= 57
                 pos += 1
               end
+              frac_digits = pos - fstart
               invalid = true if pos == fstart
             end
           end
@@ -583,15 +626,18 @@ module JSON
               integer = false
               pos += 1
               d = b.getbyte(pos)
+              exp_neg = d == 45
               pos += 1 if d == 45 || d == 43
               estart = pos
               while (d = b.getbyte(pos)) && d >= 48 && d <= 57
                 pos += 1
               end
+              exp_digits = pos - estart
               invalid = true if pos == estart
             end
           end
 
+          raise_eos(nil, start) if @resumable && pos >= @len
           if invalid
             if @allow_nan && negative && b.getbyte(pos) == 73 # 'I'
               match_keyword('-Infinity')
@@ -606,6 +652,24 @@ module JSON
             text.to_i
           elsif @decimal_class
             @decimal_class.__send__(@decimal_method, text)
+          elsif exp_digits >= 10
+            # json_decode_float(): the exponent saturates at the int32 limits (even for a zero mantissa)
+            mag = text.byteslice(pos - start - exp_digits, exp_digits).to_i
+            if mag > 9223372036854775807 || exp_digits >= 20
+              exponent = exp_neg ? -2147483648 : 2147483647
+            else
+              exponent = exp_neg ? -mag : mag
+            end
+            exponent -= frac_digits
+            if exponent >= 2147483647
+              negative ? -Float::INFINITY : Float::INFINITY
+            elsif exponent <= -2147483648
+              negative ? -0.0 : 0.0
+            elsif text.match?(/\A-?[0.]*(?:[eE]|\z)/)
+              negative ? -0.0 : 0.0 # a zero mantissa is 0.0 whatever the exponent
+            else
+              text.to_f
+            end
           else
             text.to_f
           end
@@ -675,8 +739,10 @@ module JSON
             nul = b.index("\0", pos) || @len
             return b.byteslice(pos, nul - pos)
           end
-          n -= 1 while n > 0 && (c = b.getbyte(pos + n - 1)) >= 0x80 && c < 0xC0
-          n -= 1 if n > 0 && b.getbyte(pos + n - 1) >= 0xC0
+          if n == 32
+            # only trim when the byte limit splits a multibyte character
+            n -= 1 while n > 0 && (c = b.getbyte(pos + n)) && c >= 0x80 && c < 0xC0
+          end
           "'".b << b.byteslice(pos, n) << "'"
         end
 
@@ -684,12 +750,10 @@ module JSON
           pos = @pos
           b = @b
           newlines = pos > 0 ? b.byteslice(0, pos).count("\n") : 0
-          if !@err_in_string && pos < @len && b.getbyte(pos) == 10   # a control character inside a string reports its own line
-            [newlines + 2, 0]
-          else
-            last_nl = pos > 0 ? b.rindex("\n", pos - 1) : nil
-            [newlines + 1, pos - (last_nl || -1)]
-          end
+          last_nl = pos > 0 ? b.rindex("\n", pos - 1) : nil
+          line_start = last_nl ? last_nl + 1 : 0
+          # the column counts codepoints (rb_enc_strlen) since json 3.1
+          [newlines + 1, b.byteslice(line_start, pos - line_start).force_encoding(UTF_8).length + 1]
         end
       end
     end
@@ -705,3 +769,4 @@ module JSON
     end
   end
 end
+
