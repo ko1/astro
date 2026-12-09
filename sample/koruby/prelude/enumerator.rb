@@ -242,7 +242,7 @@ class Enumerator
   private :__c_rewind
 
   def __c_ext? = (((m = __enum_mode) == 0 || m == 2 || (m == 3 && __live_c?)) && !@__ext_started)   # a feed moved it onto the Fiber
-  private :__c_ext?, :__live_c?
+  private :__c_ext?, :__live_c?, :__live!, :__values_src?
 
   # external iteration changes the enumerator's state: a frozen one refuses (rb_check_frozen)
   private def __check_frozen_ext = (raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?)
@@ -920,6 +920,7 @@ class Enumerator
       # an each-like builtin enumerator stays in C: a to_enum one puts prelude frames between C #map and a
       # refined block, which then loses its refinements (todo: the general case is still open)
       if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv) && (offset.nil? || (offset.is_a?(Integer) && offset.between?(-(1 << 61), (1 << 61))))
+        return __live!(to_enum(:with_index, *(wi_omit ? [] : [offset])) { size }) if __values_src?   # an Array's each: C reads the Array as it runs (korb_enum_live_drive)
         e = __with_index_c(offset)
         e.instance_variable_set(:@__insp, [self, :with_index, wi_omit ? [] : [offset]])
         return e
