@@ -1005,6 +1005,8 @@ typedef struct KorbClass {
 #define KORB_PLAIN_BUILTIN(v) (!(((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_HAS_KLASS))
 /* a value a conversion probe (#to_ary …) asks: a plain object, or a builtin of a subclass / with a singleton */
 #define KORB_CONV_CANDIDATE(v) (KORB_OBJECT_P(v) || (AROH_IS_GC_OBJECT(v) && !KORB_PLAIN_BUILTIN(v)))
+/* + an immediate, once some class / module defines #to_ary (a module may be included into an immediate's class later) */
+#define KORB_CONV_CANDIDATE_C(c, v) (KORB_CONV_CANDIDATE(v) || (UNLIKELY((c)->vm->imm_to_ary_defined) && !AROH_IS_GC_OBJECT(v) && korb_imm_class_has_conv(c, v, false)))
 #define KORB_RANGE_P(v)    (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE)
 #define KORB_OBJECT_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_OBJECT)
 /* every Ruby value's object has its dispatch class at offset 8 (CRuby's RBasic.klass); the payloads do not */
@@ -1285,6 +1287,8 @@ enum korb_method_kind {
 
 struct CTX_struct;
 typedef struct CTX_struct CTX;
+/* an immediate's class-level #to_ary (to_str when to_str_p): a refinement's is invisible to C */
+bool korb_imm_class_has_conv(CTX *c, korb_value v, bool to_str_p);
 
 /* Builtin C method: receives the staged argument cells as a rooted slice
  * (the cells live in the caller's frame area, below `slots`). */
@@ -1949,6 +1953,7 @@ struct korb_vm {
     /* set when Hash#[] is redefined: node_opt_aref's Hash fast path then deopts. */
     bool hash_aref_redefined;
     bool imm_to_ary_defined;   /* #to_ary defined on an immediate's class / ancestor / any module: String#% then looks it up */
+    bool imm_to_str_defined;   /* #to_str defined on an immediate's class / ancestor / any module: join then asks the immediates */
     /* set when Method#[] is redefined: node_opt_aref's Method fast path then deopts.
      * optcarrot's memory dispatch is `@fetch[addr][addr]` = Method#[] (= .call),
      * megamorphic and ~7M/run; the fast path collapses the [] + meth_call double
