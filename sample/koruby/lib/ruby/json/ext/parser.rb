@@ -770,3 +770,4 @@ module JSON
   end
 end
 
+require "json/ext/resumable_parser"
