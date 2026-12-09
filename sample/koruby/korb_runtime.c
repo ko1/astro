@@ -17435,6 +17435,8 @@ static RESULT korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32
                                  NODE *block, korb_value *def_env, korb_value *captured_self, korb_value caller_self);
 static RESULT korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT korb_fiber_check_storage(CTX *c, korb_value *slots, korb_value h);   /* fwd (builtins/fiber.c) */
+RESULT korb_fiber_apply_storage(CTX *c, korb_value *slots, korb_value fib, korb_value sv);   /* fwd (builtins/fiber.c) */
+RESULT korb_fiber_check_opts(CTX *c, korb_value *slots, korb_value opts);   /* fwd (builtins/fiber.c) */
 static RESULT korb_thread_s_new(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* thread.c */
 static RESULT korb_mutex_s_new(CTX *c, korb_value *slots);      /* thread.c */
 static RESULT korb_thread_alloc_handle(CTX *c, korb_value *slots);   /* thread.c: 未初期化 thread */
