@@ -11,6 +11,11 @@
 - D7（Enumerator を live に）「互換性重視で」→ D1〜D3 の後（Enumerable の C 実装が重なる）
 - D8（Marshal.load の深さ）「しょうがない」→ 直さない（C スタックの消費が多いだけ）
 - D9（json gem）「master に」→ agent json-master
+- D10（SCM_RIGHTS）「要るならつけるしかないのでは？」→ 付ける。D11・D12（Fiber scheduler）「直したほうがいいが、優先度は最低」→ [P3]。D13（ISO-2022-JP）「CRuby にあわせてほしい」。D14（GC::Profiler.raw_data）「それでいい」= 空の形だけ合わせる。→ D10・D13・D14 は agent io-misc
+- D15（refinement）「refine したメソッドは遅くてもいい。refine されてないメソッドに波及するべきではない。」→ D19 と一緒に、redef の後
+- D16（UTF-16 の名前付きキャプチャ）「壊れた挙動は一般的に直さなくてよく、この挙動も直さなくていい。」→ 直さない。D17（source_location のファイル名）「同じでなくてよい（実装依存）」→ 直さない
+- D18（CRuby 自身がぶれる出力）→ user に説明（EAry は eql? だけ再定義した Array のサブクラス、hash と eql? の約束を破るので CRuby の結果は hash の seed 次第）。テスト側を直す案
+- D19（散らばった小さな差の族）「直していいんじゃない？ 無理のない範囲で（無理そうなら TODO へ）」→ redef の後
 **[P1] user 依頼（2026-12-09）: 積み残しの 1〜4 と不具合への指示** — 「1 は試作してみて / 2 はお願いします / 3 は 1 で前提が変わりそう。1 の後にもう一度レビューかな？ / 4 はお願いします / 不具合は直して。」
 1. [P1][L] H を 1 つにする PGO（観測を H に混ぜ、Hopt・PGSD・hopt_index.txt を消す。設計 ~/ruby/src/trials/2026-12-07-astro-pgo-design/README.md）を試作 → agent h1proto（1 段目 tag h1proto-1209、2 段目 h1proto2 実行中）。**決定 12/09**: D のある本体の H0 版は焼かない（user「Horig で焼いた SD は不要では？」）。置き場は SD = 全プログラム共有の code store、P / D = プログラム固有でアプリ（main スクリプト）と同じ場所（user「SD は共有、P/D は固有でいいと思います。固有は、とりあえずアプリと同じ場所でどうかな」）。docs/code_store_api.md 第 2 版の「プログラム層（prog/<key>）」は SD には要らなくなる見込み、文書の直しは試作の後。**未決（後で、user 12/09）**: 保存して読むのは P（観測の生の値）か D（そこから決めた注釈）か。「P があれば D もできるけど、単にコストの話として。まぁ、あとでいいかな」。試作は H0 → 注釈の列（= D）を保存している。
 2. [P1][M] coruby を作り直す（型名の node.def、@eval_seq の astrogen 移し）→ agent coruby-resync
