@@ -130,6 +130,14 @@ astro_hash_memo_end(void)
     astro_hash_memo.n = 0;
 }
 
+// The same end, but the nodes keep their hashes: for a host whose hashed nodes never change afterwards.
+void
+astro_hash_memo_end_keep(void)
+{
+    if (--astro_hash_memo.depth > 0) return;
+    astro_hash_memo.n = 0;
+}
+
 node_hash_t
 HASH(NODE *n)
 {

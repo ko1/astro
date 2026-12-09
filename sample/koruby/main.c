@@ -889,8 +889,10 @@ korb_prof_mark_range(const struct korb_vm *vm, struct korb_prof *p, uint32_t fro
 {
     struct korb_prof_mark *const m = calloc(to - from + 1, sizeof(*m));
     if (!m) abort();
+    astro_hash_memo_begin();   /* H0 of nested bodies once; dropped before D changes them */
     for (uint32_t i = from; i < to; i++)
         if (korb_prof_body_ok(vm, i)) m[i - from].r = korb_prof_find_rec(vm, p, code_repo_body_at(i));
+    astro_hash_memo_end();
     for (uint32_t i = from; i < to; i++)
         if (m[i - from].r) m[i - from].marks = (uint32_t)korb_prof_apply(vm, p, code_repo_body_at(i), m[i - from].r, ncount, nkind);
     return m;
@@ -948,6 +950,8 @@ korb_prof_bind_range(struct korb_vm *vm, uint32_t from, uint32_t to)
     if (!vm->prof || OPTION.baking || to <= from) return NULL;   /* a bake finds H0 and marks at exit */
     return korb_prof_mark_range(vm, vm->prof, from, to, NULL, NULL);
 }
+/* After D a run never changes a hashed node, so H stays for the bodies bound later (lazy); a bake marks D at exit */
+static void korb_hash_memo_done(void) { if (OPTION.baking) astro_hash_memo_end(); else astro_hash_memo_end_keep(); }
 static void
 korb_prof_bind_done(uint32_t from, uint32_t to, struct korb_prof_mark *m)
 {
@@ -1410,7 +1414,7 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
         if (OPTION.bind_lazy) korb_lazy_add(c->vm, code_repo_body_at(i), pm ? &pm[i - repo_from] : NULL, false);
         else korb_bind_body(code_repo_body_at(i));
     }
-    astro_hash_memo_end();
+    korb_hash_memo_done();
     korb_prof_bind_done(repo_from, to, pm);
     koruby_instantiate_sds(ast, repo_from);
 }
@@ -1463,7 +1467,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
         if (korb_bind_body(body)) swaps++;
         else if (OPTION.compiled_only && !body->head.flags.no_inline) body->head.dispatcher = korb_poison_dispatch;
     }
-    astro_hash_memo_end();
+    korb_hash_memo_done();
     korb_prof_bind_done(pfrom, pto, pm);
     return swaps;
 }
@@ -1774,7 +1778,7 @@ korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots)
     lb->ran++;
     astro_hash_memo_begin();
     const bool ok = korb_bind_body(n);
-    astro_hash_memo_end();
+    korb_hash_memo_done();
     if (ok) { lb->bound++; koruby_instantiate_sds(n, code_repo_count()); }
     else if (e.poison && !n->head.flags.no_inline) n->head.dispatcher = korb_poison_dispatch;
     if (e.r) { const struct korb_prof_mark k = { e.r, e.marks }; korb_prof_check_lines('R', &k, n, 0, 1); }
@@ -2629,14 +2633,13 @@ main(int argc, char *argv[])
     if (node_stats) { korb_stats_arena = c->vm->node_arena; atexit(korb_node_stats_exit); }
     {
         const char *const bind = getenv("KORUBY_BIND");
-        if (bind && strcmp(bind, "lazy") == 0) {
-            if (!OPTION.plain) {   /* --plain binds nothing of the program */
-                c->vm->lazy = calloc(1, sizeof(*c->vm->lazy));
-                if (!c->vm->lazy) { fprintf(stderr, "koruby: out of memory (lazy bind)\n"); return 1; }
-                OPTION.bind_lazy = true;
-            }
+        if (bind && *bind && strcmp(bind, "eager") != 0 && strcmp(bind, "lazy") != 0) { fprintf(stderr, "koruby: KORUBY_BIND=%s: eager or lazy\n", bind); return 2; }
+        /* lazy by default: rails startup −3% on sp4 (trials/2026-12-09-koruby-lazy-bind §8) */
+        if (!(bind && strcmp(bind, "eager") == 0) && !OPTION.plain) {   /* --plain binds nothing of the program */
+            c->vm->lazy = calloc(1, sizeof(*c->vm->lazy));
+            if (!c->vm->lazy) { fprintf(stderr, "koruby: out of memory (lazy bind)\n"); return 1; }
+            OPTION.bind_lazy = true;
         }
-        else if (bind && *bind && strcmp(bind, "eager") != 0) { fprintf(stderr, "koruby: KORUBY_BIND=%s: eager or lazy\n", bind); return 2; }
         const char *const tr = getenv("KORUBY_BIND_TRACE");
         if (tr && *tr) OPTION.bind_trace = tr;
     }

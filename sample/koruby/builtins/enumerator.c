@@ -190,6 +190,7 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
          * collecting.  A block break / StopIteration stops the whole drive. */
         slots[2] = v;                                         /* root across the yield */
         uint32_t yn = 1;
+        multi &= (unsigned)(sink->kind - 3) > 1;              /* select / reject (3, 4) get the packed value (CRuby) */
         if (multi) {                                          /* re-spread so block arity rules apply */
             for (uint32_t i = 0; i < ac; i++) slots[3 + i] = korb_ary_ptr(VAL2ARY(slots[2]))[i];
             yn = ac;
@@ -1360,16 +1361,16 @@ static RESULT korb_lazy_gen_new(CTX *c, korb_value *slots, korb_value proc, bool
     ARO_STORE(c, e, (korb_value *)(uintptr_t)&e->ops, slots[1]);
     return RESULT_OK((korb_value)e);
 }
-/* For a plain (mode-3) generator: materialize it (finite only) into a mode-0
- * values enum in place, so the eager (mode-0) method paths work.  No-op for other
- * modes — a lazy generator (mode 4) defers instead. */
-static RESULT korb_enum_force_gen(CTX *c, korb_value *slots, korb_ref self) {
-    if (SELF_ENUM->mode != 3 || SELF_ENUM->lazy) return RESULT_OK(KORB_NIL);
-    RESULT vr = korb_enum_gen_run(c, slots, self, -1);   /* finite materialize (infinite → hang, as expected) */
+/* For a plain (mode-3) generator: run it to the end (finite only) into a mode-0 Enumerator of its values in
+ * slots[0], and point *selfp at it (callers then use slots + 1).  The generator is left as it is, so its next
+ * cursor and a later run (which reads the source again) are untouched, as in CRuby. */
+static RESULT korb_enum_snap_gen(CTX *c, korb_value *slots, korb_ref *const selfp) {
+    RESULT vr = korb_enum_gen_run(c, slots + 1, *selfp, -1);   /* infinite → hang, as expected */
     if (UNLIKELY(vr.state != KORB_NORMAL)) return vr;
-    slots[0] = vr.value;
-    ARO_STORE(c, SELF_ENUM, (korb_value *)(uintptr_t)&SELF_ENUM->values, slots[0]);
-    SELF_ENUM->mode = 0; SELF_ENUM->cursor = 0;
+    const RESULT er = korb_enum_new(c, slots + 1, vr.value, KORB_NIL);
+    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    slots[0] = er.value;
+    *selfp = KORB_REF_AT(&slots[0]);
     return RESULT_OK(KORB_NIL);
 }
 /* A lazy chain op (select/map/reject/filter_map/take_while): on a lazy enum (1),
@@ -1397,7 +1398,8 @@ static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char 
                     : !strcmp(op, "reject")                                   ? 4
                     : !strcmp(op, "filter_map")                               ? 5 : 0;
         if (k != 0) return korb_enum_gen_drive_block(c, slots, self, k, block, def_env, cself);
-        RESULT fr = korb_enum_force_gen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        RESULT fr = korb_enum_snap_gen(c, slots, &self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        slots += 1;
     }
     if (SELF_ENUM->mode != 0) {                                  /* a Lazy defers (chain); a plain cycle runs it now */
         slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
@@ -1521,7 +1523,7 @@ static RESULT korb_m_enum_take_while(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_enum_compact(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
-    if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) CHECK(korb_enum_force_gen(c, slots, self));   /* plain generator: Enumerable#compact is eager */
+    if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) { CHECK(korb_enum_snap_gen(c, slots, &self)); slots += 1; }   /* plain generator: Enumerable#compact is eager */
     if (SELF_ENUM->mode != 0)
         return korb_lazy_chain_or_run(c, slots, self, "compact", KORB_NIL);   /* no-block: drop nils */
     /* eager Enumerator (Enumerable#compact): materialize the non-nil values into a new Array. */
@@ -1547,7 +1549,8 @@ static RESULT korb_lazy_count_op(CTX *c, korb_value *slots, korb_ref self, korb_
     if (n < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to %s negative size", op);
     if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) {      /* plain generator: take = bounded, drop = materialize */
         if (!strcmp(op, "take")) return korb_enum_gen_run(c, slots, self, n);
-        RESULT fr = korb_enum_force_gen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        RESULT fr = korb_enum_snap_gen(c, slots, &self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+        slots += 1;
     }
     if (SELF_ENUM->mode == 2 && !SELF_ENUM->lazy && !strcmp(op, "take"))     /* cycle#take(n) is eager (only Lazy#take is deferred) */
         return korb_lazy_drive(c, slots, self, n);
@@ -1705,7 +1708,7 @@ static RESULT korb_m_enum_with_object(CTX *c, korb_value *slots, korb_ref self, 
        - generator (3): force in place, then read `values`
        - lazy/cycle/lazy-gen (1/2/4): drive to a finite array (infinite → NotImplementedError).
        A lazy enum has no materialized `values` field, so reading it would deref garbage. */
-    if (SELF_ENUM->mode == 3) CHECK(korb_enum_force_gen(c, slots, self));
+    if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) { CHECK(korb_enum_snap_gen(c, slots, &self)); slots += 1; }
     if (SELF_ENUM->mode != 0) {
         RESULT dv = korb_lazy_drive(c, slots, self, -1);
         if (UNLIKELY(dv.state != KORB_NORMAL)) return dv;

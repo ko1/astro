@@ -17,6 +17,8 @@ struct Node;
 // HASH memoized between begin and end (nestable): no node may change in between (astro_node.c)
 void astro_hash_memo_begin(void);
 void astro_hash_memo_end(void);
+// end, keeping the hashes on the nodes: only when no hashed node changes afterwards
+void astro_hash_memo_end_keep(void);
 
 // ---------------------------------------------------------------------------
 // AST → C source emitters (defined in astro_node.c, exposed by node.c).

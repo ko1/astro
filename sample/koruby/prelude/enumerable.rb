@@ -21,6 +21,11 @@ module Enumerable
     raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63   # NUM2LONG
     n
   end
+  # each_slice / each_cons take NUM2LONG: a NaN / Inf Float is a RangeError (Array's C path words it)
+  def __as_slice_n(n)
+    [].each_slice(n) if n.is_a?(Float) && !(n.abs < 4.6e18)
+    __as_int(n)
+  end
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
   def map(&blk)
     return __to_enum_sized(__callee__) unless blk
@@ -474,8 +479,8 @@ module Enumerable
     [mn, mx]
   end
   def find_index(*v, &blk); raise ArgumentError, "wrong number of arguments (given #{v.size}, expected 1)" if v.size > 1; return __to_enum_sized(:find_index) if !blk && v.empty?; i = 0; if blk && v.empty?; idx = nil; each { |*ar| if blk.call(*ar); idx = i; break; end; i += 1 }; return idx; else; warn("given block not used", uplevel: 1) if blk; t = v[0]; __each_el { |x| return i if x == t; i += 1 }; end; nil; end
-  def each_slice(n, &blk); n = __as_int(n); raise ArgumentError, "invalid slice size" unless n > 0; return to_enum(:each_slice, n) { (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil } unless blk; size if respond_to?(:size, true); s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
-  def each_cons(n, &blk); n = __as_int(n); raise ArgumentError, "invalid size" unless n > 0; return to_enum(:each_cons, n) { (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil } unless blk; size if respond_to?(:size, true); buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
+  def each_slice(n, &blk); n = __as_slice_n(n); raise ArgumentError, "invalid slice size" unless n > 0; return to_enum(:each_slice, n) { (respond_to?(:size) && (z = size)) ? (z + n - 1) / n : nil } unless blk; size if respond_to?(:size, true); s = []; __each_el { |x| s << x; if s.size == n; yield s; s = []; end }; yield s unless s.empty?; self; end
+  def each_cons(n, &blk); n = __as_slice_n(n); raise ArgumentError, "invalid size" unless n > 0; return to_enum(:each_cons, n) { (respond_to?(:size) && (z = size)) ? (z >= n ? z - n + 1 : 0) : nil } unless blk; size if respond_to?(:size, true); buf = []; __each_el { |x| buf << x; if buf.size == n; yield buf.dup; buf.shift; end }; self; end
   def zip(*others, &blk)
     lists = []; iters = []                          # to_ary, else pull #each lazily with next (endless sources), else TypeError
     others.each_with_index do |o, k|
