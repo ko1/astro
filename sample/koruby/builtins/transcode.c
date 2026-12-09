@@ -463,6 +463,8 @@ static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, 
         return k == len && k < need;
       }
       case KTC_MB:       return p[0] >= 0x80 && len < 4;   /* a lead byte with no room left */
+      case KTC_ISO2022JP:   /* a cut escape sequence, or half of a double-byte pair (the decode already failed) */
+        return (p[0] == 0x1B && (len == 1 || (len == 2 && (p[1] == '$' || p[1] == '(')))) || (len == 1 && p[0] >= 0x21 && p[0] <= 0x7E);
       case KTC_UTF16LE: case KTC_UTF16BE: return len < 2 || (len < 4 && p[len - 2] != 0);
       case KTC_UTF32LE: case KTC_UTF32BE: return len < 4;
       default: return false;

@@ -548,6 +548,118 @@ static RESULT korb_m_sock_recv_fd(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(KORB_NIL);
 }
 
+/* Control messages cross as a blob of records: int level, int type, uint64 len, data (no padding). */
+/* __sock_sendmsg(fd, mesg, flags, sockaddr|nil, blob) → byte count */
+static RESULT korb_m_sock_sendmsg(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    const int fd = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
+    const korb_value sv = KORB_SLICE_GET(a, 1), dv = KORB_SLICE_GET(a, 3), bv = KORB_SLICE_GET(a, 4);
+    if (!KORB_STRING_P(sv) || !KORB_STRING_P(bv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    const int fl = FIXNUM_P(KORB_SLICE_GET(a, 2)) ? (int)FIX2LONG(KORB_SLICE_GET(a, 2)) : 0;
+    uint32_t bn; const char *const bp = korb_str_cstr_len(bv, &bn);
+    size_t space = 0;
+    for (uint32_t i = 0; i + 16 <= bn;) {
+        uint64_t len; memcpy(&len, bp + i + 8, sizeof len);
+        if (len > bn - i - 16) break;
+        space += CMSG_SPACE((size_t)len);
+        i += 16 + (uint32_t)len;
+    }
+    char *const ctl = space ? calloc(1, space) : NULL;
+    if (space && !ctl) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory");
+    struct msghdr msg; memset(&msg, 0, sizeof msg);
+    struct cmsghdr *h = NULL;
+    if (space) { msg.msg_control = ctl; msg.msg_controllen = space; h = CMSG_FIRSTHDR(&msg); }
+    for (uint32_t i = 0; h != NULL && i + 16 <= bn;) {
+        int lv, ty; uint64_t len;
+        memcpy(&lv, bp + i, 4); memcpy(&ty, bp + i + 4, 4); memcpy(&len, bp + i + 8, 8);
+        if (len > bn - i - 16) break;
+        h->cmsg_level = lv; h->cmsg_type = ty; h->cmsg_len = CMSG_LEN((size_t)len);
+        memcpy(CMSG_DATA(h), bp + i + 16, (size_t)len);
+        i += 16 + (uint32_t)len;
+        h = CMSG_NXTHDR(&msg, h);
+    }
+    uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);   /* nothing allocates before the send */
+    struct iovec iov; iov.iov_base = (void *)p; iov.iov_len = n;
+    msg.msg_iov = &iov; msg.msg_iovlen = 1;
+    if (KORB_STRING_P(dv)) { uint32_t dn; msg.msg_name = (void *)korb_str_cstr_len(dv, &dn); msg.msg_namelen = dn; }
+    const ssize_t w = sendmsg(fd, &msg, fl);
+    const int e = errno;
+    free(ctl);
+    if (w < 0) return korb_raise_errno(c, slots, e, "sendmsg(2)", NULL);
+    return RESULT_OK(LONG2FIX((korb_sword_t)w));
+}
+
+/* __sock_recvmsg(fd, maxlen, flags, maxctl, keep_rights) → [data, addr tuple|nil, msg_flags, blob],
+ * or nil when it would block.  Received fds are closed unless keep_rights (CRuby's scm_rights: false). */
+static RESULT korb_m_sock_recvmsg(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    const int fd = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
+    const korb_sword_t want = FIX2LONG(KORB_SLICE_GET(a, 1)), wctl = FIX2LONG(KORB_SLICE_GET(a, 3));
+    const int fl = (int)FIX2LONG(KORB_SLICE_GET(a, 2));
+    const bool keep = KORB_SLICE_GET(a, 4) != KORB_NIL && KORB_SLICE_GET(a, 4) != KORB_FALSE;
+    if (want < 0 || wctl < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
+    char *const buf = malloc((size_t)want ? (size_t)want : 1);
+    char *const ctl = malloc((size_t)wctl ? (size_t)wctl : 1);
+    if (!buf || !ctl) { free(buf); free(ctl); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); }
+    struct sockaddr_storage ss; memset(&ss, 0, sizeof ss);
+    struct iovec iov; iov.iov_base = buf; iov.iov_len = (size_t)want;
+    struct msghdr msg; memset(&msg, 0, sizeof msg);
+    msg.msg_name = &ss; msg.msg_namelen = sizeof ss; msg.msg_iov = &iov; msg.msg_iovlen = 1;
+    msg.msg_control = ctl; msg.msg_controllen = (size_t)wctl;
+    int rfl = fl | MSG_DONTWAIT;
+#ifdef MSG_CMSG_CLOEXEC
+    rfl |= MSG_CMSG_CLOEXEC;
+#endif
+    const ssize_t r = recvmsg(fd, &msg, rfl);
+    if (r < 0) {
+        const int e = errno;
+        free(buf); free(ctl);
+        if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR) return RESULT_OK(KORB_NIL);
+        return korb_raise_errno(c, slots, e, "recvmsg(2)", NULL);
+    }
+    size_t bl = 0;
+    for (struct cmsghdr *h = CMSG_FIRSTHDR(&msg); h != NULL; h = CMSG_NXTHDR(&msg, h)) {
+        const size_t dl = h->cmsg_len - CMSG_LEN(0);
+        bl += 16 + dl;
+        if (!keep && h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_RIGHTS)
+            for (size_t k = 0; k + sizeof(int) <= dl; k += sizeof(int)) { int g; memcpy(&g, CMSG_DATA(h) + k, sizeof g); close(g); }
+    }
+    char *const blob = malloc(bl ? bl : 1);
+    if (!blob) { free(buf); free(ctl); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); }
+    size_t o = 0;
+    for (struct cmsghdr *h = CMSG_FIRSTHDR(&msg); h != NULL; h = CMSG_NXTHDR(&msg, h)) {
+        const uint64_t dl = h->cmsg_len - CMSG_LEN(0);
+        const int lv = h->cmsg_level, ty = h->cmsg_type;
+        memcpy(blob + o, &lv, 4); memcpy(blob + o + 4, &ty, 4); memcpy(blob + o + 8, &dl, 8);
+        memcpy(blob + o + 16, CMSG_DATA(h), (size_t)dl);
+        o += 16 + (size_t)dl;
+    }
+    const int mflags = msg.msg_flags;
+    const socklen_t slen = msg.msg_namelen;
+    RESULT sr = korb_str_new(c, slots, buf, (uint32_t)r);
+    free(buf); free(ctl);
+    if (UNLIKELY(sr.state != KORB_NORMAL)) { free(blob); return sr; }
+    KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
+    slots[0] = sr.value;
+    if (slen) {                                           /* the address builder's scratch starts at slots[1]: do it before the blob lands in slots[2] */
+        sr = korb_sock_addr_ary(c, slots + 1, (struct sockaddr *)&ss, slen);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) { free(blob); return sr; }
+        slots[1] = sr.value;
+    } else slots[1] = KORB_NIL;
+    sr = korb_str_new(c, slots + 2, blob, (uint32_t)bl);
+    free(blob);
+    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+    KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
+    slots[2] = sr.value;
+    slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 4));
+    korb_ref out = KORB_REF_AT(&slots[3]);
+    CHECK(korb_ary_push_val(c, slots + 4, out, slots[0]));
+    CHECK(korb_ary_push_val(c, slots + 4, out, slots[1]));
+    CHECK(korb_ary_push_val(c, slots + 4, out, LONG2FIX(mflags)));
+    CHECK(korb_ary_push_val(c, slots + 4, out, slots[2]));
+    return RESULT_OK(KORB_REF_GET(out));
+}
+
 /* One ifaddrs address as the [family, port, host, addr] tuple, or nil when it
  * is missing or not IP (AF_PACKET has no Addrinfo shape here). */
 static RESULT korb_sock_ifaddr_tuple(CTX *c, korb_value *slots, const struct sockaddr *sa) {
@@ -1741,6 +1853,8 @@ void korb_init_socket(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__sock_ifaddrs",     korb_m_sock_ifaddrs,      0);
     korb_class_def_cfn(c, obj, "__sock_send_fd",     korb_m_sock_send_fd,      2);
     korb_class_def_cfn(c, obj, "__sock_recv_fd",     korb_m_sock_recv_fd,      1);
+    korb_class_def_cfn(c, obj, "__sock_sendmsg",     korb_m_sock_sendmsg,      5);
+    korb_class_def_cfn(c, obj, "__sock_recvmsg",     korb_m_sock_recvmsg,      5);
     korb_class_def_cfn(c, obj, "__sock_getopt_raw",  korb_m_sock_getopt_raw,   3);
     korb_class_def_cfn(c, obj, "__sock_name",        korb_m_sock_name,         2);
     korb_class_def_cfn(c, obj, "__sock_getaddrinfo", korb_m_sock_getaddrinfo, -1);

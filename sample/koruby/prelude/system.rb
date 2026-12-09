@@ -861,17 +861,37 @@ module GC
     @__gc_config.dup
   end
 
-  # GC::Profiler: 形だけ (koruby GC は per-GC プロファイルを取らない)。
+  # GC::Profiler: CRuby と同じ形だけ。GC の統計は互換の対象外なので、記録の数は GC.count の差から作り、値は 0 を入れる。
   module Profiler
     @enabled = false
+    @recorded = 0
+    @since = 0
     def self.enabled?; @enabled; end
-    def self.enable; @enabled = true; nil; end
-    def self.disable; @enabled = false; nil; end
-    def self.clear; nil; end
-    def self.report(*); nil; end
-    def self.result; ""; end
-    def self.raw_data; @enabled ? [] : nil; end
+    def self.enable; (@since = GC.count; @enabled = true) unless @enabled; nil; end
+    def self.disable; (@recorded += GC.count - @since; @enabled = false) if @enabled; nil; end
+    def self.clear; @recorded = 0; @since = GC.count; nil; end
+    def self.__records; @enabled ? @recorded + GC.count - @since : 0; end
+    def self.report(out = $stdout); s = result; out.write(s) unless s.empty?; nil; end
+    def self.result
+      n = __records
+      return "" if n == 0
+      s = "GC #{GC.count} invokes.\nIndex    Invoke Time(sec)       Use Size(byte)     Total Size(byte)         Total Object                    GC Time(ms)\n"
+      n.times { |i| s << format("%5d %19.3f %20d %20d %20d %30.20f\n", i + 1, 0.0, 0, 0, 0, 0.0) }
+      s
+    end
+    def self.raw_data(*a)
+      raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 0)" unless a.empty?
+      return nil unless @enabled
+      Array.new(__records) do |i|
+        { GC_FLAGS: { major_by: nil, gc_by: :method, have_finalizer: false, immediate_sweep: true, weak_references_count: 0 },
+          GC_SEQUENCE: i + 1, GC_TIME: 0.0, GC_INVOKE_TIME: 0.0, GC_WALL_TIME: 0.0, GC_INVOKE_WALL_TIME: 0.0,
+          GC_PAUSE_TIME: 0.0, GC_STOP_TIME: 0.0, GC_STW_TIME: 0.0, GC_MARK_WALL_TIME: 0.0, GC_SWEEP_WALL_TIME: 0.0,
+          GC_COMPACT_WALL_TIME: 0.0, HEAP_USE_SIZE: 0, HEAP_TOTAL_SIZE: 0, HEAP_TOTAL_OBJECTS: 0, MOVED_OBJECTS: 0,
+          GC_IS_MARKED: true }
+      end
+    end
     def self.total_time; 0.0; end
+    private_class_method :__records
   end
   def self.total_time; 0; end
   def self.measure_total_time; @__gc_measure.nil? ? true : @__gc_measure; end

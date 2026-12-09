@@ -295,9 +295,50 @@ class BasicSocket < IO
     raise IOError, "recvmsg for buffered IO" if __read_pending?
     __chk_recvmsg_len(maxlen)
     __chk_recvmsg_len(maxctl)
-    r = recvfrom(maxlen || 65536, flags)
-    return nil if r.nil?
-    [r[0], __as_addrinfo(r[1]), 0]
+    loop do
+      r = __sock_recvmsg(fileno, maxlen || 65536, flags, maxctl || 4096, scm_rights)
+      if r
+        return nil if r[0].empty? && r[3].empty? && !__dgram?
+        return [r[0], __as_addrinfo(r[1]), r[2], *__ancdata(r[3], scm_rights)]
+      end
+      wait_readable
+    end
+  end
+
+  # The control blob of __sock_recvmsg (int level, int type, uint64 len, data) as AncillaryData objects.
+  private def __ancdata(blob, scm_rights)
+    out = []
+    return out if blob.empty?
+    fam = local_address.afamily
+    i = 0
+    while i < blob.bytesize
+      lv, ty, len = blob.byteslice(i, 16).unpack("iiQ")
+      d = blob.byteslice(i + 16, len)
+      i += 16 + len
+      a = Socket::AncillaryData.new(fam, lv, ty, d)
+      if scm_rights && lv == Socket::SOL_SOCKET && ty == Socket::SCM_RIGHTS
+        a.instance_variable_set(:@ios, d.unpack("i*").map { |fd| IO.for_fd(fd) })
+      end
+      out << a
+    end
+    out
+  end
+
+  # controls → the blob __sock_sendmsg takes: each an AncillaryData-like object or a [level, type, data] array.
+  private def __ctl_blob(controls)
+    fam = nil
+    controls.map do |c|
+      if c.is_a?(Array)
+        raise ArgumentError, "an element of controls should be 3-elements array" unless c.size == 3
+        fam ||= local_address.afamily
+        lv = Socket::AncillaryData.__level(fam, c[0])
+        ty = Socket::AncillaryData.__type(fam, lv, c[1])
+        d = c[2].to_str
+      else
+        lv, ty, d = c.level, c.type, c.data.to_str
+      end
+      [lv, ty, d.bytesize].pack("iiQ") + d.b
+    end.join.b
   end
 
   def recvmsg_nonblock(maxlen = nil, flags = 0, maxctl = nil, scm_rights: false, exception: true)
@@ -306,12 +347,33 @@ class BasicSocket < IO
     raise IOError, "recvmsg for buffered IO" if __read_pending?
     __chk_recvmsg_len(maxlen)
     __chk_recvmsg_len(maxctl)
-    r = recvfrom_nonblock(maxlen || 65536, flags, nil, exception: exception)
-    return r unless r.is_a?(Array)      # :wait_readable, or nil at EOF
-    [r[0], __as_addrinfo(r[1]), 0]
+    r = __sock_recvmsg(fileno, maxlen || 65536, flags, maxctl || 4096, scm_rights)
+    unless r
+      return :wait_readable unless exception
+      raise IO::EAGAINWaitReadable, "recvmsg(2) would block"
+    end
+    return nil if r[0].empty? && r[3].empty? && !__dgram?
+    [r[0], __as_addrinfo(r[1]), r[2], *__ancdata(r[3], scm_rights)]
   end
 
-  def sendmsg(mesg, flags = 0, dest_sockaddr = nil, *controls) = send(mesg, flags, dest_sockaddr)
+  def sendmsg(mesg, flags = 0, dest_sockaddr = nil, *controls)
+    return send(mesg, flags, dest_sockaddr) if controls.empty?
+    mesg = BasicSocket.__str_arg(mesg)
+    blob = __ctl_blob(controls)
+    dest = nil
+    if dest_sockaddr
+      dest = dest_sockaddr.is_a?(Addrinfo) ? dest_sockaddr.to_sockaddr : dest_sockaddr
+      Socket.__unpack(dest)
+    end
+    loop do
+      begin
+        return __sock_sendmsg(fileno, mesg, flags, dest, blob)
+      rescue Errno::EAGAIN, Errno::EWOULDBLOCK
+        raise if (flags & Socket::MSG_DONTWAIT) != 0
+        wait_writable
+      end
+    end
+  end
   def sendmsg_nonblock(mesg, flags = 0, dest_sockaddr = nil, *controls, exception: true)
     sendmsg(mesg, flags | Socket::MSG_DONTWAIT, dest_sockaddr, *controls)
   rescue Errno::EAGAIN, Errno::EWOULDBLOCK
@@ -494,7 +556,8 @@ class UNIXSocket < BasicSocket
 
   def recv_io(klass = IO, mode = nil)
     fd = __sock_recv_fd(fileno)
-    return fd if klass.nil? || fd.nil?
+    raise SocketError, "file descriptor was not passed (msg_controllen=0 smaller than sizeof(struct cmsghdr)=16)" if fd.nil?
+    return fd if klass.nil?
     mode.nil? ? klass.for_fd(fd) : klass.for_fd(fd, mode)
   end
 
@@ -850,7 +913,12 @@ class Socket < BasicSocket
       ty = AncillaryData.__type(@family, lv, type)
       @level == lv && @type == ty
     end
-    def inspect = "#<Socket::AncillaryData: #{@family} #{@level} #{@type} #{@data.bytesize}bytes>"
+    def inspect
+      if @family == Socket::AF_UNIX && @level == Socket::SOL_SOCKET && @type == Socket::SCM_RIGHTS && @data.bytesize % 4 == 0
+        return "#<Socket::AncillaryData: UNIX SOCKET RIGHTS #{@data.unpack("i*").join(" ")}>"
+      end
+      "#<Socket::AncillaryData: #{@family} #{@level} #{@type} #{@data.bytesize}bytes>"
+    end
 
     # IP_PKTINFO: struct in_pktinfo { int ifindex; in_addr spec_dst; in_addr addr; }
     def self.ip_pktinfo(addr, ifindex, spec_dst = addr)
@@ -917,9 +985,21 @@ class Socket < BasicSocket
     # nil unless this message actually carries descriptors.
     def unix_rights
       unless @level == Socket::SOL_SOCKET && @type == Socket::SCM_RIGHTS
-        raise TypeError, "level and type must be SOL_SOCKET and SCM_RIGHTS"
+        raise TypeError, "SCM_RIGHTS ancillary data expected"
       end
       @ios
+    end
+
+    def timestamp
+      if @level == Socket::SOL_SOCKET && Socket.const_defined?(:SCM_TIMESTAMP) && @type == Socket::SCM_TIMESTAMP && @data.bytesize >= 16
+        s, us = @data.unpack("qq")
+        Time.at(s, us, :usec)
+      elsif @level == Socket::SOL_SOCKET && Socket.const_defined?(:SCM_TIMESTAMPNS) && @type == Socket::SCM_TIMESTAMPNS && @data.bytesize >= 16
+        s, ns = @data.unpack("qq")
+        Time.at(s, ns, :nsec)
+      else
+        raise TypeError, "timestamp ancillary data expected"
+      end
     end
   end
 

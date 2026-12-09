@@ -664,7 +664,7 @@ static uint32_t korb_io_fill_conv_p(CTX *c, korb_value *slots, KorbIORep *const 
                 memcpy(rc->pend_bytes, rc->raw + epos, rc->pend_len);
                 const size_t rest = rc->rawlen - (epos + elen);
                 rc->pend_alen = 0;
-                if (ec == 0 && rest > 0) {                /* CRuby names one byte of what follows */
+                if (ec == 0 && rest > 0 && (rc->from.kind != KTC_ISO2022JP || (rc->raw[epos] >= 0x21 && rc->raw[epos] <= 0x7E))) {   /* CRuby names one byte of what follows (ISO-2022-JP: only after a valid lead byte) */
                     rc->pend_after[0] = (char)rc->raw[epos + elen]; rc->pend_alen = 1;
                 }
                 drop = epos + elen;
