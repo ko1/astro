@@ -144,6 +144,21 @@ static inline const struct korb_ic_ent *
 korb_ic_more_at(const struct korb_ic_ent *more, korb_value klass, uint32_t mid, uint32_t argc);   /* fwd */
 static __attribute__((noinline, no_stack_protector)) RESULT
 korb_ptab_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, struct korb_method *m, struct Node *body);   /* fwd */
+/* korb_send_alt past entry 0 at a site with entries 1-3: them (before korb_send_cached's key), else the rest of korb_send_alt */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_send_more(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
+               struct korb_inlcache *ic, korb_value caller_self)
+{
+    if (LIKELY(c->refinements == KORB_NIL)) {
+        const korb_value recv = slots[-(korb_sword_t)argc - 1];
+        const korb_value k = LIKELY(AROH_IS_GC_OBJECT(recv)) ? korb_hdr_klass(recv) : c->vm->sdi_cls[recv & 63u];
+        const struct korb_ic_ent *const e = korb_ic_more_at(ic->more, k, mid, argc);
+        if (e != NULL) return korb_ptab_call(c, slots, mid, flink, argc, e->m, e->body);
+    }
+    if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
+    if (UNLIKELY(ic->kind == KORB_IC_REFNO)) return korb_send_refno(c, slots, mid, flink, argc, ic, caller_self);
+    return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
+}
 __attribute__((noinline, no_stack_protector)) RESULT
 korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
               struct korb_inlcache *ic, korb_value caller_self)
@@ -156,12 +171,7 @@ korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_
             return korb_send_cfunc_hit(c, slots, mid, flink, argc, ic->m);
         }
     }
-    if (ic->more != NULL && LIKELY(c->refinements == KORB_NIL)) {   /* a pmulti site's entries 1-3 before korb_send_cached's key */
-        const korb_value recv = slots[-(korb_sword_t)argc - 1];
-        const korb_value k = LIKELY(AROH_IS_GC_OBJECT(recv)) ? korb_hdr_klass(recv) : c->vm->sdi_cls[recv & 63u];
-        const struct korb_ic_ent *const e = korb_ic_more_at(ic->more, k, mid, argc);
-        if (e != NULL) return korb_ptab_call(c, slots, mid, flink, argc, e->m, e->body);
-    }
+    if (UNLIKELY(ic->more != NULL)) return korb_send_more(c, slots, mid, flink, argc, ic, caller_self);   /* out of line: keeps this frame */
     if (ic->kind == KORB_IC_NEW) return korb_send_new_hit(c, slots, mid, flink, argc, ic, caller_self);
     if (UNLIKELY(ic->kind == KORB_IC_REFNO)) return korb_send_refno(c, slots, mid, flink, argc, ic, caller_self);
     return korb_send_cached(c, slots, mid, flink, argc, ic, caller_self);
