@@ -5,7 +5,12 @@
 **[P1] user 依頼（2026-12-09）: 積み残しの 1〜4 と不具合への指示** — 「1 は試作してみて / 2 はお願いします / 3 は 1 で前提が変わりそう。1 の後にもう一度レビューかな？ / 4 はお願いします / 不具合は直して。」
 1. [P1][L] H を 1 つにする PGO（観測を H に混ぜ、Hopt・PGSD・hopt_index.txt を消す。設計 ~/ruby/src/trials/2026-12-07-astro-pgo-design/README.md）を試作 → agent h1proto（1 段目 tag h1proto-1209、2 段目 h1proto2 実行中）。**決定 12/09**: D のある本体の H0 版は焼かない（user「Horig で焼いた SD は不要では？」）。置き場は SD = 全プログラム共有の code store、P / D = プログラム固有でアプリ（main スクリプト）と同じ場所（user「SD は共有、P/D は固有でいいと思います。固有は、とりあえずアプリと同じ場所でどうかな」）。docs/code_store_api.md 第 2 版の「プログラム層（prog/<key>）」は SD には要らなくなる見込み、文書の直しは試作の後。**未決（後で、user 12/09）**: 保存して読むのは P（観測の生の値）か D（そこから決めた注釈）か。「P があれば D もできるけど、単にコストの話として。まぁ、あとでいいかな」。試作は H0 → 注釈の列（= D）を保存している。
 2. [P1][M] coruby を作り直す（型名の node.def、@eval_seq の astrogen 移し）→ agent coruby-resync
-3. [P2] codex レビューの残り 2〜5（下の項）は 1 の後にもう一度レビューする（前提が変わるため、それまで着手しない）
+3. 【12/09 再レビュー済み ~/ruby/src/trials/2026-12-09-codex-h1-review/review.md、user「とりあえず問題は直してください」】codex 2 回目の指摘 1〜11:
+   - [P1] 試作で入ったもの 2（.prof の先行削除・失敗後の公開）・3 のうち .prof 側の競合・4（.prof が P の写しで設定が変わると D が変わる）・5（実パス依存・chdir）・6（D を付ける本体の集合が段ごとに違う）・10（POOL=0 の前方宣言、推測）・11 の verbose の二重ロード → agent h1fix（試作の上で）
+   - [P1] 1（残りの予算・no_inline の印が H に入らず、同じ H で SD の中身が焼く順で変わる。koruby は file=NULL で計画が効かない）→ agent budgetH（master の上で）
+   - [P1] 7（TracePoint を途中で有効にしても SD のベタの後続文に効かない、推測）→ agent tpseq（まず差分テスト）
+   - [P2] 9（共有 code store の互換性: mtime だけ、ABI・CPU・生成器の版を見ない）と 3 の code store 側の書き込み競合 → budgetH の後（runtime/astro_code_store.c が重なる）
+   - [P3] 8（同じ形・名前の本体の観測が合流する）は粒度の問題として文書化、11 のリテラルの GC 走査（前回 4）は別
 4. 【12/09 済み（merge 2a46d1cbb）。POOL=0 の make test は pool と同じ（失敗 22635・timeout 3 とも一致、POOL=0 だけの失敗 0）、optcarrot AOT 3 回 59662、他サンプルのビルドも通る。残り: wasm のビルド・POOL=0 の STRESS・rubyspec は未確認】[P1][S] KORUBY_POOL=0 の警告 15 と AOT の module 本体 compile-miss。警告は 12/08 の korb_flink 型化で既に 0。compile-miss の原因はハッシュでなく loader-only の織り込み（_desc が無い）で、POOL=0 の node_head.h に `#undef ASTRO_NODEHEAD_POOL` を出して直した。記録 ~/ruby/src/trials/2026-12-09-koruby-pool0-fix/README.md
 5. 【12/09 済み、merge 2f91b2f00（optcarrot.sh の共有 bundle が原因、Proc は深さ 1 だけ。残り: 入れ子のトップレベルのブロック、他の tools の /tmp 共有パス）】[P1] 不具合: AOT の compile-miss がまれに出る件（下の 2026-12-08 lead の項）、require したファイルのトップレベルのブロックの Proc の生リンク（健全性の節）→ agent bugfix1209
 
