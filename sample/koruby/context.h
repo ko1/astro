@@ -1980,6 +1980,7 @@ struct korb_vm {
     struct korb_bonsai_site *bonsai_sites;
 #endif
     struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
+    struct korb_lazy_bind *lazy;   /* KORUBY_BIND=lazy (main.c): bodies that bind SD_<H> at their first run, NULL = eager */
     char *prof_app;           /* the app's P (korb_prof_app_dest), fixed before the program runs; NULL = none */
     uint64_t prof_app_key;    /* the main script's real path, hashed at the same time */
     double pg_emit_s;   /* a bake's time in astro_cs_compile at load (C emission) */
@@ -3142,6 +3143,8 @@ bool korb_fiber_ephemerons(CTX *c);
 struct koruby_option {
     bool plain;          /* --plain: ignore the code store */
     bool compiled_only;  /* --compiled-only: run only baked SDs; poison unswapped bodies (compile-miss detect) */
+    bool bind_lazy;      /* KORUBY_BIND=lazy: bind a body to SD_<H> at its first run, not at startup / load */
+    const char *bind_trace;   /* KORUBY_BIND_TRACE: the file korb_bind_body appends "H bound" to */
     bool aot_compile;    /* --aot-compile: run + bake at exit */
     bool pg_compile;     /* --pg-compile: M0 = same bake as AOT */
     bool preload_bake;   /* --preload-bake (internal): the empty run that bakes preload_store (ensure_preload) */
