@@ -10990,7 +10990,7 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
     struct korb_vm *const vm = c->vm;
     vm->dc_calls++;
     if (UNLIKELY(vm->dc_check)) { korb_dc_check(vm, ret, body, ic); return (*d)(c, body, slots); }
-    if (!ic->poly && d != korb_hot_tramp()) {
+    if (!ic->poly && d != korb_hot_tramp() && d != korb_bind_first_dispatch) {
         struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
         uint32_t k = 0;
         while (k < KORB_DC_RETS && e->ret[k] != NULL) k++;

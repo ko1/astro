@@ -41,6 +41,7 @@ KORUBY_PROFILE=p.prof ./koruby --pg-compile app.rb
 | `KORUBY_PROFILE_CHECK=<file>` | 焼く・走らせる | P の記録のある本体ごとに `B|R Hn H0 印の数 H 結べたか` を足す。`checkcmp.rb`（試作の記録の src3/）で焼きと走行を本体ごとに突き合わせる |
 | `KORUBY_PROFILE_DUMP=<out>` | 集める | P の中身をテキストで |
 | `KORUBY_ENTRY_MAP=<out>` | 走らせる | 本体ごとに付いた dispatcher の名前 |
+| `KORUBY_BIND=lazy` | 走らせる | 本体を初回の実行時に `SD_<H>` に結ぶ（README の実行モデル）。D は起動時・ロード時に付けるので H は eager と同じ。`KORUBY_PROFILE_CHECK` の行は結んだ本体だけ（checkcmp.rb は SUBSET_MATCH） |
 
 ## D を付ける本体（焼く側と走る側で同じ）
 
