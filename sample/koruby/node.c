@@ -452,6 +452,7 @@ INIT(void)
 
 static struct code_repo {
     uint32_t size, capa;
+    uint32_t gen;   /* korb_prof's entry set is rebuilt when this moves (a count can stay put across purge + add) */
     struct code_entry {
         const char *name;
         NODE *body;
@@ -609,6 +610,7 @@ code_repo_add(const char *name, NODE *body, bool force)
         code_repo.capa = capa;
     }
     struct code_entry *ce = &code_repo.entries[code_repo.size++];
+    code_repo.gen++;
     ce->name = name;
     ce->body = body;
     ce->skip_specialize = found;
@@ -647,8 +649,10 @@ code_repo_purge_dead(struct korb_node_arena *const na, const uint32_t floor)
         w++;
     }
     code_repo.size = w;
+    code_repo.gen++;
 }
 uint32_t code_repo_count(void) { return code_repo.size; }
+uint32_t code_repo_gen(void) { return code_repo.gen; }
 void
 code_repo_append(const char *name, NODE *body, bool skip)
 {
@@ -659,6 +663,7 @@ code_repo_append(const char *name, NODE *body, bool skip)
         code_repo.entries = e; code_repo.capa = capa;
     }
     struct code_entry *const ce = &code_repo.entries[code_repo.size++];
+    code_repo.gen++;
     ce->name = name; ce->body = body; ce->skip_specialize = skip;
 }
 
@@ -683,7 +688,6 @@ NODE *code_repo_body_at(uint32_t i) { return code_repo.entries[i].body; }
 const char *code_repo_name_at(uint32_t i) { return code_repo.entries[i].name; }
 bool code_repo_skip_specialize_at(uint32_t i) { return code_repo.entries[i].skip_specialize; }
 
-static bool korb_plan_clear_hash_only(NODE *n, void *a) { (void)a; n->head.flags.has_hash_opt = false; return true; }
 /* profile spec §6: the plan.  The walk drops this tree's previous plan and cached Hopt, then picks in SPECIALIZE's pre-order
  * which children go indirect (cold, past the node budget, or a cycle back to the stack), all before Hopt is computed.
  * The budget counts nodes, not SPECIALIZE's distinct shapes, so it runs out no later than SPECIALIZE's did. */
@@ -727,29 +731,6 @@ korb_spec_plan(NODE *e, uint32_t budget)
     if (off) return false;
     korb_plan_run(e, budget);
     return true;
-}
-/* KORUBY_PLAN_CHECK: oH (a) from the plan, (b) recomputed after the SD was generated, (c) from planning again, (d) with the
- * first inlined child flipped to indirect.  The plan holds when a == b == c != d. */
-void
-korb_spec_plan_check(NODE *e, node_hash_t a, uint32_t budget, unsigned *bad)
-{
-    korb_node_walk(e, korb_plan_clear_hash_only, NULL);
-    const node_hash_t b = HOPT(e);
-    bad[0]++;
-    if (a != b) bad[1]++;
-    if (!korb_spec_plan(e, budget)) return;   /* KORUBY_PLAN=0: only the drift (a != b) of the old way */
-    const node_hash_t c = HOPT(e);
-    NODE *const f = korb_plan_run(e, budget);
-    node_hash_t d = c + 1;
-    if (f) {
-        f->head.flags.no_inline = f->head.flags.plan_ind = true;
-        korb_node_walk(e, korb_plan_clear_hash_only, NULL);
-        d = HOPT(e);
-        korb_plan_run(e, budget);
-        (void)HOPT(e);
-    }
-    if (a != c) bad[2]++;
-    if (d == c) bad[3]++;
 }
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)

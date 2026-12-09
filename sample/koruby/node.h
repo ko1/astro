@@ -30,7 +30,6 @@ void SPECIALIZE(FILE *fp, NODE *n);
 #define ASTRO_SPEC_SKIP(n) ((n)->head.flags.pg_cold)   /* a cold child (D from P): astro_code_store.c's SPECIALIZE */
 /* profile spec §6: a PGSD's inline/indirect choices are fixed before its key (node.c's korb_spec_plan) */
 bool korb_spec_plan(struct Node *entry, uint32_t budget);
-void korb_spec_plan_check(struct Node *e, node_hash_t a, uint32_t budget, unsigned *bad);
 #define ASTRO_SPEC_PLAN(e, budget) korb_spec_plan((e), (budget))
 #define ASTRO_SPEC_PLANNED_IND(n) ((n)->head.flags.plan_ind)
 #define DISPATCHER_NAME(n) \
@@ -250,13 +249,17 @@ enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, K
 void korb_node_walk(struct Node *n, node_walk_fn_t fn, void *a);   /* pre-order; fn returns "descend" */
 /* korb_prof.c: profile P (docs/profile_spec.md), KORUBY_PROFILE */
 struct korb_prof;
-struct korb_prof *korb_prof_open(const char *path, const char *script, bool collect);
-char *korb_prof_app_path(const char *script);
-struct korb_prof *korb_prof_open_app(const char *script);
-void korb_prof_app_save(const struct korb_prof *p, const char *script);
+enum { KORB_PROF_OPEN_COLLECT, KORB_PROF_OPEN_BAKE, KORB_PROF_OPEN_APP };
+struct korb_prof *korb_prof_open(const char *path, uint64_t app_key, int mode);
+uint64_t korb_prof_app_key(const char *script);
+char *korb_prof_app_dest(const char *script);
+bool korb_prof_app_publish(const struct korb_prof *p, const char *dest);
+void korb_prof_app_drop(const char *dest, uint64_t app_key);
 void korb_prof_install(struct Node *ast, uint32_t from);
 void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *ast);
 struct korb_prof_record;
+uint64_t korb_prof_rec_hn(const struct korb_prof_record *r);
+uint64_t korb_prof_rec_h(const struct korb_prof_record *r);
 const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, struct korb_prof *p, struct Node *b);
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
@@ -1235,6 +1238,7 @@ void koruby_emit_cstr_len(FILE *fp, const char *p, uint32_t len);
 #define KORB_SYMM_SDI_SHIFT   8       /* the first korb_sdi_tab index with this name */
 uint16_t *korb_sym_memo(struct korb_vm *vm, uint32_t mid);
 uint32_t code_repo_count(void);
+uint32_t code_repo_gen(void);   /* changes whenever a row is added or dropped */
 NODE *code_repo_body_at(uint32_t i);
 const char *code_repo_name_at(uint32_t i);
 bool code_repo_skip_specialize_at(uint32_t i);

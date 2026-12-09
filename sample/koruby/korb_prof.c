@@ -1,5 +1,7 @@
 /* Profile P (docs/profile_spec.md, prototype): Hn, the shape digest, the P file.  Included by node.c.
- * KORUBY_PROFILE=<file>: a --plain run counts its entries and merges what it saw into <file> at exit. */
+ * KORUBY_PROFILE=<file>: a --plain run counts its entries and merges what it saw into <file> at exit; --pg-compile puts D
+ * from it on the bodies, bakes, and publishes P + the rule's settings as the app's P (<app>.prof, or KORUBY_PROF_FILE),
+ * which a run of the app reads to put on the same D. */
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -19,12 +21,20 @@ struct korb_prof_header {
     uint64_t strtab_off, strtab_len, records_off;
 };
 struct korb_prof_record {
-    uint64_t hn, h, shape, oh_hint, calls;
+    uint64_t hn, h, shape, reserved2, calls;
     uint32_t nslots, reserved;
     /* uint64_t slot[nslots] follows */
 };
+/* the settings a bake decided D with, at the header's strtab_off: an app's P is P + these, so a run decides the same D */
+struct korb_prof_frozen {
+    char     magic[8];
+    uint32_t rule_version, flags;   /* flags: 1 = kind slots, 2 = send-site slots */
+    uint64_t min, k;
+};
 _Static_assert(sizeof(struct korb_prof_header) == 64, "P header layout");
 _Static_assert(sizeof(struct korb_prof_record) == 48, "P record layout");
+_Static_assert(sizeof(struct korb_prof_frozen) == 32, "P frozen settings layout");
+static const char korb_prof_frozen_magic[8] = {'K', 'O', 'R', 'B', 'D', 'S', 'E', 'T'};
 
 /* one entry's ΔP (or a record read back), slots in walk order; stype[i]: 0 = count (add), 1 = kind (join) */
 struct korb_prof_rec {
@@ -38,12 +48,13 @@ struct korb_prof_set { const NODE **t; uint32_t mask; };
 struct korb_prof {
     char *path;
     uint64_t app_key;
-    bool collect;   /* a --plain run: count and write back at exit; otherwise only read for the bake */
+    bool collect;   /* a --plain run: count and write back at exit; otherwise only read */
     /* P as read at startup (mmap'd, validated); ΔP never goes back into it */
     const uint8_t *map; size_t map_len;
     const struct korb_prof_header *hdr;
+    struct korb_prof_frozen rule;        /* fixed at open: the app's P's own, or a bake's environment */
     struct korb_prof_set bake_entries;   /* the entry set of a bake / consuming run (korb_prof_entries_sync) */
-    uint32_t nentries;                   /* code_repo_count() when bake_entries was built */
+    uint32_t entries_gen;                /* code_repo_gen() when bake_entries was built */
 };
 
 /* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
@@ -124,7 +135,7 @@ korb_prof_syms(struct korb_prof_walk *const w, const uint32_t *const ids, const 
 #include "node_prof.c"
 
 /* ---- counting (the collecting run) ---- */
-/* the entry's count lives in head.hash_opt, unused until a bake computes Hopt (spec §3.1 says not shared: revisit for a JIT) */
+/* the entry's count lives in head.hash_opt, which koruby no longer uses for Hopt (spec §3.1 says not shared: revisit for a JIT) */
 static RESULT
 korb_prof_count_entry(CTX *c, NODE *n, korb_value *slots)
 {
@@ -274,7 +285,16 @@ korb_prof_valid(const uint8_t *const m, const size_t len, const uint64_t app_key
         if ((uint64_t)r->nslots > (len - b[i] - sizeof(*r)) / 8) return false;
         n++;
     }
+    if (h->strtab_len != 0 && (h->strtab_len != sizeof(struct korb_prof_frozen) || h->strtab_off % 8 != 0 ||
+                               h->strtab_off > len - sizeof(struct korb_prof_frozen) ||
+                               memcmp(m + h->strtab_off, korb_prof_frozen_magic, 8) != 0)) return false;
     return n == h->nrecords;
+}
+static const struct korb_prof_frozen *
+korb_prof_frozen_of(const uint8_t *const m)
+{
+    const struct korb_prof_header *const h = (const struct korb_prof_header *)(const void *)m;
+    return h->strtab_len ? (const struct korb_prof_frozen *)(const void *)(m + h->strtab_off) : NULL;
 }
 
 static const uint8_t *
@@ -301,78 +321,129 @@ korb_prof_lookup(const uint8_t *const m, const uint64_t hn)
     return NULL;
 }
 
-/* P as read at startup (stage 1: only kept; the bake reads it from stage 2 on) */
-const struct korb_prof_record *
-korb_prof_find(const struct korb_prof *const p, const uint64_t hn)
+static uint64_t
+korb_prof_env_u64(const char *const name, const uint64_t dflt)
 {
-    return p && p->map ? korb_prof_lookup(p->map, hn) : NULL;
+    const char *const e = getenv(name);
+    return e && *e ? strtoull(e, NULL, 10) : dflt;
 }
 
-struct korb_prof *
-korb_prof_open(const char *const path, const char *const script, const bool collect)
+/* the app = the main script's real path, taken before the program runs (a Dir.chdir must not move it) */
+uint64_t
+korb_prof_app_key(const char *const script)
 {
-    struct korb_prof *const p = calloc(1, sizeof(*p));
-    if (!p) abort();
-    p->collect = collect;
-    p->path = strdup(path);
-    char *const rp = script ? realpath(script, NULL) : NULL;   /* the app = the main script's real path */
+    char *const rp = script ? realpath(script, NULL) : NULL;
     const char *const a = rp ? rp : script ? script : "-";
-    p->app_key = korb_prof_fnv(a, strlen(a));
+    const uint64_t k = korb_prof_fnv(a, strlen(a));
     free(rp);
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        size_t len = 0;
-        const uint8_t *const m = korb_prof_map(fd, &len);
-        close(fd);
-        if (m && korb_prof_valid(m, len, p->app_key)) { p->map = m; p->map_len = len; p->hdr = (const void *)m; }
-        else if (m) { munmap((void *)m, len); fprintf(stderr, "koruby: profile %s: not this app's or a different version, ignored\n", path); }
-    }
-    return p;
+    return k;
 }
-
-/* <app>.prof beside the main script: the P a bake marked its SDs from, so a run of the app puts on the same D (same H).
- * The SDs are in the shared code store; D is the app's own.  NULL for -e / stdin. */
+/* where the app's P is read and published: KORUBY_PROF_FILE, else <real path of the script>.prof; NULL for -e / stdin */
 char *
-korb_prof_app_path(const char *const script)
+korb_prof_app_dest(const char *const script)
 {
+    const char *const e = getenv("KORUBY_PROF_FILE");
+    if (e && *e) {
+        if (e[0] == '/') return strdup(e);
+        char *const cwd = getcwd(NULL, 0);
+        if (!cwd) return NULL;
+        const size_t n = strlen(cwd) + strlen(e) + 2;
+        char *const s = malloc(n);
+        if (!s) abort();
+        snprintf(s, n, "%s/%s", cwd, e);
+        free(cwd);
+        return s;
+    }
     if (!script || strcmp(script, "-e") == 0 || strcmp(script, "-") == 0) return NULL;
     char *const rp = realpath(script, NULL);
     if (!rp) return NULL;
-    const size_t n = strlen(rp) + sizeof(".prof.tmp");
+    const size_t n = strlen(rp) + sizeof(".prof");
     char *const s = malloc(n);
     if (!s) abort();
     snprintf(s, n, "%s.prof", rp);
     free(rp);
     return s;
 }
-/* a run of the app: its P, or NULL (no P = no D: the AOT SDs) */
+
+/* mode: KORB_PROF_OPEN_COLLECT (a --plain run), _BAKE (the rule from the environment, now), _APP (the rule the file carries;
+ * a file without one is not an app's P).  NULL when an app's P is missing or not usable. */
 struct korb_prof *
-korb_prof_open_app(const char *const script)
+korb_prof_open(const char *const path, const uint64_t app_key, const int mode)
 {
-    char *const path = korb_prof_app_path(script);
-    if (!path || access(path, R_OK) != 0) { free(path); return NULL; }
-    struct korb_prof *const p = korb_prof_open(path, script, false);
-    free(path);
+    struct korb_prof *const p = calloc(1, sizeof(*p));
+    if (!p) abort();
+    p->collect = mode == KORB_PROF_OPEN_COLLECT;
+    p->path = strdup(path);
+    p->app_key = app_key;
+    memcpy(p->rule.magic, korb_prof_frozen_magic, 8);
+    p->rule.rule_version = KORB_PROF_RULE;
+    p->rule.min = korb_prof_env_u64("KORUBY_PROFILE_MIN", 1);
+    p->rule.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
+    p->rule.flags = (korb_prof_env_u64("KORUBY_PROFILE_KIND", 1) != 0 ? 1u : 0u);
+    if (p->rule.flags && korb_prof_env_u64("KORUBY_PROFILE_SITE", 1) != 0) p->rule.flags |= 2u;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        size_t len = 0;
+        const uint8_t *const m = korb_prof_map(fd, &len);
+        close(fd);
+        const struct korb_prof_frozen *const fz = m && korb_prof_valid(m, len, app_key) ? korb_prof_frozen_of(m) : NULL;
+        if (mode == KORB_PROF_OPEN_APP && (!fz || fz->rule_version != KORB_PROF_RULE)) {
+            if (m) { munmap((void *)m, len); fprintf(stderr, "koruby: profile %s: not a P this app's bake published, ignored\n", path); }
+        }
+        else if (m && korb_prof_valid(m, len, app_key)) {
+            p->map = m; p->map_len = len; p->hdr = (const void *)m;
+            if (mode == KORB_PROF_OPEN_APP) p->rule = *fz;
+        }
+        else if (m) { munmap((void *)m, len); fprintf(stderr, "koruby: profile %s: not this app's or a different version, ignored\n", path); }
+    }
+    if (mode == KORB_PROF_OPEN_APP && !p->map) { free(p->path); free(p); return NULL; }
     return p;
 }
-/* a bake: p == NULL (an AOT bake) removes the app's P; else writes p's bytes (temp + rename, after the SDs are built) */
-void
-korb_prof_app_save(const struct korb_prof *const p, const char *const script)
+
+/* the app's P from a bake: p's records + the rule it decided D with, written to a new file beside dest and renamed over it */
+bool
+korb_prof_app_publish(const struct korb_prof *const p, const char *const dest)
 {
-    char *const path = korb_prof_app_path(script);
-    if (!path) return;
-    if (!p || !p->map) { unlink(path); free(path); return; }
-    const size_t pl = strlen(path);
-    char *const tmp = malloc(pl + 8);
+    if (!p->map) return false;
+    const size_t base = p->hdr->strtab_len ? (size_t)p->hdr->strtab_off : (p->map_len + 7) & ~(size_t)7;
+    struct korb_prof_header h = *p->hdr;
+    h.rule_version = KORB_PROF_RULE;
+    h.strtab_off = base; h.strtab_len = sizeof(struct korb_prof_frozen);
+    const size_t dl = strlen(dest);
+    char *const tmp = malloc(dl + 8);
     if (!tmp) abort();
-    snprintf(tmp, pl + 8, "%s.tmp", path);
-    FILE *const f = fopen(tmp, "wb");
-    const bool ok = f && fwrite(p->map, 1, p->map_len, f) == p->map_len;
-    if ((f && fclose(f) != 0) || !ok || rename(tmp, path) != 0) {
-        fprintf(stderr, "koruby: profile: cannot write %s\n", path);
-        unlink(tmp);
+    snprintf(tmp, dl + 8, "%s.XXXXXX", dest);
+    const int fd = mkstemp(tmp);   /* O_EXCL: two bakes never share a temp file */
+    FILE *const f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    static const uint8_t zero[8] = {0};
+    const size_t body = base < p->map_len ? base : p->map_len;
+    bool ok = f && fwrite(&h, sizeof(h), 1, f) == 1 &&
+              fwrite(p->map + sizeof(h), 1, body - sizeof(h), f) == body - sizeof(h) &&
+              fwrite(zero, 1, base - body, f) == base - body &&
+              fwrite(&p->rule, sizeof(p->rule), 1, f) == 1;
+    if (f) ok = (fclose(f) == 0) && ok;
+    else if (fd >= 0) close(fd);
+    if (ok) ok = chmod(tmp, 0644) == 0 && rename(tmp, dest) == 0;
+    if (!ok) {
+        fprintf(stderr, "koruby: profile: cannot publish %s\n", dest);
+        if (fd >= 0) unlink(tmp);
     }
-    free(tmp); free(path);
+    free(tmp);
+    return ok;
+}
+/* an AOT bake of the app: its published P names SDs with D this bake did not make; only a file a bake of this app wrote goes */
+void
+korb_prof_app_drop(const char *const dest, const uint64_t app_key)
+{
+    const int fd = open(dest, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    size_t len = 0;
+    const uint8_t *const m = korb_prof_map(fd, &len);
+    close(fd);
+    if (!m) return;
+    const bool ours = korb_prof_valid(m, len, app_key) && korb_prof_frozen_of(m) != NULL;
+    munmap((void *)m, len);
+    if (ours && unlink(dest) != 0) fprintf(stderr, "koruby: profile: cannot remove %s\n", dest);
 }
 
 /* ---- ΔP of this run ---- */
@@ -426,7 +497,6 @@ korb_prof_merge_into(struct korb_prof_recs *const rs, const struct korb_prof_rec
         return;
     }
     d->r.calls = korb_prof_sat_add(d->r.calls, r->calls);
-    if (!d->r.oh_hint) d->r.oh_hint = r->oh_hint;
     for (uint32_t i = 0; i < r->nslots; i++)
         d->slot[i] = d->stype[i] ? korb_prof_join(d->slot[i], slot[i]) : korb_prof_sat_add(d->slot[i], slot[i]);
 }
@@ -450,25 +520,19 @@ korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const
     free(w.stype); free(w.slot);
 }
 
-/* ---- the bake (a run with KORUBY_PROFILE, not --plain): D from P ---- */
-static uint64_t
-korb_prof_env_u64(const char *const name, const uint64_t dflt)
-{
-    const char *const e = getenv(name);
-    return e && *e ? strtoull(e, NULL, 10) : dflt;
-}
+/* ---- D from P (a --pg-compile bake, and a run of the app with its P) ---- */
 static void
 korb_prof_entries_sync(struct korb_prof *const p)
 {
     const uint32_t cnt = code_repo_count();
-    if (p->bake_entries.t && p->nentries == cnt) return;
+    if (p->bake_entries.t && p->entries_gen == code_repo_gen()) return;
     free(p->bake_entries.t);
     uint32_t sz = 64;
     while (sz < (cnt + 1) * 2) sz *= 2;
     p->bake_entries.t = calloc(sz, sizeof(*p->bake_entries.t)); p->bake_entries.mask = sz - 1;
     if (!p->bake_entries.t) abort();
     for (uint32_t i = 0; i < cnt; i++) korb_prof_set_add(&p->bake_entries, code_repo_body_at(i));
-    p->nentries = cnt;
+    p->entries_gen = code_repo_gen();
 }
 /* b's record by Hn when its h and shape match, else NULL.  H here must be H0: find every body's record before marking any
  * (an outer body's H covers its blocks' marks). */
@@ -485,6 +549,8 @@ korb_prof_find_rec(const struct korb_vm *const vm, struct korb_prof *const p, NO
     if (!r || r->h != h || r->nslots != w.nslots || r->shape != hash_merge(w.shape, hash_uint32(w.nslots))) return NULL;
     return r;
 }
+uint64_t korb_prof_rec_hn(const struct korb_prof_record *const r) { return r->hn; }
+uint64_t korb_prof_rec_h(const struct korb_prof_record *const r) { return r->h; }   /* H0: the body's H before D */
 /* D from r onto b's own nodes (up to its nested entries); r == NULL clears them.  Returns the marks. */
 int
 korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, const struct korb_prof_record *const r,
@@ -494,9 +560,9 @@ korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE 
     struct korb_prof_walk m = {0};
     m.vm = vm; m.root = b; m.entries = &p->bake_entries; m.mode = KORB_PROF_MARK;
     if (r) { m.pslot = (const uint64_t *)(const void *)(r + 1); m.pnslots = r->nslots; m.calls = r->calls; }
-    m.min = korb_prof_env_u64("KORUBY_PROFILE_MIN", 1); m.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
-    m.kind_on = r && korb_prof_env_u64("KORUBY_PROFILE_KIND", 1) != 0;
-    m.site_on = m.kind_on && korb_prof_env_u64("KORUBY_PROFILE_SITE", 1) != 0;
+    m.min = p->rule.min; m.k = p->rule.k;
+    m.kind_on = r && (p->rule.flags & 1u);
+    m.site_on = m.kind_on && (p->rule.flags & 2u);
     korb_prof_visit(&m, b);
     if (ncount) *ncount += m.ncount;
     if (nkind) *nkind += m.nkind;

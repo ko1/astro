@@ -1968,6 +1968,8 @@ struct korb_vm {
     struct korb_bonsai_site *bonsai_sites;
 #endif
     struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
+    char *prof_app;           /* the app's P (korb_prof_app_dest), fixed before the program runs; NULL = none */
+    uint64_t prof_app_key;    /* the main script's real path, hashed at the same time */
     double pg_emit_s;   /* a bake's time in astro_cs_compile at load (C emission) */
     /* set when Integer#[] is redefined: node_opt_aref's Integer bit-test fast path
      * then deopts.  optcarrot does ~5M Fixnum n[bit] tests/run; the fast path

@@ -543,7 +543,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       decls = @operands.find_all(&:node?).map do |op|
         field_name = "n->u.#{@name}.#{op.name}"
-        cond = pool_mode? ? "#{field_name} && !#{field_name}->head.flags.no_inline" : field_name
+        # a no_inline child is called through its dispatcher in either mode: no decl (its name may not be set yet)
+        cond = "#{field_name} && !#{field_name}->head.flags.no_inline"
         "    if (#{cond}) { fprintf(fp, \"static inline #{result_type} %s(#{sd_inline_decl_params});\\n\", #{field_name}->head.dispatcher_name); }"
       end
 
