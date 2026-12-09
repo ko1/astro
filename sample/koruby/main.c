@@ -876,32 +876,45 @@ bake_from(void)
 #endif
 }
 
-/* A PGSD_<Hopt> body is found again through hopt_index.txt, keyed by (Horg, file, line) = the body's source location
- * (a simple entry: its body's). */
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);   /* korb_runtime.c */
-/* KORUBY_PROFILE without --plain: the bake marks D from P, the consuming run binds the PGSDs (korb_prof.c) */
+/* KORUBY_PROFILE with --pg-compile: the bake puts D from P on the bodies and leaves P as <app>.prof; a run puts on D from it (one H) */
 static bool korb_prof_use_on(void) { const char *const e = getenv("KORUBY_PROFILE"); return e && *e && !OPTION.plain; }
 static bool korb_pgexit_on(void) { return korb_prof_use_on(); }
-/* a consuming run finds PGSDs by location when the bake left a hopt_index (a plain AOT store has none) */
-static bool korb_pgsd_bind_on(void) { return korb_prof_use_on() || (!OPTION.plain && astro_cs_hopt_index_count() > 0); }
-static const char *
-korb_body_loc(const struct korb_vm *vm, NODE *b)
+/* the boot's bodies (rubygems, -r) get no D: a bake leaves them to the preload; boot_repo_end is 0 while the boot loads */
+static bool korb_prof_body_ok(const struct korb_vm *vm, uint32_t i) { return i >= g_prelude_repo_count && !(i >= vm->boot_repo_from && i < (vm->boot_repo_end ? vm->boot_repo_end : UINT32_MAX)) && !code_repo_skip_specialize_at(i); }
+/* D from P on bodies [from, to): every record is found (by H0) before any body is marked */
+static void
+korb_prof_mark_range(const struct korb_vm *vm, struct korb_prof *p, uint32_t from, uint32_t to, bool *marked,
+                     uint32_t *nrec, uint32_t *ncount, uint32_t *nkind, uint32_t *nmarked)
 {
-    uint32_t fs = 0, ln = 0;
-    const bool ok = korb_srcloc_find(vm, b, &fs, &ln) ||
-        (strcmp(b->head.kind->default_dispatcher_name, "DISPATCH_node_simple_entry") == 0 && korb_srcloc_find(vm, b->u.node_simple_entry.body, &fs, &ln));
-    if (!ok) return NULL;
-    b->head.line = (int32_t)ln;
-    return korb_sym_name(vm, fs);
+    const struct korb_prof_record **const rec = calloc(to - from + 1, sizeof(*rec));
+    if (!rec) abort();
+    for (uint32_t i = from; i < to; i++)
+        if (korb_prof_body_ok(vm, i)) rec[i - from] = korb_prof_find_rec(vm, p, code_repo_body_at(i));
+    for (uint32_t i = from; i < to; i++) {
+        if (!rec[i - from]) continue;
+        (*nrec)++;
+        const int k = korb_prof_apply(vm, p, code_repo_body_at(i), rec[i - from], ncount, nkind);
+        if (marked) marked[i - from] = k > 0;
+        if (k > 0) (*nmarked)++;
+    }
+    free(rec);
 }
-/* the PGSD key reads head.line as the source line, but a TracePoint record's node keeps its record index there */
-static bool
-korb_cs_load_loc(const struct korb_vm *vm, NODE *b)
+/* a run of an app with a P (<app>.prof, written by its bake): D on [from, to) before the caller binds SD_<H>.
+ * The same P as the bake's gives the same D, so the same H; no P is the AOT SDs. */
+static void
+korb_prof_bind_range(struct korb_vm *vm, uint32_t from, uint32_t to)
 {
-    const int32_t line = b->head.line;
-    const bool ok = astro_cs_load(b, korb_body_loc(vm, b));
-    b->head.line = line;
-    return ok;
+    if (!vm->prof || to <= from) return;
+    const bool verbose = getenv("KORUBY_PROFILE_VERBOSE") != NULL;
+    bool *const marked = verbose ? calloc(to - from, sizeof(*marked)) : NULL;
+    uint32_t nrec = 0, ncount = 0, nkind = 0, nmarked = 0, nhit = 0;
+    korb_prof_mark_range(vm, vm->prof, from, to, marked, &nrec, &ncount, &nkind, &nmarked);
+    if (!marked) return;
+    for (uint32_t i = from; i < to; i++) nhit += marked[i - from] && astro_cs_load(code_repo_body_at(i), NULL);
+    fprintf(stderr, "koruby: profile bind [%u, %u): with a P record %u, with a decision %u, SD_<H> found %u\n",
+            from, to, nrec, nmarked, nhit);
+    free(marked);
 }
 /* EXPERIMENT KORB_BONSAI: the whole tree with parent links, for the 3D viewer (trials/2026-10-28-ast-bonsai).
  *   n\t<id>\t<parent id, -1 = root>\t<kind>\t<entry: 1 = a repo body>\t<file sym, 0 = unknown>\t<line>\t<label>
@@ -1187,54 +1200,46 @@ korb_bonsai_trace_end(struct korb_vm *vm)
 }
 #endif
 
-/* A program bake leaves out what preload_store already has (the prelude and what the boot loads): the same shape is the
- * same SD, so the run binds the preload's.  A PGSD (file given: hints in it) is the program's own. */
+/* A program bake leaves out what preload_store already has (the prelude and what the boot loads): the same H is the
+ * same SD, so the run binds the preload's.  A body with D has another H, so it is the program's own. */
 static void
-korb_cs_compile(NODE *n, const char *file)
+korb_cs_compile(NODE *n)
 {
-    if (file == NULL && astro_cs_preload_has(n)) return;
-    static int check = -1;
-    if (check < 0) check = getenv("KORUBY_PLAN_CHECK") != NULL;
-    if (!check || !file) { astro_cs_compile(n, file); return; }
-    static unsigned bad[4];   /* entries, a != b, a != c, d == c (korb_spec_plan_check) */
-    korb_spec_plan(n, 4000u);
-    const node_hash_t a = HOPT(n);
-    astro_cs_compile(n, file);
-    korb_spec_plan_check(n, a, 4000u, bad);
-    fprintf(stderr, "koruby: plan check: entries %u, drift %u, replan differs %u, flip same %u\n", bad[0], bad[1], bad[2], bad[3]);
+    if (astro_cs_preload_has(n)) return;
+    astro_cs_compile(n, NULL);
 }
 
-/* KORUBY_PROFILE bake: every body is marked from P first (marks change Hopt), then a body with a cold mark or a kind bakes as
- * PGSD_<Hopt> found again by its source location; the rest (no record, or nothing cold) as SD_<Horg>. */
-static void
+/* a D bake needs <app>.prof writable: SDs with D are found only through it */
+static bool
+korb_prof_app_writable(const char *script)
+{
+    char *const path = korb_prof_app_path(script);
+    char *const slash = path ? strrchr(path, '/') : NULL;
+    if (slash) *slash = '\0';
+    const bool ok = slash && access(path, W_OK) == 0;
+    if (!ok) fprintf(stderr, "koruby: profile: no writable place for %s.prof (-e, stdin or a read-only directory): an AOT bake\n", script ? script : "-");
+    free(path);
+    return ok;
+}
+
+/* KORUBY_PROFILE bake: D from P on every body first (D changes H), then each body bakes as SD_<H>.  Returns the P. */
+static struct korb_prof *
 bake_code_store_prof(CTX *c, NODE *ast)
 {
     struct korb_vm *const vm = c->vm;
     struct korb_prof *const p = korb_prof_open(getenv("KORUBY_PROFILE"), vm->script_name, false);
     const uint32_t from = bake_from(), cnt = code_repo_count();
-    int *const ncold = calloc(cnt + 1, sizeof(*ncold));
-    if (!ncold) abort();
-    uint32_t nrec = 0, nmarked = 0, ncount = 0, nkind = 0, npgsd = 0;
-    uint64_t tcold = 0;
+    uint32_t nrec = 0, ncount = 0, nkind = 0, nmarked = 0;
+    korb_prof_mark_range(vm, p, from, cnt, NULL, &nrec, &ncount, &nkind, &nmarked);
+    korb_cs_compile(ast);
     for (uint32_t i = from; i < cnt; i++) {
         if (code_repo_skip_specialize_at(i)) continue;
-        const bool boot = i >= vm->boot_repo_from && i < vm->boot_repo_end;
-        ncold[i] = boot ? -1 : korb_prof_bake_mark(vm, p, code_repo_body_at(i), &ncount, &nkind);
-        if (ncold[i] >= 0) nrec++;
-        if (ncold[i] > 0) { nmarked++; tcold += (uint64_t)ncold[i]; }
-    }
-    korb_cs_compile(ast, NULL);
-    for (uint32_t i = from; i < cnt; i++) {
-        if (code_repo_skip_specialize_at(i)) continue;
-        NODE *const b = code_repo_body_at(i);
-        const char *const loc = ncold[i] > 0 ? korb_body_loc(vm, b) : NULL;
-        if (loc) npgsd++;
-        korb_cs_compile(b, loc);
+        korb_cs_compile(code_repo_body_at(i));
     }
     if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
-        fprintf(stderr, "koruby: profile bake: bodies %u, with a P record %u, counted children %u, kind sites %u, bodies with a decision %u (PGSD %u), cold+kind %llu\n",
-                cnt - from, nrec, ncount, nkind, nmarked, npgsd, (unsigned long long)tcold);
-    free(ncold);
+        fprintf(stderr, "koruby: profile bake: bodies %u, with a P record %u, counted children %u, kind sites %u, bodies with a decision %u\n",
+                cnt - from, nrec, ncount, nkind, nmarked);
+    return p;
 }
 
 /* AOT bake: the program AST + every *user* method body (each is its own entry —
@@ -1246,13 +1251,12 @@ static void
 bake_code_store(CTX *c, NODE *ast)
 {
     const double t0 = korb_pg_now();
-    if (korb_prof_use_on()) bake_code_store_prof(c, ast);
-    else {
-        korb_cs_compile(ast, NULL);
+    struct korb_prof *const pb = korb_prof_use_on() && korb_prof_app_writable(c->vm->script_name) ? bake_code_store_prof(c, ast) : NULL;
+    if (!pb) {
+        korb_cs_compile(ast);
         for (uint32_t i = bake_from(); i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
-            NODE *const b = code_repo_body_at(i);
-            korb_cs_compile(b, NULL);
+            korb_cs_compile(code_repo_body_at(i));
         }
     }
     const double t1 = korb_pg_now(), u1 = korb_pg_child_cpu();
@@ -1262,6 +1266,7 @@ bake_code_store(CTX *c, NODE *ast)
     setenv("ASTRO_EXTRA_LDFLAGS", "-Wl,-Bsymbolic", 0);
     astro_cs_build(extra_cflags);
     astro_cs_reload();
+    if (pb) korb_prof_app_save(pb, c->vm->script_name);   /* the D these SDs were baked with, for the app's runs */
     if (OPTION.verbose)   /* the bake's cost, C emission and the store's make */
         fprintf(stderr, "koruby: bake-time: emit %.2f s (at load %.2f s, at exit %.2f s), make %.2f s wall, %.2f s cpu\n",
                 c->vm->pg_emit_s + (t1 - t0), c->vm->pg_emit_s, t1 - t0, korb_pg_now() - t1, korb_pg_child_cpu() - u1);
@@ -1343,23 +1348,19 @@ korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *fil
          * .so generation mapped: rubocop's bake reached 61 GB and addressable's never
          * finished.  The producing run itself does not need compiled code. */
         const double t0 = korb_pg_now();
-        if (ast != NULL) korb_cs_compile(ast, NULL);
+        if (ast != NULL) korb_cs_compile(ast);
         for (uint32_t i = repo_from; i < code_repo_count(); i++) {
             if (code_repo_skip_specialize_at(i)) continue;
-            korb_cs_compile(code_repo_body_at(i), NULL);
+            korb_cs_compile(code_repo_body_at(i));
         }
         c->vm->pg_emit_s += korb_pg_now() - t0;
         return;
     }
 
-    const bool bind_loc = korb_pgsd_bind_on();
+    korb_prof_bind_range(c->vm, repo_from, code_repo_count());
     astro_hash_memo_begin();
     if (ast != NULL) astro_cs_load(ast, NULL);
-    for (uint32_t i = repo_from; i < code_repo_count(); i++) {
-        NODE *const b = code_repo_body_at(i);
-        if (bind_loc) korb_cs_load_loc(c->vm, b);
-        else astro_cs_load(b, NULL);
-    }
+    for (uint32_t i = repo_from; i < code_repo_count(); i++) astro_cs_load(code_repo_body_at(i), NULL);
     astro_hash_memo_end();
     koruby_instantiate_sds(ast, repo_from);
 }
@@ -1401,13 +1402,13 @@ static unsigned int
 swap_in_cached_sds(CTX *c, NODE *ast)
 {
     unsigned int swaps = 0;
-    const bool ty = korb_pgsd_bind_on();
+    korb_prof_bind_range(c->vm, g_prelude_repo_count, code_repo_count());
     astro_hash_memo_begin();   /* a class body's hash covers its methods': each node once */
     if (astro_cs_load(ast, NULL)) swaps++;
     else if (OPTION.compiled_only && !ast->head.flags.no_inline) ast->head.dispatcher = korb_poison_dispatch;
     for (uint32_t i = 0; i < code_repo_count(); i++) {
         NODE *body = code_repo_body_at(i);
-        if (ty && i >= g_prelude_repo_count ? korb_cs_load_loc(c->vm, body) : astro_cs_load(body, NULL)) swaps++;
+        if (astro_cs_load(body, NULL)) swaps++;
         else if (OPTION.compiled_only && !body->head.flags.no_inline) body->head.dispatcher = korb_poison_dispatch;
     }
     astro_hash_memo_end();
@@ -1644,8 +1645,9 @@ void
 korb_synth_node_ready(const struct korb_vm *vm, NODE *n)
 {
     if (OPTION.plain) return;
-    if (korb_pgsd_bind_on()) korb_cs_load_loc(vm, n);   /* a hinted entry (kw_entry ...) was baked as PGSD_<Hopt> */
-    else astro_cs_load(n, NULL);
+    const struct korb_prof_record *const r = vm->prof ? korb_prof_find_rec(vm, vm->prof, n) : NULL;
+    if (r) korb_prof_apply(vm, vm->prof, n, r, NULL, NULL);
+    astro_cs_load(n, NULL);
     koruby_instantiate_sds(n, code_repo_count());
 }
 /* the same for a prelude method's entry: --plain keeps the prelude on preload.so's SDs too */
@@ -2643,7 +2645,8 @@ main(int argc, char *argv[])
     if (!OPTION.plain) {
         ensure_preload();                        /* bake (if stale) + dlopen preload.so */
         INIT();                                  /* dlopen code_store/all.so if present */
-        if (OPTION.aot_compile || OPTION.pg_compile) astro_cs_hopt_index_reset();   /* a re-bake must not leave old PGSD_ found by location */
+        if (OPTION.aot_compile || OPTION.pg_compile) korb_prof_app_save(NULL, c->vm->script_name);   /* the app's P goes with this bake's SDs */
+        else if (!OPTION.preload_bake) c->vm->prof = korb_prof_open_app(c->vm->script_name);   /* D before binding */
         unsigned int swaps = swap_in_cached_sds(c, ast);
         koruby_instantiate_sds(ast, 0);
         if (prelude_ast && prelude_ast->head.flags.is_specialized) koruby_instantiate_sds(prelude_ast, code_repo_count());
