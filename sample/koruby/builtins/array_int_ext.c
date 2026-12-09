@@ -1394,7 +1394,9 @@ static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self) {
         } else if (sh->index && imask) {
             KorbStrBuf *const b = korb_hash_side_copy(c, slots + 1, self, offsetof(KorbHash, index), (size_t)(imask + 1) * sizeof(uint32_t), (size_t)(imask + 1) * sizeof(uint32_t));
             dh = VAL2HASH(slots[0]);
-            if (b) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->index, (korb_value)(uintptr_t)b);
+            const KorbHash *const sh2 = VAL2HASH(KORB_REF_GET(self));
+            /* a GC in the alloc moves the keys and drops the source's address index: the copy is stale then */
+            if (b && (sh2->idx_mask | sh2->id_mask) == imask) { ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->index, (korb_value)(uintptr_t)b);
                      if (dh->head.flags & KORB_FL_CMP_BY_ID) dh->id_mask = imask; else dh->idx_mask = imask; }
         }
         if (hints) {

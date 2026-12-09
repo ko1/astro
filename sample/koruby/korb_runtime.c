@@ -8244,6 +8244,7 @@ static void korb_ic_flush_list(struct korb_inlcache **const head, struct korb_in
     while (ic != KORB_IC_REG_END) {
         struct korb_inlcache *const next = ic->reg_next;
         ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->cfunc_ok = 0; ic->reg_next = NULL;
+        if (UNLIKELY(ic->more != NULL)) { free(ic->more); ic->more = NULL; }   /* a dead node's cache passes here before it goes */
         ic = next;
     }
     *head = left;
