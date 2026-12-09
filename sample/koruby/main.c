@@ -929,7 +929,7 @@ korb_prof_report(char side, const struct korb_prof_mark *m, uint32_t from, uint3
 static struct korb_prof_mark *
 korb_prof_bind_range(struct korb_vm *vm, uint32_t from, uint32_t to)
 {
-    if (!vm->prof || to <= from) return NULL;
+    if (!vm->prof || OPTION.baking || to <= from) return NULL;   /* a bake finds H0 and marks at exit */
     return korb_prof_mark_range(vm, vm->prof, from, to, NULL, NULL);
 }
 static void
