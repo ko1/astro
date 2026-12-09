@@ -4060,7 +4060,7 @@ korb_aref_body(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t
         return RESULT_OK(LONG2FIX((n >> i) & 1));
     }
     if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
-               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* hash[key] → inline lookup, skip the send + dispatch (a key whose equality Ruby owns falls to the CTX-aware method) */
+               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || korb_key_hash_redef_p(c->vm, idx))))) {   /* hash[key] → inline lookup, skip the send + dispatch (a key whose equality Ruby owns falls to the CTX-aware method) */
         const KorbHash *const h = VAL2HASH(r);
         const int32_t hi = korb_hash_find_inl(h, idx);
         if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
@@ -4099,7 +4099,7 @@ RESULT
 korb_aref_hash(CTX *c, korb_value *slots, korb_value r, korb_value idx, uint64_t flink, struct korb_inlcache *ic)
 {
     if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aref_redefined &&
-               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || (KORB_CLASS_P(idx) && c->vm->sing_hash_redef))))) {   /* a key whose equality Ruby owns falls to the CTX-aware method */
+               !(AROH_IS_GC_OBJECT(idx) && (korb_eq_needs_send(idx) || korb_key_hash_redef_p(c->vm, idx))))) {   /* a key whose equality Ruby owns falls to the CTX-aware method */
         const KorbHash *const h = VAL2HASH(r);
         const int32_t hi = korb_hash_find_inl(h, idx);
         if (hi >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * hi + 1]);
@@ -4209,7 +4209,7 @@ korb_aset_body(CTX *c, korb_value *slots, uint64_t flink, korb_ref recv, korb_re
         /* out of range (Ruby grows + nil-pads) → deopt to []= */
     }
     if (LIKELY(KORB_HASH_P(r) && KORB_PLAIN_BUILTIN(r) && !c->vm->hash_aset_redefined &&
-               !(AROH_IS_GC_OBJECT(iv) && (korb_eq_needs_send(iv) || (KORB_CLASS_P(iv) && c->vm->sing_hash_redef))))) {
+               !(AROH_IS_GC_OBJECT(iv) && (korb_eq_needs_send(iv) || korb_key_hash_redef_p(c->vm, iv))))) {
         /* hash[key] = val → Hash#[]='s own work without the send (CRuby's opt_aset → rb_hash_aset) */
         KORB_CHECK_FROZEN_HEAP_AT(c, slots, r, "Hash", korb_flink_line(flink));
         slots[0] = val; slots[1] = r; slots[2] = iv;

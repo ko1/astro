@@ -1164,6 +1164,32 @@ static inline RESULT korb_blk_ic_invoke(CTX *c, korb_value *slots, struct korb_m
     uint32_t argc, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self, bool own);
 static RESULT korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
     korb_value *def_env, korb_value *captured_self, korb_flink flink, korb_value caller_self, struct korb_inlcache *ic, bool own);
+/* a literal `&:sym` block (parse.c kp_symbol_block) */
+static inline bool korb_symproc_block_p(const NODE *const block) {
+    return block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry && block->u.node_entry.symproc_mid != 0;
+}
+/* the flag is up and C sees a user #to_proc on Symbol (a refinement's, or one put back, is not asked) */
+static bool korb_symproc_redef_p(CTX *c, const NODE *const block) {
+    if (!korb_symproc_block_p(block)) return false;
+    const struct korb_method *const m = korb_find_method_c(c->vm, korb_builtin_class_obj(c->vm, KORB_C_SYMBOL), korb_intern_lit(c->vm, "to_proc", 7), NULL);
+    return m == NULL || (m->kind != KORB_METHOD_CFUNC && m->kind != KORB_METHOD_BUILTIN && !m->core);
+}
+/* `&:sym` once Symbol#to_proc is reopened: CRuby asks it at the call (vm_caller_setup_arg_block).
+ * The call is restaged above a cell that roots the Proc, then made as `&proc` is. */
+static __attribute__((noinline, cold)) RESULT
+korb_symproc_redef_call(CTX *c, korb_value *slots, const uint32_t mid, const uint32_t line, const uint32_t argc,
+                        const NODE *const block, const korb_value caller_self, const bool fcall)
+{
+    korb_value *const top = slots + argc + 2;
+    slots[0] = ID2SYM(block->u.node_entry.symproc_mid);
+    for (uint32_t i = 0; i <= argc; i++) slots[1 + i] = slots[-(korb_sword_t)argc - 1 + i];
+    const RESULT pr = korb_blockarg_to_proc(c, top, &slots[0], line);
+    if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+    NODE *iseq = VAL2PROC(slots[0])->iseq;
+    if (iseq == NULL) iseq = KORB_BLK_CPROC;
+    return fcall ? korb_call_impl(c, top, mid, line, argc, slots[1], iseq, KORB_BLK_FWD, &slots[0], NULL)
+                 : korb_send_impl_vis(c, top, mid, line, argc, iseq, KORB_BLK_FWD, &slots[0], caller_self);
+}
 static inline __attribute__((always_inline)) RESULT
 korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
@@ -1224,6 +1250,7 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
 {
     if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass)) { *def_class = ic->def_class; return ic->m; }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS)) return NULL;
+    if (UNLIKELY(c->vm->sym_to_proc_redef) && own && korb_symproc_redef_p(c, block)) return NULL;   /* never cached: the full path asks #to_proc */
     *def_class = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(c->vm, klass, mid, def_class);
     if (m == NULL || !(any_vis || m->visibility == 0) ||
@@ -1351,6 +1378,8 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                 uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
                 korb_value caller_self, const bool own)
 {
+    if (UNLIKELY(c->vm->sym_to_proc_redef) && own && korb_symproc_redef_p(c, block))
+        return korb_symproc_redef_call(c, slots, mid, line, argc, block, caller_self, false);
     /* `flink` is the site's baked link when its window has a header cell (the
      * distance is measured from that cell); a splat site passes 0 and staged its
      * link itself.  Staging from the baked value is a subtract, not a walk. */
@@ -1586,6 +1615,8 @@ RESULT
 korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
               korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
+    if (UNLIKELY(c->vm->sym_to_proc_redef) && korb_symproc_redef_p(c, block))
+        return korb_symproc_redef_call(c, slots, mid, line, argc, block, KORB_NIL, true);
     RESULT r = korb_call_impl(c, slots, mid, line, argc, self, block, def_env, captured_self, NULL);
     /* `break [v]` in the block = this call's value — but only if the break came
      * from the block *this* call site handed over (a break from a block merely
