@@ -2468,14 +2468,16 @@ static RESULT korb_m_enum_each_slice(CTX *c, korb_value *slots, korb_ref self, k
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
     RESULT r = korb_m_ary_each_slice(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
-    if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form returns the enumerator */
-    return korb_enum_redesc(c, slots, self, r, "each_slice", a);
+    if (r.state != KORB_NORMAL) return r;
+    if (block != NULL) return RESULT_OK(KORB_REF_GET(self));   /* block form returns the enumerator */
+    return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);   /* wraps this enumerator (CRuby) */
 }
 static RESULT korb_m_enum_each_cons(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     RESULT av = korb_m_enum_to_a(c, slots, self, a);
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
-    if (block != NULL && r.state == KORB_NORMAL) return RESULT_OK(KORB_REF_GET(self));   /* block form returns the enumerator */
-    return korb_enum_redesc(c, slots, self, r, "each_cons", a);
+    if (r.state != KORB_NORMAL) return r;
+    if (block != NULL) return RESULT_OK(KORB_REF_GET(self));   /* block form returns the enumerator */
+    return korb_enum_live(c, slots, KORB_REF_GET(self), "each_cons", a);   /* wraps this enumerator (CRuby) */
 }

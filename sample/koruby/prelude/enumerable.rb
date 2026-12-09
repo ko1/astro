@@ -16,7 +16,7 @@ module Enumerable
       raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
       c = n
       n = n.to_int
-      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
     end
     raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63   # NUM2LONG
     n

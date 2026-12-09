@@ -1273,22 +1273,7 @@ static RESULT korb_enum_redesc(CTX *c, korb_value *slots, korb_ref self, RESULT 
 /* Hash#each_with_index — yield ([k,v], index); return self. */
 static RESULT korb_m_hash_each_with_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_EACH_ARGS_COLD("each_with_index");
-    if (block == NULL) {                  /* → Enumerator of [[k,v], index]: build [k,v] pairs, delegate to Array#each_with_index */
-        slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2HASH(KORB_REF_GET(self))->len));
-        korb_ref pairs = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; ; i++) {
-            const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-            if (i >= h->len) break;
-            slots[1] = korb_hash_pairs(h)[2 * i];
-            slots[2] = korb_hash_pairs(h)[2 * i + 1];
-            slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[1]));
-            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), slots[2]));
-            CHECK(korb_ary_push_val(c, slots + 4, pairs, slots[3]));
-        }
-        const RESULT r = korb_m_ary_each_wi(c, slots + 1, pairs, a, NULL, def_env, cself);
-        return korb_enum_redesc(c, slots, self, r, "each_with_index", a);   /* names the Hash, not its pairs */
-    }
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_with_index", a);
     korb_sword_t idx = 0;                                           /* the call count, not the slot (a delete compacts the slots) */
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[0]), idx++) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));

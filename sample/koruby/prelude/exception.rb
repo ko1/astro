@@ -454,13 +454,29 @@ class Object
   private def __to_enum_sized(meth, *args)   # ruby2_keywords below
     meth = meth.name.delete_prefix("__enum_").to_sym if meth.name.start_with?("__enum_")   # Range's builtins call the Enumerable alias: the enumerator is the builtin's own
     e = to_enum(meth, *args)
-    return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object || meth == :each_entry || meth == :each_with_index || meth == :reverse_each)   # each_with_object's arg is the memo; the others' args go to #each, so the size stays the receiver's
+    return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object || meth == :each_entry || meth == :each_with_index || meth == :reverse_each || meth == :each_slice || meth == :each_cons)   # each_with_object's arg is the memo; the others' args go to #each, so the size stays the receiver's
     case meth
     when :find, :detect, :find_index, :index, :take_while, :drop_while then e   # Array#index is find_index's alias in CRuby
+    when :each_slice then k = args[0].to_int; to_enum(meth, *args) { (z = size) && (z + k - 1) / k }
+    when :each_cons then k = args[0].to_int; to_enum(meth, *args) { (z = size) && [z - k + 1, 0].max }
     else to_enum(meth, *args) { size }   # live: CRuby re-asks the receiver on each #size
     end
   end
   __set_ruby2_keywords(self, :__to_enum_sized)
+end
+class String
+  # String#each_char / each_byte / … without a block: reads the string when it runs (CRuby), with its size
+  private def __str_enum(meth, *args)
+    case meth
+    when :each_byte then to_enum(meth, *args) { bytesize }
+    when :each_line then to_enum(meth, *args)
+    when :each_grapheme_cluster then to_enum(meth, *args) { grapheme_clusters.size }
+    else to_enum(meth, *args) { size }
+    end
+  end
+  __set_ruby2_keywords(self, :__str_enum)
+end
+class Object
 
   def display(port = $stdout)
     port.write(to_s)
