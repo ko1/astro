@@ -841,8 +841,8 @@ static RESULT korb_lazy_drive_sink(CTX *c, korb_value *slots, korb_ref self, kor
                 LAZY_FEED(LONG2FIX(i));
             }
         } else if (KORB_ARRAY_P(src)) {
-            uint32_t n = VAL2ARY(src)->len;
-            for (uint32_t i = 0; i < n; i++) LAZY_FEED(korb_ary_ptr(VAL2ARY(SELF_ENUM->source))[i]);
+            /* the length is read every step: the op blocks may change the array (Array#each) */
+            for (uint32_t i = 0; i < VAL2ARY(SELF_ENUM->source)->len; i++) LAZY_FEED(korb_ary_ptr(VAL2ARY(SELF_ENUM->source))[i]);
         }
     }
   lazy_done:

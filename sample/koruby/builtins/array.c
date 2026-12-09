@@ -825,6 +825,14 @@ static RESULT korb_m_ary_each(CTX *c, korb_value *slots, korb_ref self, korb_sli
 }
 
 /* each_entry / each_with_index / Hash#reverse_each take *args for #each: no block → an Enumerator holding them, a block → #each's arity error */
+/* recv.to_enum(name, *a) with its size: it calls recv.name again each time it runs, so it sees later changes (CRuby) */
+static RESULT korb_enum_live(CTX *c, korb_value *slots, const korb_value recv, const char *const name, const korb_slice a) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    slots[0] = recv;
+    slots[1] = ID2SYM(korb_intern(c->vm, name, (uint32_t)strlen(name)));
+    for (uint32_t i = 0; i < n; i++) slots[2 + i] = KORB_SLICE_GET(a, i);
+    return korb_send(c, slots + 2 + n, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1 + n);
+}
 static RESULT korb_each_args_cold(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const NODE *block, const char *name) {
     const uint32_t n = KORB_SLICE_LEN(a);
     if (block != NULL) return korb_raise_argc(c, slots, n, 0, 0);
@@ -837,15 +845,7 @@ static RESULT korb_each_args_cold(CTX *c, korb_value *slots, korb_ref self, korb
     do { if (UNLIKELY(KORB_SLICE_LEN(a) != 0)) return korb_each_args_cold(c, slots, self, a, block, name); } while (0)
 static RESULT korb_m_ary_reverse_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
-    if (block == NULL) {                                        /* no block → Enumerator over reversed elements */
-        slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len));
-        korb_ref rev = KORB_REF_AT(&slots[0]);
-        for (int32_t k = (int32_t)VAL2ARY(KORB_REF_GET(self))->len - 1; k >= 0; k--)
-            CHECK(korb_ary_push_val(c, slots + 1, rev, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[k]));
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "reverse_each"));
-        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(rev), slots[1]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));
-    }
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "reverse_each", a);
     uint32_t i = VAL2ARY(KORB_REF_GET(self))->len;
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
@@ -873,34 +873,15 @@ static RESULT korb_m_ary_each_slice(CTX *c, korb_value *slots, korb_ref self, ko
         if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, nv);
     }
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid slice size");
-    /* a window wider than the array is one slice of everything; clamp before
-     * narrowing, or a 62-bit size truncates to 0 and the loop never advances */
-    if (n > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) n = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len;
-    if (n <= 0) n = 1;
-    /* slots[0]=out, slots[1]=captured_self (heap korb_value — must be rooted across the
-     * slice-building allocs, else STRESS GC moves `main` and the later yield uses a
-     * stale self), slots[2]=current slice, yield/scratch at slots+3. */
-    slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                 /* array of slices */
-    slots[1] = KORB_CSELF_VAL(captured_self);
-    korb_ref out = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i += (uint32_t)n) {
-        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, (uint32_t)n));   /* one slice; slots_top now covers [0..2] */
-        korb_ref slice = KORB_REF_AT(&slots[2]);
-        for (uint32_t j = 0; j < (uint32_t)n && i + j < VAL2ARY(KORB_REF_GET(self))->len; j++)
-            CHECK(korb_ary_push_val(c, slots + 3, slice, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i + j]));
-        CHECK(korb_ary_push_val(c, slots + 3, out, KORB_REF_GET(slice)));
-    }
-    if (block == NULL) {
-        slots[2] = UNWRAP(korb_enum_desc_args(c, slots + 2, KORB_REF_GET(self), "each_slice", a));   /* CRuby shows the size: "…:each_slice(2)" */
-        const RESULT er = korb_enum_new(c, slots + 3, KORB_REF_GET(out), slots[2]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* self read after the alloc */
-    }
-    struct korb_yseq ys;
-    CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, &slots[1]));   /* rooted self */
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
-        korb_value sl = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
-        RESULT r = korb_yseq_call(c, &ys, &sl, 1);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);
+    /* each slice is cut from the live array when it is due (the block may change it) */
+    slots[0] = KORB_CSELF_VAL(captured_self);                     /* rooted across the slice allocs */
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; ) {
+        const uint32_t room = VAL2ARY(KORB_REF_GET(self))->len - i;
+        slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (korb_sword_t)room < n ? room : (uint32_t)n));
+        for (korb_sword_t j = 0; j < n && i < VAL2ARY(KORB_REF_GET(self))->len; j++, i++)
+            CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+        CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, &slots[0]));
     }
     return RESULT_OK(KORB_REF_GET(self));    /* Ruby 4.0: block form returns the receiver */
 }
@@ -916,26 +897,25 @@ static RESULT korb_m_ary_each_cons(CTX *c, korb_value *slots, korb_ref self, kor
         if (!korb_to_index(nv, &n)) return korb_raise_no_int(c, slots, nv);
     }
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid size");
-    if (n > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) n = (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len + 1;   /* clamp before narrowing: no window fits */
-    slots[0] = UNWRAP(korb_ary_new(c, slots, 0));
-    slots[1] = KORB_CSELF_VAL(captured_self);                                    /* rooted across the build allocs */
-    korb_ref out = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; i + (uint32_t)n <= VAL2ARY(KORB_REF_GET(self))->len; i++) {
-        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, (uint32_t)n));   /* one window */
-        korb_ref win = KORB_REF_AT(&slots[2]);
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_cons", a);
+    if (n > (korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len) return RESULT_OK(KORB_REF_GET(self));   /* no window fits (yet: nothing runs to grow it) */
+    /* the window slides over the live array: slots[1] holds the last n elements read, as Enumerable#each_cons's buffer */
+    slots[0] = KORB_CSELF_VAL(captured_self);                                    /* rooted across the allocs */
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)n));
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
+        const KorbArray *const buf = VAL2ARY(slots[1]);
+        if (buf->len == (uint32_t)n) {                                           /* drop the oldest: a fresh buffer of the newer n-1 */
+            slots[2] = UNWRAP(korb_ary_new(c, slots + 2, (uint32_t)n));
+            for (uint32_t j = 1; j < (uint32_t)n; j++)
+                CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[1]))[j]));
+            slots[1] = slots[2];
+        }
+        CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+        if (VAL2ARY(slots[1])->len < (uint32_t)n) continue;
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, (uint32_t)n));            /* the block gets a copy (rb_ary_dup) */
         for (uint32_t j = 0; j < (uint32_t)n; j++)
-            CHECK(korb_ary_push_val(c, slots + 3, win, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i + j]));
-        CHECK(korb_ary_push_val(c, slots + 3, out, KORB_REF_GET(win)));
-    }
-    if (block == NULL) {
-        slots[2] = UNWRAP(korb_enum_desc_args(c, slots + 2, KORB_REF_GET(self), "each_cons", a));   /* CRuby shows the size: "…:each_cons(2)" */
-        const RESULT er = korb_enum_new(c, slots + 3, KORB_REF_GET(out), slots[2]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* self read after the alloc */
-    }
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
-        korb_value w = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];
-        RESULT r = korb_block_yield(c, slots + 3, block, def_env, &w, 1, &slots[1]);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[1]))[j]));
+        CHECK(korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, &slots[0]));
     }
     return RESULT_OK(KORB_REF_GET(self));    /* Ruby 4.0: block form returns the receiver */
 }
@@ -943,23 +923,7 @@ static RESULT korb_enum_new(CTX *c, korb_value *slots, korb_value vals, korb_val
 static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const char *meth);
 static RESULT korb_m_ary_each_wi(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     KORB_EACH_ARGS_COLD("each_with_index");
-    if (block == NULL) {                              /* → Enumerator of [elem, index] pairs */
-        slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len));
-        korb_ref pairs = KORB_REF_AT(&slots[0]);
-        for (uint32_t i = 0; ; i++) {
-            const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
-            if (i >= ary->len) break;
-            slots[1] = korb_ary_ptr(ary)[i];
-            slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
-            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
-            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), LONG2FIX(i)));
-            korb_enum_mark_multi(slots[2]);                 /* [elem, i] keeps its arity for a 1-param block */
-            CHECK(korb_ary_push_val(c, slots + 3, pairs, slots[2]));
-        }
-        slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "each_with_index"));
-        const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(pairs), slots[1]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));
-    }
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_with_index", a);
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
     for (uint32_t i = 0; ; i++) {
