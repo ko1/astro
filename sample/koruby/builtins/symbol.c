@@ -798,6 +798,7 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (s == o) return RESULT_OK(KORB_TRUE);
     if (!KORB_PROC_P(o)) return RESULT_OK(KORB_FALSE);
     const KorbProc *const x = VAL2PROC(s), *const y = VAL2PROC(o);
+    if (x->iseq == NULL && (x->meth != 0 || y->meth != 0)) return RESULT_OK(x->meth == y->meth && x->iseq == y->iseq ? KORB_TRUE : KORB_FALSE);   /* a dup shares its Method; two Method#to_proc of different Method objects differ */
     bool same_set = x->refine_set == y->refine_set;    /* a Proc#refined copy is not its source */
     if (!same_set && KORB_ARRAY_P(x->refine_set) && KORB_ARRAY_P(y->refine_set) &&   /* two copies refined alike */
         VAL2ARY(x->refine_set)->len == VAL2ARY(y->refine_set)->len) {
@@ -822,6 +823,11 @@ static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (id == KORB_NIL) id = korb_oid_assign(c->vm, e);   /* libc only, no GC */
         h ^= (uint64_t)FIX2LONG(id) * 0xc2b2ae3d27d4eb4fULL;
     } else if (e != 0) h ^= (uint64_t)e * 0xc2b2ae3d27d4eb4fULL;   /* a raw frame does not move */
+    if (p->iseq == NULL && p->meth != 0 && AROH_IS_GC_OBJECT(p->meth)) {   /* a method proc: its Method object (== compares it) */
+        korb_value id = korb_oid_find(c->vm, p->meth);
+        if (id == KORB_NIL) id = korb_oid_assign(c->vm, p->meth);
+        h ^= (uint64_t)FIX2LONG(id) * 0x94d049bb133111ebULL;
+    }
     h ^= h >> 31;
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }
@@ -1338,6 +1344,10 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, m->mid, &def) : NULL;
     if (km != NULL && KORB_CLASS_P(def)) return def;
     if (km && km->owner != KORB_NIL) return km->owner;   /* defining class/module */
+    if (km == NULL && korb_universal_send_p(c->vm, m->mid)) {   /* no table entry: CRuby owns send / public_send in Kernel, __send__ in BasicObject */
+        const korb_value own = korb_const_get(c->vm, m->mid == c->vm->mid___send__ ? korb_intern_lit(c->vm, "BasicObject", 11) : korb_intern_lit(c->vm, "Kernel", 6));
+        if (KORB_CLASS_P(own)) return own;
+    }
     if (m->unbound) return m->recv;                      /* unresolvable: the class it came from */
     return korb_builtin_class_obj(c->vm, KORB_C_OBJECT); /* global fn → Object */
 }
@@ -1610,6 +1620,10 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
             if (KORB_CLASS_P(objc) && korb_class_find_method(objc, mid, NULL) != NULL)
                 return korb_unbound_new(c, slots, cls, mid);
         }
+        if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {   /* a refinement module sees the refined class's methods (CRuby: its superclass) */
+            const korb_value rt = korb_refinement_target(c->vm, cls);
+            if (KORB_CLASS_P(rt) && korb_class_find_method(rt, mid, NULL) != NULL) return korb_unbound_new(c, slots, rt, mid);
+        }
         /* a refinement active in the running scope answers too, and the
          * UnboundMethod's #owner is the refinement (docs/refinements.md) */
         if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {
@@ -1619,6 +1633,12 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
                 return korb_unbound_refined(c, slots, cls, rdef, rm, mid);
         }
         char cnm[256]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
+        if (KORB_CLASS_P(cls) && KORB_CLASS_P(korb_refinement_target(c->vm, cls))) {   /* "#<refinement:Array@M>" */
+            char tn[96], on[96];
+            korb_desc_inspect(c, korb_refinement_target(c->vm, cls), tn, sizeof tn);
+            korb_desc_inspect(c, korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_owner", 15))), on, sizeof on);
+            snprintf(cnm, sizeof cnm, "#<refinement:%s@%s>", tn, on);
+        }
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
                           korb_sym_name(c->vm, mid),
                           (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_module) ? "module" : "class", cnm);

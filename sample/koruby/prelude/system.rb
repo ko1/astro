@@ -1356,7 +1356,8 @@ class ARGFClass
 
   def fileno
     io = file
-    raise ArgumentError, "closed stream" if io.nil? || io.closed?
+    raise ArgumentError, "no stream" if io.nil? || (io.closed? && @advance)   # argf_fileno: next_argv found no file
+    raise IOError, "closed stream" if io.closed?
     io.fileno
   end
   alias_method :to_i, :fileno
@@ -1367,6 +1368,7 @@ class ARGFClass
     io = file
     io.close if io && !io.equal?(STDIN) && !io.closed?
     @advance = true
+    @lineno = 0                                 # argf_close_m: ARGF.lineno = 0
     self
   end
 
@@ -1379,7 +1381,7 @@ class ARGFClass
   def eof?
     __next_file if @current.nil? || @advance
     io = @current
-    raise IOError, "stream closed" if io.nil? || io.closed?
+    raise IOError, "closed stream" if io.nil? || io.closed?
     io.eof?
   end
   alias_method :eof, :eof?
@@ -1395,7 +1397,8 @@ class ARGFClass
 
   def pos
     io = file
-    raise ArgumentError, "closed stream" if io.nil? || io.closed?
+    raise ArgumentError, "no stream to tell" if io.nil? || (io.closed? && @advance)
+    raise IOError, "closed stream" if io.closed?
     io.pos
   end
   alias_method :tell, :pos
