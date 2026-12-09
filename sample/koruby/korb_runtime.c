@@ -29594,11 +29594,10 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
             else if (ic->shape_id2 == 0) { ic->shape_id2 = sh; ic->slot2 = idx; }
             else if (ic->shape_id3 == 0) { ic->shape_id3 = sh; ic->slot3 = idx; }
             else if (ic->shape_id4 == 0) { ic->shape_id4 = sh; ic->slot4 = idx; }
-            else {   /* mega (a fifth shape, no D): entry 0 takes the last one so a run of one shape hits in the node */
-                ic->mega = 1;
-                if (idx >= 0) { ic->shape_id = sh; ic->slot = idx; }
-            }
+            else ic->mega = 1;
         }
+        /* mega (no D): entry 0 takes the shape that missed the node, so a run of one shape hits there */
+        if (ic->mega && idx >= 0) { ic->shape_id = sh; ic->slot = idx; }
         return idx >= 0 ? korb_obj_iv(o)[idx] : KORB_NIL;
     }
     if (KORB_CLASS_P(self)) {   /* the class's own @ivars: a pair of its side hash, remembered by position (entry 0 when free) */
