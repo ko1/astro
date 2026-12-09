@@ -2,6 +2,13 @@
 
 [done.md](./done.md) は実装済み機能と、解決した項目の記録。ここは **未実装 / 不完全 / 既知バグ** の作業リスト。
 
+**[P1] user 依頼（2026-12-09）: 積み残しの 1〜4 と不具合への指示** — 「1 は試作してみて / 2 はお願いします / 3 は 1 で前提が変わりそう。1 の後にもう一度レビューかな？ / 4 はお願いします / 不具合は直して。」
+1. [P1][L] H を 1 つにする PGO（観測を H に混ぜ、Hopt・PGSD・hopt_index.txt を消す。設計 ~/ruby/src/trials/2026-12-07-astro-pgo-design/README.md）を試作 → agent h1proto
+2. [P1][M] coruby を作り直す（型名の node.def、@eval_seq の astrogen 移し）→ agent coruby-resync
+3. [P2] codex レビューの残り 2〜5（下の項）は 1 の後にもう一度レビューする（前提が変わるため、それまで着手しない）
+4. [P1][S] KORUBY_POOL=0 の警告 15 と AOT の module 本体 compile-miss（888 行付近の項）→ agent pool0fix
+5. [P1] 不具合: AOT の compile-miss がまれに出る件（下の [P2][S] 2026-12-08 lead の項）、require したファイルのトップレベルのブロックの Proc の生リンク（健全性の節）→ agent bugfix1209
+
 **[P1] user 依頼（2026-12-08）: 「1、2、4、5、6を最優先でTodo に書いて、さっさと進めてください」** — 12/08 に決めた設計の変更の残り（最優先）:
 1. 【12/08 済み 8f5f7132d】[P1][M] `uint32_t line` / `uint64_t flink` を型（`korb_line` / `korb_flink`）にし、koruby_gen.rb の名前での特別扱い（`self.name == 'line'` / `'flink'`）を OPERAND_TYPES の表に移す（user「名前だと被るかもしれないからねえ」）。pool / 非 pool の両方（KORUBY_POOL=0 は論文用に残す）。→ agent typed-lf
 2. 【12/08 済み a75d3e6cd、naruby も @eval_seq に】[P1][L] `@eval_seq` と `@eval_all` を lib/astrogen.rb へ（user「`@eval_all` だけ用意して、継承したら `@eval_all` を実装できる、とするのがカッコ良さそう」）: `@eval_seq` は astrogen が全部作る（途中で抜けるのは UNWRAP の約束）、`@eval_all` は骨組みを astrogen、値の置き場は言語の hook。hook の無い言語で書いたら生成時エラー。→ agent astrogen-lift
