@@ -1138,7 +1138,7 @@ bake_self(struct kp_ctx *tc)
 static NODE *
 bake_ivar_get(struct kp_ctx *tc, uint32_t name)
 {
-    NODE *n = ALLOC_node_ivar_get(tc->na, -1 - tc->chain, name, KORB_SHAPES_NONE);
+    NODE *n = ALLOC_node_ivar_get(tc->na, -1 - tc->chain, name);
     bake_add(tc, &n->u.node_ivar_get.self_off);
     return n;
 }

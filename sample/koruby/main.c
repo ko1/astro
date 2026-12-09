@@ -2710,7 +2710,7 @@ main(int argc, char *argv[])
          * ivar as a hole) all share one shape; register a prototype so preload.so
          * bakes that SD once and korb_synth_node_ready binds each real entry to it
          * (--aot-compile does not run the program, so it cannot see the real ones). */
-        code_repo_add("attr_reader", ALLOC_node_ivar_get(c->vm->node_arena, -1, 0, KORB_SHAPES_NONE), true);
+        code_repo_add("attr_reader", ALLOC_node_ivar_get(c->vm->node_arena, -1, 0), true);
         code_repo_add("attr_writer", ALLOC_node_ivar_set(c->vm->node_arena, -2, 0, ALLOC_node_lvar_get(c->vm->node_arena, -1), 0), true);
         OPTION.baking = baking;
         korb_lit_fill(c, c->slots);   /* the emit below dumps the values */

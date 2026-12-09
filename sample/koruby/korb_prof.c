@@ -318,8 +318,19 @@ korb_prof_shape_join(uint64_t *const a, const uint64_t *const b)
     a[0] = a[0] | b[0] | (over ? 2u : 0u);
     memcpy(a + 1, out, sizeof(out));
 }
+/* one entry of a P-filled cache (k < KORB_IVG_ENTRIES) */
+static void
+korb_ivg_put(struct korb_ivgcache *const ic, const unsigned k, const uint32_t id, const int32_t slot)
+{
+    switch (k) {
+      case 0: ic->shape_id = id; ic->slot = slot; break;
+      case 1: ic->shape_id2 = id; ic->slot2 = slot; break;
+      case 2: ic->shape_id3 = id; ic->slot3 = slot; break;
+      default: ic->shape_id4 = id; ic->slot4 = slot; break;
+    }
+}
 void
-korb_prof_shapes(struct korb_prof_walk *const w, korb_shapes *const d, const struct korb_ivgcache *const ic, const uint32_t name)
+korb_prof_ivg(struct korb_prof_walk *const w, struct korb_ivgcache *const ic, const uint32_t name)
 {
     w->shape = hash_merge(w->shape, hash_uint32(0x73687033u));
     switch (w->mode) {
@@ -334,37 +345,48 @@ korb_prof_shapes(struct korb_prof_walk *const w, korb_shapes *const d, const str
                 s[0] |= 1;
                 if (ids[i] != KORB_IVC_CLASS) s[1 + k++] = korb_prof_shape_dig(w->vm, ids[i], w->shout);
             }
-            if (ic->mega) s[0] |= 2;
+            if (ic->flags & KORB_IVG_MEGA) s[0] |= 2;
         }
         for (unsigned i = 0; i <= KORB_IVG_ENTRIES; i++) korb_prof_slot_push(w, s[i], i == 0 ? 2 : 3);
         break;
       }
-      case KORB_PROF_MARK: {
-        *d = KORB_SHAPES_NONE;
+      case KORB_PROF_MARK: {   /* the cache from P (spec §13.4): the shapes that have the ivar first (entry 0 reads unchecked) */
         const uint64_t *const ps = w->nslots + 1u + KORB_IVG_ENTRIES <= w->pnslots ? &w->pslot[w->nslots] : NULL;
         if (w->shape_on && ps && ps[0] == 1) {   /* seen, at most KORB_IVG_ENTRIES shapes */
-            unsigned k = 0;
+            uint32_t id[KORB_IVG_ENTRIES];
+            int32_t sl[KORB_IVG_ENTRIES];
+            unsigned n = 0;
             for (unsigned i = 1; i <= KORB_IVG_ENTRIES; i++) {
-                uint32_t id;
-                if (ps[i] == 0 || !korb_prof_shape_bind(w, ps[i], &id)) continue;
-                d->e[k].id = id;
-                d->e[k].slot = korb_shape_index(w->bind_vm, id, name);
-                k++;
+                if (ps[i] == 0 || !korb_prof_shape_bind(w, ps[i], &id[n])) continue;
+                sl[n] = korb_shape_index(w->bind_vm, id[n], name);
+                n++;
             }
-            if (k) w->nshape++;
+            if (n) {
+                struct korb_ivgcache f = {0};
+                f.slot3 = f.slot4 = KORB_SHAPE_NONE;
+                f.flags = KORB_IVG_FROM_P;
+                unsigned k = 0;
+                for (unsigned i = 0; i < n; i++) if (sl[i] >= 0) korb_ivg_put(&f, k++, id[i], sl[i]);
+                if (k == 0) { f.slot = KORB_SHAPE_NONE; k = 1; }   /* no shape has it: entry 0 stays empty */
+                for (unsigned i = 0; i < n && k < KORB_IVG_ENTRIES; i++) if (sl[i] < 0) korb_ivg_put(&f, k++, id[i], sl[i]);
+                if (k < 2) f.slot2 = KORB_SHAPE_NONE;
+                *ic = f;
+                w->nshape++;
+            }
         }
         w->nslots += 1u + KORB_IVG_ENTRIES;
         break;
       }
     }
 }
-/* H: the baked slots (the ids are holes); 0 = no D, so a body without D keeps its H */
+/* H: a P-filled cache's slots (the ids are holes); 0 = not from P, so the body keeps its H */
 node_hash_t
-korb_shapes_hash(const korb_shapes *const d)
+korb_ivg_hash(const struct korb_ivgcache *const ic)
 {
-    if (d->e[0].slot == KORB_SHAPE_NONE) return 0;
+    if (!(ic->flags & KORB_IVG_FROM_P)) return 0;
+    const int32_t sl[KORB_IVG_ENTRIES] = {ic->slot, ic->slot2, ic->slot3, ic->slot4};
     node_hash_t h = hash_uint32(0x73687033u);
-    for (unsigned k = 0; k < KORB_IVG_ENTRIES && d->e[k].slot != KORB_SHAPE_NONE; k++) h = hash_merge(h, hash_uint32((uint32_t)d->e[k].slot + 2u));
+    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
     return h;
 }
 
