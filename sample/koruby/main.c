@@ -2629,10 +2629,12 @@ main(int argc, char *argv[])
     if (node_stats) { korb_stats_arena = c->vm->node_arena; atexit(korb_node_stats_exit); }
     {
         const char *const bind = getenv("KORUBY_BIND");
-        if (bind && strcmp(bind, "lazy") == 0 && !OPTION.plain) {   /* --plain binds nothing of the program */
-            c->vm->lazy = calloc(1, sizeof(*c->vm->lazy));
-            if (!c->vm->lazy) { fprintf(stderr, "koruby: out of memory (lazy bind)\n"); return 1; }
-            OPTION.bind_lazy = true;
+        if (bind && strcmp(bind, "lazy") == 0) {
+            if (!OPTION.plain) {   /* --plain binds nothing of the program */
+                c->vm->lazy = calloc(1, sizeof(*c->vm->lazy));
+                if (!c->vm->lazy) { fprintf(stderr, "koruby: out of memory (lazy bind)\n"); return 1; }
+                OPTION.bind_lazy = true;
+            }
         }
         else if (bind && *bind && strcmp(bind, "eager") != 0) { fprintf(stderr, "koruby: KORUBY_BIND=%s: eager or lazy\n", bind); return 2; }
         const char *const tr = getenv("KORUBY_BIND_TRACE");
