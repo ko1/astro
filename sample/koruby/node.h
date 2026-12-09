@@ -144,12 +144,12 @@ struct korb_ivgcache {
     int32_t  slot2;      /* -1: absent */
     uint32_t shape_id3, shape_id4;
     int32_t  slot3, slot4;
-    uint32_t flags;      /* KORB_IVG_MEGA / KORB_IVG_FROM_P */
+    uint32_t flags;      /* 0, KORB_IVG_MEGA or KORB_IVG_FROM_P (one of them: P fills only a site it saw with at most 4 shapes) */
 };
 #define KORB_IVG_ENTRIES 4
 #define KORB_IVG_MEGA   1u   /* a fifth shape came (walked each time): the profile's megamorphic mark */
 #define KORB_IVG_FROM_P 2u   /* filled from P: never written again, in H and baked as constants */
-/* an SD's constant copy of a P-filled cache (folds to 0 in the interp, where alt checks the flag itself) */
+/* an SD's constant copy of a P-filled cache (folds to 0 in the interp, where korb_ivar_get_alt writes nothing to it) */
 #define KORB_IVG_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVG_FROM_P))
 #define KORB_SHAPE_NONE INT32_MIN   /* slot of an unused entry of a P-filled cache: the SD's test folds away */
 /* an operand the interp reads and writes and an SD bakes as of its binding (koruby_gen.rb COMPILED_TYPES) */
@@ -660,6 +660,7 @@ RESULT korb_send_alt(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, 
                      struct korb_inlcache *ic, korb_value caller_self);   /* sdi20: node_send's miss side */
 struct korb_ivgcache;
 korb_value korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *ic);   /* sdi20: node_ivar_get's miss side */
+korb_value korb_ivar_get_ro(CTX *c, korb_value self, uint32_t name);   /* the miss of a P-filled cache (no write) */
 struct korb_ivcache;
 RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic, uint32_t line);   /* sdi22 */
 RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
