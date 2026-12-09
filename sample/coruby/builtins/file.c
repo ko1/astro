@@ -146,7 +146,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     korb_value sv[1];
     korb_value v = KORB_SLICE_GET(a, idx);
     if (LIKELY(KORB_STRING_P(v))) {
-        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_REF_SET(KORB_SLICE_GET(a, idx), v); }
+        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_SLICE_SET(a, idx, v); }
         CHECK(korb_path_enc_check(c, v)); return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
     }
     const char *const tname = korb_coerce_name(c, v);   /* interned: capture before any dispatch can move `v` */
@@ -166,7 +166,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     if (UNLIKELY(!KORB_STRING_P(v)))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tname);
     if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) v = UNWRAP(korb_path_to_os(c, v));
-    KORB_REF_SET(KORB_SLICE_GET(a, idx), v);     /* keep the coerced String where the caller reads it */
+    KORB_SLICE_SET(a, idx, v);     /* keep the coerced String where the caller reads it */
     CHECK(korb_path_enc_check(c, v));
     return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
 }
@@ -638,7 +638,7 @@ static RESULT korb_m_file_basename(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (UNLIKELY(cr.value != KORB_TRUE))
             return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
-        KORB_REF_SET(KORB_SLICE_GET(a, 1), sv_[0]);
+        KORB_SLICE_SET(a, 1, sv_[0]);
         KORB_PATH_ARG(c, a, 0, pv);              /* re-read: the coercion may have moved it */
     }
     if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {   /* the suffix: ASCII-compatible, no NUL */
@@ -866,7 +866,7 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value self, korb_slice a) {
                     sv[0] = cv;
                     RESULT sr = korb_send_impl(c, sv[0], korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                    if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_GET(a, i), sr.value); break; }
+                    if (KORB_STRING_P(sr.value)) { KORB_SLICE_SET(a, i, sr.value); break; }
                     if (sr.value != KORB_NIL) {
                         const char *const tn = korb_coerce_name(c, sv[0]);
                         return m == 1 ? korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tn, tn, mids[m], korb_coerce_name(c, sr.value))
@@ -3028,10 +3028,9 @@ static RESULT korb_m_dir_path(CTX *c, korb_value self, korb_slice a) {
  * #to_s, which is Object's. */
 static RESULT korb_m_dir_inspect(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    (void)a;
+    (void)a; korb_value *slots = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     const korb_value pv = korb_ivar_get(c, self, ID2SYM(korb_dir_path_id(c)));
-    if (!KORB_STRING_P(pv)) return korb_send_impl_sp(c, slots, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+    if (!KORB_STRING_P(pv)) return korb_send_impl(c, self, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL, NULL);
     char nm[192];
     korb_cvar_class_name(c, korb_dispatch_class(c, self), nm, sizeof nm);
     slots[0] = pv;                                   /* root the path across the alloc below */
@@ -3107,7 +3106,7 @@ static RESULT korb_m_dir_i_children(CTX *c, korb_value self, korb_slice a) {
  * separate. */
 struct korb_glob {
     CTX *c;
-    korb_ref arr;                     /* the result array (rooted by the caller) */
+    korb_value arr;                     /* the result array (rooted by the caller) */
     int fnm;                           /* fnmatch(3) flags */
     bool dotmatch;
     const char *base;                  /* "" = the process cwd */
@@ -3553,7 +3552,7 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_slice a,
     if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return (KORB_PUBLISH(c, slots), korb_ary_new(c, 0)); }
 
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, 8)));
-    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
+    struct korb_glob g = { c, slots[0], 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     /* FNM_CASEFOLD does nothing in Dir.glob on Linux (CRuby: only on case-insensitive filesystems) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;           /* no FNM_DOTMATCH → '*' skips a leading '.' */

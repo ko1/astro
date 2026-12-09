@@ -877,7 +877,7 @@ static RESULT korb_re_slice(CTX *c, korb_value *subjslot, long b, long e) {
     const long n = (long)VAL2STR(*subjslot)->len;        /* a subject shortened since the match: stay inside it */
     if (e > n) e = n;
     if (b > e) b = e;
-    return korb_str_slice_new(c, KORB_REF_AT(subjslot), (uint32_t)b, (uint32_t)(e - b));
+    return korb_str_slice_new(c, *subjslot, (uint32_t)b, (uint32_t)(e - b));
 }
 
 /* byte offset → character index within `s`.  For single-byte encodings
@@ -3559,7 +3559,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     if (n == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0))) { sv[3] = KORB_SLICE_GET(a, 0); n = VAL2ARY(sv[3])->len; }
     /* CORUBY-TODO(m3): macro: left */
-#define KORB_UNION_ITEM(i) (slots[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(slots[3]))[(i)] : KORB_SLICE_GET(a, (i)))
+#define KORB_UNION_ITEM(i) (sv[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(sv[3]))[(i)] : KORB_SLICE_GET(a, (i)))
     if (n == 0) fputs("(?!)", ms);
     if (n == 1) {                                       /* a single Regexp argument IS the union (CRuby) */
         sv[4] = KORB_UNION_ITEM(0);

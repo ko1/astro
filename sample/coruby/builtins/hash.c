@@ -823,7 +823,7 @@ static RESULT korb_m_hash_update(CTX *c, korb_value self, korb_slice a, NODE *bl
     }
     return RESULT_OK(self);
 }
-static RESULT korb_hash_make_pair(CTX *c, korb_value *cursor, korb_value *kslot, korb_value *vslot, korb_value *out);
+static RESULT korb_hash_make_pair(CTX *c, korb_value *kslot, korb_value *vslot, korb_value *out);
 static RESULT korb_m_hash_key(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[4];
     sv[0] = KORB_SLICE_GET(a, 0);                    /* needle (root across value == dispatch) */

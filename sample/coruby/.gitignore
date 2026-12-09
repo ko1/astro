@@ -32,3 +32,4 @@ bench-report/
 /prelude_ast.c
 /prelude_ast.so
 /node_prof.c
+stage.stamp

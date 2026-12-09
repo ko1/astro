@@ -702,9 +702,9 @@ static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid) {
  * cannot dispatch without a CTX). */
 /* A C method that recurses through element #== / #eql? runs no Ruby frame, so it checks the stacks itself */
 /* CORUBY-TODO(m3): macro: left */
-#define KORB_ARY_RECUR_GUARD(c, slots) do { \
-        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (slots) + 64 > (c)->slots_limit)) \
-            return korb_raise((c), (slots), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
+#define KORB_ARY_RECUR_GUARD(c) do { \
+        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (c)->slots_top + 64 > (c)->slots_limit)) \
+            return korb_raise((c), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
 static RESULT korb_m_ary_eq(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */

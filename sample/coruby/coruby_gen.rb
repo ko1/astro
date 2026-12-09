@@ -287,6 +287,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
       raise "#{@name}: @eval type must be korb_value or korb_ref (got #{bad.type})" if bad
     end
 
+    # coruby build switch (make STAGE=1): write a korb_ref child to its reserved cell as koruby does and pass the
+    # cell's value to the body, instead of keeping it in a C local.  For comparing the two (AOT, 2026-12-06).
+    def self.stage_children? = ENV['CORUBY_STAGE'] == '1'
+
     # Staged-child cell expression (negative offset below the advanced
     # cursor).  `slot` is the index among REF children only.
     def child_storage_expr(slot)
@@ -388,7 +392,9 @@ class KorubyNodeDef < ASTroGen::NodeDef
       stage_stmts = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
         call = "UNWRAP((*#{field}->head.dispatcher)(#{child_dispatch_args(nil, field)}))"
-        if op.type == 'korb_ref'
+        # coruby: a staged child is not written to its cell (nothing moves, the C stack is scanned); the
+        # cell stays reserved so frame offsets match koruby, and a slow path that needs it writes it.
+        if op.type == 'korb_ref' && KorubyNodeDef::Node.stage_children?
           "    #{child_storage_expr(ref_slot[op.name])} = #{call};"
         else
           "    korb_value _c_#{op.name} = #{call};"
@@ -398,7 +404,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       body_args = comma_operands(@operands.map do |op|
         if op.child?
           if op.type == 'korb_ref'
-            "KORB_REF_AT(&#{child_storage_expr(ref_slot[op.name])})"
+            KorubyNodeDef::Node.stage_children? ? child_storage_expr(ref_slot[op.name]) : "_c_#{op.name}"
           else
             "_c_#{op.name}"
           end
@@ -563,11 +569,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       setup_emitters = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
-        if op.type == 'korb_ref'
-          lhs = child_storage_expr(ref_slot[op.name])
-        else
-          lhs = "korb_value _c_#{op.name}"
-        end
+        lhs = op.type == 'korb_ref' && KorubyNodeDef::Node.stage_children? ? child_storage_expr(ref_slot[op.name]) : "korb_value _c_#{op.name}"   # coruby: see build_eval_dispatch_1
         child_call_emitter(lhs, nil, field, "u.#{@name}.#{op.name}")
       end
       unless slot_area_prologue.empty?
@@ -796,6 +798,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def eval_param
         return "#{typed.body} #{name}" if typed&.body
+        return "korb_value #{name}" if child? && @type == 'korb_ref'   # coruby: in a register; the cell stays reserved
         super
       end
 
@@ -868,7 +871,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # would pass the bare cell expression).
         if child? && @type == 'korb_ref'
           cn = "    SPECIALIZE(fp, n->u.#{name}.#{self.name});"
-          arg = "    fprintf(fp, \"        KORB_REF_AT(&#{owner.child_storage_expr(sp_slot)})\");"
+          arg = KorubyNodeDef::Node.stage_children? ? "    fprintf(fp, \"        #{owner.child_storage_expr(sp_slot)}\");" : "    fprintf(fp, \"        _c_#{self.name}\");"
           return cn, arg
         end
         case @type

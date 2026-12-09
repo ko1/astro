@@ -166,7 +166,7 @@ korb_fiber_run(CTX *const c)
     } else {
         base[1] = rep->transfer;
     }
-    RESULT r = korb_send(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
+    RESULT r = korb_send_sp(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
     rep->fstate = 3;                                  /* done */
     if (r.state == KORB_RETURN || r.state == KORB_BREAK)   /* `return` / `break` の逃げ場がない */
         r = korb_raise(c, KORB_E_LOCALJUMP, 0, "%s",
@@ -930,4 +930,70 @@ korb_m_fiber_yield(CTX *c, korb_value self, korb_slice a)
         return korb_raise_fiber_error(c, "attempt to yield on a not resumed fiber");
     rep->transfer = UNWRAP(korb_fiber_pack(c, a, false));   /* several values → an Array */
     return korb_fiber_suspend(c, rep);
+}
+
+#include <setjmp.h>
+/* ---- coruby: the conservative part of the root scan ----------------------------------------------------------
+ * Every word of a range is asked to the backend (aro_gc_object_containing); an interior address keeps its object
+ * alive (a C local may hold only korb_ary_ptr(a), not a).  Nothing moves, so the visit never rewrites the word. */
+void
+korb_cons_range(CTX *c, void *ctx, void (*fn)(void *, void **), const void *lo, const void *hi)
+{
+    for (const uintptr_t *p = (const uintptr_t *)(((uintptr_t)lo + 7u) & ~(uintptr_t)7u); (const void *)p < hi; p++) {
+        void *o = aro_gc_object_containing(c, (const void *)*p);
+        if (o) fn(ctx, &o);
+    }
+}
+
+/* the C stack range [lo, hi) that holds sp: the process stack, a fiber's or a green thread's */
+static bool
+korb_cons_stack_of(const CTX *c, const char *sp, const char **hi)
+{
+    if (sp >= c->cstack_main_lo && sp < c->cstack_main_hi) { *hi = c->cstack_main_hi; return true; }
+    for (const KorbFiberRep *f = c->vm->fiber_list; f; f = f->link) {
+        const char *const b = (const char *)f->cstack;
+        if (b && sp >= b && sp < b + KORB_FIBER_CSTACK_BYTES) { *hi = b + KORB_FIBER_CSTACK_BYTES; return true; }
+    }
+    for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next) {
+        const char *const b = (const char *)t->cstack;
+        if (b && sp >= b && sp < b + KORB_FIBER_CSTACK_BYTES) { *hi = b + KORB_FIBER_CSTACK_BYTES; return true; }
+    }
+    return false;
+}
+
+static void
+korb_cons_from(CTX *c, void *ctx, void (*fn)(void *, void **), const void *sp)
+{
+    const char *hi;
+    if (sp == NULL) return;
+    if (!korb_cons_stack_of(c, (const char *)sp, &hi)) {
+        fprintf(stderr, "coruby: a saved stack pointer %p is on no known C stack\n", sp);
+        abort();
+    }
+    korb_cons_range(c, ctx, fn, sp, hi);
+}
+
+/* The running C stack (registers spilled by setjmp into this frame) and every switched-out one: a suspended
+ * fiber's rep->fsp, a resumed fiber's resumer (its saved rsp cell is rep->resume_uctx), a switched-out thread's
+ * t->fsp.  korb_fctx_switch pushes the callee-saved registers before it saves rsp, so [sp, top) holds them. */
+__attribute__((noinline)) void
+korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **))
+{
+    jmp_buf jb;
+    setjmp(jb);
+    korb_cons_from(c, ctx, fn, &jb);
+    bool other = false;
+    for (const KorbFiberRep *f = c->vm->fiber_list; f; f = f->link) {
+        if (f->fstate == 2 && f->fsp) { korb_cons_from(c, ctx, fn, f->fsp); other = true; }
+        if (f->fstate == 1 && f->resume_uctx) { korb_cons_from(c, ctx, fn, *(void *const *)f->resume_uctx); other = true; }
+    }
+    for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next)
+        if (t != c->vm->cur_thread && t->started && t->state != KORB_TH_DEAD && t->fsp) { korb_cons_from(c, ctx, fn, t->fsp); other = true; }
+    if (other && !korb_fctx_on(c->vm)) {   /* ucontext keeps the registers in the ucontext_t, not on the stack */
+        fprintf(stderr, "coruby: the conservative scan needs korb_fctx stack switching (no CET shadow stack)\n");
+        abort();
+    }
+    /* korb_value arrays that live in the CTX (malloc'd, not scanned otherwise) */
+    korb_cons_range(c, ctx, fn, c->hash_outer, c->hash_outer + c->hash_outer_n);
+    korb_cons_range(c, ctx, fn, c->seteq_pair, c->seteq_pair + c->seteq_n);
 }

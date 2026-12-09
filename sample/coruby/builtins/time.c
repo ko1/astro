@@ -1468,7 +1468,7 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (have_arg ? (had && cur == off && was_utc == utcish)
                  : (!had && !was_utc)) return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = self;
+    const korb_ref t = KORB_REF_AT(&self);   /* coruby: self is a C local; nothing moves */
     CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
     if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */

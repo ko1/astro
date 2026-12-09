@@ -442,7 +442,7 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value self, korb_slice a) {
             RESULT cr = korb_coerce_to_ary(c, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value != KORB_TRUE) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
-            KORB_REF_SET(KORB_SLICE_GET(a, k), ov);
+            KORB_SLICE_SET(a, k, ov);
         }
     }
     /* rb_ary_difference_multi: an argument is a set only when both it and self are longer than KORB_ARY_SMALL */
@@ -598,7 +598,7 @@ static RESULT korb_copy_gen_ivars(CTX *c, korb_value self, korb_value *pdst) {
         if (h == KORB_NIL || i >= VAL2HASH(h)->len) break;
         sv[0] = korb_hash_pairs(VAL2HASH(h))[2 * i];
         sv[1] = korb_hash_pairs(VAL2HASH(h))[2 * i + 1];
-        CHECK(korb_ivar_set(c, KORB_REF_AT(pdst), sv[0], sv[1]));
+        CHECK(korb_ivar_set(c, *pdst, sv[0], sv[1]));
     }
     return RESULT_OK(*pdst);
 }
@@ -1001,14 +1001,12 @@ static RESULT korb_m_ary_reverse_bang(CTX *c, korb_value self, korb_slice a) {
     return RESULT_OK(self);
 }
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[1];
     KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1);
     KORB_CHECK_FROZEN(c, self);
     korb_sword_t cnt = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(cv, &cnt))) {        /* coerce via #to_int */
-            sv[0] = cv;                                /* the original, rooted for the message */
             RESULT cr = korb_coerce_to_int(c, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, cv);

@@ -74,16 +74,18 @@ static void korb_enum_mark_multi(const korb_value v) {
     if (KORB_ARRAY_P(v)) ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_ENUM_MULTI;
 }
 static RESULT
-korb_enum_yield_el(CTX *c, korb_value *const cur, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
+korb_enum_yield_el(CTX *c, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *cur = c->slots_top; /* CORUBY-LEGACY(m3): hand */
     if (UNLIKELY(korb_enum_el_multi(el))) {
         const KorbArray *const a = VAL2ARY(el);
         const uint32_t n = a->len <= 8 ? a->len : 8;
         for (uint32_t i = 0; i < n; i++) cur[i] = korb_ary_ptr(a)[i];
-        return korb_block_yield(c, cur + n, block, def_env, cur, n, cself);
+        return (KORB_PUBLISH(c, cur + n), korb_block_yield(c, block, def_env, cur, n, cself));
     }
     cur[0] = el;
-    return korb_block_yield(c, cur + 1, block, def_env, cur, 1, cself);
+    return (KORB_PUBLISH(c, cur + 1), korb_block_yield(c, block, def_env, cur, 1, cself));
 }
 
 /* Enumerator::Yielder#yield / #<< — append the yielded value(s) to the collector
@@ -201,8 +203,8 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value self, korb_slice a, bo
             for (uint32_t i = 0; i < ac; i++) slots[3 + i] = korb_ary_ptr(VAL2ARY(slots[2]))[i];
             yn = ac;
         }
-        RESULT yr = korb_block_yield_c(c, slots + 3 + yn, sink->block, sink->def_env,   /* y.yield(k: 1): keywords, as CRuby */
-                                       multi ? &slots[3] : &slots[2], yn, sink->cself);
+        RESULT yr = (KORB_PUBLISH(c, slots + 3 + yn), korb_block_yield_c(c, sink->block, sink->def_env,   /* y.yield(k: 1): keywords, as CRuby */
+                                       multi ? &slots[3] : &slots[2], yn, sink->cself));
         if (yr.state == KORB_BREAK && korb_break_owned(c, sink->block, sink->def_env)) { sink->broke = true; *sink->break_slot = yr.value;
             return korb_gen_bound_raise(c, slots); }
         /* Not ours: the prelude's Enumerator#each forwards the caller's literal
@@ -582,13 +584,13 @@ static RESULT korb_lazy_apply(CTX *c, uint32_t voff, uint32_t src_ac, bool *keep
         if (!strcmp(opn, "compact")) { if (slots[voff] == KORB_NIL) { *keep = false; return RESULT_OK(KORB_NIL); } continue; }
         if (!strcmp(opn, "grep") || !strcmp(opn, "grep_v")) {   /* pattern === value (grep_v: NOT), optional block maps the match */
             const bool want = (opn[4] == '\0');                 /* "grep" wants a match; "grep_v" wants none */
-            bool m; RESULT mr = korb_grep_eqq(c, slots + voff + 3, korb_ary_ptr(pair)[1], slots[voff], &m);
+            bool m; RESULT mr = (KORB_PUBLISH(c, slots + voff + 3), korb_grep_eqq(c, korb_ary_ptr(pair)[1], slots[voff], &m));
             if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
             if (m != want) { *keep = false; return RESULT_OK(KORB_NIL); }
             const KorbArray *pair2 = VAL2ARY(korb_ary_ptr(VAL2ARY(slots[voff + 1]))[oi]);   /* re-read: === may have GC'd */
             if (pair2->len >= 3 && korb_ary_ptr(pair2)[2] != KORB_NIL) {   /* block: transform the kept value */
                 slots[voff + 3] = korb_ary_ptr(pair2)[2];        /* proc (rooted before the dispatch) */
-                RESULT cr = korb_call1(c, slots + voff + 4, slots[voff + 3], slots[voff]);
+                RESULT cr = (KORB_PUBLISH(c, slots + voff + 4), korb_call1(c, slots[voff + 3], slots[voff]));
                 if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
                 slots[voff] = cr.value;
             }
@@ -601,12 +603,12 @@ static RESULT korb_lazy_apply(CTX *c, uint32_t voff, uint32_t src_ac, bool *keep
             if (slots[voff + 3] != KORB_NIL) {
                 /* Lazy#with_index runs the block for its side effect only — the
                  * element that flows on is the ORIGINAL one (CRuby). */
-                RESULT wr = korb_call2(c, slots + voff + 4, slots[voff + 3], slots[voff], LONG2FIX(idx));
+                RESULT wr = (KORB_PUBLISH(c, slots + voff + 4), korb_call2(c, slots[voff + 3], slots[voff], LONG2FIX(idx)));
                 if (UNLIKELY(wr.state != KORB_NORMAL)) return wr;
             } else {
-                slots[voff + 3] = UNWRAP(korb_ary_new(c, slots + voff + 4, 2));
-                CHECK(korb_ary_push_val(c, slots + voff + 4, slots[voff + 3], slots[voff]));
-                CHECK(korb_ary_push_val(c, slots + voff + 4, slots[voff + 3], LONG2FIX(idx)));
+                slots[voff + 3] = UNWRAP((KORB_PUBLISH(c, slots + voff + 4), korb_ary_new(c, 2)));
+                CHECK((KORB_PUBLISH(c, slots + voff + 4), korb_ary_push_val(c, slots[voff + 3], slots[voff])));
+                CHECK((KORB_PUBLISH(c, slots + voff + 4), korb_ary_push_val(c, slots[voff + 3], LONG2FIX(idx))));
                 slots[voff] = slots[voff + 3];
             }
             continue;
@@ -615,13 +617,13 @@ static RESULT korb_lazy_apply(CTX *c, uint32_t voff, uint32_t src_ac, bool *keep
             slots[voff + 3] = slots[voff];                      /* key = value */
             if (korb_ary_ptr(pair)[1] != KORB_NIL) {             /* uniq(&block): key = block.call(value) */
                 slots[voff + 4] = korb_ary_ptr(pair)[1];
-                RESULT ur = korb_call1(c, slots + voff + 5, slots[voff + 4], slots[voff]);
+                RESULT ur = (KORB_PUBLISH(c, slots + voff + 5), korb_call1(c, slots[voff + 4], slots[voff]));
                 if (UNLIKELY(ur.state != KORB_NORMAL)) return ur;
                 slots[voff + 3] = ur.value;
             }
             slots[voff + 4] = korb_ary_ptr(VAL2ARY(slots[voff + 2]))[oi];   /* this op's seen-Hash */
             if (korb_hash_find(VAL2HASH(slots[voff + 4]), slots[voff + 3]) >= 0) { *keep = false; return RESULT_OK(KORB_NIL); }
-            CHECK(korb_hash_set(c, slots + voff + 5, slots[voff + 4], slots[voff + 3], KORB_TRUE));
+            CHECK((KORB_PUBLISH(c, slots + voff + 5), korb_hash_set(c, slots[voff + 4], slots[voff + 3], KORB_TRUE)));
             continue;
         }
         /* block ops: proc.call(value) — slots[voff] held across the dispatch (rooted).
@@ -631,8 +633,8 @@ static RESULT korb_lazy_apply(CTX *c, uint32_t voff, uint32_t src_ac, bool *keep
         /* a packed pair (Lazy#with_index's) is raw values as well, at any stage */
         const bool packed = korb_enum_el_multi(slots[voff]) && VAL2ARY(slots[voff])->len <= 8;
         const bool raw = korb_lazy_op_raw_values(opn) && ((oi == 0 && src_ac > 1) || packed);
-        RESULT cr = raw ? korb_call_spread(c, slots + voff + 4, slots[voff + 3], slots[voff], packed ? VAL2ARY(slots[voff])->len : src_ac)
-                        : korb_call1(c, slots + voff + 4, slots[voff + 3], slots[voff]);
+        RESULT cr = raw ? (KORB_PUBLISH(c, slots + voff + 4), korb_call_spread(c, slots[voff + 3], slots[voff], packed ? VAL2ARY(slots[voff])->len : src_ac))
+                        : (KORB_PUBLISH(c, slots + voff + 4), korb_call1(c, slots[voff + 3], slots[voff]));
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         const korb_value rv = cr.value;
         if (!strcmp(opn, "select") || !strcmp(opn, "filter")) { if (!KORB_TRUTHY(rv)) { *keep = false; return RESULT_OK(KORB_NIL); } }
@@ -1429,7 +1431,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block,
     RESULT av = (KORB_PUBLISH(c, slots), korb_m_enum_to_a(c, self, a));             /* eager (0/2/3): materialize + Array#grep */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
-    return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    c->slots_top = slots + 1; return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots[0], a, block, def_env, cself);
 }
 static RESULT korb_m_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)   { return korb_enum_grep(c, self, a, block, def_env, cself, "grep"); }
 static RESULT korb_m_enum_grep_v(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_enum_grep(c, self, a, block, def_env, cself, "grep_v"); }

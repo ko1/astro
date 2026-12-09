@@ -2236,6 +2236,7 @@ struct CTX_struct {
     korb_value *slots_top;        /* GC scan upper bound; written ONLY by korb_alloc */
     korb_value *slots_limit;      /* overflow check bound (frame push compares) */
     korb_value *slots_high_water; /* highest published top — see AROH_VISIT_ROOTS */
+    const char *cstack_main_lo, *cstack_main_hi;   /* coruby: the process stack, for the conservative root scan */
     const char *cstack_limit;/* native C stack floor + margin — the AST walker
                               * recurses on the C stack, so frame push checks
                               * this too (CRuby-style machine stack check) */
@@ -2360,11 +2361,11 @@ struct CTX_struct {
     korb_value     throw_tag;     /* active `throw` tag while a KORB_THROW unwinds (GC-visited) */
     /* the containers #hash is working on, outermost first (rooted cells), and the green thread of each: a
      * cycle back to an outer one ends the inner calls (CRuby's rb_exec_recursive_outer) */
-    korb_ref       hash_outer[64];
+    korb_value     hash_outer[64];
     const void    *hash_outer_owner[64];
     uint32_t       hash_outer_n;
     uint32_t       hash_cycle_min;  /* outermost hash_outer index a cycle reached (UINT32_MAX: none) */
-    korb_ref       seteq_pair[32][2];   /* the Set#== pairs being compared (rooted cells), and each one's green thread */
+    korb_value     seteq_pair[32][2];   /* the Set#== pairs being compared (rooted cells), and each one's green thread */
     const void    *seteq_owner[32];
     uint32_t       seteq_n;
     korb_value    *catch_tags;    /* stack of tags of the active `catch` blocks (GC-visited) */
@@ -2547,6 +2548,36 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
 #define AROH_MAJOR_BEGIN(c) korb_node_gc_begin(c)
 #define AROH_MAJOR_END(c) korb_node_gc_end(c)
 /* CORUBY-TODO(m3): macro: left */
+/* coruby: publish the value-stack cursor before ordinary C runs (the GC scans the value stack up to it,
+ * and korb_send / legacy bodies stage above it).  CORUBY_CHECK_PUBLISH traps a cursor outside the stack. */
+#ifdef CORUBY_CHECK_PUBLISH
+static inline korb_value *
+korb_publish_check(const CTX *c, korb_value *p, const char *file, int line)
+{
+    if (UNLIKELY(p < c->slots - 4 || p > c->slots_limit + 4096)) {
+        fprintf(stderr, "coruby: published cursor %p outside the value stack [%p, %p] at %s:%d\n",
+                (void *)p, (void *)c->slots, (void *)c->slots_limit, file, line);
+        abort();
+    }
+    return p;
+}
+#  define KORB_PUBLISH(c, p) ((c)->slots_top = korb_publish_check((c), (p), __FILE__, __LINE__))
+#else
+#  define KORB_PUBLISH(c, p) ((c)->slots_top = (p))
+#endif
+
+/* coruby: a legacy body (koruby's code on the value stack from c->slots_top) puts the top back when it returns,
+ * so a loop of calls from ordinary C does not climb the stack.  Nothing above the entry top is live by then. */
+struct korb_pub_guard { CTX *c; korb_value *top; };
+static inline void korb_pub_restore(const struct korb_pub_guard *g) { g->c->slots_top = g->top; }
+#define KORB_LEGACY_ENTRY(c) \
+    const struct korb_pub_guard korb_pg_ __attribute__((cleanup(korb_pub_restore))) = { (c), (c)->slots_top }
+
+/* coruby: conservative roots (builtins/fiber.c).  The value stacks are read word by word through the backend's
+ * address -> object map too, so nothing the mutator leaves there needs to be a well-formed value. */
+void korb_cons_range(CTX *c, void *ctx, void (*fn)(void *, void **), const void *lo, const void *hi);
+void korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **));
+#define KORB_CONS_CELL(c, ctx, ev, p) korb_cons_range((c), (ctx), (void (*)(void *, void **))(ev), (p), (p) + 1)
 #define AROH_VISIT_ROOTS(c, ctx, edge_visit) do {                            \
     if (korb_node_gc_tracing) korb_node_gc_roots(c);                           \
     if ((c)->vm->cext) korb_cext_visit_roots((c), (ctx), ARO_NOGC_FN(korb_nogc_visit, (void (*)(void *, void **))(edge_visit))); \
@@ -2559,7 +2590,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
      * toplevel frame sits at c->slots, so those four lie below it (every other   \
      * frame's are inside the range already). */                                  \
     for (korb_value *_p = (c)->slots - 4; _p < _aro_top; _p++) {                  \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                            \
+        KORB_CONS_CELL((c), (ctx), edge_visit, _p);                            \
     }                                                                        \
     for (uint32_t _oi = 0; _oi < (c)->vm->orphan_cnt; _oi++) {               \
         /* a replaced `def`: in a major GC it is a root only while a frame names it (korb_orphan_ephemerons) */ \
@@ -2699,7 +2730,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
      * between its top and its high water was not fixed up by this collection either. */            \
     if ((c)->vm->running_fiber != NULL && (c)->vm->main_slots != NULL) {      \
         for (korb_value *_p = (c)->vm->main_slots - 4; _p < (c)->vm->main_slots_top; _p++) \
-            ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                         \
+            KORB_CONS_CELL((c), (ctx), edge_visit, _p);                         \
         for (korb_value *_p = (c)->vm->main_slots_top; _p < (c)->vm->main_slots_hw; _p++) *_p = 0; \
     }                                                                        \
     /* every live fiber's transfer/captured_self roots + (suspended) value    \
@@ -2725,7 +2756,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         if (_fr->vslots != NULL && _fr != (c)->vm->running_fiber &&              \
             (_fr->fstate == 2 || _fr->fstate == 1)) {                            \
             for (korb_value *_p = _fr->vslots - 4; _p < _fr->vslots_top; _p++)         \
-                ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
+                KORB_CONS_CELL((c), (ctx), edge_visit, _p);                     \
             for (korb_value *_p = _fr->vslots_top; _p < _fr->vslots_hw; _p++) *_p = 0; \
         }                                                                    \
     }                                                                        \
@@ -2754,13 +2785,14 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         }                                                                    \
         if (_t != (c)->vm->cur_thread && _t->started && (_t->state != KORB_TH_DEAD || _t->fork_orphan)) { \
             for (korb_value *_p = _t->saved_base - 4; _p < _t->saved_top; _p++)    \
-                ARO_GC_VISIT_EDGE((ctx), edge_visit, _p);                     \
+                KORB_CONS_CELL((c), (ctx), edge_visit, _p);                     \
             {   /* its own stack, or (suspended inside a fiber) the root stack it parked */ \
                 korb_value *const _hw = _t->saved_hw ? _t->saved_hw : _t->saved_main_hw; \
                 for (korb_value *_p = _t->saved_top; _p < _hw; _p++) *_p = 0;  \
             }                                                                \
         }                                                                    \
     }                                                                        \
+    korb_cons_cstacks((c), (ctx), (void (*)(void *, void **))(edge_visit));   /* coruby: C stacks, registers */ \
 } while (0)
 
 /* CORUBY-TODO(m3): macro: left */
