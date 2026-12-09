@@ -52,9 +52,9 @@ class Numeric
   def negative?; self < 0; end
   def positive?; self > 0; end
   def integer?; false; end
-  def numerator; to_r.numerator; end       # CRuby: delegates to the Rational form
-  def denominator; to_r.denominator; end
-  def to_int; to_i; end
+  def numerator; self.to_r.numerator; end       # CRuby: delegates to the Rational form
+  def denominator; self.to_r.denominator; end
+  def to_int; self.to_i; end   # a missing #to_i is a NoMethodError (a bare to_i would be a NameError)
   def div(other)
     raise ZeroDivisionError, "divided by 0" if 0 == other   # CRuby num_div checks before dispatching #/
     (self / other).floor
@@ -94,7 +94,17 @@ class Numeric
   # subclass may define only the operators CRuby actually uses).
   def remainder(other)
     a, b = self, other
-    a, b = other.coerce(self) unless other.is_a?(Numeric)
+    unless other.is_a?(Numeric)   # do_coerce(err = TRUE): no #coerce -> "X can't be coerced into Integer"; a non-pair result -> "coerce must return [x, y]"
+      pr = begin
+        other.__send__(:coerce, self)   # rb_check_funcall: also reaches a #method_missing; a NoMethodError for :coerce itself means "none"
+      rescue NoMethodError => e
+        raise unless e.name == :coerce && e.receiver.equal?(other)
+        nm = (other.nil? || other == true || other == false) ? other.inspect : other.class
+        raise TypeError, "#{nm} can't be coerced into #{self.class}"
+      end
+      raise TypeError, "coerce must return [x, y]" unless pr.is_a?(Array) && pr.size == 2
+      a, b = pr
+    end
     z = a % b
     cmp0 = ->(v, op) { v.respond_to?(op) ? v.__send__(op, 0) : raise(ArgumentError, "comparison of #{v.class} with 0 failed: unable to compare with zero") }   # rb_num_negative_int_p
     if z != 0 && ((cmp0.(a, :<) && cmp0.(b, :>)) || (cmp0.(a, :>) && cmp0.(b, :<)))
@@ -120,10 +130,10 @@ class Numeric
     r.quo(other)
   end
   # Rounding fallbacks: CRuby's Numeric converts to Float and delegates.
-  def floor(ndigits = 0); to_f.floor(ndigits); end
-  def ceil(ndigits = 0); to_f.ceil(ndigits); end
-  def round(ndigits = 0); to_f.round(ndigits); end
-  def truncate(ndigits = 0); to_f.truncate(ndigits); end
+  def floor(ndigits = 0); Float(self).floor(ndigits); end   # rb_Float: no #to_f is a TypeError, not a NoMethodError
+  def ceil(ndigits = 0); Float(self).ceil(ndigits); end
+  def round(ndigits = 0); Float(self).round(ndigits); end
+  def truncate(ndigits = 0); Float(self).truncate(ndigits); end
   # Complex-number protocol for a real Numeric (Complex overrides these).
   def real; self; end
   def imaginary; 0; end

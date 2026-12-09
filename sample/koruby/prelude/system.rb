@@ -3561,6 +3561,9 @@ class << ENV
   end
 end
 ENV.extend(Enumerable)
+class << ENV   # CRuby undefines the copy hooks on ENV's singleton (respond_to? is false, a call is NoMethodError)
+  undef_method :initialize_copy, :initialize_dup, :initialize_clone
+end
 
 # $LOAD_PATH.resolve_feature_path(feature) — what `require feature` would load,
 # as [:rb | :so, absolute path], without loading it.  nil when not found.
