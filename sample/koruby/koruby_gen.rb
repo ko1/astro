@@ -122,6 +122,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
+    # %{op:<type>} in an hn statement: the field of this node's one operand of that type (paired by type, not by node)
+    def prof_sibling(s) = s.gsub(/%\{op:([^}]+)\}/) do
+      ty = $1
+      sib = @operands.select { it.type == ty }
+      raise "#{@name}: #{s} needs one #{ty} operand, has #{sib.size}" unless sib.size == 1
+      "n->u.#{@name}.#{sib[0].name}"
+    end
+
     # the typed operands' names go into Hn (OPERAND_TYPES prof)
     def build_prof_func
       lines = @operands.filter_map do |op|
@@ -137,7 +145,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
         elsif op.typed
-          (pr = op.typed_c(:hn, fld, @name)) && "    #{pr}"
+          (pr = op.typed_c(:hn, fld, @name)) && "    #{prof_sibling(pr)}"
         end
       end
       <<~C
@@ -614,7 +622,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # Each row states all four: how the value persists (--build: dump → load), what it adds to the profile key Hn,
       # how it is stored at run time and what GC does with it, and how an SD binds it (bind / nopool).
       # Templates: %{f} the NODE field, %{v} the value (get applied to %{f}), %{n} the list's length (LIST_LEN),
-      # %{name} the operand's name.
+      # %{name} the operand's name.  hn only: %{op:<type>} the field of the node's one operand of <type>.
       #   persist: prints the ALLOC argument that rebuilds the value at load (the dump); load: what that does
       #   hn:      the Hn statement, or :none
       #   field:   the NODE field's C type (default: the type); body: the type EVAL takes (default: the type)
@@ -633,6 +641,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #   hash_nz: the hash statement merges `hash` only when it is not 0 (a node without D keeps its H)
       TypeRule = Struct.new(:persist, :load, :hn, :field, :body, :get, :gc, :own, :bind, :hole, :nopool, :const, :hash,
                             :frame_link, :lazy, :label, :dump, :interp, :sd_arg, :hash_nz, keyword_init: true)
+      KORB_IVG_ENTRIES = Integer(File.read(File.join(__dir__, 'node.h'))[/^#define KORB_IVG_ENTRIES (\d+)/, 1])   # korb_shapes' length, one definition
       OPERAND_TYPES = {
         # an interned symbol ID (typedef uint32_t)
         'korb_id' => TypeRule.new(
@@ -694,14 +703,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # bake KORB_SHAPE_NONE so their tests fold away.  The interp passes none (it never reads D).
         'korb_shapes' => TypeRule.new(
           persist: 'fputs("KORB_SHAPES_NONE", fp);', load: "none: a run puts D on from the app's P (korb_prof_shapes)",
-          hn:      'korb_prof_shapes(w, n, &%{f});',
+          hn:      'korb_prof_shapes(w, &%{f}, &%{op:struct korb_ivgcache *}, %{op:korb_id});',   # the site's IC and ivar
           gc:      :none,
           bind:    :custom, nopool: :custom,
           sd_arg:  lambda { |node_name, f, pool|
             fld = f.split('.').last
             id = pool ? '"{HOLE_U32(%u), %d}, ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, _p[_k], -1)'
                       : "\"{n->u.#{node_name}.#{fld}.e[%u].id, %d}, \", _k"
-            paths = (0...4).map { "\"u.#{node_name}.#{fld}.e[#{it}].id\"" }.join(', ')
+            paths = (0...KORB_IVG_ENTRIES).map { "\"u.#{node_name}.#{fld}.e[#{it}].id\"" }.join(', ')
             <<~C.chomp
                 {
                     static const char *const _p[KORB_IVG_ENTRIES] = {#{paths}}; (void)_p;

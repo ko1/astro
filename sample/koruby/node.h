@@ -139,7 +139,7 @@ struct korb_cvcache {
 struct korb_ivgcache {
     uint32_t shape_id;   /* as korb_ivcache (or KORB_IVC_CLASS) */
     int32_t  slot;
-    uint32_t shape_id2;  /* the second shape that came (at a mega site entries 0-1 are the last two) */
+    uint32_t shape_id2;  /* the second shape that came (at a mega site entry 0 is the last one) */
     int32_t  slot2;      /* -1: absent */
     uint32_t shape_id3, shape_id4;
     int32_t  slot3, slot4;
@@ -280,7 +280,7 @@ const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, stru
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
-void korb_prof_shapes(struct korb_prof_walk *w, struct Node *n, korb_shapes *d);
+void korb_prof_shapes(struct korb_prof_walk *w, korb_shapes *d, const struct korb_ivgcache *ic, uint32_t name);
 node_hash_t korb_shapes_hash(const korb_shapes *d);
 uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);

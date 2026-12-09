@@ -230,14 +230,6 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
     }
 }
 /* ---- an ivar site's shapes (spec §13): 5 slots = [visited | mega << 1, digest × 4], read from the site's inline cache ---- */
-extern const struct NodeKind kind_node_ivar_get;
-static const struct korb_ivgcache *
-korb_prof_ivg_of(const NODE *const n, uint32_t *const name)
-{
-    if (n->head.kind != &kind_node_ivar_get) return NULL;
-    *name = n->u.node_ivar_get.name;
-    return &n->u.node_ivar_get.ic;
-}
 static void
 korb_prof_shnames_add(struct korb_prof_shnames *const o, const uint64_t dig, const uint32_t nn, const char *const b, const uint32_t blen)
 {
@@ -327,16 +319,14 @@ korb_prof_shape_join(uint64_t *const a, const uint64_t *const b)
     memcpy(a + 1, out, sizeof(out));
 }
 void
-korb_prof_shapes(struct korb_prof_walk *const w, NODE *const n, korb_shapes *const d)
+korb_prof_shapes(struct korb_prof_walk *const w, korb_shapes *const d, const struct korb_ivgcache *const ic, const uint32_t name)
 {
     w->shape = hash_merge(w->shape, hash_uint32(0x73687033u));
-    uint32_t name = 0;
-    const struct korb_ivgcache *const ic = korb_prof_ivg_of(n, &name);
     switch (w->mode) {
       case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots += 1u + KORB_IVG_ENTRIES; break;
       case KORB_PROF_RECORD: {
         uint64_t s[1 + KORB_IVG_ENTRIES] = {0};
-        if (ic) {
+        {
             const uint32_t ids[KORB_IVG_ENTRIES] = {ic->shape_id, ic->shape_id2, ic->shape_id3, ic->shape_id4};
             unsigned k = 0;
             for (unsigned i = 0; i < KORB_IVG_ENTRIES; i++) {
@@ -352,7 +342,7 @@ korb_prof_shapes(struct korb_prof_walk *const w, NODE *const n, korb_shapes *con
       case KORB_PROF_MARK: {
         *d = KORB_SHAPES_NONE;
         const uint64_t *const ps = w->nslots + 1u + KORB_IVG_ENTRIES <= w->pnslots ? &w->pslot[w->nslots] : NULL;
-        if (w->shape_on && ic && ps && ps[0] == 1) {   /* seen, at most KORB_IVG_ENTRIES shapes */
+        if (w->shape_on && ps && ps[0] == 1) {   /* seen, at most KORB_IVG_ENTRIES shapes */
             unsigned k = 0;
             for (unsigned i = 1; i <= KORB_IVG_ENTRIES; i++) {
                 uint32_t id;
@@ -426,6 +416,17 @@ korb_prof_install(NODE *const ast, const uint32_t from)
 }
 
 /* ---- the file ---- */
+/* this app's P in another fmt / schema: its counts cannot be read, so a collecting run replaces it (magic..app_key keep
+ * their place in every fmt) */
+static bool
+korb_prof_older(const uint8_t *const m, const size_t len, const uint64_t app_key)
+{
+    if (len < offsetof(struct korb_prof_header, app_key) + sizeof(uint64_t)) return false;
+    const struct korb_prof_header *const h = (const struct korb_prof_header *)(const void *)m;
+    return memcmp(h->magic, korb_prof_magic, 8) == 0 && h->app_key == app_key &&
+           (h->fmt_version != KORB_PROF_FMT || h->schema_version != KORB_PROF_SCHEMA);
+}
+
 static bool
 korb_prof_valid(const uint8_t *const m, const size_t len, const uint64_t app_key)
 {
@@ -847,8 +848,10 @@ korb_prof_exit(const struct korb_vm *const vm, struct korb_prof *const p, NODE *
             }
         }
         const bool foreign = m && !korb_prof_valid(m, len, p->app_key);
+        const bool older = foreign && korb_prof_older(m, len, p->app_key);
         if (m) munmap((void *)m, len);
-        if (foreign) { fprintf(stderr, "koruby: profile %s: another app's or version's, not overwritten\n", p->path); goto unlock; }
+        if (older) fprintf(stderr, "koruby: profile %s: this app's in another format, collected afresh\n", p->path);
+        else if (foreign) { fprintf(stderr, "koruby: profile %s: another app's or version's, not overwritten\n", p->path); goto unlock; }
     }
     if (korb_prof_write_file(tmp, &rs, p->app_key, &sn) && rename(tmp, p->path) == 0) {
         if (getenv("KORUBY_PROFILE_VERBOSE"))
