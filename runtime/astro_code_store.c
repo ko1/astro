@@ -1564,6 +1564,10 @@ astro_cs_instantiate(NODE *n)
     return false;
 }
 
+// No loader, no patched call sites to bind or reset.
+bool astro_ld_patch_call(const void *const ret, const uintptr_t target, const uintptr_t expect) { (void)ret; (void)target; (void)expect; return false; }
+bool astro_ld_call_reset(const void *const ret, const uintptr_t host) { (void)ret; (void)host; return false; }
+
 void
 astro_cs_instantiate_stats(uint32_t *n, uint32_t *failed, size_t *bytes)
 {

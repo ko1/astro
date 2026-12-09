@@ -8,6 +8,10 @@
 #include "astro_hole.h"
 #include "astro_buf.h"
 
+#ifndef ASTRO_SD_INLINE_ATTR   /* KORUBY_POOL=0: astro_hole.h defines it only for the hole builds */
+#define ASTRO_SD_INLINE_ATTR
+#endif
+
 typedef struct Node NODE;
 typedef RESULT (*node_dispatcher_func_t)(CTX *c, NODE *n, korb_value *slots);
 typedef uint64_t node_hash_t;
