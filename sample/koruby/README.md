@@ -17,6 +17,18 @@
 - **AOT**（`--aot-compile` / `--pg-compile` で焼く → 以後の実行で使う）— 各ノードを部分評価して特殊化した
   ディスパッチャ（SD）を C で吐き、`code_store/all.so` として dlopen する。prelude（Ruby で書いた組み込み）は
   `preload_store/` に 1 度だけ焼いて全プログラムで共有する。
+  本体を SD に結ぶ時点は `KORUBY_BIND` で選ぶ（2026-12-09）:
+  - `eager`（既定）: 起動時・ロード時に全部の本体の H を計算して `SD_<H>` を引く。
+  - `lazy`: 起動時・ロード時は D を付けて（top の H が本体の D を含み、top はすぐ結ぶので）、本体の dispatcher に
+    初回だけの関数（main.c `korb_bind_first_dispatch`）を入れる。初回の呼び出しで H を計算し、`SD_<H>` を引いて
+    差し替え、そのまま呼ぶ（引けなければ元の dispatcher）。inline cache は呼ぶたびに `body->head.dispatcher` を読むので
+    flush しない。`--plain` では効かない。
+  - `ASTRO_AOT_STRICT` は、eager では起動時に「どの本体も結べなかった」で 3。lazy では終了時に「top と、実行された
+    本体のどれも結べなかった」で 3（実行されない本体は数えない）。
+  - `--compiled-only` の毒は、eager では起動時に結べなかった本体に入れる。lazy では初回の実行で結べなかったときに入れ、
+    そのまま呼ぶので、意味（結べない本体が実行されたら exit 7）は同じ。
+  - `KORUBY_PROFILE_VERBOSE=1` または `--astro-verbose` で lazy の件数（結べた・結べなかった）を終了時に、
+    `KORUBY_BIND_TRACE=<file>` で結んだ本体ごとの `H 結べたか` を出す（eager と lazy の突き合わせ用）。
 - **WASI**（wasm32-wasip1）: インタプリタと、AOT を全部埋め込んだ単体 .wasm（[wasi/README.md](./wasi/README.md)）。
   ※ 2026-10-09 の `<execinfo.h>` の include で WASI ビルドが止まっていたが、[docs/done.md](./docs/done.md) の記録では
   11/22 に直した（execinfo は `KORB_WASI` で外れていた。止めていたのは prelude_ast.so の関数の欠け）。いまの master で
