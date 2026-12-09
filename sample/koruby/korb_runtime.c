@@ -14670,7 +14670,7 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     *handled = false;
     const uint32_t coerce_id = korb_intern_lit(c->vm, "coerce", 6);
     slots[0] = *lp;
-    const bool rt = korb_conv_check_funcall(c, slots + 1, rhs, coerce_id);   /* rb_check_funcall: an overridden #respond_to? decides; else the method, #respond_to_missing?, or a user #method_missing */
+    const bool rt = korb_check_funcall_respond_to(c, slots + 1, rhs, coerce_id);   /* an overridden #respond_to? decides (rb_check_funcall) */
     *lp = slots[0];
     bool via_mm = false;
     if (!rt) {
@@ -14704,7 +14704,7 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[1];           /* b (arg) */
     const uint32_t opid = korb_intern(c->vm, op, (uint32_t)strlen(op));
     if (UNLIKELY(op[0] != '\0' && op[1] == '\0' && (op[0] == '&' || op[0] == '|' || op[0] == '^'))) {   /* rb_num_coerce_bit: rb_check_funcall, then coerce_failed on the original operands */
-        const bool has = korb_conv_check_funcall(c, slots + 3, &slots[1], opid);
+        const bool has = korb_check_funcall_respond_to(c, slots + 3, &slots[1], opid);
         if (!has) return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, *rhs));
     }
     return korb_send_impl(c, slots + 3, opid, line, 1, NULL, NULL, NULL);
