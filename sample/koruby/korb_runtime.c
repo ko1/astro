@@ -6896,7 +6896,13 @@ RESULT korb_make_proc(CTX *c, korb_value *slots, struct Node *entry, korb_value 
         korb_value envh = 0;
         slots[1] = 0;                                    /* published by the allocs below even when no env chain is built */
         /* a class-body block too: a raw link to its returned frame reads cells later frames reused */
-        if (entry->u.node_entry.blk_top_level == 0) {
+        bool ident = entry->u.node_entry.blk_top_level == 0;
+        if (entry->u.node_entry.blk_top_level == 1 && def_env != c->slots) {   /* written right in a required file's top, which returns too
+                                                                                 * (the main script / prelude at c->slots never; an eval links on raw) */
+            const korb_value tid = korb_id_get(def_env);
+            ident = (tid & 7u) == KORB_FID_MAIN && (tid & KORB_FID_MAIN_REQUIRED) && !KORB_FID_EVAL_P(tid);
+        }
+        if (ident) {
             korb_value *bs[32];
             uint32_t nb = 0;
             korb_value link = (korb_value)((uintptr_t)def_env | 1u);

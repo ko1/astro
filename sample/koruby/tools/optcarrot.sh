@@ -15,7 +15,16 @@ FRAMES=${1:-30}
 BIN=${2:-$HERE/koruby}
 case "$BIN" in /*) ;; *) BIN="$PWD/$BIN";; esac   # absolutize: we cd into $OPT below
 MODE=${OPTC_MODE:-plain}
-BUNDLE=/tmp/optc_bundle.rb
+if [ "$MODE" = build ]; then
+  BUNDLE=${OPTC_BUNDLE:-/tmp/optc_bundle.rb}   # callers read this fixed path
+else
+  # Private bundle (and store): with the shared /tmp/optc_bundle.rb, another run
+  # rewriting it (other FRAMES) between the bake and the --compiled-only run made
+  # the program root's hash differ -> compile-miss rc=7 (2026-12-08).
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/optc.XXXXXX") || exit 1
+  trap 'rm -rf "${WORK:?}"' EXIT
+  BUNDLE=$WORK/optc_bundle.rb
+fi
 {
   # File shim: koruby has only the __binread C primitive; layer File's
   # class methods on top in Ruby (basename/extname are pure string ops).
@@ -49,8 +58,10 @@ SHIM
 if [ "$MODE" = build ]; then echo "$BUNDLE"; exit 0; fi
 cd "$OPT" || exit 1
 if [ "$MODE" = aot ]; then
-  rm -rf code_store
+  export ASTRO_CS_STORE_DIR=${ASTRO_CS_STORE_DIR:-$WORK/code_store}   # not the shared $OPT/code_store
   CCACHE_DISABLE=1 "$BIN" --aot-compile "$BUNDLE" || exit 1   # bake the code store (no run)
-  exec "$BIN" --compiled-only "$BUNDLE"                        # run only baked SDs
+  "$BIN" --compiled-only "$BUNDLE"                             # run only baked SDs
+  exit $?
 fi
-exec "$BIN" --plain "$BUNDLE"                                  # pure tree-walker
+"$BIN" --plain "$BUNDLE"                                       # pure tree-walker
+exit $?

@@ -794,6 +794,7 @@ korb_preload_bake_child(void)
         setenv("ASTRO_CS_STORE_DIR", KORUBY_PRELOAD_DIR, 1);
         unsetenv("KORUBY_PROFILE");   /* the preload store is the same for every program */
         unsetenv("RUBYOPT");   /* bundler's -rbundler/setup would make it the program's */
+        unsetenv("ASTRO_AOT_STRICT");   /* its empty store swaps 0: STRICT made it exit 3 and the parent bake the prelude alone */
         execl("/proc/self/exe", korb_progname, "--preload-bake", "-e", "", (char *)NULL);
         _exit(127);
     }
