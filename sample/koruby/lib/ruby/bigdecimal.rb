@@ -796,7 +796,7 @@ module Kernel
       return BigDecimal.__new(value > 0 ? 1 : -1, 0, 0, :inf) if value.infinite?
       raise ArgumentError, "negative precision" if precision.to_i < 0
       raise ArgumentError, "precision too large." if precision.to_i > Float::DIG + 1
-      if precision.to_i > 0 && value.abs < Float::MIN    # a subnormal: the exact binary value, not the shortest digits (CRuby)
+      if precision.to_i > 0 && !value.zero? && value.abs < Float::MIN    # a subnormal (not +-0.0: the sign stays with the parsed "-0.0"): the exact binary value, not the shortest digits (CRuby)
         k = value.abs.to_r.denominator.bit_length - 1
         ds = value.abs.to_r.numerator * 5**k
         return BigDecimal.__new(value < 0 ? -1 : 1, ds, ds.to_s.length - k).__round_sig(precision.to_i, :half_even)
