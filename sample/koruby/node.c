@@ -400,7 +400,6 @@ korb_node_arena_stats(const struct korb_node_arena *const na, FILE *const f)
 #include "node_dispatch.c"
 #include "node_dump.c"
 #include "node_hash.c"
-#include "node_hopt.c"
 #include "node_walk.c"
 #include "node_label.c"
 #include "korb_prof.c"
@@ -684,26 +683,6 @@ NODE *code_repo_body_at(uint32_t i) { return code_repo.entries[i].body; }
 const char *code_repo_name_at(uint32_t i) { return code_repo.entries[i].name; }
 bool code_repo_skip_specialize_at(uint32_t i) { return code_repo.entries[i].skip_specialize; }
 
-/* ---- EXPERIMENT KORB_TYHINT ---------------------------------------------------------------- */
-/* HOPT counterpart of hash_node (the recursion entry in HOPT_<name>): cached per node in head.hash_opt */
-node_hash_t
-hash_node_opt(NODE *n)
-{
-    if (!n) return 0;
-    if (n->head.flags.has_hash_opt) return n->head.hash_opt;
-    /* a no_inline (or cold) child is reached through its dispatcher, so the parent's SD differs.  Merged only when
-     * set, so a tree without hints or marks hashes as Horg does (EXPERIMENT PGSITE: unhinted bodies keep SD_<Horg>) */
-    node_hash_t h = (*n->head.kind->hopt_func)(n);
-    if (n->head.flags.no_inline) h = hash_merge(h, hash_uint32(0xc01dc07u));
-    else if (n->head.flags.pg_cold) h = hash_merge(h, hash_uint32(0xc01dc01du));
-    n->head.hash_opt = h; n->head.flags.has_hash_opt = true;
-    return h;
-}
-node_hash_t
-hash_node_opt_root(NODE *n)
-{
-    return n ? (*n->head.kind->hopt_func)(n) : 0;
-}
 static bool korb_plan_clear_hash_only(NODE *n, void *a) { (void)a; n->head.flags.has_hash_opt = false; return true; }
 /* profile spec §6: the plan.  The walk drops this tree's previous plan and cached Hopt, then picks in SPECIALIZE's pre-order
  * which children go indirect (cold, past the node budget, or a cycle back to the stack), all before Hopt is computed.

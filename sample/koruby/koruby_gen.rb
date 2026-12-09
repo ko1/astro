@@ -20,13 +20,6 @@ require 'astrogen'
 ASTroGen.value_type = 'korb_value'
 
 class KorubyNodeDef < ASTroGen::NodeDef
-  # EXPERIMENT KORB_TYHINT: Hopt = structural hash + the storageless type hints (node_hopt.c, .hopt_func);
-  # the code store's PGC mode names SDs by it (PGSD_<Hopt>) and finds them again through hopt_index.txt.
-  register_gen_task :hopt,
-    func_typedef: "typedef node_hash_t (*node_hash_func_t)(struct Node *n);",
-    func_prefix: "HOPT_",
-    kind_field: "node_hash_func_t hopt_func"
-
   # WALK_<name> visits the NODE operands (pre-order through korb_node_walk: TracePoint's dispatcher swap)
   register_gen_task :walk,
     func_typedef: "typedef bool (*node_walk_fn_t)(struct Node *n, void *a); typedef void (*node_walk_func_t)(struct Node *n, node_walk_fn_t fn, void *a);",
@@ -74,15 +67,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
     // NODE operand walkers (korb_node_walk)
 
     #{@nodes.map{|name, n| n.build_walk_func}.join("\n")}
-    C__
-  end
-
-  def build_hopt
-    <<~C__
-    // This file is auto-generated from #{@file}.
-    // Hopt (structural + type hint) hash functions — EXPERIMENT KORB_TYHINT
-
-    #{@nodes.map{|name, n| n.build_hopt_func}.join("\n")}
     C__
   end
 
@@ -479,33 +463,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Hopt: HASH with hash_node_opt recursion and the storageless hints included (EXPERIMENT KORB_TYHINT)
-    def build_hopt_func
-      lines = @operands.reject(&:eval_seq?).map do |op|
-        if op.children?
-          "#{op.hash_stmt(@name, :hopt)};"
-        elsif op.tyhint?   # EXPERIMENT PGSITE: a hint of 0 merges nothing, so an unhinted tree hashes as HASH_ does (Hopt == Horg)
-          "    { const uint32_t _x = #{op.hint_fn}(n); if (_x) h = hash_merge(h, hash_uint32(_x)); }"
-        else
-          "    h = hash_merge(h, #{op.hash_call(op.storageless? ? 'n' : "n->u.#{@name}.#{op.name}", kind: :hopt)});"
-        end
-      end
-      <<~C
-      static node_hash_t
-      HOPT_#{name}(NODE *n)
-      {
-          node_hash_t h = hash_cstr(#{canonical_name.dump});
-      #{lines.join("\n")}
-          if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));
-          return h;
-      }
-      C
-    end
-
     # Structural hash: a @eval_all node also hashes its own-SD bit (korb_sdi)
+    # One H (h1proto): the hints D put on the node (0 merges nothing: an unannotated tree hashes as before) and the cold mark
     def build_hash_func
-      return super unless children_op
-      super.sub(/^    return h;$/) { "    if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */\n#{$&}" }
+      extra = @operands.select(&:tyhint?).map { "    { const uint32_t _x = #{it.hint_fn}(n); if (_x) h = hash_merge(h, hash_uint32(_x)); }\n" }.join
+      extra << "    if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */\n" if children_op
+      extra << "    if (n->head.flags.pg_cold) h = hash_merge(h, hash_uint32(0xc01dc01du));   /* the parent's SD reaches it indirectly */\n"
+      super.sub(/^    return h;$/) { "#{extra}#{$&}" }
     end
 
     # SD prologue of a @eval_all node: the DISPATCH cursor advance with the
@@ -789,7 +753,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def count_profile? = @count_profile
       attr_writer :count_profile
-      # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
+      # `korb_tyhint_t ty` is storageless — the interp's slot in DISPATCH, korb_tyhint_of(n) (D) baked by SPECIALIZE and in H
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
@@ -803,8 +767,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def hash_call(val, kind: :horg)
-        # EXPERIMENT PGSITE: a hint of 0 contributes what Horg gets (0), so a body without hints keeps Hopt == Horg
-        return(kind == :hopt ? "(#{hint_fn}(#{val}) ? hash_uint32(#{hint_fn}(#{val})) : 0)" : '0') if tyhint?
+        return '0' if tyhint?   # merged by build_hash_func only when D set it
         return typed_hash_call(val) if typed   # out of the hash unless sd_binding bakes it
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *', 'struct korb_oncecell *'
