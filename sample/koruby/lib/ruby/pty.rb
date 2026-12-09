@@ -16,6 +16,7 @@ module PTY
     master, _, sfd, path = IO.send(:__openpty, true)
     slave = File.for_fd(sfd, "r+", path: path)
     slave.sync = true
+    master.instance_variable_set(:@__io_path, "masterpty:#{path}")   # CRuby's name for the master
     pair = [master, slave]
     return pair unless block_given?
     begin
@@ -29,7 +30,9 @@ module PTY
   def self.spawn(*command)
     env = command.first.is_a?(Hash) ? command.shift : {}
     command = [ENV["SHELL"] || "/bin/sh"] if command.empty?
-    r, w, sfd, _path = IO.send(:__openpty)
+    r, w, sfd, path = File.send(:__openpty)   # CRuby hands back Files named by the slave
+    r.instance_variable_set(:@__io_path, path)
+    w.instance_variable_set(:@__io_path, path)
     pid = begin
       Process.spawn(env, *command, in: sfd, out: sfd, err: sfd)
     ensure
