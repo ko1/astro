@@ -52,7 +52,11 @@ module PTY
   end
 
   def self.check(pid, raise_on_exit = false)
-    got = Process.waitpid(pid, Process::WNOHANG | Process::WUNTRACED)
+    got = begin
+      Process.waitpid(pid, Process::WNOHANG | Process::WUNTRACED)
+    rescue Errno::ECHILD
+      nil   # already reaped: CRuby's pty_check returns nil for waitpid == -1
+    end
     return nil unless got
     st = $?
     raise ChildExited.new(st) if raise_on_exit
