@@ -1736,7 +1736,7 @@ korb_try_convert(CTX *c, korb_value *slots, korb_value arg, const enum korb_clas
     if (is_k) return RESULT_OK(arg);
     const uint32_t mid = korb_intern(c->vm, conv, strlen(conv));
     /* Array's probe skips immediates (CRuby: they have no #to_ary unless defined on the class) */
-    if ((k != KORB_C_ARRAY || KORB_CONV_CANDIDATE(arg)) && korb_responds_to_coerce_p(c, slots, &arg, mid)) {
+    if ((k != KORB_C_ARRAY || KORB_CONV_CANDIDATE_C(c, arg)) && korb_responds_to_coerce_p(c, slots, &arg, mid)) {
         slots[0] = arg;
         const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -2784,7 +2784,7 @@ RESULT
 korb_massign_coerce(CTX *c, korb_value *slots, const uint32_t line)
 {
     const korb_value v = slots[0];
-    if (KORB_ARRAY_P(v) || !KORB_CONV_CANDIDATE(v)) return RESULT_OK(v);
+    if (KORB_ARRAY_P(v) || !KORB_CONV_CANDIDATE_C(c, v)) return RESULT_OK(v);
     const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
     if (!korb_check_funcall_respond_to(c, slots + 1, &slots[0], to_ary)) return RESULT_OK(slots[0]);   /* an overridden #respond_to? is asked first (CRuby) */
     RESULT r = korb_send_impl(c, slots + 1, to_ary, line, 0, NULL, NULL, NULL);
@@ -5552,7 +5552,7 @@ static RESULT korb_m_struct_to_h_blk(CTX *c, korb_value *slots, korb_ref self, k
         if (UNLIKELY(!KORB_ARRAY_P(yr.value))) {             /* coerce the yielded pair via #to_ary */
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
             slots[4] = yr.value;                             /* root before respond_to?/to_ary dispatch */
-            if (KORB_CONV_CANDIDATE(slots[4]) && korb_responds_to_coerce(c, slots + 5, slots[4], to_ary)) {
+            if (KORB_CONV_CANDIDATE_C(c, slots[4]) && korb_responds_to_coerce(c, slots + 5, slots[4], to_ary)) {
                 RESULT ar = korb_send_impl(c, slots + 5, to_ary, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
                 yr.value = ar.value;
@@ -5880,6 +5880,10 @@ static RESULT korb_m_struct_eq(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_struct_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 /* A nested Struct member whose class redefines #== / #eql? is compared by that method (CRuby rb_equal per member). */
 static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
+bool korb_imm_class_has_conv(CTX *const c, const korb_value v, const bool to_str_p) {
+    const korb_value cls = korb_dispatch_class(c, v);
+    return KORB_CLASS_P(cls) && korb_find_method_c(c->vm, cls, korb_intern_lit(c->vm, to_str_p ? "to_str" : "to_ary", 6), NULL) != NULL;
+}
 static bool korb_struct_user_cmp_p(CTX *c, const korb_value x, const bool strict) {
     if (!KORB_OBJECT_P(x) || !KORB_ARRAY_P(VAL2CLASS(korb_obj_real_klass(x))->members)) return false;
     const korb_value dcls = korb_dispatch_class(c, x);
@@ -9194,12 +9198,13 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->hash_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         (mid == vm->mid_aref || mid == korb_intern_lit(vm, "default", 7)))   /* #default is what a miss calls */
         vm->hash_aref_redefined = true;
-    if (UNLIKELY(vm->boot_done && !vm->imm_to_ary_defined) && KORB_CLASS_P(klass) && mid == korb_intern_lit(vm, "to_ary", 6)) {   /* a module may be included later */
+    if (UNLIKELY(vm->boot_done) && KORB_CLASS_P(klass) && ((!vm->imm_to_ary_defined && mid == korb_intern_lit(vm, "to_ary", 6)) ||
+                                                           (!vm->imm_to_str_defined && mid == korb_intern_lit(vm, "to_str", 6)))) {   /* a module may be included later */
         static const int imm[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE };
-        bool hit = VAL2CLASS(klass)->is_module;
+        bool hit = VAL2CLASS(klass)->is_module && korb_refinement_target(vm, klass) == KORB_NIL;   /* a refinement's is invisible to C */
         for (size_t i = 0; !hit && i < sizeof imm / sizeof imm[0]; i++)
             hit = korb_class_has_ancestor(korb_builtin_class_obj(vm, imm[i]), klass);
-        if (hit) vm->imm_to_ary_defined = true;
+        if (hit) { if (mid == korb_intern_lit(vm, "to_ary", 6)) vm->imm_to_ary_defined = true; else vm->imm_to_str_defined = true; }
     }
     if (!vm->hash_aset_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         mid == vm->mid_aset)
@@ -17933,8 +17938,8 @@ korb_block_yield(CTX *c, korb_value *slots, NODE *block, korb_value *def_env,
         block->head.flags.yield_simple = true;
     }
     /* a lone non-Array arg for a multi-param block may need #to_ary */
-    if (UNLIKELY(argc == 1 && !KORB_ARRAY_P(argv[0]) && KORB_OBJECT_P(argv[0]) &&
-                 block->u.node_entry.params_cnt > 1))
+    if (UNLIKELY(argc == 1 && block->u.node_entry.params_cnt > 1 && !KORB_ARRAY_P(argv[0]) &&
+                 (KORB_OBJECT_P(argv[0]) || (!AROH_IS_GC_OBJECT(argv[0]) && c->vm->imm_to_ary_defined && korb_imm_class_has_conv(c, argv[0], false)))))
         return korb_block_yield_full(c, slots, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0);
 
     const bool fwd = (def_env == KORB_BLK_FWD);
@@ -18124,7 +18129,8 @@ static inline __attribute__((always_inline)) RESULT
 korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint32_t argc)
 {
     const uint32_t np = ys->np;
-    const bool one_to_many = argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0]));
+    const bool one_to_many = argc == 1 && np > 1 && (KORB_ARRAY_P(argv[0]) || KORB_OBJECT_P(argv[0]) ||
+                                                    (!AROH_IS_GC_OBJECT(argv[0]) && c->vm->imm_to_ary_defined && korb_imm_class_has_conv(c, argv[0], false)));
     if (UNLIKELY(ys->mode != 1) || UNLIKELY(one_to_many)) {
         if (ys->mode != 0 && !(one_to_many && !KORB_ARRAY_P(argv[0])))   /* a non-Array one may need #to_ary */
             return korb_yseq_call_wide(c, ys, argv, argc);
@@ -18281,7 +18287,7 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                                 (np0 == 1 && korb_entry_rest_slot(block) <= -2));   /* |x,| / |x,*| are multi-param for auto-splat */
         /* `|(a, b)|` alone converts inside the block (CRuby shows its frame); auto-splat does it before */
         const bool in_frame = !auto_splat && (korb_entry_destructure_n(block) > 0 || korb_entry_destructure_spec(block) != NULL);
-        if ((auto_splat || in_frame) && KORB_OBJECT_P(argv[0])) {
+        if ((auto_splat || in_frame) && (KORB_OBJECT_P(argv[0]) || (UNLIKELY(c->vm->imm_to_ary_defined) && !AROH_IS_GC_OBJECT(argv[0]) && korb_imm_class_has_conv(c, argv[0], false)))) {
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
             /* a closed env (a heap KorbEnv) moves while #to_ary runs: park def_env below the probe, take it back */
             const bool park = !fwd && def_env != NULL;
@@ -26916,7 +26922,7 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 1, 1);
     korb_value a0 = KORB_SLICE_GET(args, 0);
-    if (a0 == KORB_NIL) return korb_ary_new(c, slots, 0);
+    if (a0 == KORB_NIL && !(UNLIKELY(c->vm->imm_to_ary_defined) && korb_imm_class_has_conv(c, a0, false))) return korb_ary_new(c, slots, 0);
     if (KORB_ARRAY_P(a0)) return RESULT_OK(a0);
     slots[0] = a0;                                        /* root across to_ary/to_a dispatch + alloc */
     const uint32_t conv[2] = { korb_intern_lit(c->vm, "to_ary", 6), korb_intern_lit(c->vm, "to_a", 4) };
