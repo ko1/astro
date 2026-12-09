@@ -18,8 +18,8 @@
   ディスパッチャ（SD）を C で吐き、`code_store/all.so` として dlopen する。prelude（Ruby で書いた組み込み）は
   `preload_store/` に 1 度だけ焼いて全プログラムで共有する。
   本体を SD に結ぶ時点は `KORUBY_BIND` で選ぶ（2026-12-09）:
-  - `eager`（既定）: 起動時・ロード時に全部の本体の H を計算して `SD_<H>` を引く。
-  - `lazy`: 起動時・ロード時は D を付けて（top の H が本体の D を含み、top はすぐ結ぶので）、本体の dispatcher に
+  - `eager`: 起動時・ロード時に全部の本体の H を計算して `SD_<H>` を引く。
+  - `lazy`（既定、2026-12-09 から。sp4 で rails の読み込み −2.9%・1 リクエスト −3.3%、定常は差なし）: 起動時・ロード時は D を付けて（top の H が本体の D を含み、top はすぐ結ぶので）、本体の dispatcher に
     初回だけの関数（main.c `korb_bind_first_dispatch`）を入れる。初回の呼び出しで H を計算し、`SD_<H>` を引いて
     差し替え、そのまま呼ぶ（引けなければ元の dispatcher）。inline cache は呼ぶたびに `body->head.dispatcher` を読むので
     flush しない。`--plain` では効かない。
