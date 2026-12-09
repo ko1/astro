@@ -29594,7 +29594,12 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
             else if (ic->shape_id2 == 0) { ic->shape_id2 = sh; ic->slot2 = idx; }
             else if (ic->shape_id3 == 0) { ic->shape_id3 = sh; ic->slot3 = idx; }
             else if (ic->shape_id4 == 0) { ic->shape_id4 = sh; ic->slot4 = idx; }
-            else if (!ic->mega) ic->mega = 1;
+            else ic->mega = 1;
+        }
+        if (ic->mega) {   /* mega (no D): entries 0-1 in the node hold the last two shapes, as the old 2-entry cache did */
+            const uint32_t old = ic->shape_id;
+            if (idx >= 0 && old != KORB_IVC_CLASS) { ic->shape_id2 = old; ic->slot2 = ic->slot; ic->shape_id = sh; ic->slot = idx; }
+            else { ic->shape_id2 = sh; ic->slot2 = idx; }
         }
         return idx >= 0 ? korb_obj_iv(o)[idx] : KORB_NIL;
     }

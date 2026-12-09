@@ -139,7 +139,7 @@ struct korb_cvcache {
 struct korb_ivgcache {
     uint32_t shape_id;   /* as korb_ivcache (or KORB_IVC_CLASS) */
     int32_t  slot;
-    uint32_t shape_id2;  /* the second shape that came */
+    uint32_t shape_id2;  /* the second shape that came; at a mega site the last missed one */
     int32_t  slot2;      /* -1: absent */
     uint32_t shape_id3, shape_id4;
     int32_t  slot3, slot4;
