@@ -250,6 +250,15 @@ static RESULT korb_fmt_msg_enc(RESULT r, const uint32_t fenc) {
     return r;
 }
 
+
+/* a miss is answered by a default value, a default proc, or a Ruby-level #default override (rb_hash_default_value) */
+static bool korb_fmt_hash_default_p(CTX *const c, const korb_value h) {
+    if (VAL2HASH(h)->default_proc != KORB_NIL || VAL2HASH(h)->default_val != KORB_NIL) return true;
+    const korb_value cls = korb_dispatch_class(c, h);
+    const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, korb_intern_lit(c->vm, "default", 7), NULL) : NULL;
+    return dm != NULL && dm->kind == KORB_METHOD_ISEQ;
+}
+
 static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32_t flen, const uint32_t fenc,
                               uint32_t *const pi, const korb_value *args, uint32_t argn,
                               korb_value *const out_arg, RESULT *const out_err) {
@@ -264,7 +273,7 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
     const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
     const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
     if (UNLIKELY(hidx < 0)) {
-        if (VAL2HASH(nh)->default_proc != KORB_NIL || VAL2HASH(nh)->default_val != KORB_NIL) {   /* a default answers (as %{name}) */
+        if (korb_fmt_hash_default_p(c, nh)) {   /* a default answers (as %{name}) */
             slots[1] = nh; slots[2] = key_sym;
             const RESULT dr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "[]", 2), 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(dr.state != KORB_NORMAL)) { *out_err = dr; return -1; }
@@ -421,7 +430,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 named_arg = korb_hash_pairs(VAL2HASH(nh))[2 * hidx + 1];
             } else {
                 korb_value dv = KORB_NIL;                        /* absent key: honor a non-nil default */
-                if (VAL2HASH(nh)->default_proc != KORB_NIL || VAL2HASH(nh)->default_val != KORB_NIL) {
+                if (korb_fmt_hash_default_p(c, nh)) {
                     slots[1] = nh; slots[2] = key_sym;     /* nh[key] (proc / value) */
                     RESULT dr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "[]", 2), 0, 1, NULL, NULL, NULL);
                     if (UNLIKELY(dr.state != KORB_NORMAL)) { coerce_err = dr; has_coerce_err = true; err = true; break; }

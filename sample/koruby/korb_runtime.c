@@ -9186,7 +9186,7 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
         vm->str_shl_redefined = true;
     /* Hash#[] redefinition deopts the node_opt_aref Hash fast path. */
     if (!vm->hash_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
-        mid == vm->mid_aref)
+        (mid == vm->mid_aref || mid == korb_intern_lit(vm, "default", 7)))   /* #default is what a miss calls */
         vm->hash_aref_redefined = true;
     if (!vm->hash_aset_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         mid == vm->mid_aset)
@@ -14674,7 +14674,7 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
         const char *const rcls = korb_coerce_name(c, rhs);   /* name it before any dispatch moves it */
         korb_value o = rhs;
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (KORB_OBJECT_P(o) && korb_responds_to_coerce_p(c, slots, &o, to_str)) {
+        if (korb_responds_to_coerce_p(c, slots, &o, to_str)) {   /* immediates too: Integer#to_str may be user-defined */
             slots[0] = o;
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
@@ -20939,8 +20939,6 @@ korb_register_core_methods(CTX *c)
                 korb_class_undef_slot(c->vm, VAL2CLASS(clsc), clsc,
                                       korb_intern(c->vm, class_undefs[i], (uint32_t)strlen(class_undefs[i])));
     }
-    korb_def_cmethod_blk(c, KORB_C_OBJECT, "then", korb_m_obj_then, 0);
-    korb_def_cmethod_blk(c, KORB_C_OBJECT, "yield_self", korb_m_obj_then, 0);
     korb_def_cmethod_blk(c, KORB_C_OBJECT, "lambda", korb_m_kernel_lambda, 0);
     korb_def_cmethod_blk(c, KORB_C_OBJECT, "proc", korb_m_kernel_proc, 0);
     korb_def_cmethod_blk(c, KORB_C_OBJECT, "instance_exec", korb_m_obj_instance_exec, -1);

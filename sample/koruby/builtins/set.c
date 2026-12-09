@@ -3598,16 +3598,6 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, name));
 }
-/* Object#then / yield_self — yield self, return the block's value (no block → self). */
-static RESULT korb_m_obj_then(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    (void)a;
-    if (block == NULL) {                             /* an Enumerator of size 1 (CRuby) */
-        slots[0] = KORB_REF_GET(self);
-        return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__then_enum", 11), 0, 0);
-    }
-    slots[0] = KORB_REF_GET(self);                   /* rooted across the yield */
-    return korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
-}
 /* Kernel#loop — yield with no args forever; `break` ends it (and is the value).
  * (StopIteration-based termination isn't modelled; koruby has no such class.) */
 static RESULT korb_m_loop(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {

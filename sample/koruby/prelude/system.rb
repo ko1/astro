@@ -2022,6 +2022,13 @@ module Kernel
     self
   end
 
+  # Ruby like #tap (CRuby: internal:kernel), so it has a source_location
+  def then
+    return __then_enum unless block_given?
+    yield(self)
+  end
+  alias_method :yield_self, :then
+
   def at_exit(&block)
     raise ArgumentError, "called without a block" unless block
     raise Ractor::IsolationError, "can not call at_exit from non-main Ractors" if Thread.__current.instance_variable_get(:@__ractor)
@@ -2853,6 +2860,15 @@ class Thread
 end
 
 class Fiber
+  # the current fiber's stack (with this frame, as a cfunc's); another fiber's is not observable here, so [] (CRuby: [] too for an unstarted or finished one)
+  def backtrace(start = nil, len = nil)
+    return [] unless equal?(Fiber.current)
+    start ? (len ? caller(start, len) : caller(start)) : caller(0)
+  end
+  def backtrace_locations(start = nil, len = nil)
+    return [] unless equal?(Fiber.current)
+    start ? (len ? caller_locations(start, len) : caller_locations(start)) : caller_locations(0)
+  end
   # The Fiber scheduler is per thread (CRuby).  Kernel#sleep and the backtick's pipe
   # read in a non-blocking fiber go through it; Mutex / Queue / IO in general do not yet.
   def self.scheduler = Thread.__current.__fiber_sched
@@ -3526,6 +3542,9 @@ ENV.extend(Enumerable)
 # $LOAD_PATH.resolve_feature_path(feature) — what `require feature` would load,
 # as [:rb | :so, absolute path], without loading it.  nil when not found.
 def $LOAD_PATH.resolve_feature_path(feature)
+  unless feature.is_a?(String) || feature.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{feature.nil? || feature == true || feature == false ? feature.inspect : feature.class} into String"
+  end
   f = feature.is_a?(String) ? feature : feature.to_str
   cands = f.end_with?(".rb", ".so") ? [f] : ["#{f}.rb", "#{f}.so"]
   if f.start_with?("/", "./", "../")
