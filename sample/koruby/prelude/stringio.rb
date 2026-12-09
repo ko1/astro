@@ -17,6 +17,9 @@ class StringIO
     no_string = args.empty?
     string = no_string ? +"" : args[0]
     mode = args.length > 1 ? args[1] : nil
+    null_dev = string.nil? && !no_string      # StringIO.new(nil): /dev/null (reads see EOF, writes vanish)
+    string = +"" if null_dev
+    @__null = null_dev
     unless string.is_a?(String)
       unless string.respond_to?(:to_str)
         raise TypeError, "no implicit conversion of #{string.class} into String"
@@ -102,7 +105,29 @@ class StringIO
     if block_given?
       warn "warning: StringIO::new() does not take block; use StringIO::open() instead"
     end
+    extend NullDevice__ if null_dev
     self
+  end
+
+  # The null device: an empty buffer under the normal methods, with these told apart (#string= / #reopen give it a string, ending it).
+  module NullDevice__
+    def read(len = nil, buf = nil) = @__null ? (len == 0 ? +"" : nil) : super
+    def write(*a) = @__null ? 0 : super
+    def syswrite(*a) = @__null ? 0 : super
+    def write_nonblock(*a, **k) = @__null ? 0 : super
+    def string = @__null ? nil : super
+    def external_encoding = @__null ? nil : super
+    def truncate(n) = @__null ? (__to_int(n) < 0 ? raise(Errno::EINVAL, "negative length") : false) : super
+    def string=(s)
+      r = super
+      @__null = false
+      r
+    end
+    def reopen(*a)
+      r = super
+      @__null = false
+      r
+    end
   end
 
   # CRuby's StringIO#inspect is the bare Object#to_s form (never the buffer).

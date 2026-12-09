@@ -744,6 +744,11 @@ class Socket < BasicSocket
     end
     def self.int(family, level, optname, integer) = new(family, level, optname, [integer].pack("i"))
     def self.bool(family, level, optname, bool) = int(family, level, optname, bool ? 1 : 0)
+    def self.byte(family, level, optname, integer) = new(family, level, optname, [__int_arg(integer)].pack("C"))
+    def byte
+      raise TypeError, "size differ.  expected as sizeof(char)=1 but #{@data.bytesize}" if @data.bytesize != 1
+      @data.unpack1("C")
+    end
 
     # IP_MULTICAST_LOOP / _TTL: an int on Linux (rinda's RingFinger)
     def self.ipv4_multicast_loop(v) = int(Socket::AF_INET, Socket::IPPROTO_IP, Socket::IP_MULTICAST_LOOP, __int_arg(v))
@@ -1464,6 +1469,9 @@ class Addrinfo
           raise Socket::ResolutionError, "protocol family and address family are mismatched"
         end
       end
+    elsif sockaddr.is_a?(String) && (sockaddr.bytesize < 2 || (sockaddr.bytesize >= 2 && sockaddr.unpack1("S") == 0))
+      @raw = sockaddr.b          # an empty / AF_UNSPEC sockaddr is kept as is (CRuby: "empty-sockaddr" / UNSPEC)
+      a = ["AF_UNSPEC", 0, "", ""]
     else
       a = Socket.__unpack(sockaddr)
     end
@@ -1528,6 +1536,7 @@ class Addrinfo
   def to_a = [@famname, @port, @host, @addr]
 
   def inspect_sockaddr
+    return(@raw.empty? ? "empty-sockaddr" : @raw.bytesize < 2 ? "too-short-sockaddr" : "UNSPEC") if @raw
     unless ip?
       p = @host.to_s
       # a relative UNIX path would read like a host name, so CRuby tags it
@@ -1550,7 +1559,7 @@ class Addrinfo
       end
     "#<Addrinfo: #{inspect_sockaddr}#{tail}>"
   end
-  def to_sockaddr = Socket.__pack(to_a)
+  def to_sockaddr = @raw ? @raw.dup : Socket.__pack(to_a)
   alias_method :to_str, :to_sockaddr
   alias_method :to_s,   :to_sockaddr      # CRuby: the same definition
   def canonname = @canonname

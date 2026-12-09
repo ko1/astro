@@ -767,6 +767,10 @@ __rlimit_table.each do |name, num|
   end
 end
 
+class Encoding
+  UNICODE_VERSION = "17.0.0".freeze   # the tables in builtins/unicode_case.h (RbConfig UNICODE_VERSION)
+end
+
 module GC
   # CRuby's heap layout numbers (tests size objects from them); koruby has no such heap, so CRuby's x86_64 values
   INTERNAL_CONSTANTS = { DEBUG: false, RVALUE_SIZE: 40, RBASIC_SIZE: 16, RVALUE_OVERHEAD: 0, HEAP_PAGE_BITMAP_SIZE: 256,
@@ -807,6 +811,32 @@ module GC
     else
       raise TypeError, "non-hash or symbol given"
     end
+  end
+  # CRuby's 12 size pools; koruby has no such heaps, so only slot_size is real (the keys are CRuby's)
+  HEAP_SLOT_SIZES__ = [32, 40, 64, 80, 96, 128, 160, 256, 512, 640, 768, 1024].freeze
+  HEAP_STAT_KEYS__ = %i[heap_live_slots heap_free_slots heap_final_slots heap_eden_pages heap_eden_slots heap_allocatable_slots
+                        total_allocated_pages force_major_gc_count force_incremental_marking_finish_count
+                        total_allocated_objects total_freed_objects].freeze
+  def self.stat_heap(heap = nil, arg = nil)
+    h = {}
+    if heap.nil?
+      raise TypeError, "non-hash given" unless arg.nil? || arg.is_a?(Hash)
+      arg ||= {}
+      HEAP_SLOT_SIZES__.size.times { |i| arg[i] = stat_heap(i) }
+      return arg
+    end
+    raise TypeError, "heap_name must be nil or an Integer" unless heap.is_a?(Integer)
+    raise ArgumentError, "size pool index out of range" unless (0...HEAP_SLOT_SIZES__.size).cover?(heap)
+    raise TypeError, "non-hash or symbol given" unless arg.nil? || arg.is_a?(Symbol) || arg.is_a?(Hash)
+    h[:slot_size] = HEAP_SLOT_SIZES__[heap]
+    HEAP_STAT_KEYS__.each { |k| h[k] = 0 }
+    return h if arg.nil?
+    if arg.is_a?(Symbol)
+      raise ArgumentError, "unknown key: #{arg}" unless h.key?(arg)
+      return h[arg]
+    end
+    h.each { |k, v| arg[k] = v }
+    arg
   end
   def self.count; __gc_stat_raw[0]; end
   # Wired to the collector's real stress flag (the one BARUBY_GC_STRESS sets),

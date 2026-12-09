@@ -916,7 +916,7 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__each_endless_enum", 19), 0, 0, NULL, NULL, NULL);
         }
-        if (rb0 == KORB_NIL || (re0 != KORB_NIL && (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(rb0) && KORB_FLOAT_P(re0))))) {   /* a Bignum bound (or a beginless range, whose #each raises): drive #each, sized by #size */
+        if (rb0 == KORB_NIL || KORB_FLOAT_P(rb0) || (re0 != KORB_NIL && (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(rb0) && KORB_FLOAT_P(re0))))) {   /* a Float begin: #each raises only when driven */   /* a Bignum bound (or a beginless range, whose #each raises): drive #each, sized by #size */
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "each", 4));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
@@ -1140,6 +1140,11 @@ static RESULT korb_m_range_to_a(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a;
     if (block == NULL) {                              /* → Enumerator over the range's elements */
+        if (SELF_RANGE->rend == KORB_NIL) {           /* endless: a lazy-sized Enumerator (Infinity), not to_a */
+            slots[0] = KORB_REF_GET(self);
+            slots[1] = ID2SYM(korb_intern_lit(c->vm, "map", 3));
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+        }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "map"));
         return korb_enum_map_like(korb_enum_new(c, slots + 2, slots[0], slots[1]));

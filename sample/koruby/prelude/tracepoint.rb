@@ -93,6 +93,9 @@ class TracePoint
     tp
   end
 
+  # CRuby: per-iseq hook counts (a debug aid); koruby has none to count
+  def self.stat = {}
+
   # inside a hook: events fire again for the block
   def self.allow_reentry
     raise RuntimeError, "No need to allow reentrance." unless __trace_reentry(false)
