@@ -287,6 +287,68 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 - 並行（複数スレッド）での更新の決まり。
 - 64 ビットの H の幅。
 
+## 13. ivar の shape: IC そのものを `COMPILED_CONST` で焼く（案、2026-12-10。試作前）
+
+経緯: 第 1 案（D 用の別の operand `korb_shapes pd` をノードに足す）は branch `worktree-agent-a4304be5015ba8ffe` に試作があり、その §13 に書いてある（比較の基準として残す）。user 2026-12-09 夜「struct korb_ivgcache きれいなのはこれを直接使うことかなあ。インタプリタだと mutable だし、SD だと定数になる」で作り直す。名前は user 2026-12-10「COMPILED_CONST はいい気がする」。記録は `~/ruby/src/trials/2026-12-09-koruby-pgo-shape/README.md` の「設計の作り直しの決定」。
+
+考え方は Truffle の `@CompilationFinal` と同じ: interp では書き換えてよい値を、特化コードでは特化した時点の値の定数として扱う。ASTro には deopt が無いので、定数にした値が外れても検査に落ちて遅い道に行くだけ（§1 の前提）。
+
+### 13.1 node.def の書き方
+
+```
+node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, COMPILED_CONST struct korb_ivgcache *ic@ref)
+```
+
+- `COMPILED_CONST` は型の修飾子。C では中身の空のマクロで、生成器が型の一部として読む（12/08「型で分ける」。名前や注釈での特別扱いにしない）。`@ref`（ノードの中の欄へのポインタを渡す）と組み合わせる。
+- 扱いは型ごとの規則（koruby では `koruby_gen.rb` の OPERAND_TYPES と同じ表）で決める。`struct korb_ivgcache` の規則が持つもの: 空かどうかの判定、H に足す値、SD に書く定数の写しの式（穴を含む）、P との読み書き。
+- 第 1 案の `korb_shapes pd` の operand は無くなる。ノードの大きさは IC の 4 entries 分だけ（16 → 36 バイト、第 1 案は +52）。
+
+### 13.2 interp と SD での扱い
+
+| | IC が空（どの entry も shape_id 0）または mega | IC に中身がある |
+|---|---|---|
+| interp / DISPATCH | ノードの IC へのポインタ（読み書き、今と同じ） | 同じ |
+| H | 何も足さない（今の H と同じ値） | entry の slot の並び（来た順）と使った entry の数。shape_id は入れない（走行ごとに違う番号） |
+| SD（pool） | ノードの IC へのポインタ（今と同じ。読み書き） | 定数の写し `&(const struct korb_ivgcache){ HOLE_U32(k0), slot0, … }`。slot と「使わない entry」は定数、shape_id は穴 |
+| SD（KORUBY_POOL=0） | 今と同じ | ノードの IC を読むだけ（id と slot を同じ entry から読むので、写しがずれても誤った slot を読まない）。H は pool と同じ式 |
+
+- 空の IC と mega の IC は今の AOT と同じ SD になる。PGO でない AOT は今と何も変わらない（焼く時点では IC は空）。
+- 速い道: SD の当たりは「shape_id の比較 1 回と定数の位置の load」。IC の欄を読む load が無くなる（第 1 案の D の近道と同じ形）。
+
+### 13.3 焼いた SD の中では IC を読むだけ
+
+- user 2026-12-09「てっきり、焼いたらインラインキャッシュしない(read only) かと思った」→「じゃあそれでいっか」。
+- SD の外れは runtime の関数に任せる。グローバルな表の引き方は SD に焼かない（user 2026-12-09「グローバルな表を引くのは、焼かないでいいでしょう(runtime 側の関数に任せる）」）。
+- 書かない入口の作り方（案）: 生成器が `COMPILED_CONST` の operand ごとに「定数の写しか」を表す定数（interp と空の IC の SD では false、写しの SD では true）を EVAL に渡す。本体は外れの関数を `korb_ivar_get_alt(c, self, name, ro ? NULL : ic)` と呼び、IC が NULL なら書かずに `korb_shidx_cache`（(shape_id, 名前) → slot の 4096 枠の表、`korb_runtime.c`）を引くだけにする。`ro` は定数なので、どちらの経路でも分岐は畳まれる。
+  - 外れの費用は 1 回約 30 命令（第 1 案の 1 人目の計測: k=6 入れ替わりで AOT 309 vs master 321、同じ shape が続くと 312 vs 281）。
+  - 定数の写しへ書く経路が生成されたらビルドを落とす（写しを `const` にし、書き込みは C コンパイラのエラーにする）。
+
+### 13.4 P と IC の行き来
+
+- 集める（`--plain` + `KORUBY_PROFILE`）: 終了時に各 ivar の地点の IC を読んで P に書く。形は第 1 案と同じ（地点ごとに `[状態, digest × 4]`、名前の並びは P の shapes 節、合わせ方も同じ）。
+- 使う: ロード時（今 D を付けている所: 焼く走行の終了時、走らせる走行の起動時・ロード時・`korb_synth_node_ready`）に、P の digest → 名前の並び → root から辺をたどって（無ければ作って）今の走行の shape_id を引き、slot（その shape での名前の位置、無ければ −1）と一緒に IC の entry 0〜3 に来た順で入れる。mega・未訪問・クラスだけの地点は IC を空のまま。
+- interp も 1 回目から当たる（第 1 案では interp は D を読まなかった。`interp: KORB_SHAPES_NONE` の例外が消える）。
+
+### 13.5 H・穴・IC がずれない決まり
+
+- SD の slot は H の中の定数、shape_id は結ぶ時点の IC から埋める穴。両者が別の時点の IC から来ると、別の shape の slot を読む（メモリ安全でない）。
+- 決まり（案）: H は「P から埋めた直後の IC」で計算し、結ぶときに今の IC の slot の並びが H に使った並びと同じかを確かめる。違えばその本体は写しを使わず、空の IC と同じ SD（今の AOT の形）にする。
+  - interp の外れは空いた entry に入れるだけで、埋まった entry を書き換えない（13.1 の来た順・mega の地点だけ entry 0）。lazy は本体の初回の実行で結ぶので、普通はそれまでにその本体のノードは走っていない。確かめは保険。
+  - 今の H は確保の時点で計算して覚えている（hash-at-alloc、57c8ca26a）。P から IC を埋めるのはその後なので、埋めたときに覚えた H を計算し直す必要がある。どこで計算し直すかは試作で確かめる（未確認）。
+
+### 13.6 他の地点
+
+- send の IC（`struct korb_inlcache`、ic4 で 4 entries）も同じ型の道具で焼ける（クラスは名前で保存して穴、PGO のインライン化・profile_targets の土台）。ivar の IC の 4 entries 化は send と一緒に（user 2026-12-09）。
+- node_ivar_set / node_ivar_arith の IC（`korb_ivcache`）は今回は対象外。第 1 案の §13.6 の案を、同じ型の道具で書き直せるかは後で。
+
+### 13.7 未決
+
+- 査読 2（クラスの受け手がインスタンスより後から来ると entry 0 を取れず、その地点で 1 回 +15 命令）: user 2026-12-10「あとで考える」。案（クラス用の欄を IC に別に持つ）は記録の README「査読 2 の扱い」。
+- 13.3 の「書かない入口」の渡し方（EVAL に定数を足すか、型の規則で外れの呼び方を変えるか）。生成器を ASTro 共通（`lib/astrogen.rb`）に置くか koruby の生成器に置くか。
+- 13.5 の H を計算し直す場所。
+- `korb_shidx_cache` は全体で 4096 枠の衝突があり、グローバル変数（規約より前からある）。広く使うなら VM に移す。
+- 第 1 案との比較（命令数・railsbench の PGO・起動）。
+
 ---
 
 ## 付録 A: Codex の指摘の解説
