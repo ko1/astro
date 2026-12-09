@@ -864,16 +864,33 @@ class Rational
   def to_d(prec = 0) = BigDecimal(self, prec)
 end
 
+class Complex
+  def to_d(prec = 0)
+    BigDecimal(self) unless imag.zero? # raises
+    BigDecimal(real, prec)
+  end
+end
+
 # BigMath — the transcendental functions, computed by series to `prec`
 # significant digits.  Enough for the documented API; not tuned for speed.
 module BigMath
   module_function
 
+  def __chk_prec(prec, name)
+    raise TypeError, "no implicit conversion of #{prec.class} into Integer" unless prec.respond_to?(:to_int)
+    prec = prec.to_int
+    raise ArgumentError, "Zero or negative precision for #{name}" if prec <= 0
+    prec
+  end
+
   def exp(x, prec)
-    raise ArgumentError, "Zero or negative precision for exp" if prec.to_i <= 0
+    prec = __chk_prec(prec, :exp)
     x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
     return BigDecimal("NaN") if x.nan?
     return x.infinite? == 1 ? BigDecimal("Infinity") : BigDecimal("0") if x.infinite?
+    # the result's exponent would overflow
+    return BigDecimal("Infinity") if x > BigDecimal("1e19")
+    return BigDecimal("0") if x < BigDecimal("-1e19")
     n = prec + 10
     term = BigDecimal("1")
     sum = BigDecimal("1")
@@ -887,7 +904,7 @@ module BigMath
   end
 
   def log(x, prec)
-    raise ArgumentError, "Zero or negative precision for log" if prec.to_i <= 0
+    prec = __chk_prec(prec, :log)
     x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
     raise Math::DomainError, "Negative argument for log" if x.negative? && !x.zero?
     return BigDecimal("-Infinity") if x.zero?
@@ -983,6 +1000,76 @@ module BigMath
     end
     halvings.times { sum = sum * 2 }
     sum.__round_sig(prec)
+  end
+
+  def tan(x, prec)
+    raise ArgumentError, "Zero or negative precision for tan" if prec.to_i <= 0
+    p2 = prec + 10
+    sin(x, p2).div(cos(x, p2), prec)
+  end
+
+  def cbrt(x, prec)
+    raise ArgumentError, "Zero or negative precision for cbrt" if prec.to_i <= 0
+    x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
+    return BigDecimal("NaN") if x.nan?
+    return x if x.infinite? || x.zero?
+    neg = x.negative?
+    x = -x if neg
+    n = prec + 10
+    ex = x.exponent / 3
+    x = x._decimal_shift(-3 * ex)
+    y = BigDecimal(Math.cbrt(x.to_f), 0)
+    (n + 5).times do
+      ny = (y * 2 + x.div(y, n).div(y, n)).div(3, n)
+      break if ny == y
+      y = ny
+    end
+    y = y._decimal_shift(ex)
+    (neg ? -y : y).__round_sig(prec)
+  end
+
+  def hypot(x, y, prec)
+    raise ArgumentError, "Zero or negative precision for hypot" if prec.to_i <= 0
+    x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
+    y = BigDecimal(y, prec) unless y.is_a?(BigDecimal)
+    return BigDecimal("NaN") if x.nan? || y.nan?
+    return BigDecimal("Infinity") if x.infinite? || y.infinite?
+    n = prec + 10
+    sqrt(x.mult(x, n) + y.mult(y, n), prec)
+  end
+
+  def log2(x, prec) = __logb(x, prec, 2, :log2)
+  def log10(x, prec) = __logb(x, prec, 10, :log10)
+
+  def __logb(x, prec, base, name)
+    raise ArgumentError, "Zero or negative precision for #{name}" if prec.to_i <= 0
+    x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
+    return BigDecimal("NaN") if x.nan?
+    return BigDecimal("Infinity") if x.infinite? == 1
+    n = prec + 15
+    v = log(x, n).div(log(BigDecimal(base, 0), n), n)
+    # half-up first so that log(b**k) is exactly k in every rounding mode
+    v = v.round(prec + 10 - (v.exponent < 0 ? v.exponent : 0), BigDecimal::ROUND_HALF_UP)
+    v.__round_sig(prec)
+  end
+
+  def erf(x, prec)
+    raise ArgumentError, "Zero or negative precision for erf" if prec.to_i <= 0
+    x = BigDecimal(x, prec) unless x.is_a?(BigDecimal)
+    return BigDecimal("NaN") if x.nan?
+    return BigDecimal(x.infinite?, 0) if x.infinite?
+    return BigDecimal("0") if x.zero?
+    n = prec + 10 + (x.to_f ** 2 * 0.44).ceil
+    x2 = x.mult(x, n)
+    term = x
+    sum = x
+    k = 0
+    while !term.zero? && term.abs > BigDecimal("1e-#{n}")
+      k += 1
+      term = -term.mult(x2, n).div(BigDecimal(k, 0), n)
+      sum = sum + term.div(BigDecimal(2 * k + 1, 0), n)
+    end
+    (sum * 2).div(sqrt(PI(n), n), n).__round_sig(prec)
   end
 
   def __atan_inv(m, n)
