@@ -560,15 +560,15 @@ class Enumerator::Lazy
   # argument).  koruby registers them on Enumerator, so re-expose them here as
   # forwarding wrappers — one extra frame per *chain build*, not per element.
   # an alias's chain shows the name it was called by (#inspect): Enumerator has an entry per name
-  def map(&blk) = __callee__ == :map ? super : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
+  def map(&blk) = __callee__ == :map ? super(&blk) : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
   alias collect map                          # CRuby: the same UnboundMethod, not a copy
-  def select(&blk) = __callee__ == :select ? super : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
+  def select(&blk) = __callee__ == :select ? super(&blk) : ::Enumerator.instance_method(__callee__).bind_call(self, &blk)
   alias filter select
   alias find_all select
-  def reject(&blk) = super
-  def filter_map(&blk) = super
-  def take_while(&blk) = super
-  def drop_while(&blk) = super
+  def reject(&blk) = super(&blk)
+  def filter_map(&blk) = super(&blk)
+  def take_while(&blk) = super(&blk)
+  def drop_while(&blk) = super(&blk)
   # The C op-chain fans an Array block result out one level, but the GENERATOR
   # path applies ops one-value-at-a-time and cannot emit more than one — so a
   # generator-backed lazy (`obj.lazy` on a user Enumerable, `Enumerator.new {}`)
@@ -596,7 +596,7 @@ class Enumerator::Lazy
     end
   end
   alias collect_concat flat_map
-  def uniq(&blk) = super
+  def uniq(&blk) = super(&blk)
   def compact = super
   def take(n)
     raise ArgumentError, "attempt to take negative size" if n.is_a?(Integer) && n < 0
@@ -614,8 +614,8 @@ class Enumerator::Lazy
       end
     end
   end
-  def grep(pattern, &blk) = super
-  def grep_v(pattern, &blk) = super
+  def grep(pattern, &blk) = super(pattern, &blk)
+  def grep_v(pattern, &blk) = super(pattern, &blk)
   def force(*args) = __force(*args)
   def lazy = self
 

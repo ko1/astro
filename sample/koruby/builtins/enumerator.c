@@ -437,6 +437,10 @@ static korb_value korb_lazy_size(const char *op, korb_value osz, bool src_inf, k
     if (!strcmp(op, "drop")) { if (inf) { *dst_inf = true; return KORB_NIL; } if (!FIXNUM_P(osz)) return KORB_NIL; korb_sword_t n = FIX2LONG(blk_proc), s = FIX2LONG(osz); return LONG2FIX(s > n ? s - n : 0); }
     return KORB_NIL;   /* filtering ops (select/reject/grep/…) make the size unknowable */
 }
+/* A stage block runs after its call returned: its `break` has no target (LocalJumpError), a forwarded &b keeps its own. */
+static inline void korb_lazy_stage_orphan(const korb_value pr, const korb_value *const def_env) {
+    if (def_env != KORB_BLK_FWD && KORB_PROC_P(pr)) VAL2PROC(pr)->brk_orphan = 1;
+}
 /* Return a new lazy enum = self with one more op appended (op_sym, blk_proc). */
 static RESULT korb_lazy_chain(CTX *c, korb_value *slots, korb_ref self, const char *op, korb_value blk_proc) {
     const KorbEnumerator *e = SELF_ENUM;
@@ -1310,6 +1314,7 @@ static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char 
     }
     if (SELF_ENUM->mode != 0) {                                  /* a Lazy defers (chain); a plain cycle runs it now */
         slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
+        if (SELF_ENUM->lazy) korb_lazy_stage_orphan(slots[0], def_env);
         return korb_lazy_chain_or_run(c, slots + 1, self, op, slots[0]);
     }
     slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2ARY(SELF_ENUM->values)->len));   /* eager */
@@ -1364,6 +1369,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[1] = KORB_NIL;
         if (block != NULL) {                                     /* optional block transforms each match */
             slots[1] = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself));
+            korb_lazy_stage_orphan(slots[1], def_env);
         }
         return korb_lazy_chain2(c, slots + 2, self, op, slots[0], slots[1]);
     }
@@ -1383,6 +1389,7 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = KORB_NIL;
         if (block != NULL) {
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
+            korb_lazy_stage_orphan(slots[0], def_env);
         }
         return korb_lazy_chain(c, slots + 1, self, "uniq", slots[0]);
     }
@@ -1399,6 +1406,7 @@ static RESULT korb_m_enum_flat_map(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to call lazy flat_map without a block");
     if (SELF_ENUM->lazy) {          /* lazy → chain */
         slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
+        korb_lazy_stage_orphan(slots[0], def_env);
         return korb_lazy_chain(c, slots + 1, self, "flat_map", slots[0]);
     }
     if (SELF_ENUM->mode == 2) {                                  /* plain cycle: eager, streamed (a break ends it) */
@@ -1547,7 +1555,7 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
     if (SELF_ENUM->lazy) {          /* lazy (source or generator): chain "with_index" [offset, block] */
         slots[0] = LONG2FIX(off);
         slots[1] = KORB_NIL;
-        if (block != NULL) { slots[1] = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself)); }
+        if (block != NULL) { slots[1] = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself)); korb_lazy_stage_orphan(slots[1], def_env); }
         return korb_lazy_chain2(c, slots + 2, self, "with_index", slots[0], slots[1]);
     }
     /* Lazy#with_index pairs a PACKED value with the index (one yielded value),
