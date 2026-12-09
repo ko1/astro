@@ -1713,6 +1713,7 @@ build_pattern_desc(struct kp_ctx *tc, const pm_node_t *pat)
     tc->pat_cur = saved; tc->pat_outw = saved_w;
     return d;
 }
+static uint8_t kp_forced_enc(pm_node_flags_t flags, uint8_t src_enc);   /* fwd (hash pattern keys) */
 /* an element of an array / hash / find pattern: matched two cells further up */
 static struct korb_pat *
 build_pattern_elem(struct kp_ctx *tc, const pm_node_t *pat)
@@ -1803,7 +1804,8 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
                 const pm_symbol_node_t *sn = (const pm_symbol_node_t *)as->key;
                 const char *kname = (const char *)pm_string_source(&sn->unescaped);
                 size_t klen = pm_string_length(&sn->unescaped);
-                p->keys[i] = ID2SYM(korb_intern(tc->c->vm, kname, klen));
+                p->keys[i] = ID2SYM(korb_intern_enc(tc->c->vm, kname, (uint32_t)klen,   /* the key is a symbol literal: source encoding */
+                                                    (sn->base.flags & PM_SYMBOL_FLAGS_FORCED_US_ASCII_ENCODING) ? KORB_ENC_USASCII : kp_forced_enc(sn->base.flags, tc->src_enc)));
                 if (as->value) {                              /* `key: pattern` */
                     p->elems[i] = build_pattern_elem(tc, as->value);
                 } else {                                      /* `key:` shorthand → bind local named `key` */
