@@ -2,6 +2,15 @@
 
 [done.md](./done.md) は実装済み機能と、解決した項目の記録。ここは **未実装 / 不完全 / 既知バグ** の作業リスト。
 
+
+**[P1] user 判断（2026-12-09）: 互換の議論が要る残り D1〜D19**（~/ruby/src/trials/2026-12-07-koruby-known-fail/design_needed.html、artifact QnSSsVN5uoWBGKCsvpKwJN）
+- D1・D2・D3（再定義を内部が呼ぶ）「互換性重視です。直しましょう。軽量だといいね。」→ agent redef
+- D4（class << self の中のブロックの return）「このままでいいです。非互換。そもそもやるべきではない。」→ 直さない
+- D5（lazy の break）「直すべきでは？」→ agent lazybrk
+- D6（retry の SyntaxError）「検出したほうがありがたいけど、優先度は低い」→ [P3]
+- D7（Enumerator を live に）「互換性重視で」→ D1〜D3 の後（Enumerable の C 実装が重なる）
+- D8（Marshal.load の深さ）「しょうがない」→ 直さない（C スタックの消費が多いだけ）
+- D9（json gem）「master に」→ agent json-master
 **[P1] user 依頼（2026-12-09）: 積み残しの 1〜4 と不具合への指示** — 「1 は試作してみて / 2 はお願いします / 3 は 1 で前提が変わりそう。1 の後にもう一度レビューかな？ / 4 はお願いします / 不具合は直して。」
 1. [P1][L] H を 1 つにする PGO（観測を H に混ぜ、Hopt・PGSD・hopt_index.txt を消す。設計 ~/ruby/src/trials/2026-12-07-astro-pgo-design/README.md）を試作 → agent h1proto（1 段目 tag h1proto-1209、2 段目 h1proto2 実行中）。**決定 12/09**: D のある本体の H0 版は焼かない（user「Horig で焼いた SD は不要では？」）。置き場は SD = 全プログラム共有の code store、P / D = プログラム固有でアプリ（main スクリプト）と同じ場所（user「SD は共有、P/D は固有でいいと思います。固有は、とりあえずアプリと同じ場所でどうかな」）。docs/code_store_api.md 第 2 版の「プログラム層（prog/<key>）」は SD には要らなくなる見込み、文書の直しは試作の後。**未決（後で、user 12/09）**: 保存して読むのは P（観測の生の値）か D（そこから決めた注釈）か。「P があれば D もできるけど、単にコストの話として。まぁ、あとでいいかな」。試作は H0 → 注釈の列（= D）を保存している。
 2. [P1][M] coruby を作り直す（型名の node.def、@eval_seq の astrogen 移し）→ agent coruby-resync
