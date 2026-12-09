@@ -52,9 +52,9 @@ class Numeric
   def negative?; self < 0; end
   def positive?; self > 0; end
   def integer?; false; end
-  def numerator; to_r.numerator; end       # CRuby: delegates to the Rational form
-  def denominator; to_r.denominator; end
-  def to_int; to_i; end
+  def numerator; self.to_r.numerator; end       # CRuby: delegates to the Rational form
+  def denominator; self.to_r.denominator; end
+  def to_int; self.to_i; end   # a missing #to_i is a NoMethodError (a bare to_i would be a NameError)
   def div(other)
     raise ZeroDivisionError, "divided by 0" if 0 == other   # CRuby num_div checks before dispatching #/
     (self / other).floor
@@ -95,11 +95,13 @@ class Numeric
   def remainder(other)
     a, b = self, other
     unless other.is_a?(Numeric)   # do_coerce(err = TRUE): no #coerce -> "X can't be coerced into Integer"; a non-pair result -> "coerce must return [x, y]"
-      unless other.respond_to?(:coerce, true)
+      pr = begin
+        other.__send__(:coerce, self)   # rb_check_funcall: also reaches a #method_missing; a NoMethodError for :coerce itself means "none"
+      rescue NoMethodError => e
+        raise unless e.name == :coerce && e.receiver.equal?(other)
         nm = (other.nil? || other == true || other == false) ? other.inspect : other.class
         raise TypeError, "#{nm} can't be coerced into #{self.class}"
       end
-      pr = other.__send__(:coerce, self)
       raise TypeError, "coerce must return [x, y]" unless pr.is_a?(Array) && pr.size == 2
       a, b = pr
     end

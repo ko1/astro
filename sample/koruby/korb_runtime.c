@@ -613,7 +613,7 @@ static RESULT korb_rat_arith_body(CTX *c, korb_value *slots, korb_value l, korb_
             static const char *const ratop[] = { "+", "-", "*", "/", "%" };
             bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &r, ratop[op], 0, &h); if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, KORB_RATIONAL_P(l) ? r : l));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, KORB_RATIONAL_P(l) || !KORB_RATIONAL_P(r) ? r : l));   /* Integer#quo(nil): neither is Rational, the bad one is r */
     }
     /* Modulo is not a variant of division: it needs the floored quotient, which
      * korb_int_rat_divmod computes (it only ever calls back with ops 1/2/3). */
@@ -14670,13 +14670,27 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     *handled = false;
     const uint32_t coerce_id = korb_intern_lit(c->vm, "coerce", 6);
     slots[0] = *lp;
-    const bool rt = korb_check_funcall_respond_to(c, slots + 1, rhs, coerce_id);   /* an overridden #respond_to? decides (rb_check_funcall) */
+    const bool rt = korb_conv_check_funcall(c, slots + 1, rhs, coerce_id);   /* rb_check_funcall: an overridden #respond_to? decides; else the method, #respond_to_missing?, or a user #method_missing */
     *lp = slots[0];
-    if (!rt) return RESULT_OK(KORB_NIL);
+    bool via_mm = false;
+    if (!rt) {
+        /* check_funcall_missing: with #respond_to? / #respond_to_missing? both left alone, a user #method_missing gets the call */
+        if (!KORB_OBJECT_P(*rhs)) return RESULT_OK(KORB_NIL);
+        const korb_value dcls = korb_dispatch_class(c, *rhs);
+        if (!KORB_CLASS_P(dcls) || korb_respond_to_overridden_p(c->vm, dcls)) return RESULT_OK(KORB_NIL);
+        korb_value d1 = KORB_NIL, d2 = KORB_NIL;
+        if (korb_class_find_method(dcls, c->vm->mid_respond_to_missing, &d1) != NULL && d1 != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return RESULT_OK(KORB_NIL);
+        const struct korb_method *const mm = korb_class_find_method(dcls, c->vm->mid_method_missing, &d2);
+        if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) return RESULT_OK(KORB_NIL);
+        via_mm = true;
+    }
     *handled = true;
     slots[1] = *rhs; slots[2] = *lp;                         /* recv=rhs, arg=l for #coerce (the callee may reassign its arg) */
     RESULT cr = korb_send_impl(c, slots + 3, coerce_id, line, 1, NULL, NULL, NULL);
     *rhs = slots[1]; *lp = slots[0];                         /* rooted through the dispatch */
+    if (via_mm && cr.state == KORB_RAISE && KORB_EXC_P(cr.value) && VAL2EXC(cr.value)->etype == KORB_E_NOMETHOD) {
+        *handled = false; return RESULT_OK(KORB_NIL);         /* method_missing declined: not coercible */
+    }
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     if (cr.value == KORB_NIL) {                              /* a comparison falls back (do_coerce err=FALSE); arithmetic does not */
         if (strcmp(op, "<") && strcmp(op, "<=") && strcmp(op, ">") && strcmp(op, ">=") && strcmp(op, "<=>"))
@@ -14690,7 +14704,7 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[1];           /* b (arg) */
     const uint32_t opid = korb_intern(c->vm, op, (uint32_t)strlen(op));
     if (UNLIKELY(op[0] != '\0' && op[1] == '\0' && (op[0] == '&' || op[0] == '|' || op[0] == '^'))) {   /* rb_num_coerce_bit: rb_check_funcall, then coerce_failed on the original operands */
-        const bool has = korb_check_funcall_respond_to(c, slots + 3, &slots[1], opid);
+        const bool has = korb_conv_check_funcall(c, slots + 3, &slots[1], opid);
         if (!has) return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, *rhs));
     }
     return korb_send_impl(c, slots + 3, opid, line, 1, NULL, NULL, NULL);
