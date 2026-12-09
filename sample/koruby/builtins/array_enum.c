@@ -1144,7 +1144,9 @@ static RESULT korb_m_ary_join(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_value sv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!KORB_STRING_P(sv))) {                         /* coerce a #to_str separator */
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-            if (KORB_OBJECT_P(sv) && korb_responds_to_coerce_p(c, slots, &sv, to_str)) {
+            const korb_value scls = korb_dispatch_class(c, sv);
+            if ((KORB_OBJECT_P(sv) || (KORB_CLASS_P(scls) && korb_find_method_c(c->vm, scls, to_str, NULL) != NULL)) &&   /* an immediate: class-level #to_str only, not a refinement's */
+                korb_responds_to_coerce_p(c, slots, &sv, to_str)) {
                 slots[0] = sv;
                 const RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;

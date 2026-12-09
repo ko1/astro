@@ -8198,7 +8198,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             WITH_CHAIN(tc, 1, (earr = build_array(tc, NULL, 0, 0)));
             return emit_super_fwd(tc, tc->eval_method_mid, kp_line(tc, node), earr);
         }
-        if (m_mid == 0) return kp_unsupported(tc, node, "super outside a method body");
+        if (m_mid == 0) {   /* top-level / class-body super: NoMethodError at run time, as CRuby */
+            NODE *earr;
+            WITH_CHAIN(tc, 1, (earr = build_array(tc, NULL, 0, 0)));
+            return emit_super_fwd(tc, korb_intern(tc->c->vm, "__dm_super__", 12), kp_line(tc, node), earr);
+        }
         uint32_t line = kp_line(tc, node);
         /* `def m(...)` has no named params to walk: everything the caller passed
          * is already in the synth rest local, so a bare `super` forwards exactly

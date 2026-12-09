@@ -200,12 +200,22 @@ class IO::Console::Mode
     @state = __termios_op(__st, 1, flag)
   end
   def min = __termios_op(__st, 2, nil)
+  # NUM2INT, then cc_t: nil is the default (1), and a value outside 0..255 is 255
+  private def __cc_int(x)
+    raise TypeError, "no implicit conversion of #{x.nil? || x == true || x == false ? x.inspect : x.class} into Integer" unless x.respond_to?(:to_int)
+    v = x.to_int
+    raise RangeError, "integer #{v} too big to convert to 'int'" if v > 2**31 - 1
+    raise RangeError, "integer #{v} too small to convert to 'int'" if v < -2**31
+    v
+  end
   def min=(n)
-    @state = __termios_op(__st, 3, Integer(n))
+    v = n.nil? ? 1 : __cc_int(n)
+    @state = __termios_op(__st, 3, v.between?(0, 255) ? v : 255)
   end
   def time = Rational(__termios_op(__st, 4, nil), 10)
   def time=(t)
-    @state = __termios_op(__st, 5, (t * 10).to_i)
+    v = t.nil? ? 0 : __cc_int(t * 10)
+    @state = __termios_op(__st, 5, v.between?(0, 255) ? v : 255)
   end
   def raw!(min: nil, time: nil, intr: nil)
     @state = __termios_op(__st, 6, intr)

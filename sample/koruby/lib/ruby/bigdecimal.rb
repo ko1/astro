@@ -366,6 +366,16 @@ class BigDecimal < Numeric
     __from_scaled(@sign * o.__sign * @digits * o.__digits, e)
   end
 
+  # self * 10**n, exact (CRuby's hidden BigDecimal#_decimal_shift); n is NUM2LL
+  def _decimal_shift(n)
+    raise TypeError, "no implicit conversion of #{n.nil? || n == true || n == false ? n.inspect : n.class} into Integer" unless n.respond_to?(:to_int)
+    n = n.to_int
+    raise RangeError, "bignum too big to convert into 'long long'" if n >= 2**63 || n < -2**63
+    return self if !finite?
+    return BigDecimal.__new(@sign, 0, 0) if @digits.zero?
+    __from_scaled(@sign * @digits, (@exp - __ndigits) + n)
+  end
+
   def /(other)
     o = __coerce_operand(other) or return __coerce_fallback(other, :/)
     div_impl(o, 0)
