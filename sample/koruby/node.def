@@ -5122,7 +5122,7 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
         /* D (PGO): slots baked, unused entries fold away; unrolled by hand (gcc -O2 kept a loop over the struct on the stack) */
-        if (pd.e[0].slot != KORB_SHAPE_NONE && sh == pd.e[0].id) return RESULT_OK(pd.e[0].slot >= 0 ? korb_obj_iv(o)[pd.e[0].slot] : KORB_NIL);
+        if (LIKELY(pd.e[0].slot != KORB_SHAPE_NONE && sh == pd.e[0].id)) return RESULT_OK(pd.e[0].slot >= 0 ? korb_obj_iv(o)[pd.e[0].slot] : KORB_NIL);
         if (pd.e[1].slot != KORB_SHAPE_NONE && sh == pd.e[1].id) return RESULT_OK(pd.e[1].slot >= 0 ? korb_obj_iv(o)[pd.e[1].slot] : KORB_NIL);
         if (pd.e[2].slot != KORB_SHAPE_NONE && sh == pd.e[2].id) return RESULT_OK(pd.e[2].slot >= 0 ? korb_obj_iv(o)[pd.e[2].slot] : KORB_NIL);
         if (pd.e[3].slot != KORB_SHAPE_NONE && sh == pd.e[3].id) return RESULT_OK(pd.e[3].slot >= 0 ? korb_obj_iv(o)[pd.e[3].slot] : KORB_NIL);
