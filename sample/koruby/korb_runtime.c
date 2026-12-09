@@ -13593,6 +13593,18 @@ korb_raise_bad_integer(CTX *c, korb_value *slots, korb_value str)
     return r;
 }
 
+/* Float()'s ArgumentError: the String is shown inspected ("\t1__0"), as CRuby's rb_invalid_str does. */
+static RESULT
+korb_raise_bad_float(CTX *c, korb_value *slots, korb_value str)
+{
+    char *buf = NULL; size_t z = 0;
+    FILE *const ms = open_memstream(&buf, &z);
+    if (ms) { korb_fprint_inspect(c, ms, str); fclose(ms); }
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid value for Float(): %s", buf ? buf : "\"\"");
+    free(buf);
+    return r;
+}
+
 /* v.inspect into a fixed buffer (no GC): for error messages that name a value. */
 void
 korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
@@ -14676,7 +14688,12 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     slots[0] = cr.value;
     slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[0];           /* a (recv) */
     slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[1];           /* b (arg) */
-    return korb_send_impl(c, slots + 3, korb_intern(c->vm, op, (uint32_t)strlen(op)), line, 1, NULL, NULL, NULL);
+    const uint32_t opid = korb_intern(c->vm, op, (uint32_t)strlen(op));
+    if (UNLIKELY(op[0] != '\0' && op[1] == '\0' && (op[0] == '&' || op[0] == '|' || op[0] == '^'))) {   /* rb_num_coerce_bit: rb_check_funcall, then coerce_failed on the original operands */
+        const bool has = korb_check_funcall_respond_to(c, slots + 3, &slots[1], opid);
+        if (!has) return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, *rhs));
+    }
+    return korb_send_impl(c, slots + 3, opid, line, 1, NULL, NULL, NULL);
 }
 RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
     return korb_try_coerce_p(c, slots, &l, rhs, op, line, handled);
@@ -27162,8 +27179,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         const bool junk = !bad && *endp != '\0';
         FLT_FREE();
         #undef FLT_FREE
-        if (UNLIKELY(bad || junk))
-            FLT_FAIL(KORB_E_ARGUMENT, 0, "invalid value for Float(): \"%.*s\"", (int)s->len, korb_str_ptr(s));
+        if (UNLIKELY(bad || junk)) return exc ? korb_raise_bad_float(c, slots, a0) : RESULT_OK(KORB_NIL);
         return korb_float_new(c, slots, d);
     }
     if (KORB_COMPLEX_P(a0)) {                                                 /* real-only Complex → its real part; else RangeError */
