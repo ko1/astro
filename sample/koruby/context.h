@@ -1948,6 +1948,7 @@ struct korb_vm {
     bool module_in_module;   /* some module includes / prepends a module: is_a? must look through nested ones */
     /* set when Hash#[] is redefined: node_opt_aref's Hash fast path then deopts. */
     bool hash_aref_redefined;
+    bool imm_to_ary_defined;   /* #to_ary defined on an immediate's class / ancestor / any module: String#% then looks it up */
     /* set when Method#[] is redefined: node_opt_aref's Method fast path then deopts.
      * optcarrot's memory dispatch is `@fetch[addr][addr]` = Method#[] (= .call),
      * megamorphic and ~7M/run; the fast path collapses the [] + meth_call double

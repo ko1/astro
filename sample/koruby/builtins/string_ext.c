@@ -321,7 +321,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
     const korb_value *const carry = link ? NULL : c->carry_base;
     const uint32_t carry_lb = c->carry_line_bits;
     korb_value single = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
-    if (!spread && KORB_SLICE_LEN(a) == 1 && !KORB_ARRAY_P(single) && (KORB_OBJECT_P(single) || korb_imm_to_ary_p(c, single))) {   /* a single non-Array arg is coerced via #to_ary (before caching fmt → GC-safe) */
+    if (!spread && KORB_SLICE_LEN(a) == 1 && !KORB_ARRAY_P(single) && (KORB_OBJECT_P(single) || (UNLIKELY(c->vm->imm_to_ary_defined) && korb_imm_to_ary_p(c, single)))) {   /* a single non-Array arg is coerced via #to_ary (before caching fmt → GC-safe) */
         slots[0] = KORB_REF_GET(self);                  /* root self across the dispatch */
         slots[1] = single;
         if (korb_responds_to_coerce(c, slots + 2, slots[1], korb_intern_lit(c->vm, "to_ary", 6))) {
