@@ -295,7 +295,7 @@ user 2026-12-09「まず、PGO で shape どうするか fix してから」。k
 ### 13.1 (a) ivar の IC を 4 entries に
 
 - `struct korb_ivgcache`（node_ivar_get）: entry 0〜3 =（shape_id, slot）を来た順に入れる。**順番は不変**: 外れたら walk して空いている最初の entry に入れる。当たりで何も書かない（LRU なし）。4 つ埋まった後の 5 つ目からは walk（`korb_shape_index_cached`）で、`mega` に 1 を立てる。send の IC（ic4）と同じ規則。
-- mega の地点（D は付かない）だけ、外れの道（`korb_ivar_get_alt` に来たとき）で entry 0・1 を前の 2 entries の IC と同じく「最後の 2 つの shape」に書き換える（node の中で当たる。無い ivar は entry 1 だけ）。書かない版は railsbench の `--plain` 1 反復で master +9.7 M 命令、書く版 +3.7 M（trials の README）。
+- mega の地点（D は付かない）だけ、外れの道で walk したとき（4 つのどれにも当たらなかったとき）に entry 0 をその shape に入れ替える（同じ shape が続けば node の中で当たる）。無い ivar（slot −1）は entry 0 に入れない（入れ替えない）。entry 1〜3 は来た順のまま。user 2026-12-09「4 枠が埋まってたら、１枠目を入れ替える、でいい？」。前の版（entry 0・1 を最後の 2 つに書き換える）と書かない版の数字は trials の README。
 - slot = -1 は「その shape にはその ivar が無い」（読むと nil）。今の 2 entries 版の 2 つ目の使い方と同じ。
 - 速い道は変えない: node の中で見るのは今と同じ entry 0・1。entry 2・3 は外れの関数（`korb_ivar_get_alt`）で見る。
 - クラスの受け手（`KORB_IVC_CLASS`、クラスの ivar は hash の中）は entry 0 が空かクラスのときだけ entry 0 に入れる（オブジェクトの shape の並びを崩さない）。
@@ -315,7 +315,8 @@ user 2026-12-09「まず、PGO で shape どうするか fix してから」。k
 
 | 欄 | korb_shapes |
 |---|---|
-| 保存（P） | shape は名前の並びで保存: スロットには digest、名前そのものは P の shapes 節（`shapes_off`、要素 = `digest u64, 名前の数 u32, バイト数 u32, 名前（NUL 区切り、root 側から）`、8 バイト境界）。P の形式は fmt 2・schema 2 |
+| 保存（P） | shape は名前の並びで保存: スロットには digest、名前そのものは P の shapes 節（`shapes_off`、要素 = `digest u64, 名前の数 u32, バイト数 u32, 名前（NUL 区切り、root 側から）`、8 バイト境界）。P の形式は fmt 2・schema 2（同じアプリの前の形式の P は、集める走行が読まずに書き直す） |
+| P の記録（Hn の walk） | `korb_prof_shapes(w, &pd, &ic, name)`: その地点の IC と ivar の名前は、同じノードの `struct korb_ivgcache *` と `korb_id` の operand を型で引いて渡す（生成器の `%{op:<type>}`、ノードの名前で結び付けない） |
 | 保存（--build の AST） | 持たない（`KORB_SHAPES_NONE`）。D は走るときにアプリの P から付ける |
 | H | slot の並びだけ（`korb_shapes_hash`、id は穴なので入れない）。D の無いノードは H に何も足さない（今の H と同じ値） |
 | SD（pool） | `(korb_shapes){{ {HOLE_U32(k), slot}, …, {0, KORB_SHAPE_NONE} }}`: id は穴、slot と「使わない entry」は定数 |
@@ -367,7 +368,7 @@ koruby で確かめたこと（`korb_runtime.c`）:
 
 - D の並び（来た順）を H に入れているので、同じ集合でも並びが違えば別の SD になる。並べ替える（digest 順）と並びの情報（先に来た = 多い、とは限らない）が消える。今は来た順。
 - ivar_set・ivar_arith（13.6）。send の地点の D（クラスを名前で、ic4 の entry 1〜3）も同じ形で足す。
-- mega の地点: 13.1 の書き換えで同じ shape が続く地点は master と同じ程度（マイクロで +0.5 命令）、6 種類を順に回す地点は master より 1 回 +22 命令（書き換えの費用）。
+- mega の地点: 13.1 の entry 0 の入れ替え（2026-12-09 に簡単にした）。数字は trials/2026-12-09-koruby-pgo-shape の README の 4 人目の節。
 
 ---
 
