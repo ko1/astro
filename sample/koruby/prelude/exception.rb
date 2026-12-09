@@ -412,7 +412,10 @@ class Object
   # CRuby's copy chain: #dup calls #initialize_dup and #clone calls
   # #initialize_clone, and both default to #initialize_copy.
   private def initialize_dup(orig); initialize_copy(orig); self; end
-  private def initialize_clone(orig, freeze: nil); initialize_copy(orig); self; end
+  private def initialize_clone(orig, freeze: nil)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless nil.equal?(freeze) || true.equal?(freeze) || false.equal?(freeze)
+    initialize_copy(orig); self
+  end
 
   # Lazy: the underlying `meth` runs only when the returned Enumerator is
   # driven, so `obj.to_enum.lazy...first(n)` never over-iterates and a `meth`

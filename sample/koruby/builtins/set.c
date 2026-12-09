@@ -1122,6 +1122,11 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
         return korb_raise(c, slots, KORB_E_TYPE, 0, "initialize_copy should take same class object");
     return RESULT_OK(sv);
 }
+/* Range#initialize_copy: unlike Kernel's, a frozen receiver raises even for `initialize_copy(self)` (CRuby range_modify). */
+static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    return korb_m_obj_initialize_copy(c, slots, self, a);
+}
 /* Object#define_singleton_method(name, &block|proc) — define_method on self's
  * singleton class. */
 static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {

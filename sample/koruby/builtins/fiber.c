@@ -499,6 +499,7 @@ static RESULT
 korb_m_fiber_resume(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     if (UNLIKELY(rep->fstate == 3)) return korb_raise_fiber_error(c, slots, "attempt to resume a terminated fiber");
@@ -531,6 +532,7 @@ static RESULT
 korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     KorbFiberRep *const self_rep = c->vm->running_fiber;
@@ -585,6 +587,9 @@ korb_m_fiber_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     (void)a;
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
+    if (rep->killed) return RESULT_OK(KORB_FALSE);   /* CRuby: a second kill is false, whatever state the fiber is in */
+    rep->killed = 1;
     if (rep->fstate == 0 || rep->fstate == 3) { rep->fstate = 3; korb_fiber_release(c->vm, rep); return RESULT_OK(KORB_REF_GET(self)); }   /* never ran: nothing is on its stacks */
     if (UNLIKELY(rep == c->vm->running_fiber))
         return RESULT_RAISE_(korb_fiber_kill_sentinel(c));   /* killing myself: unwind here */
@@ -613,6 +618,7 @@ static RESULT
 korb_m_fiber_raise(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     const RESULT r = korb_exc_build_with_cause(c, slots, a);
@@ -750,6 +756,7 @@ RESULT korb_fiber_check_opts(CTX *c, korb_value *slots, korb_value opts) {
 static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(rep != korb_fiber_cur_rep(c, slots)))      /* only its own fiber may read it (CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                           "Fiber storage can only be accessed from the Fiber it belongs to");
@@ -779,6 +786,7 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
 }
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep != korb_fiber_cur_rep(c, slots)))   /* only its own fiber may set it (CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "Fiber storage can only be accessed from the Fiber it belongs to");
     if (UNLIKELY(h == KORB_TRUE)) return korb_raise(c, slots, KORB_E_TYPE, 0, "storage must be a hash");
@@ -855,8 +863,9 @@ static RESULT korb_m_fiber_s_blocking_p(CTX *c, korb_value *slots, korb_ref self
     return RESULT_OK((rep == NULL || rep->blocking) ? LONG2FIX(1) : KORB_FALSE);
 }
 static RESULT korb_m_fiber_blocking_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c; (void)slots; (void)a;
+    (void)a;
     const KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     /* the root fiber has no body: it is always blocking */
     return RESULT_OK((rep->body == NULL || rep->blocking) ? KORB_TRUE : KORB_FALSE);
 }
@@ -864,7 +873,8 @@ static RESULT korb_m_fiber_blocking_p(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT
 korb_m_fiber_alive(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
-    (void)c; (void)slots; (void)a;
+    (void)a;
+    if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     return RESULT_OK(VAL2FIBER(KORB_REF_GET(self))->rep->fstate != 3 ? KORB_TRUE : KORB_FALSE);
 }
 
@@ -876,6 +886,7 @@ korb_m_fiber_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)a;
     const korb_value fv = KORB_REF_GET(self);
     const KorbFiberRep *const rep = VAL2FIBER(fv)->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     static const char *const st[4] = { "created", "resumed", "suspended", "terminated" };
     char loc[256] = "";
     uint32_t fsym = 0, line = 0;
