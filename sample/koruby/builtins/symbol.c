@@ -798,7 +798,7 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (s == o) return RESULT_OK(KORB_TRUE);
     if (!KORB_PROC_P(o)) return RESULT_OK(KORB_FALSE);
     const KorbProc *const x = VAL2PROC(s), *const y = VAL2PROC(o);
-    if (x->iseq == NULL && x->meth != 0) return RESULT_OK(KORB_FALSE);   /* each Method#to_proc is a new Proc; only the same object is == */
+    if (x->iseq == NULL && (x->meth != 0 || y->meth != 0)) return RESULT_OK(x->meth == y->meth && x->iseq == y->iseq ? KORB_TRUE : KORB_FALSE);   /* a dup shares its Method; two Method#to_proc of different Method objects differ */
     bool same_set = x->refine_set == y->refine_set;    /* a Proc#refined copy is not its source */
     if (!same_set && KORB_ARRAY_P(x->refine_set) && KORB_ARRAY_P(y->refine_set) &&   /* two copies refined alike */
         VAL2ARY(x->refine_set)->len == VAL2ARY(y->refine_set)->len) {
@@ -823,6 +823,11 @@ static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (id == KORB_NIL) id = korb_oid_assign(c->vm, e);   /* libc only, no GC */
         h ^= (uint64_t)FIX2LONG(id) * 0xc2b2ae3d27d4eb4fULL;
     } else if (e != 0) h ^= (uint64_t)e * 0xc2b2ae3d27d4eb4fULL;   /* a raw frame does not move */
+    if (p->iseq == NULL && p->meth != 0 && AROH_IS_GC_OBJECT(p->meth)) {   /* a method proc: its Method object (== compares it) */
+        korb_value id = korb_oid_find(c->vm, p->meth);
+        if (id == KORB_NIL) id = korb_oid_assign(c->vm, p->meth);
+        h ^= (uint64_t)FIX2LONG(id) * 0x94d049bb133111ebULL;
+    }
     h ^= h >> 31;
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }
