@@ -2267,6 +2267,22 @@ static RESULT korb_collect_methods_from(CTX *c, korb_value *slots, korb_value st
 }
 static RESULT korb_collect_imethods_own(CTX *c, korb_value *slots, korb_value start_class, korb_slice a, uint8_t vis_mask) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    if (UNLIKELY(c->vm->refinements_active) && (KORB_SLICE_LEN(a) < 1 || KORB_TRUTHY(KORB_SLICE_GET(a, 0)))) {
+        const korb_value rt = korb_refinement_target(c->vm, start_class);   /* a refinement lists the refined class's methods too */
+        if (KORB_CLASS_P(rt)) {
+            slots[0] = rt;
+            slots[1] = UNWRAP(korb_collect_methods_ex(c, slots + 2, start_class, a, vis_mask, true));
+            slots[2] = UNWRAP(korb_collect_methods_ex(c, slots + 3, slots[0], a, vis_mask, true));
+            for (uint32_t i = 0; i < VAL2ARY(slots[2])->len; i++) {
+                const korb_value sym = korb_ary_ptr(VAL2ARY(slots[2]))[i];
+                const KorbArray *const o = VAL2ARY(slots[1]);
+                bool seen = false;
+                for (uint32_t j = 0; j < o->len && !seen; j++) seen = korb_ary_ptr(o)[j] == sym;
+                if (!seen) CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), sym));
+            }
+            return RESULT_OK(slots[1]);
+        }
+    }
     return korb_collect_methods_ex(c, slots, start_class, a, vis_mask, true);
 }
 static RESULT korb_collect_methods_ex(CTX *c, korb_value *slots, korb_value start_class, korb_slice a, uint8_t vis_mask, const bool own_only) {
