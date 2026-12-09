@@ -54,6 +54,9 @@ static struct {
     uint32_t capa;
     node_hash_t *hashes;
     uint32_t *nholes;     // pool mode: hole count of the emitted SD (per hash)
+    uint32_t nmarked;
+    uint32_t marked_capa;
+    NODE **marked;        // no_inline set by this compile's budget / cycle; undone at its end
 } astro_spec_dedup;
 
 // Signature kept at one argument: samples emit calls to this from their own
@@ -109,6 +112,33 @@ astro_spec_dedup_clear(void)
     astro_spec_dedup.size = 0;
 }
 
+// A later entry over the same subtree must not see this entry's budget / cycle cuts.
+static void
+astro_spec_mark_indirect(NODE *const n)
+{
+    if (n->head.flags.no_inline) return;   // an input mark (@noinline kind, language, plan) stays
+    if (astro_spec_dedup.nmarked >= astro_spec_dedup.marked_capa) {
+        const uint32_t capa = astro_spec_dedup.marked_capa == 0 ? 16 : astro_spec_dedup.marked_capa * 2;
+        astro_spec_dedup.marked = realloc(astro_spec_dedup.marked, sizeof(NODE *) * capa);
+        if (!astro_spec_dedup.marked) {
+            fprintf(stderr, "astro_spec_mark_indirect: out of memory\n");
+            exit(1);
+        }
+        astro_spec_dedup.marked_capa = capa;
+    }
+    astro_spec_dedup.marked[astro_spec_dedup.nmarked++] = n;
+    n->head.flags.no_inline = true;
+}
+
+static void
+astro_spec_unmark_all(void)
+{
+    for (uint32_t i = 0; i < astro_spec_dedup.nmarked; i++) {
+        astro_spec_dedup.marked[i]->head.flags.no_inline = false;
+    }
+    astro_spec_dedup.nmarked = 0;
+}
+
 // ---------------------------------------------------------------------------
 // SPECIALIZE: generate specialized code, dedup within a compile session
 // ---------------------------------------------------------------------------
@@ -161,10 +191,10 @@ SPECIALIZE(FILE *fp, NODE *n)
             // emit a runtime `n->head.dispatcher` indirection.  The
             // pointer will be patched in by astro_cs_load when the
             // outer specialization eventually loads its SD_.
-            n->head.flags.no_inline = true;
+            astro_spec_mark_indirect(n);
         }
         else if (ASTRO_SPEC_INDIRECT(n)) {
-            n->head.flags.no_inline = true;
+            astro_spec_mark_indirect(n);
         }
         else {
             astro_spec_budget--;
@@ -1152,6 +1182,7 @@ astro_cs_compile(NODE *entry, const char *file)
     astro_hole_flush_descs(fp);
 #endif
     fclose(fp);
+    astro_spec_unmark_all();
 
     // @noinline nodes (e.g. naruby/koruby's `node_def`) have a no-op
     // specializer that writes nothing past the header.  Drop the file
