@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Pure-Ruby port of json 3.0.2's ext/json/ext/generator/generator.c (and of
+# Pure-Ruby port of json 3.2.0's ext/json/ext/generator/generator.c (and of
 # vendor/fpconv.c for Float formatting) for koruby, which has no C
 # extensions.  It defines the same JSON::Ext::Generator::State API as the C
 # extension, so json/common.rb and json/ext/generator/state.rb work unchanged
@@ -240,7 +240,7 @@ module JSON
         INTERNAL_IVARS = %i[
           @indent @space @space_before @object_nl @array_nl @as_json @max_nesting @depth
           @buffer_initial_length @allow_duplicate_key @allow_nan @ascii_only
-          @script_safe @strict @sort_keys
+          @script_safe @strict @sort_keys @rfc8785
         ].freeze # :nodoc:
 
         EMPTY = ''.freeze
@@ -259,7 +259,20 @@ module JSON
 
           def default_sort_keys_proc=(proc)
             raise TypeError, 'sort_key_proc must be a Proc' unless Proc === proc
+            raise ArgumentError, 'sort_key_proc can only be set once' if @default_sort_keys_proc
             @default_sort_keys_proc = proc
+          end
+
+          def rfc8785_number_formatter_proc=(proc)
+            raise TypeError, 'rfc8785_number_formatter_proc must be a Proc' unless Proc === proc
+            raise ArgumentError, 'rfc8785_number_formatter_proc can only be set once' if @rfc8785_number_formatter_proc
+            @rfc8785_number_formatter_proc = proc
+          end
+
+          def rfc8785_sort_keys_proc=(proc)
+            raise TypeError, 'rfc8785_sort_keys_proc must be a Proc' unless Proc === proc
+            raise ArgumentError, 'rfc8785_sort_keys_proc can only be set once' if @rfc8785_sort_keys_proc
+            @rfc8785_sort_keys_proc = proc
           end
 
           def generate(obj, opts, io)
@@ -272,6 +285,21 @@ module JSON
             state = State.allocate
             state.__send__(:configure_state, opts)
             Gen.new(state).run(obj, io, false)
+          end
+
+          def validate_rfc8785(state) # :nodoc:
+            return unless state.instance_variable_get(:@rfc8785)
+            option =
+              if state.instance_variable_get(:@indent) then 'indent'
+              elsif state.instance_variable_get(:@space) then 'space'
+              elsif state.instance_variable_get(:@space_before) then 'space_before'
+              elsif state.instance_variable_get(:@object_nl) then 'object_nl'
+              elsif state.instance_variable_get(:@array_nl) then 'array_nl'
+              elsif state.instance_variable_get(:@ascii_only) then 'ascii_only'
+              elsif state.instance_variable_get(:@script_safe) then 'script_safe'
+              elsif state.instance_variable_get(:@allow_nan) then 'allow_nan'
+              end
+            raise ArgumentError, "#{option} cannot be used with rfc8785" if option
           end
         end
 
@@ -287,10 +315,10 @@ module JSON
         def array_nl=(v); __check_frozen; @array_nl = State.string_config(v); nil; end
 
         def as_json = @as_json || false
-        def as_json=(v); __check_frozen; @as_json = State.proc_config(v); nil; end
+        def as_json=(v); __check_frozen; p = State.proc_config(v); __check_frozen; @as_json = p; nil; end
 
         def max_nesting = @max_nesting.nil? ? 100 : @max_nesting
-        def max_nesting=(v); __check_frozen; @max_nesting = State.long_config(v); nil; end
+        def max_nesting=(v); __check_frozen; n = State.max_nesting_config(v); __check_frozen; @max_nesting = n; nil; end
         def check_circular? = max_nesting != 0
 
         def script_safe = @script_safe ? true : false
@@ -305,13 +333,19 @@ module JSON
         def ascii_only=(v); __check_frozen; @ascii_only = v ? true : false; nil; end
 
         def depth = @depth || 0
-        def depth=(v); __check_frozen; @depth = State.depth_config(v); nil; end
+        def depth=(v); __check_frozen; n = State.depth_config(v); __check_frozen; @depth = n; nil; end
 
         def buffer_initial_length = @buffer_initial_length || 1024
         def buffer_initial_length=(v); __check_frozen; State.buffer_initial_length_config(self, v); nil; end
 
         def sort_keys = @sort_keys || false
-        def sort_keys=(v); __check_frozen; @sort_keys = State.normalize_sort_keys(v); nil; end
+        def sort_keys=(v); __check_frozen; @sort_keys = State.normalize_sort_keys(v); end
+
+        def rfc8785? = @rfc8785 ? true : false
+        def rfc8785=(v); __check_frozen; @rfc8785 = v ? true : false; end
+
+        # the C State keeps its configuration in a struct, so #inspect shows no ivars
+        def inspect = Kernel.instance_method(:to_s).bind_call(self)
 
         def generate(obj, io = nil)
           Gen.new(self).run(obj, io, true)
@@ -319,6 +353,11 @@ module JSON
 
         def _generate_no_fallback(obj, io = nil)
           Gen.new(self).run(obj, io, false)
+        end
+
+        def initialize_copy(orig) # :nodoc:
+          __check_frozen
+          super
         end
 
         private
@@ -350,16 +389,26 @@ module JSON
             when :space_before then @space_before = State.string_config(val)
             when :object_nl then @object_nl = State.string_config(val)
             when :array_nl then @array_nl = State.string_config(val)
-            when :max_nesting then @max_nesting = State.long_config(val)
+            when :max_nesting
+              n = State.max_nesting_config(val)
+              __check_frozen_if_state
+              @max_nesting = n
             when :allow_nan then @allow_nan = val ? true : false
             when :ascii_only then @ascii_only = val ? true : false
-            when :depth then @depth = State.depth_config(val)
+            when :depth
+              n = State.depth_config(val)
+              __check_frozen_if_state
+              @depth = n
             when :buffer_initial_length then State.buffer_initial_length_config(self, val)
             when :script_safe then @script_safe = val ? true : false
             when :strict then @strict = val ? true : false
             when :allow_duplicate_key then @allow_duplicate_key = val ? true : false
-            when :as_json then @as_json = val ? State.proc_config(val) : false
+            when :as_json
+              p = val ? State.proc_config(val) : false
+              __check_frozen_if_state
+              @as_json = p
             when :sort_keys then @sort_keys = State.normalize_sort_keys(val)
+            when :rfc8785 then @rfc8785 = val ? true : false
             else (unknown ||= []) << key
             end
           end
@@ -371,6 +420,13 @@ module JSON
               raise ArgumentError, "unknown keywords: #{unknown.join(', ')}"
             end
           end
+          State.validate_rfc8785(self)
+        end
+
+        # Option conversions can call user code which may freeze the receiver
+        # (a State.allocate used by State.generate is never frozen).
+        def __check_frozen_if_state
+          __check_frozen
         end
 
         class << self
@@ -380,13 +436,11 @@ module JSON
             v.empty? ? false : (v.frozen? ? v : v.dup.freeze)
           end
 
+          # as_json_config(): a Proc, or whatever #to_proc turns into one
           def proc_config(v) # :nodoc:
-            return v if Proc === v || Method === v
-            unless v.respond_to?(:to_proc)
-              raise TypeError, "no implicit conversion of #{type_name(v)} into Proc"
-            end
-            p = v.to_proc
-            raise TypeError, "can't convert #{v.class} to Proc (#{v.class}#to_proc gives #{p.class})" unless Proc === p
+            return v if Proc === v
+            p = v.respond_to?(:to_proc) ? v.to_proc : nil
+            raise TypeError, 'as_json must be a Proc' unless Proc === p
             p
           end
 
@@ -401,16 +455,27 @@ module JSON
             end
           end
 
-          def long_config(v) # :nodoc:
-            v ? to_long(v) : 0
+          # NUM2INT()
+          def to_int32(v) # :nodoc:
+            n = to_long(v)
+            raise RangeError, "integer #{n} too big to convert to 'int'" if n > 2147483647
+            raise RangeError, "integer #{n} too small to convert to 'int'" if n < -2147483648
+            n
+          end
+
+          # json_num2size()
+          def num2size(v, name) # :nodoc:
+            n = to_int32(v)
+            raise ArgumentError, "#{name} must be >= 0 (got #{n})" if n < 0
+            n
+          end
+
+          def max_nesting_config(v) # :nodoc:
+            v ? num2size(v, 'max_nesting') : 0
           end
 
           def depth_config(v) # :nodoc:
-            return 0 unless v
-            d = to_long(v)
-            raise ArgumentError, "depth must be >= 0 (got #{d})" if d < 0
-            raise ArgumentError, "depth is too large (got #{d})" if d > 2147483647
-            d
+            v ? num2size(v, 'depth') : 0
           end
 
           def buffer_initial_length_config(state, v) # :nodoc:
@@ -440,8 +505,8 @@ module JSON
           BINARY = ::Encoding::BINARY
           BASIC_ESCAPE = /["\\\x00-\x1f]/
           SCRIPT_SAFE_ESCAPE = /["\\\x00-\x1f]|<(?=\/script|script|!--)/i   # json 3.2 (generator.c unsafe_html_tag_p): script_safe escapes the "<" of "<!--", "</script" and "<script" (any case) only
-          ASCII_ONLY_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/
-          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7e]|<(?=\/script|script|!--)/i
+          ASCII_ONLY_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7f]/
+          ASCII_SCRIPT_SAFE_ESCAPE = /[^\x20-\x21\x23-\x5b\x5d-\x7f]|<(?=\/script|script|!--)/i
           MAP = {
             '"' => '\\"', '\\' => '\\\\', '/' => '\\/', '<' => '\\u003c',
             "\b" => '\\b', "\f" => '\\f', "\n" => '\\n', "\r" => '\\r', "\t" => '\\t',
@@ -465,6 +530,7 @@ module JSON
             @script_safe = state.instance_variable_get(:@script_safe)
             @strict = state.instance_variable_get(:@strict)
             @sort_keys = state.instance_variable_get(:@sort_keys)
+            @rfc8785 = state.instance_variable_get(:@rfc8785)
             @escape =
               if @ascii_only
                 @script_safe ? ASCII_SCRIPT_SAFE_ESCAPE : ASCII_ONLY_ESCAPE
@@ -477,7 +543,8 @@ module JSON
           def run(obj, io, fallback)
             # builtins/json_native.c writes the plain-data case; it answers
             # nil for anything gen below has to decide
-            if !@ascii_only && !@script_safe && !@strict && !@sort_keys && !@as_json
+            State.validate_rfc8785(@state)
+            if !@ascii_only && !@script_safe && !@strict && !@sort_keys && !@as_json && !@rfc8785
               buf = __json_generate(obj, @indent, @space, @space_before, @object_nl, @array_nl,
                                     @max_nesting, @depth, @allow_nan)
             end
@@ -507,9 +574,11 @@ module JSON
               elsif true.equal?(obj)
                 buf << 'true'
               elsif ::Integer === obj
-                s = obj.to_s
-                raise TypeError, "no implicit conversion of #{State.__send__(:type_name, s)} into String" unless ::String === s
-                buf << s
+                if @rfc8785
+                  rfc8785_number(buf, obj)
+                else
+                  buf << json_to_s(obj)
+                end
               elsif ::String === obj
                 return general(buf, obj, fallback, as_json_called) if fallback && !obj.instance_of?(::String)
                 if valid_string?(obj)
@@ -564,10 +633,29 @@ module JSON
               raise TypeError, "wrong argument type #{State.__send__(:type_name, tmp)} (expected String)" unless ::String === tmp
               append_raw(buf, tmp)
             else
-              tmp = obj.to_s
-              raise TypeError, "wrong argument type #{State.__send__(:type_name, tmp)} (expected String)" unless ::String === tmp
-              raw_string(buf, ensure_valid_encoding(tmp, false, false))
+              raw_string(buf, ensure_valid_encoding(json_to_s(obj), false, false))
             end
+          end
+
+          # json_to_s(): obj.to_s, converted with StringValue()
+          def json_to_s(obj)
+            tmp = obj.to_s
+            return tmp if ::String === tmp
+            if tmp.respond_to?(:to_str)
+              str = tmp.to_str
+              unless ::String === str
+                raise TypeError, "can't convert #{tmp.class} to String (#{tmp.class}#to_str gives #{str.class})"
+              end
+              str
+            else
+              raise TypeError, "no implicit conversion of #{State.__send__(:type_name, tmp)} into String"
+            end
+          end
+
+          def rfc8785_number(buf, num)
+            str = State.instance_variable_get(:@rfc8785_number_formatter_proc).call(num)
+            raise TypeError, "wrong argument type #{State.__send__(:type_name, str)} (expected String)" unless ::String === str
+            append_raw(buf, str)
           end
 
           # A State for to_json callbacks, carrying the current depth.
@@ -617,23 +705,14 @@ module JSON
               end
             end
 
-            if str.encoding == BINARY
-              utf8 = str.dup.force_encoding(UTF_8)
-              if utf8.valid_encoding?
-                unless utf8.ascii_only?
-                  # rb_warn() reports the innermost Ruby-level caller.
-                  up = caller_locations.index { |l| l.path != __FILE__ } || 0
-                  warn('JSON.generate: UTF-8 string passed as BINARY, this will raise an encoding error in json 3.0', uplevel: up + 1)
-                end
-                return utf8
-              end
-            end
-
             begin
-              str.encode(UTF_8)
+              str = str.encode(UTF_8)
             rescue => e
               generator_error(str, e.message)
             end
+            raise TypeError, "wrong argument type #{State.__send__(:type_name, str)} (expected String)" unless ::String === str
+            generator_error(str, 'source sequence is illegal/malformed utf-8') unless valid_string?(str)
+            str
           end
 
           # raw_generate_json_string()
@@ -706,7 +785,10 @@ module JSON
           # Opens +obj+ (an exact Hash or Array); pushes a frame unless empty.
           def nested_enter(buf, obj, stack)
             if ::Hash === obj
-              if @sort_keys
+              if @rfc8785
+                obj = State.instance_variable_get(:@rfc8785_sort_keys_proc).call(obj, @strict ? @as_json : nil)
+                raise TypeError, "wrong argument type #{State.__send__(:type_name, obj)} (expected Hash)" unless ::Hash === obj
+              elsif @sort_keys
                 obj = @sort_keys.call(obj)
                 raise TypeError, "wrong argument type #{State.__send__(:type_name, obj)} (expected Hash)" unless ::Hash === obj
               end
@@ -834,6 +916,10 @@ module JSON
                   generator_error(key, "#{key.class} not allowed as object key in JSON")
                 end
               else
+                unless fr[4]
+                  fr[4] = true
+                  JSON.send(:on_mixed_keys_hash, obj) unless @allow_duplicate_key
+                end
                 key_str = key.to_s
                 unless ::String === key_str
                   raise TypeError, "can't convert #{key.class} to String (#{key.class}#to_s gives #{key_str.class})"
@@ -876,9 +962,11 @@ module JSON
                     return
                   end
                 end
-                generator_error(obj, "#{obj} not allowed in JSON")
+                generator_error(obj, "#{json_to_s(obj)} not allowed in JSON")
               end
-              buf << obj.to_s
+              buf << json_to_s(obj)
+            elsif @rfc8785
+              rfc8785_number(buf, obj)
             else
               buf << FPConv.dtoa(obj)
             end
