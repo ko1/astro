@@ -220,6 +220,10 @@ void korb_supcache_register(struct korb_vm *vm, struct korb_supcache *sc);
 #define KORB_IC_REG_END ((struct korb_inlcache *)(uintptr_t)1)   /* reg_next of a registry list's last cache */
 #define KORB_IC_NOREG ((struct korb_inlcache *)(uintptr_t)2)     /* reg_next of a scratch (stack) cache: never registered */
 #define KORB_IC_BLK_CFUNC 2u   /* EXPERIMENT BLKSITE: korb_inlcache.cfunc_ok of a block site whose m is a block-taking C method for its argc */
+/* a pmulti site's entries 1-3 (entry 0 is the cache's own fields): klass first, then (mid, argc) as one word */
+struct korb_ic_ent { korb_value klass; uint64_t key; struct korb_method *m; korb_value def_class; struct Node *body; };
+#define KORB_IC_MORE 3u
+#define KORB_IC_ENT_KEY(mid, argc) ((uint64_t)(mid) | ((uint64_t)(argc) << 32))
 struct korb_inlcache {
     struct korb_inlcache *reg_next;  /* the link in vm->icreg[mid] (NULL: not registered) */
     korb_value    klass;
@@ -230,7 +234,7 @@ struct korb_inlcache {
     uint8_t  kind;
     uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
-             pmulti : 1,             /* the site's class changed once to another method: further classes go to vm->ptab (korb_ptab_*) */
+             pmulti : 1,             /* the site's class changed once to another method: further classes go to `more`, then vm->ptab */
              selfrecv : 1,           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
              nonself : 1;            /* the receiver is written, and not as `self` (`recv = self; recv.m`): private is a violation even when it
                                       * is self at run time (CRuby's rule is the syntax) */
@@ -239,6 +243,7 @@ struct korb_inlcache {
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
     korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
+    struct korb_ic_ent *more;        /* KORB_IC_MORE entries of a pmulti site (malloc'd at the first; the flush frees them) */
 };
 
 enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, KORB_OPIC_LE, KORB_OPIC_GT, KORB_OPIC_GE, KORB_OPIC_NEQ, KORB_OPIC_N };   /* EXPERIMENT OPALL: vm->op_ic */
