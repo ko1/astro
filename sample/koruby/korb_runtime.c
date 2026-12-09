@@ -9194,6 +9194,13 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->hash_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         (mid == vm->mid_aref || mid == korb_intern_lit(vm, "default", 7)))   /* #default is what a miss calls */
         vm->hash_aref_redefined = true;
+    if (UNLIKELY(vm->boot_done && !vm->imm_to_ary_defined) && KORB_CLASS_P(klass) && mid == korb_intern_lit(vm, "to_ary", 6)) {   /* a module may be included later */
+        static const int imm[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE };
+        bool hit = VAL2CLASS(klass)->is_module;
+        for (size_t i = 0; !hit && i < sizeof imm / sizeof imm[0]; i++)
+            hit = korb_class_has_ancestor(korb_builtin_class_obj(vm, imm[i]), klass);
+        if (hit) vm->imm_to_ary_defined = true;
+    }
     if (!vm->hash_aset_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         mid == vm->mid_aset)
         vm->hash_aset_redefined = true;

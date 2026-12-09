@@ -3371,6 +3371,10 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     slots[0] = (korb_value)korb_str_alloc(c, slots, (uint32_t)want);
     CHECK(korb_io_fifo_wait(c, slots + 1, rep));
+    if (UNLIKELY(!rep->nonblk)) {   /* a pipe / socket: park until readable (a close from another thread surfaces as IOError) */
+        size_t wl = (size_t)want;
+        CHECK(korb_io_slow_wait(c, slots + 1, rep, &wl));
+    }
     ssize_t r;
     for (;;) {
         /* re-derive each round: the park below may GC and move the String.
@@ -3388,6 +3392,8 @@ static RESULT korb_m_io_sysread(CTX *c, korb_value *slots, korb_ref self, korb_s
             const RESULT pr = korb_io_park(c, slots + 1, rep, POLLIN);
             korb_io_buf_unlock(KORB_SLICE_LEN(a) >= 2 ? KORB_SLICE_GET(a, 1) : KORB_NIL, locked);   /* re-read: the park may move it */
             if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+            if (UNLIKELY(!korb_io_open_p(rep)))   /* closed by another green thread */
+                return korb_raise(c, slots + 1, KORB_E_IOERROR, 0, "stream closed in another thread");
             continue;
         }
         if (errno == EBADF && !(korb_io_rw(c, KORB_REF_GET(self)) & 1))   /* a write-only IO (CRuby checks up front) */
