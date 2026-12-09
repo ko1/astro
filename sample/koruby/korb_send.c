@@ -2184,16 +2184,16 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             if (LIKELY(fr.state == KORB_NORMAL) && argc >= 1) {   /* Fiber.new(storage: h) { … } */
                 const korb_value opts = slots[-(korb_sword_t)argc];
                 if (KORB_HASH_P(opts)) {
+                    CHECK(korb_fiber_check_opts(c, slots + 1, opts));
                     const int32_t bi = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "blocking", 8)));
                     if (bi >= 0 && KORB_TRUTHY(korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1]))
                         VAL2FIBER(fr.value)->rep->blocking = 1;
                     const int32_t si = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "storage", 7)));
                     if (si >= 0) {
                         const korb_value sv = korb_hash_pairs(VAL2HASH(opts))[2 * si + 1];
-                        slots[0] = fr.value;                 /* park across the checks' allocs */
-                        CHECK(korb_fiber_check_storage(c, slots + 1, sv));
-                        if (sv != KORB_NIL) VAL2FIBER(slots[0])->rep->storage = sv;   /* nil → keep the inherited copy */
-                        return RESULT_OK(slots[0]);
+                        slots[0] = fr.value;                 /* park across the dup's allocs */
+                        slots[1] = sv;
+                        return korb_fiber_apply_storage(c, slots + 2, fr.value, sv);
                     }
                 }
             }
@@ -2770,12 +2770,12 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 if (base == KORB_C_FIBER && argc >= 1) {       /* Fiber.new(storage: h) { … } */
                     const korb_value opts = slots[-(korb_sword_t)argc];
                     if (KORB_HASH_P(opts)) {
+                        CHECK(korb_fiber_check_opts(c, slots + 2, opts));
                         const int32_t si = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "storage", 7)));
                         if (si >= 0) {
                             const korb_value sv = korb_hash_pairs(VAL2HASH(opts))[2 * si + 1];
-                            if (UNLIKELY(sv != KORB_NIL && !KORB_HASH_P(sv)))
-                                return korb_raise(c, slots + 2, KORB_E_TYPE, line, "storage must be a hash");
-                            VAL2FIBER(slots[1])->rep->storage = sv;
+                            slots[2] = sv;
+                            CHECK(korb_fiber_apply_storage(c, slots + 3, slots[1], sv));
                         }
                     }
                 }
