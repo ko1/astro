@@ -1318,17 +1318,8 @@ static RESULT korb_m_process_spawn(CTX *c, korb_value self, korb_slice a) {
 /* A pid / flags argument: CRuby coerces it with #to_int, and rejects anything
  * else — silently falling back to "any child" would wait on the wrong process. */
 static RESULT korb_process_int_arg(CTX *c, korb_value v, korb_sword_t *out) {
-    korb_value sv[1];
     if (LIKELY(FIXNUM_P(v))) { *out = FIX2LONG(v); return RESULT_OK(KORB_NIL); }
-    if (!KORB_OBJECT_P(v) || !korb_responds_to(c, v, korb_intern_lit(c->vm, "to_int", 6)))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
-    sv[0] = v;
-    const RESULT ir = korb_send(c, sv[0], korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL);
-    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-    if (UNLIKELY(!FIXNUM_P(ir.value)))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    *out = FIX2LONG(ir.value);
-    return RESULT_OK(KORB_NIL);
+    return korb_num2long(c, v, out);   /* NUM2LONG: #to_int, a Float truncates, a Bignum is RangeError */
 }/* CORUBY-LEGACY(m3): cursor-io */
 
 
@@ -1571,7 +1562,7 @@ static RESULT korb_m_process_kill(CTX *c, korb_value self, korb_slice a) {
         /* a group send reaches us too, but only kill(2) reaches the others; our
            own copy stays pending (blocked) until the next check point */
         if (!group && target == getpid()) CHECK(korb_kill_self(c, sig));   /* deliver to ourselves, don't die */
-        else if (kill(target, sig) != 0) return korb_raise_errno(c, errno, "kill", "");
+        else if (kill(target, sig) != 0) return korb_raise_errno(c, errno, NULL, NULL);
         n++;
     }
     return RESULT_OK(LONG2FIX(n));
@@ -1811,9 +1802,6 @@ static const struct { const char *name; int res; } korb_rlimit_tab[] = {
 #ifdef RLIMIT_MEMLOCK
     { "RLIMIT_MEMLOCK", RLIMIT_MEMLOCK },
 #endif
-#ifdef RLIMIT_LOCKS
-    { "RLIMIT_LOCKS", RLIMIT_LOCKS },
-#endif
 #ifdef RLIMIT_SIGPENDING
     { "RLIMIT_SIGPENDING", RLIMIT_SIGPENDING },
 #endif
@@ -1873,20 +1861,22 @@ static RESULT korb_m_process_times(CTX *c, korb_value self, korb_slice a) {
  * legitimate -1 is not mistaken for failure). */
 static RESULT korb_m_getpriority(CTX *c, korb_value self, korb_slice a) {
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_sword_t which, who;
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 0), &which));
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 1), &who));
     errno = 0;
-    const int pr = getpriority((int)FIX2LONG(KORB_SLICE_GET(a, 0)), (id_t)FIX2LONG(KORB_SLICE_GET(a, 1)));
+    const int pr = getpriority((int)which, (id_t)who);
     if (pr == -1 && errno != 0) return korb_raise_errno(c, errno, "getpriority", "");
     return RESULT_OK(LONG2FIX((korb_sword_t)pr));
 }
 /* __setpriority(which, who, prio) → 0 */
 static RESULT korb_m_setpriority(CTX *c, korb_value self, korb_slice a) {
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)) || !FIXNUM_P(KORB_SLICE_GET(a, 2)))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
-    if (setpriority((int)FIX2LONG(KORB_SLICE_GET(a, 0)), (id_t)FIX2LONG(KORB_SLICE_GET(a, 1)),
-                    (int)FIX2LONG(KORB_SLICE_GET(a, 2))) != 0)
+    korb_sword_t which, who, prio;
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 0), &which));
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 1), &who));
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 2), &prio));
+    if (setpriority((int)which, (id_t)who, (int)prio) != 0)
         return korb_raise_errno(c, errno, "setpriority", "");
     return RESULT_OK(LONG2FIX(0));
 }
@@ -1895,10 +1885,10 @@ static RESULT korb_m_setpriority(CTX *c, korb_value self, korb_slice a) {
 static RESULT korb_m_getrlimit(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[1];
     (void)self;
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)))
-        return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_sword_t res;
+    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 0), &res));
     struct rlimit rl;
-    if (getrlimit((int)FIX2LONG(KORB_SLICE_GET(a, 0)), &rl) != 0)
+    if (getrlimit((int)res, &rl) != 0)
         return korb_raise_errno(c, errno, "getrlimit", "");
     sv[0] = UNWRAP(korb_ary_new(c, 2));
     korb_value ar = sv[0];
@@ -2005,11 +1995,20 @@ static RESULT korb_m_process_test(CTX *c, korb_value self, korb_slice a) {
 
 static RESULT korb_m_process_getpgid(CTX *c, korb_value self, korb_slice a) {
     (void)self;
-    korb_sword_t pid = 0;
+    int pid = 0;
     if (KORB_SLICE_LEN(a) != 1) return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", KORB_SLICE_LEN(a));
-    CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 0), &pid));
+    CHECK(korb_num2int(c, KORB_SLICE_GET(a, 0), &pid));   /* NUM2PIDT */
     const pid_t g = getpgid((pid_t)pid);
-    if (g < 0) return korb_raise_errno(c, errno, "getpgid", "");
+    if (g < 0) return korb_raise_errno(c, errno, NULL, NULL);
+    return RESULT_OK(LONG2FIX(g));
+}
+static RESULT korb_m_process_getsid(CTX *c, korb_value self, korb_slice a) {
+    (void)self;
+    int pid = 0;
+    if (KORB_SLICE_LEN(a) != 1) return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", KORB_SLICE_LEN(a));
+    CHECK(korb_num2int(c, KORB_SLICE_GET(a, 0), &pid));
+    const pid_t g = getsid((pid_t)pid);
+    if (g < 0) return korb_raise_errno(c, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(g));
 }
 static RESULT korb_m_process_setpgid(CTX *c, korb_value self, korb_slice a) {
@@ -2018,7 +2017,7 @@ static RESULT korb_m_process_setpgid(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 0), &pid));
     CHECK(korb_process_int_arg(c, KORB_SLICE_GET(a, 1), &pg));
     if (setpgid((pid_t)pid, (pid_t)pg) < 0)
-        return korb_raise_errno(c, errno, "setpgid", "");
+        return korb_raise_errno(c, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(0));
 }
 /* __set_id(which, id) — which: 0 uid, 1 euid, 2 gid, 3 egid. */
@@ -2417,6 +2416,7 @@ void korb_init_process(CTX *c) {
     korb_class_def_cfn(c, obj, "__set_last_status", korb_m_process_set_last_status, 1);
     korb_class_def_cfn(c, obj, "__kill",     korb_m_process_kill,    -1);
     korb_class_def_cfn(c, obj, "__getpgid",  korb_m_process_getpgid, -1);
+    korb_class_def_cfn(c, obj, "__getsid",   korb_m_process_getsid,  -1);
     korb_class_def_cfn(c, obj, "__setpgid",  korb_m_process_setpgid,  2);
     korb_class_def_cfn(c, obj, "__setsid",   korb_m_process_setsid,   0);
     korb_class_def_cfn(c, obj, "__set_id",   korb_m_process_set_id,   2);

@@ -182,7 +182,7 @@ korb_time_zone_arg(CTX *c, korb_value zv, korb_value recv, double base, bool to_
     if (KORB_STRING_P(zv) && memchr(korb_str_ptr(VAL2STR(zv)), '\0', VAL2STR(zv)->len))   /* StringValueCStr comes first (CRuby) */
         return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
     if (KORB_STRING_P(zv) && !korb_str_ascii_compat(c->vm, zv))
-        return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_ARGUMENT, 0, "string should have ASCII compatible encoding"));
+        return (KORB_PUBLISH(c, slots + 2), korb_raise_bad_utc_offset(c, zv));   /* utc_offset_arg: a non-ASCII-compatible string is just an invalid offset (CRuby) */
     if (KORB_FLOAT_P(zv) && korb_float_val(zv) != trunc(korb_float_val(zv))) {   /* 7245.5: exact, as its Rational (CRuby) */
         slots[2] = zv;
         const RESULT fr = korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "to_r", 4), 0, 0);
@@ -960,8 +960,10 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
         }
         if (i > 0 && KORB_BIGNUM_P(cv)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
         if (!KORB_STRING_P(cv)) {                            /* coerce: #to_int, else #to_str → parse */
-            if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_int", 6))) {
-                slots[1] = cv;
+            slots[1] = cv;
+            const bool ask_int = (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], korb_intern_lit(c->vm, "to_int", 6)));
+            cv = slots[1];
+            if (ask_int) {
                 RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
@@ -973,8 +975,10 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
                 if (i > 0 && KORB_BIGNUM_P(r.value)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
                 cv = slots[1];                               /* re-read: the send can move it */
             }
-            if (korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_str", 6))) {
-                slots[1] = cv;
+            slots[1] = cv;
+            const bool ask_str = (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], korb_intern_lit(c->vm, "to_str", 6)));
+            cv = slots[1];
+            if (ask_str) {
                 RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return (KORB_PUBLISH(c, slots + 2), korb_raise_conv_mismatch(c, (slots + 2)[-1], r.value, "String", "to_str"));
@@ -1135,7 +1139,8 @@ static int korb_time_iso_parse(const char *s, uint32_t len, korb_sword_t comp[6]
 /* Time#initialize — `super` from a Time subclass's own #initialize (Time.new on
  * a plain Time never reaches it).  A Time's whole state is ivars, so build a
  * plain one the normal way and adopt its ivars. */
-static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a);/* CORUBY-LEGACY(m3): cursor-io */
+static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a);
+static RESULT korb_m_time_init_copy(CTX *c, korb_value self, korb_slice a);/* CORUBY-LEGACY(m3): cursor-io */
 
 
 static RESULT korb_m_time_new(CTX *c, korb_value self, korb_slice a) {
@@ -1400,6 +1405,7 @@ static RESULT korb_m_time_getutc(CTX *c, korb_value self, korb_slice a) {
 static RESULT korb_m_time_getlocal(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    do { KORB_PUBLISH(c, slots); KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1); } while (0);
     const korb_value t = self;
     const double e = korb_time_epoch(c, t);
     const korb_value cls = korb_class_obj_of(c, t);
@@ -1449,6 +1455,7 @@ static RESULT korb_time_derive(CTX *c, korb_value src, double epoch, korb_value 
 static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    do { KORB_PUBLISH(c, slots); KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1); } while (0);
     const bool have_arg = KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL;
     korb_sword_t off = 0; bool utcish = false;
     if (have_arg) {
@@ -2248,6 +2255,9 @@ void korb_init_time(CTX *c) {
     korb_class_def_cfn(c, t, "initialize", korb_m_time_initialize, -1);
     { struct korb_method *const mi = korb_class_own_method(t, korb_intern_lit(vm, "initialize", 10));
       if (mi) mi->visibility = 1; }                    /* #initialize is private */
+    korb_class_def_cfn(c, t, "initialize_copy", korb_m_time_init_copy, 1);
+    { struct korb_method *const mi = korb_class_own_method(t, korb_intern_lit(vm, "initialize_copy", 15));
+      if (mi) mi->visibility = 1; }
     korb_class_def_cfn(c, t, "to_i",  korb_m_time_to_i,  0);
     korb_class_def_cfn(c, t, "to_f",  korb_m_time_to_f,  0);
     korb_class_def_cfn(c, t, "year",  korb_m_time_year,  0);
@@ -2306,8 +2316,31 @@ void korb_init_time(CTX *c) {
     /* Comparable derives < <= > >= between/clamp from Time#<=>. */
     const korb_value comp = korb_const_get(vm, korb_intern_lit(vm, "Comparable", 10));
     if (KORB_CLASS_P(comp)) { sv[1] = comp; (void)korb_do_include(c, sv[0], KORB_SLICE_MAKE(&sv[1], 1)); }
-}/* CORUBY-LEGACY(m3): cursor-io */
+}
 
+/* dup / clone copy the ivars (the instant) first, so the same instant is the copy itself; another one on an
+ * initialized Time is CRuby's TypeError, an allocated Time takes it */
+static RESULT korb_m_time_init_copy(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[1];
+    static const char *const nm[8] = { "@__t", "@__s", "@__ns", "@__subns", "@__utc", "@__off", "@__offx", "@__tz" };
+    if (self == KORB_SLICE_GET(a, 0)) return RESULT_OK(self);
+    KORB_CHECK_FROZEN(c, self);
+    if (!KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) || !KORB_OBJECT_P(self) ||
+        korb_obj_real_klass(self) != korb_obj_real_klass(KORB_SLICE_GET(a, 0)))
+        return korb_raise(c, KORB_E_TYPE, 0, "initialize_copy should take same class object");
+    const bool fresh = !korb_ivar_defined(c, self, korb_time_t_sym(c->vm));
+    for (int i = 0; i < 8; i++) {
+        const korb_value sym = ID2SYM(korb_intern(c->vm, nm[i], (uint32_t)strlen(nm[i])));
+        const korb_value ov = KORB_SLICE_GET(a, 0);
+        if (!fresh) {
+            if (korb_ivar_get(c, self, sym) != korb_ivar_get(c, ov, sym)) return korb_raise(c, KORB_E_TYPE, 0, "already initialized Time");
+        } else if (korb_ivar_defined(c, ov, sym)) {
+            sv[0] = korb_ivar_get(c, ov, sym);
+            CHECK(korb_ivar_set(c, self, sym, sv[0]));
+        }
+    }
+    return RESULT_OK(self);
+}/* CORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);

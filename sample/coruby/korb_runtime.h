@@ -44,9 +44,11 @@
  * NotImplementedError when called without a block (eager Enumerator gap). */
 /* no block → return an Enumerator (to_enum(:method); the method name is the tail
  * of `what` after '#').  self must be the receiver korb_ref in scope. */
+const char *korb_enum_called_name(const CTX *c, korb_value recv, const char *meth);   /* builtins/enumerator.c: the alias a block-less call used */
 #define REQUIRE_BLOCK(what) \
     do { if (UNLIKELY(block == NULL)) { \
         const char *_wn__ = strrchr(what, '#'); _wn__ = _wn__ ? _wn__ + 1 : (what); \
+        _wn__ = korb_enum_called_name(c, self, _wn__); \
         korb_value _wa__[1] = { ID2SYM(korb_intern(c->vm, _wn__, (uint32_t)strlen(_wn__))) }; \
         return korb_send(c, self, korb_intern(c->vm, "__to_enum_sized", 15), 0, 1, _wa__); \
     } } while (0)
@@ -63,6 +65,13 @@
         const RESULT dr_ = target(c, el_, a, block, def_env, cself); \
         if (up_) SELF_SET->iter_lev--;   /* SELF_SET re-reads: the block may have moved it */ \
         return dr_; }
+/* same, but no block (and no args) is an Enumerator over the Set itself, named as called (map / collect ...) */
+#define KORB_SET_DELEG_ENUM(name, target, what) \
+    KORB_SET_DELEG_BLK(name##_el, target) \
+    static RESULT name(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
+        if (UNLIKELY(block == NULL) && KORB_SLICE_LEN(a) == 0) REQUIRE_BLOCK(what); \
+        return name##_el(c, self, a, block, def_env, cself); }
+/* CORUBY-TODO(m3): macro: left */
 #define KORB_SET_DELEG(name, target) \
     static RESULT name(CTX *c, korb_value self, korb_slice a) { \
         return target(c, SELF_SET->elems, a); }

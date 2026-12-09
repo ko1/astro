@@ -581,39 +581,40 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value self, korb_slice a) {
     const korb_sword_t cq = -korb_int_fdiv(-SELF_INT, b);   /* ceil = -floor(-a/b) */
     if (UNLIKELY(!FIXABLE(cq))) return korb_intptr_to_val(c, cq);   /* FIXNUM_MIN.ceildiv(-1) */
     return RESULT_OK(LONG2FIX(cq));
-}
+}/* CORUBY-LEGACY(m3): cursor-io */
+
 /* coerce(other) → [other, self] both as Integer, or both Float if other is Float */
 static RESULT korb_m_int_coerce(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[3];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (FIXNUM_P(o) || KORB_BIGNUM_P(o)) {                /* Integer → [other, self] */
-        sv[0] = o; sv[1] = self;
+        slots[0] = o; slots[1] = self;
     } else {                                              /* else (incl. Rational) → [Float(other), Float(self)] */
         double od;
         if (korb_num_to_d(o, &od)) {                     /* Float/Rational → its double */
-            sv[0] = UNWRAP(korb_float_new(c, od));
+            slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_float_new(c, od)));
         } else if (KORB_STRING_P(o)) {                   /* "2.5" → Float() parse (ArgumentError if invalid) */
-            RESULT fr = korb_bi_float(c, a);
+            RESULT fr = (KORB_PUBLISH(c, slots), korb_bi_float(c, a));
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            sv[0] = fr.value;
-        } else if (KORB_OBJECT_P(o) && korb_responds_to(c, o, korb_intern_lit(c->vm, "to_f", 4))) {
-            sv[0] = o;
-            RESULT fr = korb_send_impl(c, sv[0], korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL, NULL);
+            slots[0] = fr.value;
+        } else if (KORB_OBJECT_P(o) && (slots[0] = o, (KORB_PUBLISH(c, slots + 1), korb_responds_to_coerce_p(c, &slots[0], korb_intern_lit(c->vm, "to_f", 4))))) {
+            RESULT fr = korb_send_impl_sp(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             if (UNLIKELY(!KORB_FLOAT_P(fr.value)))           /* #to_f must return a Float (slots[0]=o, re-read after the dispatch's GC) */
-                return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, sv[0]));
-            sv[0] = fr.value;
+                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0])));
+            slots[0] = fr.value;
         } else {
-            return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, o));   /* rb_Float */
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0))));   /* rb_Float */
         }
         double sd = 0; (void)korb_num_to_d(self, &sd);
-        sv[1] = UNWRAP(korb_float_new(c, sd));
+        slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 1), korb_float_new(c, sd)));
     }
-    sv[2] = UNWRAP(korb_ary_new(c, 2));
-    korb_value dst = sv[2];
-    CHECK(korb_ary_push_val(c, dst, sv[0]));
-    CHECK(korb_ary_push_val(c, dst, sv[1]));
-    return RESULT_OK(dst);
+    slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_ary_new(c, 2)));
+    korb_ref dst = KORB_REF_AT(&slots[2]);
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(dst), slots[0])));
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, KORB_REF_GET(dst), slots[1])));
+    return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_int_cmp(CTX *c, korb_value self, korb_slice a) {
     korb_value selfv = self, o = KORB_SLICE_GET(a, 0);

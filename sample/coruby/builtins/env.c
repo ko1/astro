@@ -3,7 +3,7 @@
  * Included into korb_runtime.c after math.c, so it shares its static helpers
  * (korb_def_modfunc_vis, korb_str_cstr_len, UNWRAP/CHECK, ...). */
 
-extern char **environ;/* CORUBY-LEGACY(m3): left: slots[park] = v, | orb_send(c, slots + park + 1,;cursor-io */
+extern char **environ;/* CORUBY-LEGACY(m3): left: slots[park] = v, | coerce_p(c, slots + park + 1,;cursor-io */
 
 
 /* arg → a NUL-terminated env name, coercing with #to_str.  The (possibly
@@ -14,8 +14,10 @@ static bool korb_env_coerce_at(CTX *c, const uint32_t park, korb_value v, RESULT
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     if (UNLIKELY(!KORB_STRING_P(v))) {
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (AROH_IS_GC_OBJECT(v) && korb_responds_to(c, v, to_str)) {
-            slots[park] = v;
+        slots[park] = v;
+        const bool asked = AROH_IS_GC_OBJECT(v) && (KORB_PUBLISH(c, slots + park + 1), korb_responds_to_coerce_p(c, &slots[park], to_str));
+        v = slots[park];
+        if (asked) {
             const RESULT r = korb_send_sp(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = (KORB_PUBLISH(c, slots + park + 1), korb_raise_conv_mismatch(c, slots[park], r.value, "String", "to_str")); return false; }

@@ -357,6 +357,7 @@ korb_hash_call_default_proc(CTX *c, const korb_value proc, const korb_value hash
 RESULT korb_hash_default_proc_call(CTX *c, korb_value proc, korb_value hash, korb_value key)
 { return korb_hash_call_default_proc(c, proc, hash, key); }
 static RESULT korb_m_hash_default(CTX *c, korb_value self, korb_slice a) {
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && SELF_HASH->default_proc != KORB_NIL)   /* default(key) + proc → proc.(self, key) */
         return korb_hash_call_default_proc(c, SELF_HASH->default_proc, self, KORB_SLICE_GET(a, 0));
     return RESULT_OK(SELF_HASH->default_val);
@@ -571,7 +572,7 @@ korb_hash_fetch_miss(CTX *c, korb_value self, const korb_value key) {
     korb_value sv[1];
     sv[0] = key;                                       /* root across the print */
     char *kb = NULL; size_t ksz = 0; FILE *km = open_memstream(&kb, &ksz);
-    if (km) { korb_fprint_inspect(c, km, key); fclose(km); }
+    if (km) { korb_fprint_rb_inspect(c, km, key); fclose(km); }   /* a user #inspect counts */
     if (kb) {                                             /* rb_str_ellipsize(desc, 65): 62 characters + "..." */
         size_t nch = 0, cut = 0;
         for (size_t i = 0; kb[i]; i++)
@@ -631,16 +632,15 @@ static RESULT korb_m_hash_delete(CTX *c, korb_value self, korb_slice a, NODE *bl
 
 static RESULT korb_m_hash_each_named(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self, const char *ename);
 static inline __attribute__((always_inline)) RESULT
-korb_hash_each_loop(CTX *c, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);/* CORUBY-LEGACY(m3): cursor-io */
-
+korb_hash_each_loop(CTX *c, korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 /* A blockless #each / #each_key / #each_value re-drives the Hash, so keys added later are seen and #size
  * asks again (CRuby's sized enumerator): the prelude's to_enum(meth) { size } */
 static RESULT korb_hash_live_enum(CTX *c, korb_value self, const char *const meth) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    slots[0] = self;
-    slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
-    return korb_send_sp(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+    korb_value sv[2];
+    sv[0] = self;
+    const char *const called = korb_enum_called_name(c, sv[0], meth);
+    sv[1] = ID2SYM(korb_intern(c->vm, called, (uint32_t)strlen(called)));
+    return korb_send(c, sv[0], korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1, &sv[1]);
 }
 static RESULT korb_m_hash_each(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     return korb_m_hash_each_named(c, self, a, block, def_env, captured_self, "each");
@@ -703,25 +703,23 @@ static RESULT korb_m_hash_shift(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_ary_push_val(c, sv[2], sv[1]));
     korb_hash_remove_at(c, VAL2HASH(self), 0);   /* re-read after alloc; keeps the key hints */
     return RESULT_OK(sv[2]);
-}/* CORUBY-LEGACY(m3): cursor-io */
-
+}
 /* Hash#each_value / each_key — yield each value (resp. key); return self. */
 static RESULT korb_hash_each_kv(CTX *c, korb_value self, NODE *block, korb_value *def_env, korb_value *cself, int want_key) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
-    if (block == NULL) return (KORB_PUBLISH(c, slots), korb_hash_live_enum(c, self, want_key ? "each_key" : "each_value"));
+    korb_value sv[1];
+    if (block == NULL) return korb_hash_live_enum(c, self, want_key ? "each_key" : "each_value");
     SELF_HASH->iter_lev++;
     RESULT r = RESULT_OK(self);
     for (uint32_t i = 0; ; ) {
         const KorbHash *h = SELF_HASH;
         if (i >= h->len) break;
-        slots[0] = korb_hash_pairs(h)[2 * i];             /* key — rooted for the post-yield advance check */
+        sv[0] = korb_hash_pairs(h)[2 * i];             /* key — rooted for the post-yield advance check */
         korb_value e = korb_hash_pairs(h)[2 * i + (want_key ? 0 : 1)];
-        r = (KORB_PUBLISH(c, slots + 1), korb_block_yield(c, block, def_env, &e, 1, cself));
+        r = korb_block_yield(c, block, def_env, &e, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) break;
         r.value = self;
         const KorbHash *h2 = SELF_HASH;                    /* the block deleted the current key: the next one is at i */
-        if (i >= h2->len || korb_hash_pairs(h2)[2 * i] != slots[0]) continue;
+        if (i >= h2->len || korb_hash_pairs(h2)[2 * i] != sv[0]) continue;
         i++;
     }
     SELF_HASH->iter_lev--;

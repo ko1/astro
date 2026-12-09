@@ -100,7 +100,7 @@ static inline uint32_t kp_it_shift(const struct kp_frame *const f) { return (f &
  * transducing, so the cell is registered here and pop_frame folds in the frame
  * size — the same deferral the lvar offsets use (bake_list). */
 struct kp_flink_fix {
-    uint64_t *cell;           /* the node's flink operand */
+    korb_flink *cell;         /* the node's flink operand */
     uint32_t  line;
     uint32_t  staged;         /* the part of the distance known at parse time (chain [+ the node's own advance]) */
 };
@@ -364,7 +364,7 @@ kp_gvar_srcloc(struct kp_ctx *const tc, NODE *const gn, const uint32_t line)
 
 /* Register a just-built call node's link for the frame-size fixup.  KP_LINK
  * wraps the ALLOC so the two can never drift apart. */
-static void kp_flink_add(struct kp_ctx *tc, uint64_t *cell);
+static void kp_flink_add(struct kp_ctx *tc, korb_flink *cell);
 #define KP_LINK(tc, KIND, ...) ({ NODE *const _ln = ALLOC_##KIND((tc)->na, __VA_ARGS__); \
                                   kp_flink_add((tc), &_ln->u.KIND.flink); _ln; })
 
@@ -904,7 +904,7 @@ pop_frame(struct kp_ctx *tc)
 /* See KP_LINK: remember where a call node's link lives and what part of its
  * distance is already baked, so this frame's pop can finish it. */
 static void
-kp_flink_add(struct kp_ctx *tc, uint64_t *cell)
+kp_flink_add(struct kp_ctx *tc, korb_flink *cell)
 {
     if ((*cell & 1u) == 0) return;                     /* the node carries no link */
     if (tc->flink_cnt == tc->flink_capa) {
@@ -1887,24 +1887,56 @@ kp_integer_value(const pm_integer_t *integer, korb_sword_t *out)
     return true;
 }
 
-/* pm_integer → malloc'd decimal string (immortal; for Bignum literals).  Limbs
- * are uint32, least-significant first (prism convention). */
-static char *
-kp_integer_to_decimal(const pm_integer_t *iv)
+/* A numeric literal as korb_lit bytes (docs/literal_serialize.md §3).  prism's limbs are uint32, least significant first. */
+static void
+kp_lit_int(astro_buf *const b, const pm_integer_t *const iv)
 {
-    korb_mp_t z; korb_mp_init(z);
     uint32_t wn;
     const uint32_t *const w = pm_integer_words(iv, &wn);
-    if (wn > 0) korb_mp_import(z, wn, -1, sizeof(uint32_t), 0, 0, w);
-    if (iv->negative) korb_mp_neg(z, z);
-    char *gs = korb_mp_get_str(NULL, 10, z);                 /* GMP-malloc'd */
-    korb_mp_clear(z);
-    size_t len = strlen(gs);
-    char *buf = malloc(len + 1);
-    if (!buf) abort();
-    memcpy(buf, gs, len + 1);
-    korb_mp_strfree(gs, len + 1);          /* backend が確保した文字列 */
-    return buf;
+    astro_buf_put1(b, 'i');
+    astro_buf_put1(b, iv->negative);
+    astro_buf_put_u32(b, wn * 4);
+    for (uint32_t k = 0; k < wn; k++) astro_buf_put_u32(b, w[k]);
+}
+static void
+kp_lit_bytes(astro_buf *const b, const pm_node_t *const node)
+{
+    switch (PM_NODE_TYPE(node)) {
+      case PM_INTEGER_NODE:
+        kp_lit_int(b, &((const pm_integer_node_t *)node)->value);
+        break;
+      case PM_FLOAT_NODE: {
+        union { double d; uint64_t u; } x; x.d = ((const pm_float_node_t *)node)->value;
+        astro_buf_put1(b, 'f');
+        astro_buf_put_u32(b, (uint32_t)x.u);
+        astro_buf_put_u32(b, (uint32_t)(x.u >> 32));
+        break;
+      }
+      case PM_RATIONAL_NODE:
+        astro_buf_put1(b, 'r');
+        kp_lit_int(b, &((const pm_rational_node_t *)node)->numerator);
+        kp_lit_int(b, &((const pm_rational_node_t *)node)->denominator);
+        break;
+      case PM_IMAGINARY_NODE: {   /* Complex(0, numeric) */
+        const pm_integer_t zero = { 0 };
+        astro_buf_put1(b, 'c');
+        kp_lit_int(b, &zero);
+        kp_lit_bytes(b, ((const pm_imaginary_node_t *)node)->numeric);
+        break;
+      }
+      default:
+        abort();
+    }
+}
+/* The parse may not GC, so the cell is registered unfilled; korb_lit_fill builds the object after the parse. */
+static NODE *
+kp_lit_obj(struct kp_ctx *const tc, const pm_node_t *const node)
+{
+    astro_buf b = { 0 };
+    kp_lit_bytes(&b, node);
+    NODE *const n = ALLOC_node_lit_obj(tc->na, korb_lit_cell(tc->c->vm, b.p, b.len));
+    astro_buf_free(&b);
+    return n;
 }
 
 /* malloc-backed copy of a pm_string (NODE operands are immortal) */
@@ -5478,7 +5510,8 @@ kp_re_preprocess(struct kp_ctx *tc, const pm_node_t *at, const char *bytes, uint
         if (enc == UINT32_MAX) return true;
     }
     uint32_t fixed;
-    const char *const why = korb_re_preprocess_check(tc->c->vm, bytes, len, enc, (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0, &fixed);
+    char whybuf[160];
+    const char *const why = korb_re_preprocess_check_ex(tc->c->vm, bytes, len, enc, (flags & PM_REGULAR_EXPRESSION_FLAGS_EXTENDED) != 0, &fixed, whybuf, sizeof whybuf);
     if (why == NULL) return true;
     static char buf[512];
     int w = snprintf(buf, sizeof buf, "%s:%u: %s: /", tc->fname, kp_line(tc, at), why);
@@ -6098,32 +6131,16 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_INTEGER_NODE: {
         const pm_integer_node_t *in = (const pm_integer_node_t *)node;
         korb_sword_t v;
-        if (!kp_integer_value(&in->value, &v)) {       /* beyond Fixnum → bake source digits, rebuild Bignum at eval */
-            const size_t slen = node->location.length;
-            char *buf = korb_node_unit_alloc(tc->na, slen + 1);
-            if (!buf) abort();
-            memcpy(buf, pm_parser_start(tc->parser) + node->location.start, slen);
-            buf[slen] = '\0';
-            return ALLOC_node_bignum(tc->na, buf, (uint32_t)slen);
-        }
+        if (!kp_integer_value(&in->value, &v)) return kp_lit_obj(tc, node);   /* beyond Fixnum */
         return ALLOC_node_lit(tc->na, LONG2FIX(v));
       }
-      case PM_FLOAT_NODE:
-        return ALLOC_node_float(tc->na, ((const pm_float_node_t *)node)->value);
-
-      case PM_RATIONAL_NODE: {     /* `2r` / `1.5r` → Rational */
-        const pm_rational_node_t *rn = (const pm_rational_node_t *)node;
-        korb_sword_t num, den;
-        if (!kp_integer_value(&rn->numerator, &num) || !kp_integer_value(&rn->denominator, &den)) {
-            char *ns = kp_integer_to_decimal(&rn->numerator);     /* beyond Fixnum → bake digit strings */
-            char *ds = kp_integer_to_decimal(&rn->denominator);
-            return ALLOC_node_rational_big(tc->na, ns, (uint32_t)strlen(ns), ds, (uint32_t)strlen(ds));
-        }
-        return ALLOC_node_rational(tc->na, (uint64_t)num, (uint64_t)den);
+      case PM_FLOAT_NODE: {
+        const korb_value imm = korb_d2flo(((const pm_float_node_t *)node)->value);
+        return imm ? ALLOC_node_lit(tc->na, imm) : kp_lit_obj(tc, node);   /* 2.0 / ±0.0 / huge: a boxed Float */
       }
-
-      case PM_IMAGINARY_NODE:      /* `3i` / `1.5i` / `2ri` → Complex(0, numeric) */
-        return ALLOC_node_imaginary(tc->na, transduce(tc, ((const pm_imaginary_node_t *)node)->numeric));
+      case PM_RATIONAL_NODE:       /* `2r` / `1.5r` */
+      case PM_IMAGINARY_NODE:      /* `3i` / `1.5i` / `2ri` */
+        return kp_lit_obj(tc, node);
 
       case PM_IMPLICIT_NODE: {     /* hash shorthand `{x:, y:}` — value = the named local/call */
         const pm_node_t *const iv = ((const pm_implicit_node_t *)node)->value;
@@ -6489,6 +6506,17 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_ARRAY_NODE: {
         const pm_array_node_t *an = (const pm_array_node_t *)node;
         size_t cnt = an->elements.size;
+        if (cnt > 0 && PM_NODE_TYPE_P(an->elements.nodes[cnt - 1], PM_KEYWORD_HASH_NODE)) {   /* `[k: v]` holds a plain Hash, not a kwargs-tagged one */
+            const pm_keyword_hash_node_t *const kh = (const pm_keyword_hash_node_t *)an->elements.nodes[cnt - 1];
+            NODE *acc, *elem;
+            WITH_CHAIN(tc, kind_node_ary_push.slot_count, (acc  = build_array(tc, an->elements.nodes, cnt - 1, (uint32_t)cnt),
+                                                          elem = build_hash(tc, kh->elements.nodes, kh->elements.size, (uint32_t)kh->elements.size)));
+            bool only_splats = true;                     /* `[1, **{}]` is [1]: an empty one is elided */
+            for (size_t i = 0; i < kh->elements.size; i++)
+                if (!PM_NODE_TYPE_P(kh->elements.nodes[i], PM_ASSOC_SPLAT_NODE)) { only_splats = false; break; }
+            if (only_splats) return ALLOC_node_ary_push_kw(tc->na, acc, elem);
+            return ALLOC_node_ary_push(tc->na, acc, elem);
+        }
         return build_array(tc, an->elements.nodes, cnt, (uint32_t)cnt);
       }
 

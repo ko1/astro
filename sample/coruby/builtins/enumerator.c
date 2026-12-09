@@ -248,6 +248,7 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value self, korb_slice a, bo
 /* CRuby's convert_to_feasible_size_value: nil, a callable, Float::INFINITY, else #to_int (TypeError otherwise).
  * *szp is updated in place (it must be a rooted cell). */
 static RESULT korb_enum_size_arg(CTX *c, korb_value *const szp) {
+    korb_value sv[1];
     korb_value sz = *szp;
     if (sz == KORB_NIL || FIXNUM_P(sz) || KORB_BIGNUM_P(sz)) return RESULT_OK(KORB_NIL);
     if (KORB_FLOAT_P(sz) && isinf(korb_float_val(sz)) && korb_float_val(sz) > 0) return RESULT_OK(KORB_NIL);
@@ -255,6 +256,15 @@ static RESULT korb_enum_size_arg(CTX *c, korb_value *const szp) {
     sz = *szp;                                           /* the respond_to? probe may GC */
     if (KORB_FLOAT_P(sz) && isfinite(korb_float_val(sz)) && fabs(korb_float_val(sz)) < 4.6e18) {   /* Float#to_int */
         *szp = LONG2FIX((korb_sword_t)korb_float_val(sz));
+        return RESULT_OK(KORB_NIL);
+    }
+    if (KORB_FLOAT_P(sz)) {                              /* rb_to_int calls Float#to_int: FloatDomainError (not NUM2LONG's RangeError) */
+        const double d = korb_float_val(sz);
+        if (!isfinite(d)) return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+        sv[0] = sz;                                   /* a huge finite Float: Float#to_int gives a Bignum */
+        const RESULT r = korb_send_impl(c, sv[0], korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        *szp = r.value;
         return RESULT_OK(KORB_NIL);
     }
     const char *const nm = korb_coerce_name(c, sz);      /* interned: names the original after the conversion */
@@ -885,17 +895,54 @@ static RESULT korb_lazy_chain_or_run(CTX *c, korb_value self, const char *op, ko
     if (!block_only_exit) return korb_lazy_drive(c, sv[0], -1);
     struct korb_lazy_sink drop = { NULL, NULL, NULL, RESULT_OK(KORB_NIL), false };
     return korb_lazy_drive_sink(c, sv[0], -1, &drop);
-}/* CORUBY-LEGACY(m3): cursor-io */
+}
 
-
+static bool korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v);   /* fwd (korb_runtime.c) */
+/* The name an alias was CALLED under, for the inspect desc: a C method running under a C frame whose receiver is recv
+ * and whose name is a known alias of `meth`.  Cold (Enumerator creation only); an unframed call keeps `meth`. */
+const char *korb_enum_called_name(const CTX *c, const korb_value recv, const char *const meth) {
+    static const char *const al[][2] = {
+        {"select", "filter"}, {"select", "find_all"}, {"map", "collect"}, {"flat_map", "collect_concat"}, {"select!", "filter!"},
+        {"map!", "collect!"}, {"each", "each_pair"}, {"find", "detect"}, {"index", "find_index"}, {"find_index", "index"},
+    };
+    const korb_value fl = c->cfunc_link;
+    if (fl == 0) return meth;
+    const korb_value *const base = korb_flink_ptr(fl);
+    const korb_value id = korb_id_get(base);
+    if ((id & 7u) != KORB_FID_CFUNC || base[-1] != recv) return meth;
+    const struct korb_method *const m = (const struct korb_method *)(uintptr_t)(id & ~(korb_value)7u);
+    const char *const nm = korb_sym_name(c->vm, m->mid);
+    for (size_t i = 0; i < sizeof al / sizeof al[0]; i++)
+        if (!strcmp(al[i][0], meth) && !strcmp(al[i][1], nm)) return al[i][1];
+    return meth;
+}
 /* build the inspect desc "#<Enumerator: RECV:meth(args)>" (no koruby alloc during print). */
+static RESULT korb_enum_desc_fmt(CTX *c, korb_value recv, const char *meth, korb_slice args);/* CORUBY-LEGACY(m3): cursor-io */
+
 static RESULT korb_enum_desc_args(CTX *c, korb_value recv, const char *meth, korb_slice args) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    meth = korb_enum_called_name(c, recv, meth);
+    if (KORB_SLICE_LEN(args) == 0 && KORB_OBJECT_P(recv)) {   /* the receiver's #inspect (Struct etc.) runs at Enumerator#inspect, not here (CRuby) */
+        slots[0] = recv;
+        slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
+        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_ary_new(c, 3)));
+        CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, slots[2], ID2SYM(korb_intern_lit(c->vm, "__enum_desc", 11)))));
+        CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, slots[2], slots[0])));
+        CHECK((KORB_PUBLISH(c, slots + 3), korb_ary_push_val(c, slots[2], slots[1])));
+        return RESULT_OK(slots[2]);
+    }
+    return (KORB_PUBLISH(c, slots), korb_enum_desc_fmt(c, recv, meth, args));
+}/* CORUBY-LEGACY(m3): calls-core:korb_fprint_user_inspect;left:_inspect(c, slots, ms, recv)) */
+
+static RESULT korb_enum_desc_fmt(CTX *c, korb_value recv, const char *meth, korb_slice args) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
     if (ms) {
-        fputs("#<Enumerator: ", ms); korb_fprint_inspect(c, ms, recv); fprintf(ms, ":%s", meth);
         const uint32_t n = KORB_SLICE_LEN(args);
+        fputs("#<Enumerator: ", ms); if (n != 0 || !KORB_OBJECT_P(recv) || !korb_fprint_user_inspect(c, slots, ms, recv)) korb_fprint_inspect(c, ms, recv);   /* no args: slots is free scratch, so an object's (Struct's) #inspect runs */
+        fprintf(ms, ":%s", meth);
         /* a last non-empty Hash with only Symbol keys prints as keywords (CRuby's append_method_args) */
         const korb_value last = n ? KORB_SLICE_GET(args, n - 1) : KORB_NIL;
         bool kw = KORB_HASH_P(last) && VAL2HASH(last)->len > 0;
@@ -1046,6 +1093,10 @@ static RESULT korb_m_enum_inspect(CTX *c, korb_value self, korb_slice a) {
     (void)a;
     korb_value d = SELF_ENUM->desc;
     if (KORB_STRING_P(d)) return RESULT_OK(d);
+    if (!SELF_ENUM->lazy && KORB_ARRAY_P(d) && VAL2ARY(d)->len == 3 && korb_ary_ptr(VAL2ARY(d))[0] == ID2SYM(korb_intern_lit(c->vm, "__enum_desc", 11))) {
+        const char *const mn = korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(VAL2ARY(d))[2]));
+        return korb_enum_desc_fmt(c, korb_ary_ptr(VAL2ARY(d))[1], mn, KORB_SLICE_MAKE(NULL, 0));
+    }
     char nm[192];                                     /* the real class: Enumerator::Lazy prints as itself */
     korb_class_qname_into(c, korb_dispatch_class(c, self), nm, sizeof nm);
     char *buf = NULL; size_t sz = 0; FILE *ms = open_memstream(&buf, &sz);
@@ -1514,7 +1565,11 @@ static RESULT korb_m_enum_map_as(CTX *c, korb_value self, korb_slice a, NODE *bl
     KORB_ENUM_INIT_CHECK(c, self);
     if (SELF_ENUM->mode != 0) return korb_lazy_op(c, self, nm, true, block, def_env, cself);
     (void)a;
-    if (block == NULL) return RESULT_OK(self);
+    if (block == NULL) {                                        /* CRuby: a new Enumerator over this one, named map / collect */
+        sv[0] = self;
+        sv[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm)));
+        return korb_send(c, sv[0], korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1, &sv[1]);
+    }
     sv[0] = UNWRAP(korb_ary_new(c, VAL2ARY(SELF_ENUM->values)->len));
     korb_value dst = sv[0];
     for (uint32_t i = 0; ; i++) {

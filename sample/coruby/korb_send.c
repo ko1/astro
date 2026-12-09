@@ -2360,8 +2360,11 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 const KorbArray *const mm = VAL2ARY(VAL2CLASS(*recv_slot)->members);
                 const bool kw = korb_struct_kw_call_p(VAL2CLASS(*recv_slot)->struct_kwinit, argc,
                                                       argc >= 1 ? slots[-(korb_sword_t)argc] : KORB_NIL);
-                if (UNLIKELY(!kw && argc > mm->len))
+                if (UNLIKELY(!kw && argc > mm->len)) {
+                    if (VAL2CLASS(*recv_slot)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
+                        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc));
                     return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "struct size differs"));
+                }
             }
             korb_value obj = UNWRAP((KORB_PUBLISH(c, slots), korb_obj_new(c, *recv_slot)));
             slots[0] = obj;
@@ -3323,6 +3326,13 @@ korb_send_user_fill(struct korb_vm *const vm, const korb_value klass)
     const uint32_t mids[3] = { vm->mid_send, vm->mid___send__, vm->mid_public_send };
     uint8_t bits = 0x80;
     for (int i = 0; i < 3; i++) if (korb_send_user_defined(vm, klass, mids[i]) != NULL) bits |= (uint8_t)(1u << i);
+    /* #send / #public_send are Kernel's: a BasicObject descendant has only #__send__, so they miss like any name */
+    if (vm->kernel_mod != KORB_NIL && !korb_class_has_ancestor(klass, vm->kernel_mod)) {
+        bool kcopy = false;
+        KORB_MRO_PEEK(kmro, kn, klass);
+        for (int i = 0; i < kn && !kcopy; i++) kcopy = KORB_CLASS_P(kmro[i]) && VAL2CLASS(kmro[i])->kernel_copy;
+        if (!kcopy) bits |= 1u | 4u;
+    }
     KorbClass *const k = VAL2CLASS(klass);
     k->send_user = bits; k->send_serial = vm->method_serial;
     return bits;
@@ -3839,6 +3849,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     /* a method with keyword params consumes a trailing Hash arg as kwargs. */
     uint32_t pos_argc = argc;
     korb_value kwhash = KORB_NIL;
+    bool fwd_kw = false;   /* `...` took the keywords: they ride at the end of its rest */
     /* Only a Hash the call site wrote as keywords binds to keyword params; a plain
      * trailing Hash argument is positional (Ruby 3).  `**nil` (-3): never. */
     if (UNLIKELY(kw != NULL && kw->kwrest_slot == -3 && argc >= 1 && korb_kwargs_hash_p(base[argc - 1])))
@@ -3860,6 +3871,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
             CHECK((KORB_PUBLISH(c, slots + 2), korb_r2k_unmarked_copy(c, &base[argc - 1])));
             self = slots[0]; captured_self = slots[1];
         }
+        if (m->ruby2_kw & KORB_R2K_FWD) { fwd_kw = true; pos_argc = argc - 1; }   /* `...` accepts keywords (CRuby) */
     }
     const uint32_t min_pos = m->req_cnt + m->post_cnt;   /* posts are required too */
     const uint32_t max_pos = (uint32_t)m->params_cnt + m->post_cnt;   /* req+opt fixed slots + posts */
@@ -3896,6 +3908,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         korb_ref arr = KORB_REF_AT(&rcur[0]);
         for (uint32_t i = 0; i < surplus; i++)
             CHECK((KORB_PUBLISH(c, (rcur + 1)), korb_ary_push_val(c, KORB_REF_GET(arr), base[(uint32_t)m->params_cnt + i])));
+        if (fwd_kw) CHECK((KORB_PUBLISH(c, (rcur + 1)), korb_ary_push_val(c, KORB_REF_GET(arr), base[pos_argc])));
         rest_arr = KORB_REF_GET(arr); have_rest = true;   /* C-local; no alloc until stored below */
         self = cur[0];                                  /* re-read: rest allocs may have moved it */
         if (park_block) captured_self = cur[1];
@@ -4355,13 +4368,14 @@ korb_dm_call_check(CTX *const c, korb_value *const slots, const NODE *const iseq
     const uint32_t pc = iseq->u.node_entry.params_cnt;
     const bool has_rest = iseq->u.node_entry.rest_slot >= 0 || iseq->u.node_entry.rest_slot == -2;   /* -2: anonymous `*` */
     const bool variable = (iseq->u.node_entry.opt_defaults != NULL) || has_rest;
-    const uint32_t req = variable ? iseq->u.node_entry.req_cnt : pc;
+    const uint32_t req = variable ? iseq->u.node_entry.req_cnt + iseq->u.node_entry.post_cnt : pc;   /* posts are required too */
     if (UNLIKELY(npos < req || (!has_rest && npos > pc))) {
-        char exp[32];
+        char exp[32], rk[256];
         if (has_rest)       snprintf(exp, sizeof exp, "%u+", req);
         else if (req == pc) snprintf(exp, sizeof exp, "%u", req);
         else                snprintf(exp, sizeof exp, "%u..%u", req, pc);
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s)", npos, exp));
+        korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)iseq->u.node_entry.kw_info, rk, sizeof rk);
+        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s%s)", npos, exp, rk));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -4437,14 +4451,17 @@ korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, ui
     }
     if (korb_frame_escaped(base)) r = korb_close_ret(c, base + locals_cnt, base, r);
     return r;
-}
+}/* CORUBY-LEGACY(m3): slots-as-data:korb_flink_line_at */
+
 
 /* 呼び出し側に残る冷たい尾: 例外にこのサイトの行番号を積むだけ。base も
  * locals_cnt も要らないので、dispatch をまたいで生存する値が無くなる。 */
 RESULT
 korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid)
 {
-    const uint32_t line = korb_flink_line(flink);   /* decoded once here, not in every inlined tail */
+    /* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
+    const uint32_t line = !(flink & 2u) ? korb_flink_line(flink)
+                        : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
     /* Nothing but line/mid/fid survives the dispatch by design.  `fid` is the
      * callee frame's identity word, which the caller already wrote into base[-4]
      * (or, for a C method, the entry it ran) — without it the label lost its

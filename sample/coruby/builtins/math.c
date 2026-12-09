@@ -16,7 +16,7 @@ static RESULT korb_math_coerce_d(CTX *c, korb_value v, double *out) {
         return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s to Float (%s#to_f gives %s)",
                           korb_coerce_name(c, sv[0]), korb_coerce_name(c, sv[0]), korb_coerce_name(c, fr.value));
     }
-    if (LIKELY(korb_num_to_d(v, out))) return RESULT_OK(KORB_NIL);
+    if (LIKELY(korb_num2dbl_conv(v, out))) return RESULT_OK(KORB_NIL);
     sv[0] = v;                                   /* root for the dispatch + error message */
     /* CRuby rb_to_float: only a Numeric (subclass) is coerced via #to_f — a plain
      * object that merely defines #to_f is still rejected with TypeError. */

@@ -500,8 +500,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
               } }
             named_arg = KORB_NIL;                           /* none here (a named one broke out above); codeql addr_value_after_gc */
             korb_sword_t w;
-            if (!korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to(c, wv, fmt_to_int)) {
-                slots[1] = wv;                              /* a `*` width may be any #to_int object */
+            slots[1] = wv;                                  /* a `*` width may be any #to_int object */
+            const bool wask = !korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], fmt_to_int));
+            wv = slots[1];
+            if (wask) {
+                FMT_REREAD_ARGS();
                 const char *const wnm = korb_coerce_name(c, slots[1]);   /* interned: outlives the dispatch */
                 RESULT wr = korb_send_impl_sp(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(wr.state != KORB_NORMAL)) { coerce_err = wr; has_coerce_err = true; err = true; break; }
@@ -558,8 +561,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
                   } }
                 named_arg = KORB_NIL;                       /* as for the width */
                 korb_sword_t pl;
-                if (!korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, fmt_to_int)) {
-                    slots[1] = pv;                          /* a `*` precision may be any #to_int object, like the width */
+                slots[1] = pv;                              /* a `*` precision may be any #to_int object, like the width */
+                const bool pask = !korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], fmt_to_int));
+                pv = slots[1];
+                if (pask) {
+                    FMT_REREAD_ARGS();
                     const char *const pnm = korb_coerce_name(c, slots[1]);
                     RESULT pr = korb_send_impl_sp(c, slots + 2, fmt_to_int, 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(pr.state != KORB_NORMAL)) { coerce_err = pr; has_coerce_err = true; err = true; break; }
@@ -691,7 +697,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value self, korb_slice a, const ko
                 break;
             }
             double v;
-            if (UNLIKELY(!korb_num_to_d(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
+            if (UNLIKELY(!korb_num2dbl_conv(arg, &v))) {     /* coerce via Kernel#Float (String parse / #to_f) */
                 RESULT fr = (KORB_PUBLISH(c, slots + 1), korb_fmt_float(c, arg, &v));
                 if (UNLIKELY(fr.state != KORB_NORMAL)) { coerce_err = fr; has_coerce_err = true; err = true; break; }
                 FMT_REREAD_ARGS();
@@ -1594,9 +1600,26 @@ static RESULT korb_str_bit_kw(CTX *c, const korb_value kw, bool *const lsb_first
     return RESULT_OK(KORB_NIL);
 }
 
+/* CRuby's str_bit_range_out_of_string: the Range is named only when both endpoints are short to inspect. */
+static RESULT korb_str_bit_range_oos(CTX *c, const korb_value range) {
+    char b[2][32];
+    const korb_value e[2] = { VAL2RANGE(range)->rbegin, VAL2RANGE(range)->rend };
+    for (int i = 0; i < 2; i++) {
+        b[i][0] = 0;
+        if (e[i] == KORB_NIL) continue;
+        if (FIXNUM_P(e[i])) snprintf(b[i], sizeof b[i], "%ld", (long)FIX2LONG(e[i]));
+        else if (KORB_BIGNUM_P(e[i]) && korb_mp_sgn(VAL2BIG(e[i])->z) >= 0 && korb_mp_sizeinbase(VAL2BIG(e[i])->z, 2) <= 64)
+            snprintf(b[i], sizeof b[i], "%lu", (unsigned long)korb_mp_get_ui(VAL2BIG(e[i])->z));
+        else return korb_raise(c, KORB_E_INDEX, 0, "bit range out of string");
+    }
+    const bool both_nil = e[0] == KORB_NIL && e[1] == KORB_NIL;
+    return korb_raise(c, KORB_E_INDEX, 0, "bit range %s%s%s out of string", both_nil ? "nil" : b[0],
+                      VAL2RANGE(range)->exclude_end ? "..." : "..", both_nil ? "nil" : b[1]);
+}
 /* CRuby's str_bit_offset_from_index / str_bit_length_from_index: #to_int, then a non-negative
- * offset (a length when is_len); a Bignum within uint64 saturates (it is past any string). */
-static RESULT korb_str_bit_u64(CTX *c, korb_value v, const bool is_len, uint64_t *const out) {
+ * offset (a length when is_len); a Bignum within uint64 is exact.  rslot holds the Range whose
+ * endpoint v is (the messages name the range), or NULL. */
+static RESULT korb_str_bit_u64(CTX *c, korb_value v, const bool is_len, const korb_value *const rslot, uint64_t *const out) {
     korb_value sv[1];
     if (KORB_FLOAT_P(v)) {                                /* rb_to_int: Float#to_int truncates */
         const RESULT fr = korb_flt_toint(c, korb_float_val(v), 3);
@@ -1608,14 +1631,20 @@ static RESULT korb_str_bit_u64(CTX *c, korb_value v, const bool is_len, uint64_t
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (UNLIKELY(cr.value == KORB_FALSE || !KORB_INTEGER_P(v))) return korb_raise_no_int(c, sv[0]);
     }
-    const bool neg = FIXNUM_P(v) ? FIX2LONG(v) < 0 : korb_mp_sgn(VAL2BIG(v)->z) < 0;
-    if (UNLIKELY(neg))
-        return is_len ? korb_raise(c, KORB_E_ARGUMENT, 0, "negative bit length")
-                      : korb_raise(c, KORB_E_INDEX, 0, "bit index out of range");
+    const char *const what = rslot ? "range" : "offset";
+    if (UNLIKELY(FIXNUM_P(v) ? FIX2LONG(v) < 0 : korb_mp_sgn(VAL2BIG(v)->z) < 0)) {
+        if (is_len) {
+            if (FIXNUM_P(v)) return korb_raise(c, KORB_E_ARGUMENT, 0, "negative bit length %ld", (long)FIX2LONG(v));
+            return korb_raise(c, KORB_E_ARGUMENT, 0, "negative bit length");
+        }
+        if (rslot && FIXNUM_P(v)) return korb_str_bit_range_oos(c, *rslot);
+        if (FIXNUM_P(v)) return korb_raise(c, KORB_E_INDEX, 0, "bit offset %ld out of string", (long)FIX2LONG(v));
+        return korb_raise(c, KORB_E_INDEX, 0, "bit %s out of string", what);
+    }
     if (FIXNUM_P(v)) { *out = (uint64_t)FIX2LONG(v); return RESULT_OK(KORB_NIL); }
     if (UNLIKELY(korb_mp_sizeinbase(VAL2BIG(v)->z, 2) > 64))
-        return korb_raise(c, KORB_E_ARGUMENT, 0, "bit %s out of representable range", is_len ? "length" : "index");
-    *out = UINT64_MAX;
+        return korb_raise(c, KORB_E_ARGUMENT, 0, "bit %s out of representable range", is_len ? "length" : what);
+    *out = (uint64_t)korb_mp_get_ui(VAL2BIG(v)->z);
     return RESULT_OK(KORB_NIL);
 }
 /* The positional count and lsb_first: of a bit_* call (a trailing keyword Hash). */
@@ -1636,13 +1665,13 @@ static RESULT korb_str_bit_range(CTX *c, const korb_value range, uint64_t *const
     korb_value sv[1];
     sv[0] = range;
     *beg = 0;
-    if (VAL2RANGE(sv[0])->rbegin != KORB_NIL) CHECK(korb_str_bit_u64(c, VAL2RANGE(sv[0])->rbegin, false, beg));
+    if (VAL2RANGE(sv[0])->rbegin != KORB_NIL) CHECK(korb_str_bit_u64(c, VAL2RANGE(sv[0])->rbegin, false, &sv[0], beg));
     const korb_value e = VAL2RANGE(sv[0])->rend;
     *end_open = (e == KORB_NIL);
     *end_excl = 0;
     if (e != KORB_NIL) {
         uint64_t ev;
-        CHECK(korb_str_bit_u64(c, e, false, &ev));
+        CHECK(korb_str_bit_u64(c, e, false, &sv[0], &ev));
         *end_excl = (VAL2RANGE(sv[0])->exclude_end || ev == UINT64_MAX) ? ev : ev + 1;
     }
     return RESULT_OK(KORB_NIL);
@@ -1661,7 +1690,7 @@ static RESULT korb_str_bit_read(CTX *c, korb_value self, korb_slice a, const boo
     CHECK(korb_str_bit_split(c, a, &pos, &lsb));
     KORB_ARGC_CHECK(c, pos, 1, 1);
     uint64_t off;
-    CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 0), false, &off));
+    CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 0), false, NULL, &off));
     const KorbString *const s = VAL2STR(self);   /* after #to_int */
     if (off / 8 >= (uint64_t)s->len) return RESULT_OK(KORB_NIL);
     const bool on = ((unsigned char)korb_str_ptr(s)[off >> 3] & KORB_STR_BITMASK(off, lsb)) != 0;
@@ -1712,7 +1741,7 @@ static RESULT korb_m_str_bit_get(CTX *c, korb_value self, korb_slice a) {
     uint64_t beg = 0, len = 0, end_excl = 0;
     bool end_open = false;
     if (pos == 1 && !is_range) {
-        CHECK(korb_str_bit_u64(c, target, false, &beg));
+        CHECK(korb_str_bit_u64(c, target, false, NULL, &beg));
         const KorbString *const s = VAL2STR(self);   /* after #to_int */
         if (beg / 8 >= (uint64_t)s->len) return RESULT_OK(KORB_NIL);
         const bool on = ((unsigned char)korb_str_ptr(s)[beg >> 3] & KORB_STR_BITMASK(beg, lsb)) != 0;
@@ -1722,8 +1751,8 @@ static RESULT korb_m_str_bit_get(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(pos == 2)) return korb_raise(c, KORB_E_ARGUMENT, 0, "bit length not allowed with a Range");
         CHECK(korb_str_bit_range(c, target, &beg, &end_excl, &end_open));
     } else {
-        CHECK(korb_str_bit_u64(c, target, false, &beg));
-        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, &len));
+        CHECK(korb_str_bit_u64(c, target, false, NULL, &beg));
+        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, NULL, &len));
     }
     const KorbString *const s = VAL2STR(self);   /* after #to_int */
     const uint64_t total = (uint64_t)s->len * 8u;
@@ -1750,10 +1779,10 @@ static RESULT korb_str_bit_write(CTX *c, korb_value self, korb_slice a, const in
     uint64_t beg = 0, len = 0, end_excl = 0;
     bool end_open = false;
     if (pos == 1 && !is_range) {
-        CHECK(korb_str_bit_u64(c, target, false, &beg));
+        CHECK(korb_str_bit_u64(c, target, false, NULL, &beg));
         KORB_STR_MODIFY(c, self);
         KorbString *const s = VAL2STR(self);
-        if (beg / 8 >= (uint64_t)s->len) return korb_raise(c, KORB_E_INDEX, 0, "bit index out of range");
+        if (beg / 8 >= (uint64_t)s->len) return korb_raise(c, KORB_E_INDEX, 0, "bit offset %lu out of string", (unsigned long)beg);
         korb_str_bit_apply((unsigned char *)&korb_str_ptr_w(s)[beg >> 3], KORB_STR_BITMASK(beg, lsb), op);
         return RESULT_OK(self);
     }
@@ -1761,8 +1790,8 @@ static RESULT korb_str_bit_write(CTX *c, korb_value self, korb_slice a, const in
         if (UNLIKELY(pos == 2)) return korb_raise(c, KORB_E_ARGUMENT, 0, "bit length not allowed with a Range");
         CHECK(korb_str_bit_range(c, target, &beg, &end_excl, &end_open));
     } else {
-        CHECK(korb_str_bit_u64(c, target, false, &beg));
-        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, &len));
+        CHECK(korb_str_bit_u64(c, target, false, NULL, &beg));
+        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, NULL, &len));
     }
     KORB_STR_MODIFY(c, self);   /* even for an empty region */
     KorbString *const s = VAL2STR(self);
@@ -1772,7 +1801,11 @@ static RESULT korb_str_bit_write(CTX *c, korb_value self, korb_slice a, const in
         if (e < beg) e = beg;
         len = e - beg;
     }
-    if (beg > total || len > total - beg) return korb_raise(c, KORB_E_INDEX, 0, "bit range out of range");
+    if (beg > total || len > total - beg) {
+        if (is_range) return korb_str_bit_range_oos(c, KORB_SLICE_GET(a, 0));
+        if (beg > total) return korb_raise(c, KORB_E_INDEX, 0, "bit offset %lu out of string", (unsigned long)beg);
+        return korb_raise(c, KORB_E_INDEX, 0, "bit offset %lu with length %lu out of string", (unsigned long)beg, (unsigned long)len);
+    }
     if (len == 0) return RESULT_OK(self);
     unsigned char *const p = (unsigned char *)korb_str_ptr_w(s);
     const uint64_t last = beg + len - 1, fb = beg / 8, lb = last / 8;
@@ -1807,8 +1840,8 @@ static RESULT korb_m_str_bit_count(CTX *c, korb_value self, korb_slice a) {
     } else if (pos == 1) {
         return korb_raise(c, KORB_E_ARGUMENT, 0, "no bit length given");
     } else {
-        CHECK(korb_str_bit_u64(c, target, false, &beg));
-        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, &len));
+        CHECK(korb_str_bit_u64(c, target, false, NULL, &beg));
+        CHECK(korb_str_bit_u64(c, KORB_SLICE_GET(a, 1), true, NULL, &len));
     }
     const KorbString *const s = VAL2STR(self);   /* after #to_int */
     const uint64_t total = (uint64_t)s->len * 8u;
@@ -1884,22 +1917,25 @@ static void korb_sym_str_unbroken(const korb_value sv, const korb_slice a)
     if (KORB_SLICE_LEN(a) >= 1 && KORB_REGEXP_P(KORB_SLICE_GET(a, 0)) && KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv)))
         KORB_STR_ENC_SET(sv, KORB_ENC_BINARY);
 }
+static RESULT korb_sym_case_src(CTX *c, korb_value self);
+static RESULT korb_sym_case_intern(CTX *c, const korb_value str);/* CORUBY-LEGACY(m3): cursor-io */
+
 static RESULT korb_m_sym_slice(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[1];
-    const char *nm = korb_sym_name(c->vm, SYM2ID(self));
-    sv[0] = UNWRAP(korb_str_new(c, nm, (uint32_t)strlen(nm)));
-    korb_sym_str_unbroken(sv[0], a);
-    return korb_m_str_aref(c, sv[0], a);
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    CHECK((KORB_PUBLISH(c, slots), korb_sym_case_src(c, self)));
+    korb_sym_str_unbroken(slots[0], a);
+    return (KORB_PUBLISH(c, slots + 1), korb_m_str_aref(c, slots[0], a));
 }
-static RESULT korb_m_str_succ(CTX *c, korb_value self, korb_slice a);
+static RESULT korb_m_str_succ(CTX *c, korb_value self, korb_slice a);/* CORUBY-LEGACY(m3): cursor-io */
+
 static RESULT korb_m_sym_succ(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[1];
-    const char *nm = korb_sym_name(c->vm, SYM2ID(self));
-    sv[0] = UNWRAP(korb_str_new(c, nm, (uint32_t)strlen(nm)));
-    RESULT r = korb_m_str_succ(c, sv[0], a);   /* succ'd string */
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* coruby: koruby body, value stack as scratch */
+    CHECK((KORB_PUBLISH(c, slots), korb_sym_case_src(c, self)));
+    RESULT r = (KORB_PUBLISH(c, slots + 1), korb_m_str_succ(c, slots[0], a));   /* succ'd string */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    const KorbString *rs = VAL2STR(r.value);
-    return RESULT_OK(ID2SYM(korb_intern(c->vm, korb_str_ptr(rs), rs->len)));
+    return (KORB_PUBLISH(c, slots), korb_sym_case_intern(c, r.value));
 }
 static RESULT korb_m_str_swapcase(CTX *c, korb_value self, korb_slice a);/* CORUBY-LEGACY(m3): cursor-io */
 
@@ -2557,11 +2593,20 @@ static RESULT korb_m_enum_##name(CTX *c, korb_value self, korb_slice a,         
 ENUM_DELEGATE_BLK(group_by,    korb_m_ary_group_by)
 ENUM_DELEGATE_BLK(partition,   korb_m_ary_partition)
 ENUM_DELEGATE_BLK(minmax,      korb_m_ary_minmax)
-ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip)
-ENUM_DELEGATE_BLK(find_index,  korb_m_ary_find_index)
-ENUM_DELEGATE_BLK(chunk_while, korb_m_ary_chunk_while)
-ENUM_DELEGATE_BLK(slice_when,  korb_m_ary_slice_when)
+static RESULT korb_m_ary_zip_en(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    return korb_m_ary_zip_core(c, self, a, block, def_env, cself, true);
+}
+ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip_en)
 #undef ENUM_DELEGATE_BLK
+static RESULT korb_m_enum_find_index(CTX *c, korb_value self, korb_slice a,
+                                     NODE *block, korb_value *def_env, korb_value *cself) {
+    korb_value sv[1];
+    KORB_ARGC_CHECK_OPT1(c, KORB_SLICE_LEN(a));   /* Enumerable#find_index says "expected 1" */
+    RESULT av = korb_m_enum_to_a(c, self, a);
+    if (UNLIKELY(av.state != KORB_NORMAL)) return av;
+    sv[0] = av.value;
+    return korb_m_ary_find_index(c, sv[0], a, block, def_env, cself);
+}
 static RESULT korb_m_enum_tally(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[1];
     RESULT av = korb_m_enum_to_a(c, self, a);
