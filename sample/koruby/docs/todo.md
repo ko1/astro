@@ -8,7 +8,7 @@
 3. 【12/09 再レビュー済み ~/ruby/src/trials/2026-12-09-codex-h1-review/review.md、user「とりあえず問題は直してください」】codex 2 回目の指摘 1〜11:
    - [P1] 試作で入ったもの 2（.prof の先行削除・失敗後の公開）・3 のうち .prof 側の競合・4（.prof が P の写しで設定が変わると D が変わる）・5（実パス依存・chdir）・6（D を付ける本体の集合が段ごとに違う）・10（POOL=0 の前方宣言、推測）・11 の verbose の二重ロード → agent h1fix（試作の上で）
    - [P1] 1（残りの予算・no_inline の印が H に入らず、同じ H で SD の中身が焼く順で変わる。koruby は file=NULL で計画が効かない）→ agent budgetH（master の上で）
-   - [P1] 7（TracePoint を途中で有効にしても SD のベタの後続文に効かない、推測）→ agent tpseq（まず差分テスト）
+   - [P1] 7（TracePoint を途中で有効にしても SD のベタの後続文に効かない）→ 再現済み（2026-12-09 tpseq、AOT で :line が全部落ちる、interp は CRuby と 0 差）。tracepoint.c と実行時だけでは直せない、生成器 + 計画側の案が要る。差分テスト rubyharness t/hand/tp_seq_1209.rb、記録 ~/ruby/src/trials/2026-12-09-koruby-tp-seq/README.md
    - [P2] 9（共有 code store の互換性: mtime だけ、ABI・CPU・生成器の版を見ない）と 3 の code store 側の書き込み競合 → budgetH の後（runtime/astro_code_store.c が重なる）
    - [P3] 8（同じ形・名前の本体の観測が合流する）は粒度の問題として文書化、11 のリテラルの GC 走査（前回 4）は別
 4. 【12/09 済み（merge 2a46d1cbb）。POOL=0 の make test は pool と同じ（失敗 22635・timeout 3 とも一致、POOL=0 だけの失敗 0）、optcarrot AOT 3 回 59662、他サンプルのビルドも通る。残り: wasm のビルド・POOL=0 の STRESS・rubyspec は未確認】[P1][S] KORUBY_POOL=0 の警告 15 と AOT の module 本体 compile-miss。警告は 12/08 の korb_flink 型化で既に 0。compile-miss の原因はハッシュでなく loader-only の織り込み（_desc が無い）で、POOL=0 の node_head.h に `#undef ASTRO_NODEHEAD_POOL` を出して直した。記録 ~/ruby/src/trials/2026-12-09-koruby-pool0-fix/README.md
