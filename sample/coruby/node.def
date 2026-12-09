@@ -4618,7 +4618,7 @@ node_alias(CTX *c, NODE *n, korb_value *slots, korb_id newname, korb_id oldname,
     if (!KORB_CLASS_P(definee)) definee = slots[self_off];
     (void)n;
     korb_flink_stage_at(c, &slots[self_off + 1], line);   /* hand method_added this frame (see node_def) */
-    CHECK((KORB_PUBLISH(c, slots), korb_do_alias(c, definee, newname, oldname, &slots[self_off + 1], line)));
+    CHECK((KORB_PUBLISH(c, slots + self_off + 2), korb_do_alias(c, definee, newname, oldname, &slots[self_off + 1], line)));   /* keep the staged flink (self_off+1) below the published top */
     return RESULT_OK(KORB_NIL);                           /* the alias statement's value (alias_method answers the name) */
 }
 
