@@ -149,6 +149,8 @@ struct korb_ivgcache {
 #define KORB_IVG_ENTRIES 4
 #define KORB_IVG_MEGA   1u   /* a fifth shape came (walked each time): the profile's megamorphic mark */
 #define KORB_IVG_FROM_P 2u   /* filled from P: never written again, in H and baked as constants */
+/* an SD's constant copy of a P-filled cache (folds to 0 in the interp, where alt checks the flag itself) */
+#define KORB_IVG_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVG_FROM_P))
 #define KORB_SHAPE_NONE INT32_MIN   /* slot of an unused entry of a P-filled cache: the SD's test folds away */
 /* an operand the interp reads and writes and an SD bakes as of its binding (koruby_gen.rb COMPILED_TYPES) */
 #define COMPILED_CONST

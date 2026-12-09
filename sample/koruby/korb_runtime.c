@@ -29580,6 +29580,7 @@ korb_const_path_miss(CTX *c, korb_value *slots, uint32_t name, uint32_t line, in
 __attribute__((noinline)) korb_value
 korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *ic)
 {
+    if (ic && UNLIKELY(ic->flags & KORB_IVG_FROM_P)) ic = NULL;   /* the interp on a P-filled cache: read only */
     if (LIKELY(KORB_OBJECT_P(self))) {
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
