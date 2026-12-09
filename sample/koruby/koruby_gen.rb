@@ -361,7 +361,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # chain (node_seq) eats the C stack; without SRA it is a jmp
     def build_eval_dispatch
       return super if seq_op
-      c = !children_op && @operands.any? { it.child? || it.typed&.get } ? build_eval_dispatch_1 : super
+      c = !children_op && @operands.any? { it.child? || it.typed&.get || it.typed&.interp } ? build_eval_dispatch_1 : super
       return c unless @option.include?('@tailcall')
       c.sub(/^static __attribute__\(\(no_stack_protector\)\) /) { "#{$&}__attribute__((optimize(\"no-tree-sra\"))) " }
     end
@@ -395,6 +395,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
           "&n->u.#{@name}.#{op.name}"
         elsif op.node?
           op.dispatch_node_args(@name)
+        elsif op.typed&.interp
+          op.typed.interp
         elsif op.typed
           op.typed_value("n->u.#{@name}.#{op.name}")   # korb_lit: the field itself, or a read through the cell
         else
@@ -626,8 +628,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #   lazy:    a non-@framehdr node's SD passes a hole ref ({ref: param type, get: read macro, hole: argument}) and
       #            EVAL_<node>_H reads it at each use, so a hot path that never uses it never loads it
       #   label / dump: the bonsai label (:none) and DUMP's text
+      #   interp:  the interpreter's argument instead of the field (D that only SDs use: the interp never reads it)
+      #   sd_arg:  bind / nopool :custom: ->(node_name, field, pool) the C statements printing the SD's argument
+      #   hash_nz: the hash statement merges `hash` only when it is not 0 (a node without D keeps its H)
       TypeRule = Struct.new(:persist, :load, :hn, :field, :body, :get, :gc, :own, :bind, :hole, :nopool, :const, :hash,
-                            :frame_link, :lazy, :label, :dump, keyword_init: true)
+                            :frame_link, :lazy, :label, :dump, :interp, :sd_arg, :hash_nz, keyword_init: true)
       OPERAND_TYPES = {
         # an interned symbol ID (typedef uint32_t)
         'korb_id' => TypeRule.new(
@@ -684,11 +689,42 @@ class KorubyNodeDef < ASTroGen::NodeDef
           lazy:    { ref: 'korb_flink_ref', get: 'KORB_FLINK_GET', hole: 'KORB_FLINK_HOLE(%u)' },
           label:   :none,
           dump:    'fprintf(fp, "%lluULL", (unsigned long long)%{f});'),
+        # D of an ivar site (docs/profile_spec.md §13): up to 4 shapes, each bound by its ivar names (kept in P) to this
+        # run's shape id.  The slot is baked (in H), the id is a hole (KORUBY_POOL=0: read from the node); unused entries
+        # bake KORB_SHAPE_NONE so their tests fold away.  The interp passes none (it never reads D).
+        'korb_shapes' => TypeRule.new(
+          persist: 'fputs("KORB_SHAPES_NONE", fp);', load: "none: a run puts D on from the app's P (korb_prof_shapes)",
+          hn:      'korb_prof_shapes(w, n, &%{f});',
+          gc:      :none,
+          bind:    :custom, nopool: :custom,
+          sd_arg:  lambda { |node_name, f, pool|
+            fld = f.split('.').last
+            id = pool ? '"{HOLE_U32(%u), %d}, ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, _p[_k], -1)'
+                      : "\"{n->u.#{node_name}.#{fld}.e[%u].id, %d}, \", _k"
+            paths = (0...4).map { "\"u.#{node_name}.#{fld}.e[#{it}].id\"" }.join(', ')
+            <<~C.chomp
+                {
+                    static const char *const _p[KORB_IVG_ENTRIES] = {#{paths}}; (void)_p;
+                    fprintf(fp, "        (korb_shapes){{");
+                    for (unsigned _k = 0; _k < KORB_IVG_ENTRIES; _k++) {
+                        const int32_t _s = #{f}.e[_k].slot;
+                        if (_s == KORB_SHAPE_NONE) fprintf(fp, "{0, KORB_SHAPE_NONE}, ");
+                        else fprintf(fp, #{id}, _s);
+                    }
+                    fprintf(fp, "}}");
+                }
+            C
+          },
+          hash:    'korb_shapes_hash(&%{f})', hash_nz: true,
+          interp:  'KORB_SHAPES_NONE',
+          label:   :none,
+          dump:    'fputs("<shapes>", fp);'),
       }.freeze
       OPERAND_TYPES.each do |ty, r|
         %i[persist load hn gc bind nopool label dump].each { |k| raise "OPERAND_TYPES #{ty}: no #{k}" if r[k].nil? }
         raise "OPERAND_TYPES #{ty}: bind :hole needs hole" if r.bind == :hole && !r.hole
         raise "OPERAND_TYPES #{ty}: :const needs const and hash" if [r.bind, r.nopool].include?(:const) && !(r.const && r.hash)
+        raise "OPERAND_TYPES #{ty}: :custom needs sd_arg" if [r.bind, r.nopool].include?(:custom) && !r.sd_arg
       end
 
       # the length of a list-typed operand, from the node's other operands
@@ -727,6 +763,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def typed_hash_call(val)
         b = sd_binding
         return '0' if HOLE_BINDINGS.include?(b) || b == :node
+        return typed.hash.gsub('%{f}', val) if b == :custom && typed.hash
         raise "#{@owner&.name}.#{name}: #{@type} is bound as #{b.inspect} but has no hash" unless b == :const && typed.hash
         typed.hash.gsub('%{f}', val)
       end
@@ -736,6 +773,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
         f = "n->u.#{node_name}.#{self.name}"
         one = ->(h) { "    fprintf(fp, \"        #{h}\", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}\", -1));" }
         case sd_binding
+        when :custom
+          typed.sd_arg.(node_name, f, pool_mode?)
         when :node
           "    fprintf(fp, \"        #{typed_value(f)}\");"
         when :const
@@ -765,6 +804,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def eval_param
         return "#{typed.body} #{name}" if typed&.body
         super
+      end
+
+      def hash_stmt(node_name, kind)
+        return super unless typed&.hash_nz
+        "    { const node_hash_t _x = #{hash_call("n->u.#{node_name}.#{@name}", kind: kind)}; if (_x) h = hash_merge(h, _x); }"
       end
 
       def hash_call(val, kind: :horg)

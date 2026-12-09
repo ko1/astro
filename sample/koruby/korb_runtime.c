@@ -3699,6 +3699,8 @@ korb_shape_transition(struct korb_vm *vm, uint32_t shape, uint32_t sym)
     return child;
 }
 
+uint32_t korb_shape_child(struct korb_vm *const vm, const uint32_t shape, const uint32_t sym) { return korb_shape_transition(vm, shape, sym); }
+
 /* korb_shape_index is now an inline in node.h (folds into the SDs). */
 
 /* Direct-mapped (shape_id, sym) → slot cache for the *out-of-line* ivar
@@ -9921,7 +9923,7 @@ korb_class_def_method(CTX *c, korb_value klass, uint32_t mid, NODE *body, NODE *
         m->kind = KORB_METHOD_ATTR_R;
         m->attr_ivar = body->u.node_ivar_get.name;
         if (m->simple_entry != NULL) {   /* EXPERIMENT PGSITE: the entry is the ivar node, as attr_reader's — no frame, and a hinted site reads its shape cache */
-            NODE *const e = ALLOC_node_ivar_get(c->vm->node_arena, -1, m->attr_ivar);
+            NODE *const e = ALLOC_node_ivar_get(c->vm->node_arena, -1, m->attr_ivar, KORB_SHAPES_NONE);
             code_repo_add("attr_reader", e, true);
             korb_synth_node_ready(c->vm, e);
             m->simple_entry = e;
@@ -9959,7 +9961,7 @@ korb_class_def_attr(CTX *c, korb_value klass, uint32_t mid, uint32_t ivar_sym, i
      * (Struct setters 3.7x CRuby, ruby-bench structaset). */
     struct korb_node_unit *const pu = korb_node_unit_begin_owned(c->vm->node_arena, 0);   /* kept by this entry (korb_node_gc_method) */
     NODE *const entry = is_writer ? ALLOC_node_ivar_set(c->vm->node_arena, -2, ivar_sym, ALLOC_node_lvar_get(c->vm->node_arena, -1), 0)
-                                  : ALLOC_node_ivar_get(c->vm->node_arena, -1, ivar_sym);
+                                  : ALLOC_node_ivar_get(c->vm->node_arena, -1, ivar_sym, KORB_SHAPES_NONE);
     korb_node_unit_end(c->vm->node_arena, pu);
     code_repo_add(is_writer ? "attr_writer" : "attr_reader", entry, true);
     korb_synth_node_ready(c->vm, entry);
@@ -29580,17 +29582,22 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
     if (LIKELY(KORB_OBJECT_P(self))) {
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
-        /* miss → walk (railsbench's readers shared by several classes walked ~30M instructions an
-         * iteration with one entry); the new shape goes first, the one it held moves second */
-        const int32_t idx = korb_shape_index(c->vm, sh, name);
-        if (idx < 0) { ic->shape_id2 = sh; ic->slot2 = -1; return KORB_NIL; }
-        /* re-read (volatile): reusing the hit test's load would split its compare into a load + compare */
-        const uint32_t old = *(const volatile uint32_t *)&ic->shape_id;
-        if (old != KORB_IVC_CLASS) { ic->shape_id2 = old; ic->slot2 = ic->slot; }
-        ic->shape_id = sh; ic->slot = idx;
-        return korb_obj_iv(o)[idx];
+        int32_t idx;
+        if (sh == ic->shape_id3) idx = ic->slot3;
+        else if (sh == ic->shape_id4) idx = ic->slot4;
+        else {
+            /* a miss walks; the shape takes the first free entry, so the entries keep the order the shapes came in.
+             * Entry 0's hit (the node, attr_reader's send) reads its slot unchecked: never an absent one there */
+            idx = korb_shape_index_cached(c->vm, sh, name);
+            if (ic->shape_id == 0 && idx >= 0) { ic->shape_id = sh; ic->slot = idx; }
+            else if (ic->shape_id2 == 0) { ic->shape_id2 = sh; ic->slot2 = idx; }
+            else if (ic->shape_id3 == 0) { ic->shape_id3 = sh; ic->slot3 = idx; }
+            else if (ic->shape_id4 == 0) { ic->shape_id4 = sh; ic->slot4 = idx; }
+            else if (!ic->mega) ic->mega = 1;
+        }
+        return idx >= 0 ? korb_obj_iv(o)[idx] : KORB_NIL;
     }
-    if (KORB_CLASS_P(self)) {   /* the class's own @ivars: a pair of its side hash, remembered by position */
+    if (KORB_CLASS_P(self)) {   /* the class's own @ivars: a pair of its side hash, remembered by position (entry 0 when free) */
         const korb_value h = VAL2CLASS(self)->class_ivars;
         if (h == KORB_NIL) return KORB_NIL;
         const KorbHash *const hh = VAL2HASH(h);
@@ -29599,7 +29606,7 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
         if (LIKELY(ic->shape_id == KORB_IVC_CLASS && i < hh->len && kv[2 * i] == ID2SYM(name))) return kv[2 * i + 1];
         const int32_t idx = korb_hash_find_inl(hh, ID2SYM(name));
         if (idx < 0) return KORB_NIL;
-        ic->shape_id = KORB_IVC_CLASS; ic->slot = idx;
+        if (ic->shape_id == 0 || ic->shape_id == KORB_IVC_CLASS) { ic->shape_id = KORB_IVC_CLASS; ic->slot = idx; }
         return kv[2 * idx + 1];
     }
     if (AROH_IS_GC_OBJECT(self)) return korb_ivar_get(c, self, ID2SYM(name));   /* exc/container side storage (cold, no alloc) */

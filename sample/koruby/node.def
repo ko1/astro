@@ -5114,13 +5114,17 @@ node_self(CTX *c, NODE *n, korb_value *slots, int32_t self_off)
 }
 
 NODE_DEF @nogc
-node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, struct korb_ivgcache *ic@ref)
+node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, korb_shapes pd, struct korb_ivgcache *ic@ref)
 {
     (void)n;
     korb_value self = slots[self_off];
     if (LIKELY(KORB_OBJECT_P(self))) {
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
+        /* D (PGO): the shapes the profile saw, slots baked; the interp and a body without D pass none, which folds away */
+        for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++)
+            if (pd.e[k].slot != KORB_SHAPE_NONE && sh == pd.e[k].id)
+                return RESULT_OK(pd.e[k].slot >= 0 ? korb_obj_iv(o)[pd.e[k].slot] : KORB_NIL);
         /* shape inline cache: a hit guarantees the slot is valid for this layout. */
         if (LIKELY(sh == ic->shape_id)) return RESULT_OK(korb_obj_iv(o)[ic->slot]);
         if (sh == ic->shape_id2) return RESULT_OK(ic->slot2 >= 0 ? korb_obj_iv(o)[ic->slot2] : KORB_NIL);

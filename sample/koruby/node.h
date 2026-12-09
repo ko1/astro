@@ -133,14 +133,25 @@ struct korb_cvcache {
     int32_t    idx;
 };
 #define KORB_IVC_CLASS UINT32_MAX   /* never a real shape id: the receiver was a class (validated by the key at `slot`) */
-/* node_ivar_get's: two shapes (a reader shared by several classes, attr_reader's entry above all).  The second
- * entry also remembers a shape that has no such ivar (slot2 = -1: the read is nil) without a walk each time. */
+/* node_ivar_get's: four shapes in the order they came (no LRU, a hit writes nothing; a profile reads them as seen).
+ * slot -1: the shape has no such ivar (the read is nil; never in entry 0).  Entries 0-1 are tested in the node, 2-3 in
+ * korb_ivar_get_alt. */
 struct korb_ivgcache {
     uint32_t shape_id;   /* as korb_ivcache (or KORB_IVC_CLASS) */
     int32_t  slot;
-    uint32_t shape_id2;  /* the entry the last fill pushed out, or a shape without the ivar */
+    uint32_t shape_id2;  /* the second shape that came */
     int32_t  slot2;      /* -1: absent */
+    uint32_t shape_id3, shape_id4;
+    int32_t  slot3, slot4;
+    uint32_t mega;       /* a fifth shape came (walked each time): the profile's megamorphic mark */
 };
+#define KORB_IVG_ENTRIES 4
+/* D of an ivar site (docs/profile_spec.md §13): shapes a profile saw, each bound by its ivar names (P) to this run's shape id
+ * at bind time; `slot` is baked into the SD (in H), `id` is a hole (pool) or read from the node (KORUBY_POOL=0) */
+struct korb_shape_d { uint32_t id; int32_t slot; };
+#define KORB_SHAPE_NONE INT32_MIN   /* slot of an unused entry: the SD's test folds away */
+typedef struct korb_shapes { struct korb_shape_d e[KORB_IVG_ENTRIES]; } korb_shapes;
+#define KORB_SHAPES_NONE ((korb_shapes){{{0, KORB_SHAPE_NONE}, {0, KORB_SHAPE_NONE}, {0, KORB_SHAPE_NONE}, {0, KORB_SHAPE_NONE}}})
 
 /* Inline constant cache — embedded in const-read nodes via @ref.  The VM const
  * table is append-only, so a name's index is permanent once assigned; we cache
@@ -264,6 +275,9 @@ const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, stru
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
+void korb_prof_shapes(struct korb_prof_walk *w, struct Node *n, korb_shapes *d);
+node_hash_t korb_shapes_hash(const korb_shapes *d);
+uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_sym(struct korb_prof_walk *w, uint32_t id);

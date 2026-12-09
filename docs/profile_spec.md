@@ -287,6 +287,86 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 - 並行（複数スレッド）での更新の決まり。
 - 64 ビットの H の幅。
 
+## 13. ivar の shape（案、2026-12-09。user のレビュー前）
+
+user 2026-12-09「まず、PGO で shape どうするか fix してから」。koruby の試作は branch `worktree-agent-a4304be5015ba8ffe`、記録は `~/ruby/src/trials/2026-12-09-koruby-pgo-shape/README.md`。
+前提（`sample/koruby/docs/todo.md` の「見た値そのもの」の項）: プロファイルは inline cache（IC）の中身を読む。shape_id は走行ごとに作られた順の番号なので、そのまま D・H・SD に焼かない。koruby の shape は VM 全体で 1 本の木（root = 1、辺は足した ivar の名前）で、root からの ivar の名前の並びで一意に決まる。shape はクラスに依らない。
+
+### 13.1 (a) ivar の IC を 4 entries に
+
+- `struct korb_ivgcache`（node_ivar_get）: entry 0〜3 =（shape_id, slot）を来た順に入れる。**順番は不変**: 外れたら walk して空いている最初の entry に入れる。当たりで何も書かない（LRU なし）。4 つ埋まった後の 5 つ目からは毎回 walk（`korb_shape_index_cached`）で、`mega` に 1 を立てる（1 回だけ書く）。send の IC（ic4）と同じ規則。
+- slot = -1 は「その shape にはその ivar が無い」（読むと nil）。今の 2 entries 版の 2 つ目の使い方と同じ。
+- 速い道は変えない: node の中で見るのは今と同じ entry 0・1。entry 2・3 は外れの関数（`korb_ivar_get_alt`）で見る。
+- クラスの受け手（`KORB_IVC_CLASS`、クラスの ivar は hash の中）は entry 0 が空かクラスのときだけ entry 0 に入れる（オブジェクトの shape の並びを崩さない）。
+- 大きさ: 16 → 36 バイト（node_ivar_get のノードだけ。D の 32 バイトと合わせて +52）。
+- node_ivar_set / node_ivar_arith の IC（`korb_ivcache`、1 entry + 遷移元）は今回は変えない（13.6）。
+
+### 13.2 (b) 観測から D を作る規則
+
+- 集める走行（`--plain` + `KORUBY_PROFILE`）の終了時に、各 ivar の地点の IC を読む（`korb_prof_shapes` の RECORD）。P のスロットは地点ごとに 5 語: `[状態, digest × 4]`。状態 = visited（bit 0）| mega（bit 1）。digest = その shape の ivar の名前の並びのハッシュ（13.3）。クラスの受け手の entry は digest にしない（visited だけ立てる）。
+- 合わせ方（走行・ファイルをまたいで、§4 の結びの 5 語版）: digest の和集合（前からある方が先、重複は 1 つ）。5 種類以上になるか、どちらかが mega なら mega。visited は or。順番によらず集合と mega は同じ（並びは前からある方が先）。
+- D: visited かつ mega でない地点の digest（1〜4 個）。名前から今の走行の shape を引き（13.5）、ノードの名前の ivar の位置を slot にする。mega・未訪問・クラスだけの地点は D なし（今と同じ道）。
+- 「4 種類まで」で足りる割合: railsbench の ivar_get の実行の 95.1%、optcarrot は 99.8% が 1 種類（`~/ruby/src/trials/2026-12-09-koruby-pgo-next-count/`）。
+
+### 13.3 (c) D の形と P への保存
+
+- operand の型 `korb_shapes`（node.h: `struct korb_shape_d { uint32_t id; int32_t slot; }` × 4）を node_ivar_get に足す。扱いは型で決める（`koruby_gen.rb` の OPERAND_TYPES に 1 行）:
+
+| 欄 | korb_shapes |
+|---|---|
+| 保存（P） | shape は名前の並びで保存: スロットには digest、名前そのものは P の shapes 節（`shapes_off`、要素 = `digest u64, 名前の数 u32, バイト数 u32, 名前（NUL 区切り、root 側から）`、8 バイト境界）。P の形式は fmt 2・schema 2 |
+| 保存（--build の AST） | 持たない（`KORB_SHAPES_NONE`）。D は走るときにアプリの P から付ける |
+| H | slot の並びだけ（`korb_shapes_hash`、id は穴なので入れない）。D の無いノードは H に何も足さない（今の H と同じ値） |
+| SD（pool） | `(korb_shapes){{ {HOLE_U32(k), slot}, …, {0, KORB_SHAPE_NONE} }}`: id は穴、slot と「使わない entry」は定数 |
+| SD（KORUBY_POOL=0） | id はノードから読む（`n->u.node_ivar_get.pd.e[i].id`）、slot は定数（pool と同じ H・同じ形） |
+| interp | 渡さない（`KORB_SHAPES_NONE` の定数）。interp は D を読まない |
+| GC | なし（shape は VM の libc の表、消えない） |
+
+- digest が衝突しても誤動作しない: SD は「今の走行の shape_id と一致したら、その shape から求めた slot を読む」なので、別の名前の並びに解決しても、その shape の slot として正しい。
+
+### 13.4 (d) 焼いた SD の読み方
+
+```c
+for (k = 0; k < 4; k++)   /* 定数の回数、使わない entry は畳まれる */
+    if (pd.e[k].slot != KORB_SHAPE_NONE && sh == pd.e[k].id)
+        return pd.e[k].slot >= 0 ? iv[pd.e[k].slot] : nil;   /* slot は定数 */
+/* 外れ: 今の道（IC の entry 0・1 → korb_ivar_get_alt） */
+```
+
+- D の無い本体・interp では検査が全部畳まれ、今と同じ機械語になる（速い道に検査を足さない）。
+- D の近道は IC を読まない（IC への 2 段の load と slot の load が無くなり、比較 1 回と定数の位置の load）。外れたら今の道に落ちるので、プロファイルが外れても正しく遅くなるだけ。
+
+### 13.5 (e) 結ぶとき
+
+- D を付ける時点は今の PGO と同じ（焼く走行の終了時、走らせる走行の起動時・ロード時・`korb_synth_node_ready`）。その時点で、digest → 名前の並び → root から 1 つずつ `korb_shape_child`（無ければ作る）で今の走行の shape_id を求め、ノードの `pd` に書く。SD を結ぶ（eager / `KORUBY_BIND=lazy` の初回）ときは、穴の値をノードの `pd.e[i].id` から読む（今の穴の仕組みのまま）。lazy でも D はその前に付いている。
+- shape を前もって作るのは VM の表に数個増えるだけ（オブジェクトは作らない）。
+- 名前を引くのに `korb_intern` を使う（`korb_id` と同じく、名前で保存して結ぶときに番号へ）。
+
+### 13.6 (f) 書き込み（ivar_set）の地点
+
+- 試作では D を付けない（今のまま）。案: IC を 4 entries の（遷移元 shape, 遷移先 shape, slot）にして、D も同じ 3 つ組を名前の並び 2 本（遷移先 = 遷移元 + この ivar なので、遷移先の名前の並びだけで足りる: 遷移元 = 最後の 1 つを除いた並び、遷移しない書き込みは遷移元 = 遷移先）で保存。SD は `sh == from_k` なら（遷移するときは容量の検査 `slot < ivar_capa` を残して）`shape_id = to_k` と定数の slot に書く。凍結の検査（flags）は今のまま SD に残る。
+- ivar_set の近道の得は、今の entry 0 の当たり（遷移と書き込みを 1 回の比較にまとめてある）からは load 1〜2 個で、ivar_get より小さい見込み（測っていない）。
+
+### 13.7 (g) KORUBY_POOL=0
+
+- 穴が無いので SD は id をノードから読む（13.3 の表）。slot・使わない entry は pool と同じく定数なので、H は pool と同じ式。D の無いノードの SD は今と同じ。
+
+### 13.8 (h) 名前で引けない場合
+
+koruby で確かめたこと（`korb_runtime.c`）:
+- **too complex な shape は無い**（shape の数に上限が無く、木が伸びるだけ）。
+- **remove_instance_variable** は root から残りの名前で遷移し直す（`korb_shape_transition`）ので、結果も名前の並びで引ける普通の shape。
+- **freeze** は flags のビットで、shape を変えない（ivar_get には関係しない。ivar_set は今の flags の検査が残る）。
+- **無名のクラス・singleton** : shape はクラスに依らないので、名前で引ける（クラスの名前は要らない）。
+- **名前で引けないもの = D を付けない**: クラスの受け手（ivar は class_ivars の hash）、KorbObject 以外（Exception・String・Array などの ivar は脇の表、Struct / Data のメンバーは ivar でない）、即値。これらは IC でも shape の entry にならず、D に出てこない。
+- 名前の無い ID（`korb_intern` で作れない名前）は無い（ivar の名前はいつも `@…` の文字列）。
+
+### 13.9 未決
+
+- D の並び（来た順）を H に入れているので、同じ集合でも並びが違えば別の SD になる。並べ替える（digest 順）と並びの情報（先に来た = 多い、とは限らない）が消える。今は来た順。
+- ivar_set・ivar_arith（13.6）。send の地点の D（クラスを名前で、ic4 の entry 1〜3）も同じ形で足す。
+- mega の地点で 5 つ目以降を毎回 walk する費用（前の 2 entries の LRU より重くなる地点がありうる）。
+
 ---
 
 ## 付録 A: Codex の指摘の解説
