@@ -190,7 +190,7 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
          * collecting.  A block break / StopIteration stops the whole drive. */
         slots[2] = v;                                         /* root across the yield */
         uint32_t yn = 1;
-        if (sink->kind == 3 || sink->kind == 4) multi = false;   /* select / reject: the block gets the packed value (CRuby) */
+        multi &= (unsigned)(sink->kind - 3) > 1;              /* select / reject (3, 4) get the packed value (CRuby) */
         if (multi) {                                          /* re-spread so block arity rules apply */
             for (uint32_t i = 0; i < ac; i++) slots[3 + i] = korb_ary_ptr(VAL2ARY(slots[2]))[i];
             yn = ac;
