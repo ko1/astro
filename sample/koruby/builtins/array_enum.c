@@ -69,7 +69,8 @@ static RESULT korb_m_ary_sum(CTX *c, korb_value *slots, korb_ref self, korb_slic
         } else break;
     }
     /* finish_exact_sum */
-    if (n != 0) slots[0] = UNWRAP(korb_plus_slow(c, slots + 3, KORB_REF_AT(&slots[0]), LONG2FIX(n), 0));
+    if (n != 0 && FIXNUM_P(slots[0]) && FIXABLE(FIX2LONG(slots[0]) + n)) slots[0] = LONG2FIX(FIX2LONG(slots[0]) + n);   /* rb_fix_plus: a redefined Integer#+ is not asked */
+    else if (n != 0) slots[0] = UNWRAP(korb_plus_slow(c, slots + 3, KORB_REF_AT(&slots[0]), LONG2FIX(n), 0));
     if (slots[1] != KORB_UNDEF) slots[0] = UNWRAP(korb_plus_slow(c, slots + 3, KORB_REF_AT(&slots[1]), slots[0], 0));
     if (i == SELF_ARY->len) {
         if (init_float) return korb_plus_slow(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0], 0);
@@ -1490,7 +1491,7 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * elements are compared by hash first, and #eql? only when hashes match, like
  * CRuby's st_table), else the intrinsic value hash. */
 static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *out) {
-    if (!KORB_OBJECT_P(v)) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
+    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v)) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
     slots[0] = v;
     const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -1550,7 +1551,7 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (hashes[j] != he) continue;               /* hash mismatch → never call #eql? */
             const korb_value existing = korb_ary_ptr(d)[j];
             if (existing == slots[0]) { seen = true; break; }   /* identity short-circuit (CRuby rb_any_cmp), even when #eql? is non-reflexive */
-            if (korb_eq_needs_send(existing) || korb_eq_needs_send(slots[0])) {   /* same hash → e.eql?(existing) */
+            if (korb_eq_needs_send(existing) || korb_eq_needs_send(slots[0]) || korb_key_hash_redef_p(c->vm, slots[0])) {   /* same hash → e.eql?(existing) */
                 slots[1] = slots[0]; slots[2] = slots[0]; slots[3] = existing;
                 const RESULT r = korb_send_impl(c, slots + 4, eqm, 0, 1, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { ret = r; goto done; }

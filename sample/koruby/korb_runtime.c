@@ -3164,7 +3164,7 @@ korb_hash_find_ctx_h(CTX *c, korb_value *slots, korb_ref href, korb_value key, R
         }
         return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
     }
-    const bool cls_key = UNLIKELY(c->vm->sing_hash_redef) && KORB_CLASS_P(key);
+    const bool cls_key = korb_key_hash_redef_p(c->vm, key);
     if ((LIKELY(!korb_eq_needs_send(key)) && !cls_key) || UNLIKELY(korb_ary_sub_plain_key_p(c, key)))
         return korb_hash_find(VAL2HASH(KORB_REF_GET(href)), key);
     /* an object (or class) whose #hash and #eql? are still Kernel's: identity, as CRuby's rb_any_hash
@@ -3276,7 +3276,7 @@ korb_hash_find_ctx(CTX *c, korb_value *slots, korb_ref href, korb_value key, RES
 {
     const KorbHash *const h = VAL2HASH(KORB_REF_GET(href));
     if (LIKELY(!(h->head.flags & KORB_FL_CMP_BY_ID) && !korb_eq_needs_send(key) &&
-               !(UNLIKELY(c->vm->sing_hash_redef) && KORB_CLASS_P(key)))) {
+               !korb_key_hash_redef_p(c->vm, key))) {
         *out_err = RESULT_OK(KORB_NIL);
         return korb_hash_find_inl(h, key);
     }
@@ -8457,7 +8457,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
-    if (k->is_singleton && (mid == korb_intern_lit(vm, "hash", 4) || mid == korb_intern_lit(vm, "eql?", 4))) vm->sing_hash_redef = true;
+    if (k->is_singleton && (mid == korb_intern_lit(vm, "hash", 4) || mid == korb_intern_lit(vm, "eql?", 4))) vm->hash_key_redef |= KORB_HKR_SING;
     return m;
 }
 
@@ -9198,6 +9198,21 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     if (!vm->hash_aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_HASH) &&
         (mid == vm->mid_aref || mid == korb_intern_lit(vm, "default", 7)))   /* #default is what a miss calls */
         vm->hash_aref_redefined = true;
+    if (UNLIKELY(vm->boot_done) && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
+        (mid == vm->mid_hash || mid == vm->mid_eql) && !(vm->hash_key_redef & KORB_HKR_ARRAY)) {
+        vm->hash_key_redef |= KORB_HKR_ARRAY;
+        korb_ic_flush_all(vm); vm->method_serial++;   /* the C-hashed key paths read the flag only on their next fill */
+    }
+    if (UNLIKELY(vm->boot_done) && klass == korb_builtin_class_obj(vm, KORB_C_SYMBOL) && mid == korb_intern_lit(vm, "to_proc", 7)) {
+        vm->sym_to_proc_redef = true;
+        korb_ic_flush_all(vm); vm->method_serial++;   /* `&:sym` sites stop filling their caches (korb_blk_ic_find) */
+    }
+    if (UNLIKELY(vm->boot_done) && mid == korb_intern_lit(vm, "each", 4) &&
+        (klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) || klass == korb_builtin_class_obj(vm, KORB_C_HASH) ||
+         klass == korb_builtin_class_obj(vm, KORB_C_RANGE))) {
+        vm->core_each_redef = true;
+        korb_ic_flush_all(vm); vm->method_serial++;   /* sort_by & co. resolve again (korb_core_each_enum_method) */
+    }
     if (UNLIKELY(vm->boot_done) && KORB_CLASS_P(klass) && ((!vm->imm_to_ary_defined && mid == korb_intern_lit(vm, "to_ary", 6)) ||
                                                            (!vm->imm_to_str_defined && mid == korb_intern_lit(vm, "to_str", 6)))) {   /* a module may be included later */
         static const int imm[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE };
@@ -9249,7 +9264,7 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
         static const int cmp_classes[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_STRING, KORB_C_SYMBOL, KORB_C_ARRAY,
                                            KORB_C_RATIONAL, KORB_C_COMPLEX };
         for (size_t i = 0; i < sizeof(cmp_classes) / sizeof(cmp_classes[0]); i++)
-            if (klass == korb_builtin_class_obj(vm, cmp_classes[i])) { vm->cmp_redefined = true; break; }
+            if (klass == korb_builtin_class_obj(vm, cmp_classes[i])) { vm->cmp_redefined = true; korb_ic_flush_all(vm); vm->method_serial++; break; }   /* minmax_by resolves again (korb_core_each_enum_method) */
     }
     if (!vm->str_uminus_redefined && vm->boot_done && klass == korb_builtin_class_obj(vm, KORB_C_STRING) &&
         mid == korb_intern_lit(vm, "-@", 2))
@@ -10480,6 +10495,26 @@ korb_array_sub_enum_method(struct korb_vm *const vm, const korb_value klass, con
     *def = KORB_CLASS_P(edef) ? edef : o;
     return em;
 }
+/* Array / Hash whose #each a user redefined (vm->core_each_redef): what CRuby keeps on Enumerable goes
+ * through that #each too (enum.c's rb_block_call(obj, id_each)).  Not Range: most of its C versions send
+ * #each already, and Enumerable's would send it twice (sort_by) or where CRuby does not (sum). */
+static __attribute__((noinline, cold)) struct korb_method *
+korb_core_each_enum_method(struct korb_vm *const vm, const korb_value klass, const uint32_t mid,
+                           struct korb_method *const m, korb_value *const def)
+{
+    if (m->kind != KORB_METHOD_CFUNC && !m->core) return m;   /* the user's own Array#sort_by */
+    if (*def != korb_builtin_class_obj(vm, KORB_C_ARRAY) && *def != korb_builtin_class_obj(vm, KORB_C_HASH)) return m;
+    const struct korb_method *const ea = korb_class_find_method(klass, korb_intern_lit(vm, "each", 4), NULL);
+    const bool user_each = ea != NULL && ea->kind != KORB_METHOD_CFUNC && ea->kind != KORB_METHOD_BUILTIN && !ea->core;
+    if (!user_each && !(vm->cmp_redefined && mid == korb_intern_lit(vm, "minmax_by", 9))) return m;   /* enum.c minmax_by compares pairs by a sent <=> */
+    const korb_value o = korb_reflect_owner_vm(vm, *def, mid);
+    if (!KORB_CLASS_P(o) || o != korb_const_get(vm, korb_intern_lit(vm, "Enumerable", 10))) return m;
+    korb_value edef = KORB_NIL;
+    struct korb_method *const em = korb_mro_seg_find(o, mid, &edef, 0);
+    if (em == NULL || em->kind == KORB_METHOD_UNDEF) return m;
+    *def = KORB_CLASS_P(edef) ? edef : o;
+    return em;
+}
 #define KORB_MCACHE_N 4096u   /* direct-mapped, power of two */
 #if ARO_GC_HAS_PIN_SPACE
 /* Dead classes' addresses become reusable: first drop every cache keyed on a class address (cvcache keys on the
@@ -10588,6 +10623,8 @@ korb_mcache_fill(struct korb_vm *vm, struct korb_mcache_ent *e, korb_value klass
         m = korb_array_sub_enum_method(vm, klass, mid, m, &def);
     if (UNLIKELY(vm->reflect_owner_redef && m != NULL && KORB_CLASS_P(def)))
         m = korb_reflect_owner_redirect(vm, mid, m, &def);
+    if (UNLIKELY((vm->core_each_redef || vm->cmp_redefined) && m != NULL && KORB_CLASS_P(def)))
+        m = korb_core_each_enum_method(vm, klass, mid, m, &def);
     korb_mid_looked(vm, mid);
     korb_class_mark_looked(klass, mid);
     e->serial = vm->method_serial; e->klass = klass; e->mid = mid; e->m = m; e->def_class = def;
@@ -26922,7 +26959,11 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 1, 1);
     korb_value a0 = KORB_SLICE_GET(args, 0);
-    if (a0 == KORB_NIL && !(UNLIKELY(c->vm->imm_to_ary_defined) && korb_imm_class_has_conv(c, a0, false))) return korb_ary_new(c, slots, 0);
+    if (a0 == KORB_NIL && !(UNLIKELY(c->vm->imm_to_ary_defined) && korb_imm_class_has_conv(c, a0, false))) {
+        korb_value def = KORB_NIL;   /* a reopened nil.to_a answers (rb_Array's rb_check_to_array) */
+        const struct korb_method *const m = korb_find_method_c(c->vm, korb_builtin_class_obj(c->vm, KORB_C_NIL), korb_intern_lit(c->vm, "to_a", 4), &def);
+        if (m == NULL || m->kind == KORB_METHOD_CFUNC || m->kind == KORB_METHOD_BUILTIN || m->core) return korb_ary_new(c, slots, 0);
+    }
     if (KORB_ARRAY_P(a0)) return RESULT_OK(a0);
     slots[0] = a0;                                        /* root across to_ary/to_a dispatch + alloc */
     const uint32_t conv[2] = { korb_intern_lit(c->vm, "to_ary", 6), korb_intern_lit(c->vm, "to_a", 4) };

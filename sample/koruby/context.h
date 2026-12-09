@@ -1220,6 +1220,13 @@ static inline bool korb_eq_send_p_(bool redef, korb_value a, korb_value b) {
                       korb_str_sub_p(a) || korb_str_sub_p(b));
 }
 #define KORB_EQ_REDEF(c) ((c)->value_eq_redefined || (c)->basic_op_redefined)
+/* vm->hash_key_redef bits: whose #hash / #eql? a user reopened, so such a key is hashed by a send */
+#define KORB_HKR_SING  1u   /* some singleton: Class / Module keys */
+#define KORB_HKR_ARRAY 2u   /* Array itself: plain Array keys */
+static inline bool korb_key_hash_redef_bits(const unsigned f, const korb_value v) {
+    return ((f & KORB_HKR_SING) && KORB_CLASS_P(v)) || ((f & KORB_HKR_ARRAY) && KORB_ARRAY_P(v));
+}
+#define korb_key_hash_redef_p(vm, v) (UNLIKELY((vm)->hash_key_redef) && korb_key_hash_redef_bits((vm)->hash_key_redef, (v)))
 #define VAL2SET(v)         ((KorbSet *)(uintptr_t)KORB_SC(v))
 #define KORB_REGEXP_P(v)   (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_REGEXP)
 /* KorbRegexp::flags bit for an allocated-but-not-yet-#initialize'd payload (a
@@ -2020,7 +2027,9 @@ struct korb_vm {
      * (libc-side strings, no GC). */
     const char *cur_load_file;
     bool main_public;        /* a bare `public` at this file's top level: its later defs are public */
-    bool sing_hash_redef;    /* some singleton defines #hash / #eql?: Class/Module keys dispatch too */
+    uint8_t hash_key_redef;  /* KORB_HKR_*: Class/Module or Array keys dispatch #hash / #eql? too */
+    bool sym_to_proc_redef;  /* Symbol#to_proc reopened: a literal `&:sym` sends it (korb_symproc_redef_call) */
+    bool core_each_redef;    /* Array / Hash / Range#each reopened: their Enumerable methods go through it (korb_core_each_enum_method) */
     /* Same file, realpath'd when it was read: the CWD may move (Dir.chdir) and a
      * main script named relatively cannot be resolved again afterwards. */
     const char *cur_load_abs;
