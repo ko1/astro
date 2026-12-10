@@ -2661,7 +2661,7 @@ static RESULT korb_m_class_prepend(CTX *c, korb_value *slots, korb_ref self, kor
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);   /* fwd (below) */
 /* NameError "wrong constant name X" with #name = :X and #receiver = recv (CRuby's
  * rb_name_err_raise).  The name is interned before anything allocates. */
-static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value recv, const char *nm, uint32_t len) {
+static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value recv, const char *nm, uint32_t len, const bool as_str) {
     const uint32_t sym = korb_intern(c->vm, nm, len);
     const bool has_nul = memchr(nm, '\0', len) != NULL;   /* before any alloc: nm may be a movable String's bytes */
     slots[1] = recv;
@@ -2683,6 +2683,14 @@ static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value 
             }
         }
         korb_name_error_where(c, slots + 2, &slots[0], sym, slots[1]);
+        if (as_str) {   /* a String argument: #name is a String (CRuby), not the Symbol */
+            const uint32_t se = c->vm->sym_encs[sym];
+            const RESULT sr = korb_str_new(c, slots + 2, korb_sym_name(c->vm, sym), c->vm->sym_lens[sym]);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            slots[2] = sr.value;
+            KORB_STR_ENC_SET(slots[2], se == KORB_ENC_USASCII ? KORB_ENC_UTF8 : se);
+            korb_exc_ivar_set(c, slots + 3, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), slots[2]);
+        }
         r.value = slots[0];
     }
     return r;
@@ -2736,9 +2744,9 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
     const char *const cname = korb_sym_name(c->vm, id);   /* [A-Z][A-Za-z0-9_]* (or an uppercase non-ASCII head) */
     if (UNLIKELY(!korb_const_name_head_upper_enc(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id]) ||
                  c->vm->sym_lens[id] != strlen(cname)))   /* a NUL inside: UTF-16 / UTF-32 */
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname), !SYMBOL_P(KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(!korb_const_name_rest_ok(c->vm, cname, c->vm->sym_lens[id], c->vm->sym_encs[id])))   /* '=', '?', etc. */
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname), !SYMBOL_P(KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
         const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
         if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(att))
@@ -3178,14 +3186,14 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
     korb_value scope = KORB_REF_GET(self);
     if (!SYMBOL_P(name)) {
         if (UNLIKELY(nlen >= 2 && nm[nlen - 2] == ':' && nm[nlen - 1] == ':'))      /* "Kid::" / "::": the whole name is wrong */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen);
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, !SYMBOL_P(name));
         if (nlen >= 2 && nm[0] == ':' && nm[1] == ':') { nm += 2; nlen -= 2; scope = KORB_NIL; }
         for (;;) {
             uint32_t sep = 0;
             while (sep + 1 < nlen && !(nm[sep] == ':' && nm[sep + 1] == ':')) sep++;
             if (sep + 1 >= nlen) break;                    /* last segment */
             if (UNLIKELY(!korb_valid_const_name(vm, nm, sep, nenc)))
-                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep);
+                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep, !SYMBOL_P(name));
             const uint32_t ssym = korb_intern_enc(vm, nm, sep, nenc);
             /* a leading segment resolves as rb_const_get(_at) does: autoload, const_missing,
              * NameError "uninitialized constant X::Inner" (CRuby) */
@@ -3207,7 +3215,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         }
     }
     if (UNLIKELY(!korb_valid_const_name(vm, nm, nlen, nenc)))
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen);
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, !SYMBOL_P(name) && memmem(korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, "::", 2) != NULL);   /* an unscoped name is the Symbol (CRuby) */
     const uint32_t sym = SYMBOL_P(name) ? SYM2ID(name) : korb_intern_enc(vm, nm, nlen, nenc);
     const korb_value owner = scope;
     uint32_t idx = korb_const_index_owned(vm, sym, owner);
@@ -3370,7 +3378,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
     korb_value owner = (p != buf) ? KORB_NIL : KORB_REF_GET(self);           /* nil owner = top-level namespace */
     const bool leading_top = (p != buf);
     if (UNLIKELY(p >= end))
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf), !is_sym);
     korb_value result = KORB_NIL;
     bool first = true;
     while (p < end) {
@@ -3379,9 +3387,9 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
         if (UNLIKELY((q < end && q + 2 >= end) || clen == 0 || p[0] == ':'))   /* `String::` / `A::::Y` / `Inner:::Foo`: the whole name */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len);   /* len: a NUL stays in the name */
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len, !is_sym);   /* len: a NUL stays in the name */
         if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc)))   /* CRuby names the bad segment: "Inner::foo" → "foo" */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen);
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen, !is_sym && memmem(buf, len, "::", 2) != NULL);
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? sid : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */
@@ -3439,7 +3447,15 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
             RESULT nr = korb_raise(c, slots, KORB_E_NAME, 0, "uninitialized constant %.*s", (int)clen, buf + (p - buf));
             if (LIKELY(KORB_EXC_P(nr.value))) {           /* NameError#name = the missing constant symbol */
                 slots[0] = nr.value;
-                korb_exc_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(vm, "@__name", 7)), ID2SYM(cid));
+                korb_value nmv = ID2SYM(cid);
+                if (!is_sym && memmem(buf, len, "::", 2) != NULL) {   /* a scoped String argument: #name is the segment as a String (CRuby) */
+                    const RESULT sr = korb_str_new(c, slots + 1, p, clen);
+                    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                    KORB_STR_ENC_SET(sr.value, nenc == KORB_ENC_USASCII ? KORB_ENC_UTF8 : nenc);
+                    nmv = sr.value;
+                }
+                slots[1] = nmv;
+                korb_exc_ivar_set(c, slots + 2, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(vm, "@__name", 7)), slots[1]);
                 nr.value = slots[0];
             }
             return nr;
@@ -3587,7 +3603,7 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
         const uint32_t id = SYM2ID(name);
         const char *const sn = korb_sym_name(vm, id);      /* a Symbol name is atomic — validate the whole thing */
         if (UNLIKELY(!korb_valid_const_name(vm, sn, (uint32_t)strlen(sn), vm->sym_encs[id])))
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), sn, (uint32_t)strlen(sn));
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), sn, (uint32_t)strlen(sn), false);
         if (korb_autoload_owner(c, KORB_REF_GET(self), id, inherit) != KORB_NIL) return RESULT_OK(KORB_TRUE);
         return RESULT_OK(korb_const_defined_in(c, KORB_REF_GET(self), id, inherit, NULL) ? KORB_TRUE : KORB_FALSE);
     }
@@ -3604,17 +3620,17 @@ static RESULT korb_m_class_const_defined(CTX *c, korb_value *slots, korb_ref sel
         bool top = false;
         if (len >= 2 && p[0] == ':' && p[1] == ':') { p += 2; len -= 2; top = true; }
         if (len == 0 || (len >= 2 && p[len - 2] == ':' && p[len - 1] == ':'))   /* checked before any lookup (CRuby) */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len);
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len, true);
         slots[0] = top ? korb_builtin_class_obj(vm, KORB_C_OBJECT) : KORB_REF_GET(self);   /* the current namespace (rooted); a leading :: starts at Object */
         uint32_t seg = 0;
         for (uint32_t i = 0; i <= len; i++) {
             if (i != len && !(i + 1 < len && p[i] == ':' && p[i + 1] == ':')) continue;
             if (i == seg) {                               /* empty segment: at the end it is a bad name (CRuby) */
-                if (i == len) return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len);
+                if (i == len) return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nbuf, whole_len, true);
                 return RESULT_OK(KORB_FALSE);
             }
             if (UNLIKELY(!korb_valid_const_name(vm, p + seg, i - seg, nenc)))
-                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p + seg, (uint32_t)(i - seg));
+                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p + seg, (uint32_t)(i - seg), memmem(nbuf, whole_len, "::", 2) != NULL);
             const uint32_t sid = korb_intern_enc(vm, p + seg, i - seg, nenc);
             korb_value val = KORB_NIL;
             if (seg > 0 && !KORB_CLASS_P(slots[0]))       /* `Math::PI::Foo` */
