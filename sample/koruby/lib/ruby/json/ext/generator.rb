@@ -480,7 +480,7 @@ module JSON
 
           def buffer_initial_length_config(state, v) # :nodoc:
             unless Integer === v
-              raise TypeError, "wrong argument type #{v.nil? ? 'nil' : v.class} (expected Integer)"
+              raise TypeError, "wrong argument type #{Kernel.__cname(v)} (expected Integer)"
             end
             state.instance_variable_set(:@buffer_initial_length, v) if v > 0
           end

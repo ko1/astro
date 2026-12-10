@@ -61,7 +61,7 @@ class Thread
   def clone(freeze: nil) = ::Kernel.raise(TypeError, "allocator undefined for Thread")
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
   def self.kill(th)
-    raise TypeError, "wrong argument type #{th.nil? ? 'nil' : th.class} (expected VM/thread)" unless th.is_a?(Thread)
+    raise TypeError, "wrong argument type #{Kernel.__cname(th)} (expected VM/thread)" unless th.is_a?(Thread)
     th.kill
   end
   def group; __group || ThreadGroup::Default; end
@@ -106,7 +106,7 @@ class Thread
   def self.handle_interrupt(hash, &blk)
     raise ArgumentError, "block is needed" unless blk
     unless hash.is_a?(Hash)                  # rb_to_hash_type: anything else is a TypeError
-      raise TypeError, "no implicit conversion of #{hash.nil? ? 'nil' : hash.class} into Hash" unless hash.respond_to?(:to_hash)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(hash)} into Hash" unless hash.respond_to?(:to_hash)
       hash = hash.to_hash
     end
     hash.each do |k, v|
@@ -160,7 +160,7 @@ class Queue
       else
         raise TypeError, "can't convert #{enum.class} into Array" unless enum.respond_to?(:to_a)
         arr = enum.to_a
-        raise TypeError, "can't convert #{enum.class} into Array (#{enum.class}#to_a gives #{arr.class})" unless arr.is_a?(Array)
+        raise TypeError, "can't convert #{Kernel.__cname(enum)} into Array (#{Kernel.__cname(enum)}#to_a gives #{Kernel.__cname(arr)})" unless arr.is_a?(Array)
         @__items.concat(arr)
       end
     end
@@ -246,7 +246,7 @@ class SizedQueue < Queue
       raise TypeError, "no implicit conversion of #{v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer" unless v.respond_to?(:to_int)
       c = v
       v = v.to_int
-      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{v.class})" unless v.is_a?(Integer)
+      raise TypeError, "can't convert #{Kernel.__cname(c)} into Integer (#{Kernel.__cname(c)}#to_int gives #{Kernel.__cname(v)})" unless v.is_a?(Integer)
     end
     raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63
     v
@@ -1089,7 +1089,7 @@ class IO
       ev = args[0]
       raise TypeError, "no implicit conversion of nil into Integer" if ev.nil?
       ev = ev.to_int if !ev.is_a?(Integer) && ev.respond_to?(:to_int)
-      raise TypeError, "no implicit conversion of #{ev.class} into Integer" unless ev.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(ev)} into Integer" unless ev.is_a?(Integer)
       raise ArgumentError, "Events must be positive integer!" if ev <= 0
       return READABLE if (ev & READABLE) != 0 && __read_pending?   # io_wait_event: buffered bytes are readable now
       r = __wait_events(__io_poll(ev, args[1]), ev)
@@ -1243,7 +1243,7 @@ class ARGFClass
         name = @argv.shift
         name = name.to_path if !name.is_a?(String) && name.respond_to?(:to_path)
         name = name.to_str if !name.is_a?(String) && name.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{name.nil? ? 'nil' : name.class} into String" unless name.is_a?(String)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
         @current_name = name
         if name == "-"
           warn("Can't do inplace edit for stdio; skipping") if __inplace
@@ -2534,7 +2534,7 @@ class File
       return nil if o.is_a?(String) || !o.respond_to?(:to_io, true)
       r = o.to_io
       return nil if r.nil?
-      raise TypeError, "can't convert #{o.class} into IO (#{o.class}#to_io gives #{r.class})" unless IO === r
+      raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(r)})" unless IO === r
       r
     end
     def empty?(path) = (io = __chk_io(path)) ? io.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
@@ -2785,7 +2785,7 @@ module Process
     end
     __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
   end
-  def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))
+  def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{Kernel.__cname(title)} into String"))
   def self.getsid(pid = 0); __getsid(pid.nil? ? 0 : pid); end
   def self.warmup; true; end
   # waitall — 全子プロセスを回収して [[pid, status], ...] を返す
@@ -2881,7 +2881,7 @@ class Regexp
     return obj if obj.is_a?(Regexp)
     return nil unless obj.respond_to?(:to_regexp)
     r = obj.to_regexp
-    raise TypeError, "can't convert #{obj.class} into Regexp (#{obj.class}#to_regexp gives #{r.class})" unless r.is_a?(Regexp) || r.nil?
+    raise TypeError, "can't convert #{Kernel.__cname(obj)} into Regexp (#{Kernel.__cname(obj)}#to_regexp gives #{Kernel.__cname(r)})" unless r.is_a?(Regexp) || r.nil?
     r
   end
 end
@@ -3441,7 +3441,7 @@ class << ENV
   # empty nor contain "=" (setenv(3) rejects those).
   private def __env_name(k)
     unless k.is_a?(String)
-      raise TypeError, "no implicit conversion of #{k.nil? ? 'nil' : k.class} into String" unless k.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(k)} into String" unless k.respond_to?(:to_str)
       k = k.to_str
       raise TypeError, "no implicit conversion into String" unless k.is_a?(String)
     end
@@ -3450,7 +3450,7 @@ class << ENV
   end
   private def __env_value(v)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
     raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     s

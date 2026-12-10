@@ -81,10 +81,10 @@ class TracePoint
   end
 
   def self.__sym(e)
-    raise TypeError, "no implicit conversion of #{e.class} into Symbol" unless e.respond_to?(:to_sym)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(e)} into Symbol" unless e.respond_to?(:to_sym)
     s = e.to_sym
     return s if s.is_a?(Symbol)
-    raise TypeError, "can't convert #{e.class} into Symbol (#{e.class}#to_sym gives #{s.class})"
+    raise TypeError, "can't convert #{Kernel.__cname(e)} into Symbol (#{Kernel.__cname(e)}#to_sym gives #{Kernel.__cname(s)})"
   end
 
   def self.trace(*events, &block)
@@ -122,7 +122,7 @@ class TracePoint
       unless target_line.is_a?(Integer)
         target_line = target_line.to_int if target_line.respond_to?(:to_int)
         unless target_line.is_a?(Integer)
-          raise TypeError, "no implicit conversion of #{target_line.class} into Integer"
+          raise TypeError, "no implicit conversion of #{Kernel.__cname(target_line)} into Integer"
         end
       end
     end

@@ -106,7 +106,7 @@ module Psych
           src << chunk
         end
       else
-        raise TypeError, "no implicit conversion of #{yaml.class} into String"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(yaml)} into String"
       end
       enc = src.encoding
       return src if enc == Encoding::UTF_8 || enc == Encoding::BINARY || enc == Encoding::US_ASCII
@@ -146,25 +146,25 @@ module Psych
       return v if ::Integer === v
       return v.to_i if ::Float === v
       raise TypeError, "no implicit conversion from nil to integer" if v.nil?
-      raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into Integer" unless v.respond_to?(:to_int)
       v.to_int
     end
     # StringValue: a String or a #to_str
     private def __yaml_str v
       return v if ::String === v
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
       v.to_str
     end
     public
 
     def start_document version, tag_directives, implicit
       raise RuntimeError, "expected STREAM-START" if @events.empty?   # libyaml: a document before the stream start
-      raise TypeError, "wrong argument type #{version.nil? ? 'nil' : version.class} (expected Array)" unless ::Array === version
+      raise TypeError, "wrong argument type #{Kernel.__cname(version)} (expected Array)" unless ::Array === version
       version = [__yaml_int(version[0]), __yaml_int(version[1])] unless version.empty?
       if tag_directives                                    # psych_emitter's start_document: RTEST(tags)
         raise TypeError, "wrong argument type #{tag_directives.class} (expected Array)" unless ::Array === tag_directives
         tag_directives = tag_directives.map do |t|
-          raise TypeError, "wrong argument type #{t.nil? ? 'nil' : t.class} (expected Array)" unless ::Array === t
+          raise TypeError, "wrong argument type #{Kernel.__cname(t)} (expected Array)" unless ::Array === t
           raise RuntimeError, "tag tuple must be of length 2" if t.length < 2
           [__yaml_u8(__yaml_str(t[0])), __yaml_u8(__yaml_str(t[1]))]
         end

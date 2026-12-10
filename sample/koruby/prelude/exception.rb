@@ -1,4 +1,9 @@
 # Exception message helpers.
+module Kernel
+  # how a TypeError names a value (type_err_cname): nil / true / false by value, else its class
+  def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : v.class
+end
+
 class Exception
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
@@ -337,7 +342,7 @@ module Warning
   # call `super`.
   # A categorised warning is suppressed when its category flag is off (CRuby).
   def warn(msg, category: nil)
-    raise TypeError, "wrong argument type #{msg.nil? ? 'nil' : msg.class} (expected String)" unless String === msg
+    raise TypeError, "wrong argument type #{Kernel.__cname(msg)} (expected String)" unless String === msg
     raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{msg.encoding}" unless msg.encoding.ascii_compatible?
     return nil if category && HASH_GET__.bind_call(CATEGORIES__, Warning.__category!(category)).equal?(false)   # a non-Symbol / unknown one raises (CRuby)
     # #write, not #print: CRuby's rb_write_error_str writes, and a replacement
@@ -364,7 +369,7 @@ module Kernel
     prefix = nil
     unless uplevel.nil?
       unless uplevel.is_a?(Integer)
-        raise TypeError, "no implicit conversion of #{uplevel.nil? ? 'nil' : uplevel.class} into Integer" unless uplevel.respond_to?(:to_int)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(uplevel)} into Integer" unless uplevel.respond_to?(:to_int)
         uplevel = uplevel.to_int
         raise TypeError, "can't convert to Integer" unless uplevel.is_a?(Integer)
       end
@@ -379,7 +384,7 @@ module Kernel
       prefix = loc ? "#{loc.path}:#{loc.lineno}: warning: " : "warning: "
     end
     unless category.nil?
-      raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.respond_to?(:to_sym)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(category)} into Symbol" unless category.respond_to?(:to_sym)
       category = category.to_sym
       # the category gate lives here (CRuby): a disabled category never reaches
       # Warning.warn at all
@@ -503,7 +508,7 @@ class SystemCallError < StandardError
       errno.real.to_i
     else
       unless errno.respond_to?(:to_int)
-        raise TypeError, "no implicit conversion of #{errno.class} into Integer"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(errno)} into Integer"
       end
       errno.to_int
     end

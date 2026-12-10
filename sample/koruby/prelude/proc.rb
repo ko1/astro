@@ -2,7 +2,7 @@
 class Proc
   def self.__curry_arity(n)
     i = Integer.try_convert(n)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" if i.nil?
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" if i.nil?
     raise RangeError, "integer #{i} too big to convert to 'int'" if i > 2**31 - 1
     raise RangeError, "integer #{i} too small to convert to 'int'" if i < -2**31
     i

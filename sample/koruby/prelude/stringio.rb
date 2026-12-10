@@ -22,7 +22,7 @@ class StringIO
     @__null = null_dev
     unless string.is_a?(String)
       unless string.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{string.class} into String"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(string)} into String"
       end
       string = string.to_str
     end
@@ -40,7 +40,7 @@ class StringIO
       @int_mode__ = true      # an Integer mode never truncates on its own
     elsif !mode.nil? && !mode.is_a?(String)
       unless mode.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{mode.class} into String"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(mode)} into String"
       end
       mode = mode.to_str
     end
@@ -139,7 +139,7 @@ class StringIO
     @__w0 = @__writable if @__w0.nil?                       # the mode given at open; a frozen string only masks it
     @__closed_read = @__closed_write = true                 # CRuby clears the mode first, so a failed coercion leaves it closed
     unless s.is_a?(String)                     # #to_str-coercible, else TypeError
-      raise TypeError, "no implicit conversion of #{s.nil? ? 'nil' : s.class} into String" unless s.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(s)} into String" unless s.respond_to?(:to_str)
       s = s.to_str
       raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     end
@@ -211,7 +211,7 @@ class StringIO
     mode = args.length > 1 ? args[1] : nil
     # one non-String argument is converted with #to_strio, never #to_str (CRuby)
     if !other.is_a?(StringIO) && !other.is_a?(String) && mode.nil?
-      raise TypeError, "no implicit conversion of #{other.class} into String" unless other.respond_to?(:to_strio)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(other)} into String" unless other.respond_to?(:to_strio)
       other = other.to_strio
       unless other.is_a?(StringIO)
         raise TypeError, "can't convert to StringIO (#to_strio gives #{other.class})"
@@ -226,7 +226,7 @@ class StringIO
     else
       unless other.is_a?(String)
         unless other.respond_to?(:to_str)
-          raise TypeError, "no implicit conversion of #{other.class} into String"
+          raise TypeError, "no implicit conversion of #{Kernel.__cname(other)} into String"
         end
         other = other.to_str
       end
@@ -243,14 +243,14 @@ class StringIO
     return v if v.is_a?(Integer)
     raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into #{what || "Integer"}" unless v.respond_to?(:to_int)
     r = v.to_int
-    raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{r.class})" unless r.is_a?(Integer)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into Integer (#{Kernel.__cname(v)}#to_int gives #{Kernel.__cname(r)})" unless r.is_a?(Integer)
     r
   end
   def __to_str(v)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     r = v.to_str
-    raise TypeError, "can't convert #{v.class} into String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
     r
   end
   private :__to_int, :__to_str
@@ -408,7 +408,7 @@ class StringIO
       unless a.is_a?(Array)
         ary = a.respond_to?(:to_ary) ? a.to_ary : nil
         unless ary.nil? || ary.is_a?(Array)
-          raise TypeError, "can't convert #{a.class} into Array (#{a.class}#to_ary gives #{ary.class})"
+          raise TypeError, "can't convert #{Kernel.__cname(a)} into Array (#{Kernel.__cname(a)}#to_ary gives #{Kernel.__cname(ary)})"
         end
       end
       if ary
@@ -622,11 +622,11 @@ class StringIO
         sep = $/
       end
     elsif !sep.nil? && !sep.is_a?(String)
-      raise TypeError, "no implicit conversion of #{sep.class} into String" unless sep.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(sep)} into String" unless sep.respond_to?(:to_str)
       sep = sep.to_str
     end
     if !limit.nil? && !limit.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{limit.class} into Integer" unless limit.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(limit)} into Integer" unless limit.respond_to?(:to_int)
       limit = limit.to_int
     end
     limit = nil if limit && limit < 0               # a negative limit means "no limit"

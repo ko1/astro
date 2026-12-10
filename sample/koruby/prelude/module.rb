@@ -286,7 +286,7 @@ class Module
     return name if name.is_a?(Symbol)
     raise TypeError, "#{name.inspect} is not a symbol nor a string" unless name.is_a?(String) || name.respond_to?(:to_str)
     str = name.is_a?(String) ? name : name.to_str
-    raise TypeError, "can't convert #{name.class} into String (#{name.class}#to_str gives #{str.class})" unless str.is_a?(String)
+    raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(str)})" unless str.is_a?(String)
     str.to_sym
   end
 

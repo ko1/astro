@@ -24,7 +24,7 @@ module Coverage
     elsif opt == :all
       mode = { lines: true, branches: true, methods: true, eval: true }
     else
-      raise TypeError, "no implicit conversion of #{opt.nil? ? 'nil' : opt.class} into Hash" unless opt.respond_to?(:to_hash)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(opt)} into Hash" unless opt.respond_to?(:to_hash)
       h = opt.to_hash
       mode = {}
       %i[lines branches methods eval].each { |k| mode[k] = true if h[k] }
