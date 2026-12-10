@@ -3047,7 +3047,7 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
         }
         if (argc == 1 && KORB_ARRAY_P(base[0])) {                         /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(base[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
+            for (uint32_t i = 0; i < n && i < VAL2ARY(base[0])->len; i++) {   /* a #to_ary may shrink the array */
                 korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
                 if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {      /* rb_check_array_type: a wrong-typed #to_ary answer is its own TypeError */
                     korb_value ev = pr;
@@ -3124,7 +3124,7 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
             }
         } else if (argc == 1 && KORB_ARRAY_P(abase[0])) {  /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(abase[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
+            for (uint32_t i = 0; i < n && i < VAL2ARY(abase[0])->len; i++) {   /* a #to_ary may shrink the array */
                 korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
                 if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {
                     korb_value ev = pr;
