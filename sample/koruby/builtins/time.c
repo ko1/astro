@@ -33,6 +33,12 @@ static bool korb_parse_tz_offset(korb_value v, korb_sword_t *out, bool *utcish) 
     if (utcish) *utcish = false;
     if (FIXNUM_P(v))     { *out = FIX2LONG(v);                 return true; }
     if (KORB_FLOAT_P(v)) { *out = (korb_sword_t)korb_float_val(v); return true; }
+    if (KORB_BIGNUM_P(v)) {                                /* far past +-86400: the caller's range check raises "utc_offset out of range" */
+        korb_mp_t z; korb_to_mpz(v, z);
+        *out = korb_mp_sgn(z) < 0 ? -86400 : 86400;
+        korb_mp_clear(z);
+        return true;
+    }
     if (KORB_STRING_P(v)) {
         const KorbString *const s = VAL2STR(v);
         const char *const p = korb_str_ptr(s); const uint32_t n = s->len;
