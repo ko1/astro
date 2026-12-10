@@ -846,10 +846,8 @@ static off_t korb_io_seek_rep(KorbIORep *const rep, off_t off, int whence) {
  * BOM at OPEN time, so a plain binary read has to already be past it. */
 static bool korb_modestr_has_bom(const char *m)
 {
-    for (const char *p = m; *p; p++)
-        if ((p[0] == 'b' || p[0] == 'B') && (p[1] == 'o' || p[1] == 'O') &&
-            (p[2] == 'm' || p[2] == 'M') && p[3] == '|') return true;
-    return false;
+    const char *const colon = strchr(m, ':');             /* only the external-encoding field of "r:BOM|enc" counts ("r:xBOM|UTF-8" does not) */
+    return colon != NULL && strncasecmp(colon + 1, "bom|", 4) == 0;
 }
 /* → the errno of a failed close(2) (EBADF: someone else closed the descriptor), else 0 */
 static int korb_io_close_rep_fd(struct korb_vm *const vm, KorbIORep *const rep, const bool keep_fd) {
@@ -4342,11 +4340,12 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
         }
         if (UNLIKELY(korb_modestr_has_bom(modestr))) {   /* eat the BOM now, not on the first encoding query */
-            const char *bp = modestr;
-            while (*bp && strncasecmp(bp, "bom|", 4) != 0) bp++;
-            if (*bp) CHECK(korb_open_bom_warn(c, slots + 1, bp + 4, a.p + KORB_FLINK_OFF));
-            slots[1] = KORB_REF_GET(io);
-            CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
+            const char *const bp = strchr(modestr, ':') + 1;
+            CHECK(korb_open_bom_warn(c, slots + 1, bp + 4, a.p + KORB_FLINK_OFF));
+            if (strncasecmp(bp + 4, "utf-", 4) == 0) {   /* "BOM|bogus" / "BOM|ASCII-8BIT" / "BOM|": nonsense, no BOM is looked for (parse_mode_enc) */
+                slots[1] = KORB_REF_GET(io);
+                CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
+            }
         }
     }
     CHECK(korb_io_capture_default_internal(c, slots + 1, io));

@@ -174,6 +174,7 @@ class IO
       # "r:bom|utf-8": the BOM prefix only asks that a leading BOM be honoured
       bom = e.is_a?(String) && e.downcase.start_with?("bom|")
       e = e[4..-1] if bom
+      bom = false if bom && !e.downcase.start_with?("utf-")   # a BOM is only looked for with a UTF encoding
       ext = Encoding.__find_or_nil(e) if e && !e.empty? && e != "-"   # an unknown name was warned about at open
       int = Encoding.__find_or_nil(n) if n && !n.empty? && n != "-"
       if bom && (name = __io_bom_encoding)
@@ -191,8 +192,13 @@ class IO
     __resolve_enc
     ext = @__enc
     m = @__io_modestr.to_s
+    bad = ext && !ext.ascii_compatible?
+    if (i = m.index(":")) && (e = m[(i + 1)..-1].split(":", 2)[0]) && e.downcase.start_with?("bom|")
+      named = Encoding.__find_or_nil(e[4..-1])
+      bad = true if named && !named.ascii_compatible?   # the named encoding counts too: the BOM is only read afterwards
+    end
     readable = m.start_with?("r") || m.include?("+")
-    return if ext.nil? || ext.ascii_compatible? || @__enc2 || __io_binmode_raw? || !readable
+    return if !bad || @__enc2 || __io_binmode_raw? || !readable
     close
     raise ArgumentError, "ASCII incompatible encoding needs binmode"
   end
