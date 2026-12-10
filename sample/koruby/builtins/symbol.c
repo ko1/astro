@@ -311,8 +311,9 @@ static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value *slots, korb_ref self, k
     sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return korb_raise_bad_ivar_name(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), SYM2ID(sym));
-    if (UNLIKELY(!AROH_IS_GC_OBJECT(KORB_REF_GET(self)) || KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self))))
-        return korb_raise_frozen(c, slots, KORB_REF_GET(self));   /* nil, :sym, 1, Rational, Complex: always frozen */
+    if (UNLIKELY(!AROH_IS_GC_OBJECT(KORB_REF_GET(self)) || KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self)) ||
+                 korb_class_of(KORB_REF_GET(self)) == KORB_C_INTEGER || korb_class_of(KORB_REF_GET(self)) == KORB_C_FLOAT))
+        return korb_raise_frozen(c, slots, KORB_REF_GET(self));   /* nil, :sym, 1, 2**70, 1.5e300, Rational, Complex: always frozen */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     bool found;                                       /* true-remove from the shape / side hash */
     const korb_value old = korb_ivar_remove(c, KORB_REF_GET(self), sym, &found);

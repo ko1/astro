@@ -275,7 +275,7 @@ class SizedQueue < Queue
       while @__items.size >= @__max
         raise ThreadError, "queue full" if non_block
         if timeout
-          @__cond_full.wait(@__mutex, timeout)
+          @__cond_full.wait(@__mutex, timeout) if timeout >= 0   # a negative timeout does not wait (CRuby: nil)
           raise ClosedQueueError, "queue closed" if @__closed
           break if @__items.size < @__max
           break :timeout
@@ -2460,7 +2460,7 @@ class Object
   # The Method object for a singleton method, or NameError when the method is
   # not defined on the singleton class itself.
   def singleton_method(name)
-    sc = singleton_class
+    sc = begin; singleton_class; rescue TypeError; nil; end   # Integer / Float / Symbol have none: NameError below
     sym = name.to_sym
     m = begin
           method(sym)
@@ -2470,7 +2470,7 @@ class Object
     # nil/true/false answer #singleton_class with NilClass/TrueClass/FalseClass,
     # which are ordinary classes -- so they never own a singleton method, however
     # `def nil.foo` looks.  Without this the ancestor walk below accepts them.
-    if m && sc.singleton_class?
+    if m && sc && sc.singleton_class?
       # The singleton class *and* the modules included/prepended into it count; the
       # inherited part of the chain does not -- including a module prepended to a
       # superclass's singleton, which comes before that class in the ancestors.

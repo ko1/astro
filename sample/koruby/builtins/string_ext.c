@@ -2545,8 +2545,18 @@ static RESULT korb_str_pad(CTX *c, korb_value *slots, korb_ref self, korb_slice 
     const uint32_t left = mode == 1 ? (uint32_t)total_pad : mode == 2 ? (uint32_t)total_pad / 2 : 0;
     const uint32_t right = (uint32_t)total_pad - left;
     const char *pb = padstr ? korb_str_ptr(padstr) : " ";
-    const uint32_t pl = padstr ? padstr->len : 1;
-    const uint32_t penc = padstr ? KORB_STR_ENC(padv) : KORB_ENC_USASCII;
+    uint32_t pl = padstr ? padstr->len : 1;
+    uint32_t penc = padstr ? KORB_STR_ENC(padv) : KORB_ENC_USASCII;
+    char sp[4] = { ' ', 0, 0, 0 };
+    if (!padstr) {                                        /* the default " " is written in self's encoding (UTF-16LE: 20 00) */
+        bool be = false;
+        const uint32_t unit = korb_enc_fixed_unit(c->vm, renc, &be);
+        if (unit == 2 || unit == 4) {
+            memset(sp, 0, sizeof sp);
+            sp[be ? unit - 1 : 0] = ' ';
+            pb = sp; pl = unit; penc = renc;
+        }
+    }
     const size_t lb = korb_str_pad_bytes(c, penc, pb, pl, left), rb = korb_str_pad_bytes(c, penc, pb, pl, right);
     if (UNLIKELY(lb + s->len + rb > KORB_STR_CAPA_MAX)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "argument too big");
     const uint32_t olen = (uint32_t)(lb + s->len + rb);

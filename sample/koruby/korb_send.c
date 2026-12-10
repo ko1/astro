@@ -2098,6 +2098,26 @@ static RESULT korb_send_entry_direct(CTX *c, korb_value *slots, const struct kor
         }                                                                             \
     } while (0)
 
+/* Hash.new / Hash#initialize keywords: only capacity:, which CRuby NUM2LONGs and then ignores.
+ * *kwslot holds the keywords Hash (a caller slot, so it survives a #to_int). */
+RESULT
+korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uint32_t line)
+{
+    struct korb_vm *const vm = c->vm;
+    const korb_value cap_sym = ID2SYM(korb_intern_lit(vm, "capacity", 8));
+    for (uint32_t ki = 0; ki < VAL2HASH(*kwslot)->len; ki++) {
+        const korb_value key = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki];
+        if (key != cap_sym)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s%s",
+                              SYMBOL_P(key) ? ":" : "", SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
+        slots[0] = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki + 1];
+        CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
+        if (UNLIKELY(korb_big_over_long(slots[0]))) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");
+        if (UNLIKELY(!FIXNUM_P(slots[0]) && !KORB_FLOAT_P(slots[0]) && korb_class_of(slots[0]) != KORB_C_INTEGER))   /* what #to_int left that is no number */
+            return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Integer", korb_coerce_name(c, slots[0]));
+    }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
 /* Class#new: korb_send_impl_vis's cascade for builtin-backed and plain classes (every path returns). */
@@ -2591,14 +2611,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             uint32_t hargc = argc;
             if (hargc >= 1 && KORB_HASH_P(slots[-1]) &&
                 (((const AroObjectHeader *)(uintptr_t)slots[-1])->flags & KORB_FL_KWARGS)) {
-                const KorbHash *const kw = VAL2HASH(slots[-1]);       /* only capacity: (a sizing hint koruby has no use for) */
-                const korb_value cap_sym = ID2SYM(korb_intern_lit(vm, "capacity", 8));
-                for (uint32_t ki = 0; ki < kw->len; ki++) {
-                    const korb_value key = korb_hash_pairs(kw)[2 * ki];
-                    if (key != cap_sym)
-                        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s%s",
-                                          SYMBOL_P(key) ? ":" : "", SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
-                }
+                CHECK(korb_hash_init_kw_check(c, slots, &slots[-1], line));   /* only capacity: (a sizing hint koruby has no use for) */
                 hargc--;
             }
             if (hargc > 1) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %d, expected 0..1)", (int)hargc);

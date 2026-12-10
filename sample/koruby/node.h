@@ -1144,6 +1144,7 @@ void korb_reg_srcrange(struct korb_vm *vm, struct Node *node, uint32_t start_col
 bool korb_get_srcrange(const struct korb_vm *restrict vm, const struct Node *node,
                        uint32_t *restrict start_col, uint32_t *restrict end_line, uint32_t *restrict end_col);
 RESULT korb_coerce_to_int_pub(CTX *c, korb_value *slots, korb_value *v);
+RESULT korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, uint32_t line);   /* Hash.new / #initialize capacity: */
 RESULT korb_str_dup_pub(CTX *c, korb_value *slots, korb_value *src);
 RESULT korb_str_intern_sym(CTX *c, korb_value *slots, korb_value sv, uint32_t line);   /* builtins/string.c */
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);

@@ -1350,7 +1350,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
-        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { en += 4; o->bom = strncasecmp(en, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) CHECK(korb_open_enc_idx(c, slots + 1, colon + 1, link, &o->enc2)); }
         CHECK(korb_open_enc_idx(c, slots + 1, en, link, &o->enc));
@@ -1444,7 +1444,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     if (colon) {
         *colon = '\0';
         char *ename = colon + 1;
-        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
+        if (strncasecmp(ename, "BOM|", 4) == 0) { ename += 4; o->bom = strncasecmp(ename, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
         if (colon2) { *colon2 = '\0'; if (colon2[1]) CHECK(korb_open_enc_idx(c, slots, colon2 + 1, link, &o->enc2)); }
         if (*ename) CHECK(korb_open_enc_idx(c, slots, ename, link, &o->enc));

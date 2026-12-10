@@ -21516,7 +21516,7 @@ static bool
 korb_enc_unicode_p(const struct korb_vm *const vm, const uint32_t enc)
 {
     bool be;
-    return enc == KORB_ENC_UTF8 || korb_enc_fixed_unit(vm, enc, &be) != 0;
+    return enc == KORB_ENC_UTF8 || korb_enc_fixed_unit(vm, enc, &be) != 0 || korb_enc_is_utf8_family(vm, enc);   /* UTF8-MAC / CESU-8 / UTF8-DoCoMo: ONIGENC_IS_UNICODE */
 }
 
 /* One character at p for #inspect: byte length, plus the value the escape is

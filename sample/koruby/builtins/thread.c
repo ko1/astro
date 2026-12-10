@@ -74,6 +74,7 @@ korb_blop_deadline_in(struct korb_blop *b, double sec)
 {
     struct timespec now; korb_blop_now(&now);
     double whole = 0.0, frac = 0.0;
+    if (sec > 1e12) sec = 1e12;             /* (long)1e300 is UB; ~31000 years is "forever" for a deadline */
     frac = sec - (double)(long)sec; whole = (double)(long)sec;
     b->deadline.tv_sec  = now.tv_sec + (time_t)whole;
     b->deadline.tv_nsec = now.tv_nsec + (long)(frac * 1e9);
@@ -1289,11 +1290,21 @@ korb_m_thread_name_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         }
         const KorbString *const ns = VAL2STR(v);
+        if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v))))   /* before the NUL check: "ab" in UTF-16LE holds NULs */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding (%s)", korb_enc_name_of(c->vm, KORB_STR_ENC(v)));
         if (UNLIKELY(memchr(korb_str_ptr(ns), 0, ns->len) != NULL))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
     }
+    korb_value nm = v;                      /* CRuby keeps a frozen copy (rb_str_new_frozen); the answer of #name= is the argument */
+    if (v != KORB_NIL && !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_FROZEN)) {
+        slots[0] = v;
+        slots[1] = UNWRAP(korb_str_dup_pub(c, slots + 2, &slots[0]));
+        nm = slots[1];
+        ((AroObjectHeader *)(uintptr_t)nm)->flags |= KORB_FL_FROZEN;
+        v = slots[0];
+    }
     struct korb_thread *const t = VAL2THREAD(KORB_REF_GET(self))->rep;
-    t->name = v;
+    t->name = nm;
     KORB_THREAD_REP_WB(c, t);
     return RESULT_OK(v);
 }
@@ -2131,9 +2142,7 @@ korb_m_mutex_sleep(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     double sec = -1.0;                                 /* -1 = 無期限 (引数なし / nil) */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &sec));
-        if (UNLIKELY(sec < 0))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "time interval must not be negative");
+        CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &sec));   /* a negative raises there; +Infinity comes back as -1: wait for good */
     }
     CHECK(korb_mutex_unlock_core(c, slots, self));
     struct korb_blop b; memset(&b, 0, sizeof b);
