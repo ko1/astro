@@ -13,6 +13,12 @@
 //                              relocation carries k as its addend, in a form
 //                              the compiler cannot fold into another hole's
 //                              (see arch_x86_64.h for why that matters)
+//     ASTRO_ARCH_HOLE_IMM32(k) optional: the same for a hole whose value fits
+//                              32 unsigned bits, in a shorter form; the load
+//                              side must refuse a value that does not fit.
+//                              Not defined: such holes use ASTRO_ARCH_HOLE_IMM
+//     ASTRO_ARCH_HOLE_STORE32(k, lv)  optional: store a hole that fits the
+//                              backend's immediate-store form straight to lv
 //     ASTRO_ARCH_CFLAGS        flags the store must use for op/*.o so the
 //                              holes survive as relocations (no jump tables, ...)
 //
