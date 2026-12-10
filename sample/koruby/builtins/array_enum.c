@@ -210,14 +210,15 @@ static RESULT korb_cmp_block(CTX *c, korb_value *slots, korb_value lhs, korb_val
  * rooted array after the compare. */
 static RESULT korb_ary_minmax_blk(CTX *c, korb_value *slots, korb_ref self, int want,
                                   NODE *block, korb_value *def_env, korb_value *cself) {
-    uint32_t len = VAL2ARY(KORB_REF_GET(self))->len;
-    if (len == 0) return RESULT_OK(KORB_NIL);
-    slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[0];   /* best (rooted) */
-    for (uint32_t i = 1; i < len; i++) {
-        korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
+    /* CRuby re-reads the length each round and takes the element before the compare; slots[0] = best, slots[1] = e (both rooted) */
+    bool have = false;
+    slots[0] = KORB_NIL;
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {
+        slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
+        if (!have) { slots[0] = slots[1]; have = true; continue; }
         int cmp;
-        CHECK(korb_cmp_block(c, slots + 1, e, slots[0], block, def_env, cself, &cmp));
-        if (cmp == want) slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* re-read post-yield */
+        CHECK(korb_cmp_block(c, slots + 2, slots[1], slots[0], block, def_env, cself, &cmp));
+        if (cmp == want) slots[0] = slots[1];
     }
     return RESULT_OK(slots[0]);
 }
@@ -1826,7 +1827,13 @@ static RESULT korb_ary_filter(CTX *c, korb_value *slots, korb_ref self, NODE *bl
         slots[0] = e;                                       /* root e across the yield */
         RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (KORB_TRUTHY(r.value) == keep) CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+        if (KORB_TRUTHY(r.value) == keep) {
+            if (keep) {                                     /* rb_ary_select pushes rb_ary_elt(ary, i), read again after the block (nil past the end) */
+                const KorbArray *const cur = SELF_ARY;
+                slots[0] = i < cur->len ? korb_ary_ptr(cur)[i] : KORB_NIL;
+            }
+            CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+        }
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
@@ -1950,16 +1957,19 @@ static RESULT korb_m_ary_index(CTX *c, korb_value *slots, korb_ref self, korb_sl
 
 static RESULT korb_m_ary_take_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     (void)a; ARY_REQUIRE_BLOCK("Array#take_while");
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
-    for (uint32_t i = 0; ; i++) {
+    uint32_t n = 0;
+    for (;; n++) {
         const KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
-        if (i >= ary->len) break;
-        slots[0] = korb_ary_ptr(ary)[i];
+        if (n >= ary->len) break;
+        slots[0] = korb_ary_ptr(ary)[n];
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (!KORB_TRUTHY(r.value)) break;
-        CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
     }
+    /* CRuby: rb_ary_take(ary, i), the first i elements of the array as it is now (the block may have changed it) */
+    if (n > VAL2ARY(KORB_REF_GET(self))->len) n = VAL2ARY(KORB_REF_GET(self))->len;
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, n)));
+    for (uint32_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_ary_drop_while(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
@@ -2039,30 +2049,15 @@ static bool korb_bsearch_num_sign(korb_value rv, int *const sign) {
 
 /* bsearch: find-minimum (boolean block) or find-any (Integer block). Returns the
  * matching element, or nil. Array must be sorted for meaningful results. */
+static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);
+/* CRuby: rb_ary_entry(ary, bsearch_index): the hit is re-read after the block ran (it may have changed the array) */
 static RESULT korb_m_ary_bsearch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     if (UNLIKELY(block == NULL)) return korb_ary_to_enum_unsized(c, slots, self, "bsearch", a);   /* CRuby: no size fn */
-    uint32_t lo = 0, hi = VAL2ARY(KORB_REF_GET(self))->len;
-    slots[1] = KORB_NIL; bool have = false;               /* the last hit, parked: each yield may GC */
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[mid];
-        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, captured_self);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        korb_value rv = r.value;
-        int cmp;
-        if (rv == KORB_TRUE || rv == KORB_FALSE || rv == KORB_NIL) {   /* find-minimum */
-            if (KORB_TRUTHY(rv)) { slots[1] = slots[0]; have = true; hi = mid; }
-            else lo = mid + 1;
-        } else if (korb_bsearch_num_sign(rv, &cmp)) {                  /* find-any (numeric) */
-            if (UNLIKELY(cmp == 2)) return korb_raise_cmperr(c, slots + 2, 0, rv, LONG2FIX(0), false);
-            if (cmp == 0) return RESULT_OK(slots[0]);
-            else if (cmp < 0) hi = mid;
-            else lo = mid + 1;
-        } else {
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, rv));
-        }
-    }
-    return RESULT_OK(have ? slots[1] : KORB_NIL);
+    const RESULT r = korb_m_ary_bsearch_index(c, slots, self, a, block, def_env, captured_self);
+    if (UNLIKELY(r.state != KORB_NORMAL) || r.value == KORB_NIL) return r;
+    const KorbArray *const ary = VAL2ARY(KORB_REF_GET(self));
+    const uint32_t i = (uint32_t)FIX2LONG(r.value);
+    return RESULT_OK(i < ary->len ? korb_ary_ptr(ary)[i] : KORB_NIL);
 }
 
 static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
@@ -2071,7 +2066,7 @@ static RESULT korb_m_ary_bsearch_index(CTX *c, korb_value *slots, korb_ref self,
     uint32_t found = 0; bool have = false;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[mid];
+        slots[0] = mid < VAL2ARY(KORB_REF_GET(self))->len ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[mid] : KORB_NIL;   /* rb_ary_entry */
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         korb_value rv = r.value;
