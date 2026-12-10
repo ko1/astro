@@ -267,7 +267,7 @@ static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return korb_ary_minmax(c, slots, self,  1);
 }
 /* parse.c lowers a literal `[x, y].max` / `.min` (CRuby's opt_newarray_send) to BasicObject#__nmax / __nmin(x, y).
- * An Array#max / #min the program redefined is called on a real Array, as vm_opt_newarray_max's else branch does. */
+ * An Array#max / #min the program redefined or refined is called on a real Array, as vm_opt_newarray_max's else branch does. */
 static RESULT korb_newarray_minmax(CTX *c, korb_value *slots, korb_slice args, const int want) {
     const uint32_t n = KORB_SLICE_LEN(args);
     const uint32_t mid = want > 0 ? korb_intern_lit(c->vm, "max", 3) : korb_intern_lit(c->vm, "min", 3);
@@ -275,7 +275,7 @@ static RESULT korb_newarray_minmax(CTX *c, korb_value *slots, korb_slice args, c
     slots[n] = UNWRAP(korb_ary_new_vals(c, slots + n, n));   /* the n values staged at slots[0..n-1] */
     const korb_value k = korb_dispatch_class(c, slots[n]);
     const struct korb_method *const m = KORB_CLASS_P(k) ? korb_class_find_method(k, mid, NULL) : NULL;
-    if (m != NULL && m->kind == KORB_METHOD_CFUNC && m->rbfn == (want > 0 ? korb_m_ary_max : korb_m_ary_min))
+    if (c->refinements == KORB_NIL && m != NULL && m->kind == KORB_METHOD_CFUNC && m->rbfn == (want > 0 ? korb_m_ary_max : korb_m_ary_min))
         return korb_ary_minmax_x(c, slots + n + 1, KORB_REF_AT(&slots[n]), want, true);
     slots[0] = slots[n];
     return korb_send(c, slots + 1, mid, 0, 0);
