@@ -122,6 +122,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
+    # %{op:<type>} in an hn statement: the field of this node's one operand of that type (paired by type, not by node)
+    def prof_sibling(s) = s.gsub(/%\{op:([^}]+)\}/) do
+      ty = $1
+      sib = @operands.select { it.type == ty }
+      raise "#{@name}: #{s} needs one #{ty} operand, has #{sib.size}" unless sib.size == 1
+      "n->u.#{@name}.#{sib[0].name}"
+    end
+
     # the typed operands' names go into Hn (OPERAND_TYPES prof)
     def build_prof_func
       lines = @operands.filter_map do |op|
@@ -136,8 +144,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
           "    korb_prof_count_child(w, #{fld});"
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
+        elsif op.compiled_const?
+          "    #{prof_sibling(op.compiled_c(:hn, fld))}"
         elsif op.typed
-          (pr = op.typed_c(:hn, fld, @name)) && "    #{pr}"
+          (pr = op.typed_c(:hn, fld, @name)) && "    #{prof_sibling(pr)}"
         end
       end
       <<~C
@@ -605,7 +615,47 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
         @count_profile = name.end_with?('@count_profile')
         name = name.sub(/@count_profile$/, '') if @count_profile
+        @compiled_const = type.match?(/\bCOMPILED_CONST\b/)
+        type = type.sub(/\bCOMPILED_CONST\s+/, '') if @compiled_const
         super(type, name)
+        raise "#{name}: COMPILED_CONST needs @ref and a COMPILED_TYPES row (#{@type})" if @compiled_const && !(ref? && COMPILED_TYPES[@type])
+      end
+
+      # ---- `COMPILED_CONST T *x@ref` (docs/profile_spec.md §13, user 2026-12-10): the interp reads and writes the node's
+      # cache; an SD bound while `on` holds gets a constant copy of it, otherwise the cache as any @ref.  By type:
+      #   on:     C condition on the field %{f}: the copy is in force (a cache filled from P, never written again)
+      #   hash:   H's part, 0 when not on (the body keeps its H)
+      #   hn:     the profile walk's statement (%{op:<type>} as OPERAND_TYPES' hn)
+      #   holes:  the copy's fields that differ per run (pool: holes, KORUBY_POOL=0: read from the node), each paired with
+      #   consts: the fields baked as numbers (in H); a pair whose const is `unused` is not tested (its hole field is 0)
+      #   fixed:  the other fields' values
+      COMPILED_TYPES = {
+        'struct korb_ivgcache *' => {
+          on: '(%{f}.flags & KORB_IVG_FROM_P)', hash: 'korb_ivg_hash(&%{f})',
+          hn: 'korb_prof_ivg(w, &%{f}, %{op:korb_id});',
+          holes: %w[shape_id shape_id2 shape_id3 shape_id4], consts: %w[slot slot2 slot3 slot4], unused: 'KORB_SHAPE_NONE',
+          fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
+      }.freeze
+      def compiled_const? = @compiled_const
+      def compiled = COMPILED_TYPES[@type]
+      def compiled_c(key, f) = compiled[key].gsub('%{f}', f)
+
+      # the SD's argument: the constant copy when `on`, else what any @ref of the type passes
+      def compiled_arg(node_name)
+        @compiled_inner = true
+        _, other = build_specializer(node_name)
+        @compiled_inner = false
+        r = compiled
+        f = "n->u.#{node_name}.#{self.name}"
+        st = @type.sub(/\s*\*\s*\z/, '')
+        lines = ["        fprintf(fp, \"        &(#{st}){\");"]
+        r[:holes].zip(r[:consts]).each do |h, k|
+          id = pool_mode? ? ["HOLE_U32(%u)", "astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1), "] : ["#{f}.#{h}", '']
+          lines << "        if (#{f}.#{k} == #{r[:unused]}) fprintf(fp, \".#{h} = 0, .#{k} = #{r[:unused]}, \");"
+          lines << "        else fprintf(fp, \".#{h} = #{id[0]}, .#{k} = %d, \", #{id[1]}(int)#{f}.#{k});"
+        end
+        lines << "        fprintf(fp, \"#{r[:fixed].map { |k, v| ".#{k} = #{v}" }.join(', ')}}\");"
+        "    if #{compiled_c(:on, f)} {\n#{lines.join("\n")}\n    } else {\n#{other}\n    }"
       end
 
       # ---- Operand types that decide their own handling (todo.md, user 2026-12-08 「型でわける」) ----
@@ -767,6 +817,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
         super
       end
 
+      def hash_stmt(node_name, kind)
+        return super unless compiled_const?
+        "    { const node_hash_t _x = #{compiled_c(:hash, "n->u.#{node_name}.#{@name}")}; if (_x) h = hash_merge(h, _x); }"
+      end
+
       def hash_call(val, kind: :horg)
         return '0' if tyhint?   # merged by build_hash_func only when D set it
         return typed_hash_call(val) if typed   # out of the hash unless sd_binding bakes it
@@ -808,6 +863,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def build_specializer(name)
+        return nil, compiled_arg(name) if compiled_const? && !@compiled_inner
         return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{hint_fn}(n));" if tyhint?
         return nil, typed_hole_arg(name) if typed
         # Bare korb_value operand (node_lit): Symbol literals are per-process

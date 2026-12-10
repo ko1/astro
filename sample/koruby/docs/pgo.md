@@ -26,6 +26,7 @@ KORUBY_PROFILE=p.prof ./koruby --pg-compile app.rb
 - `KORUBY_PROFILE` にアプリの P 自身（`app.rb.prof`）を指定してもよい: `--pg-compile` は起動時に読んでおき、焼いた後で置き換える。ただし `--plain` で集め直すと設定の無い P に戻るので、焼き直すまで D は付かない（AOT の SD で走る）。集める先は別の名前にするのを勧める。
 - `--build`（単体の実行ファイル）は当面 **AOT のみ**（PGO は入らない。アプリの P も読まない）。
 - `-e`・標準入力は P を読まず書かない（`KORUBY_PROF_FILE` があればそれを使う）。
+- P の形式（`korb_prof.c` の `KORB_PROF_FMT` / `KORB_PROF_SCHEMA`、2026-12-09 に ivar の地点の shape を足して 2 に）が変わると、前の形式の P は読まない。集める走行は、同じアプリの前の形式の P を読まずに今の走行の分だけで書き直す（stderr に `this app's in another format, collected afresh`）。別のアプリの P は書き換えない（`another app's or version's, not overwritten`）。前の形式のアプリの P（`app.rb.prof`）も読まないので、焼き直すまで D は付かない（`--compiled-only` + `ASTRO_AOT_STRICT=1` では compile-miss で止まる）。
 
 ## 環境変数
 

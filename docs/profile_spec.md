@@ -287,7 +287,7 @@ ASTroGen が持つのは小さな共通部分だけ。値の分類と検査は�
 - 並行（複数スレッド）での更新の決まり。
 - 64 ビットの H の幅。
 
-## 13. ivar の shape: IC そのものを `COMPILED_CONST` で焼く（案、2026-12-10。試作前）
+## 13. ivar の shape: IC そのものを `COMPILED_CONST` で焼く（2026-12-10 実装、branch pgo-cc）
 
 経緯: 第 1 案（D 用の別の operand `korb_shapes pd` をノードに足す）は branch `worktree-agent-a4304be5015ba8ffe` に試作があり、その §13 に書いてある（比較の基準として残す）。user 2026-12-09 夜「struct korb_ivgcache きれいなのはこれを直接使うことかなあ。インタプリタだと mutable だし、SD だと定数になる」で作り直す。名前は user 2026-12-10「COMPILED_CONST はいい気がする」。記録は `~/ruby/src/trials/2026-12-09-koruby-pgo-shape/README.md` の「設計の作り直しの決定」。
 
@@ -317,6 +317,8 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 
 ### 13.3 焼いた SD の中では IC を読むだけ
 
+実装（1d2a64937）: `flags` は 0 / `KORB_IVG_MEGA` / `KORB_IVG_FROM_P` のどれか 1 つ。SD の写しでは `flags` が定数なので、node.def の外れの道は `KORB_IVG_BAKED(ic)`（`__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVG_FROM_P)`、node.h）で読むだけの `korb_ivar_get_ro(c, self, name)` を呼び、それ以外（interp・普通の AOT）は第 1 案と同じ入口の `korb_ivar_get_alt(c, self, name, ic)` を呼ぶ。interp で P から埋めた IC に来た外れは、alt の中の walk とクラスの道で `flags == KORB_IVG_FROM_P` なら書かない（入口で印を読むと外れ 1 回 +4〜6 命令だったので、入口には足さない）。下の「書かない入口の作り方（案）」は試作前の案で、この形に置き換わった。
+
 - user 2026-12-09「てっきり、焼いたらインラインキャッシュしない(read only) かと思った」→「じゃあそれでいっか」。
 - SD の外れは runtime の関数に任せる。グローバルな表の引き方は SD に焼かない（user 2026-12-09「グローバルな表を引くのは、焼かないでいいでしょう(runtime 側の関数に任せる）」）。
 - 書かない入口の作り方（案）: 生成器が `COMPILED_CONST` の operand ごとに「定数の写しか」を表す定数（interp と空の IC の SD では false、写しの SD では true）を EVAL に渡す。本体は外れの関数を `korb_ivar_get_alt(c, self, name, ro ? NULL : ic)` と呼び、IC が NULL なら書かずに `korb_shidx_cache`（(shape_id, 名前) → slot の 4096 枠の表、`korb_runtime.c`）を引くだけにする。`ro` は定数なので、どちらの経路でも分岐は畳まれる。
@@ -331,6 +333,8 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 
 ### 13.5 H・穴・IC がずれない決まり
 
+実装: P から埋めた IC（`KORB_IVG_FROM_P`）は interp も含めて二度と書かれない（13.3）ので、埋めた後の IC の slot は変わらず、結ぶときの確かめは要らない。H には `korb_ivg_hash`（korb_prof.c、P から埋めた IC の slot の並び、それ以外は 0 で H を変えない）を足す。以下は試作前の案。
+
 - SD の slot は H の中の定数、shape_id は結ぶ時点の IC から埋める穴。両者が別の時点の IC から来ると、別の shape の slot を読む（メモリ安全でない）。
 - 決まり（案）: H は「P から埋めた直後の IC」で計算し、結ぶときに今の IC の slot の並びが H に使った並びと同じかを確かめる。違えばその本体は写しを使わず、空の IC と同じ SD（今の AOT の形）にする。
   - interp の外れは空いた entry に入れるだけで、埋まった entry を書き換えない（13.1 の来た順・mega の地点だけ entry 0）。lazy は本体の初回の実行で結ぶので、普通はそれまでにその本体のノードは走っていない。確かめは保険。
@@ -344,10 +348,9 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 ### 13.7 未決
 
 - 査読 2（クラスの受け手がインスタンスより後から来ると entry 0 を取れず、その地点で 1 回 +15 命令）: user 2026-12-10「あとで考える」。案（クラス用の欄を IC に別に持つ）は記録の README「査読 2 の扱い」。
-- 13.3 の「書かない入口」の渡し方（EVAL に定数を足すか、型の規則で外れの呼び方を変えるか）。生成器を ASTro 共通（`lib/astrogen.rb`）に置くか koruby の生成器に置くか。
-- 13.5 の H を計算し直す場所。
+- 生成器の型の規則（`COMPILED_TYPES`）は koruby の生成器（koruby_gen.rb）に置いた。ASTro 共通（`lib/astrogen.rb`）に上げるかは send の IC を焼くときに決める。
 - `korb_shidx_cache` は全体で 4096 枠の衝突があり、グローバル変数（規約より前からある）。広く使うなら VM に移す。
-- 第 1 案との比較（命令数・railsbench の PGO・起動）。
+- 第 1 案との比較: 命令数（手元）と時間（sp4、5 回）は `~/ruby/src/trials/2026-12-10-koruby-pgo-cc/README.md`。optcarrot PGO 180 フレームは master 648.8 / 第 1 案 655.6 / 第 2 案 629.5 ms。第 2 案が第 1 案より遅い計測は無い。外れの道（t4 TRANSIENT1）は両案とも master より約 11% 遅い（shape の形の共通の負け）。railsbench の PGO は未計測。
 
 ---
 

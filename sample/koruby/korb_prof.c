@@ -7,8 +7,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#define KORB_PROF_FMT    1u
-#define KORB_PROF_SCHEMA 1u   /* what is counted / seen: bump when a slot's meaning changes */
+#define KORB_PROF_FMT    2u   /* 2: the shapes' ivar names (shapes_off) */
+#define KORB_PROF_SCHEMA 2u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes) */
 #define KORB_PROF_RULE   1u   /* decide / plan */
 
 static const char korb_prof_magic[8] = {'K', 'O', 'R', 'B', 'P', 'R', 'O', 'F'};
@@ -19,6 +19,7 @@ struct korb_prof_header {
     uint64_t app_key;
     uint32_t nbuckets, nrecords;
     uint64_t strtab_off, strtab_len, records_off;
+    uint64_t shapes_off, shapes_len;   /* names of the shapes the ivar sites' slots name by digest (korb_prof_shapes) */
 };
 struct korb_prof_record {
     uint64_t hn, h, shape, reserved2, calls;
@@ -28,10 +29,10 @@ struct korb_prof_record {
 /* the settings a bake decided D with, at the header's strtab_off: an app's P is P + these, so a run decides the same D */
 struct korb_prof_frozen {
     char     magic[8];
-    uint32_t rule_version, flags;   /* flags: 1 = kind slots, 2 = send-site slots */
+    uint32_t rule_version, flags;   /* flags: 1 = kind slots, 2 = send-site slots, 4 = ivar shapes */
     uint64_t min, k;
 };
-_Static_assert(sizeof(struct korb_prof_header) == 64, "P header layout");
+_Static_assert(sizeof(struct korb_prof_header) == 80, "P header layout");
 _Static_assert(sizeof(struct korb_prof_record) == 48, "P record layout");
 _Static_assert(sizeof(struct korb_prof_frozen) == 32, "P frozen settings layout");
 static const char korb_prof_frozen_magic[8] = {'K', 'O', 'R', 'B', 'D', 'S', 'E', 'T'};
@@ -60,8 +61,17 @@ struct korb_prof {
 /* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
 enum korb_prof_mode { KORB_PROF_SHAPE, KORB_PROF_INSTALL, KORB_PROF_RECORD, KORB_PROF_MARK };
 
+/* a shape by its ivar names (root first, each NUL-terminated in b): what an ivar site's digest slot stands for */
+struct korb_prof_shname { uint64_t dig; uint32_t nn, blen; char *b; };
+struct korb_prof_shnames { struct korb_prof_shname *v; uint32_t n, capa; };
+
 struct korb_prof_walk {
     const struct korb_vm *vm;
+    struct korb_vm *bind_vm;             /* MARK: binding a shape's names may create the shape */
+    struct korb_prof_shnames *shout;     /* RECORD: the names of the digests written */
+    const uint8_t *pmap;                 /* MARK: the P file (its shape names) */
+    bool shape_on;                       /* MARK: apply the ivar sites' shapes (KORUBY_PROFILE_SHAPE=0 leaves them out) */
+    uint32_t nshape;
     const NODE *root;
     const struct korb_prof_set *entries;
     node_hash_t names, shape;
@@ -219,6 +229,167 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
       }
     }
 }
+/* ---- an ivar site's shapes (spec §13): 5 slots = [visited | mega << 1, digest × 4], read from the site's inline cache ---- */
+static void
+korb_prof_shnames_add(struct korb_prof_shnames *const o, const uint64_t dig, const uint32_t nn, const char *const b, const uint32_t blen)
+{
+    for (uint32_t i = 0; i < o->n; i++) if (o->v[i].dig == dig) return;
+    if (o->n == o->capa) {
+        o->capa = o->capa ? o->capa * 2 : 64;
+        o->v = realloc(o->v, sizeof(*o->v) * o->capa);
+        if (!o->v) abort();
+    }
+    char *const c = malloc(blen + 1u);
+    if (!c) abort();
+    memcpy(c, b, blen);
+    o->v[o->n++] = (struct korb_prof_shname){dig, nn, blen, c};
+}
+/* the digest of a shape's ivar names (never 0), noted in out */
+static uint64_t
+korb_prof_shape_dig(const struct korb_vm *const vm, const uint32_t shape, struct korb_prof_shnames *const out)
+{
+    const uint32_t nn = vm->shapes[shape].ivar_count;
+    uint32_t *const syms = malloc(sizeof(uint32_t) * (nn + 1u));
+    if (!syms) abort();
+    uint32_t i = nn;
+    for (uint32_t s = shape; s && i > 0; s = vm->shapes[s].parent) syms[--i] = vm->shapes[s].edge_sym;
+    size_t blen = 0;
+    for (i = 0; i < nn; i++) blen += (syms[i] < vm->sym_cnt ? vm->sym_lens[syms[i]] : 0) + 1u;
+    char *const b = malloc(blen + 1u);
+    if (!b) abort();
+    size_t o = 0;
+    for (i = 0; i < nn; i++) {
+        const size_t l = syms[i] < vm->sym_cnt ? vm->sym_lens[syms[i]] : 0;
+        if (l) memcpy(b + o, vm->sym_names[syms[i]], l);
+        b[o + l] = '\0';
+        o += l + 1u;
+    }
+    uint64_t d = hash_merge(korb_prof_fnv(b, blen), hash_uint32(nn));
+    if (d == 0) d = 1;
+    if (out) korb_prof_shnames_add(out, d, nn, b, (uint32_t)blen);
+    free(b); free(syms);
+    return d;
+}
+/* the shape a digest names in P, made in this run from its names (root, then one ivar at a time) */
+static bool
+korb_prof_shape_bind(const struct korb_prof_walk *const w, const uint64_t dig, uint32_t *const id)
+{
+    const struct korb_prof_header *const h = (const struct korb_prof_header *)(const void *)w->pmap;
+    uint64_t off = h->shapes_off;
+    const uint64_t end = h->shapes_off + h->shapes_len;
+    while (off + 16u <= end) {
+        const uint8_t *const e = w->pmap + off;
+        uint64_t dg; uint32_t nn, bl;
+        memcpy(&dg, e, 8); memcpy(&nn, e + 8, 4); memcpy(&bl, e + 12, 4);
+        if (bl > end - off - 16u) return false;
+        if (dg == dig) {
+            uint32_t s = 1, rem = bl;
+            const char *q = (const char *)(e + 16);
+            for (uint32_t i = 0; i < nn; i++) {
+                const size_t l = strnlen(q, rem);
+                if (l >= rem) return false;
+                s = korb_shape_child(w->bind_vm, s, korb_intern(w->bind_vm, q, l));
+                q += l + 1u; rem -= (uint32_t)l + 1u;
+            }
+            *id = s;
+            return true;
+        }
+        off += 16u + ((bl + 7u) & ~7u);
+    }
+    return false;
+}
+/* the group join: the shapes of both (b's first), mega once more than KORB_IVG_ENTRIES */
+static void
+korb_prof_shape_join(uint64_t *const a, const uint64_t *const b)
+{
+    uint64_t out[KORB_IVG_ENTRIES] = {0};
+    unsigned n = 0;
+    bool over = false;
+    const uint64_t *const src[2] = {b, a};
+    for (unsigned j = 0; j < 2; j++)
+        for (unsigned i = 1; i <= KORB_IVG_ENTRIES; i++) {
+            const uint64_t v = src[j][i];
+            bool dup = v == 0;
+            for (unsigned k = 0; k < n && !dup; k++) dup = out[k] == v;
+            if (dup) continue;
+            if (n < KORB_IVG_ENTRIES) out[n++] = v;
+            else over = true;
+        }
+    a[0] = a[0] | b[0] | (over ? 2u : 0u);
+    memcpy(a + 1, out, sizeof(out));
+}
+/* one entry of a P-filled cache (k < KORB_IVG_ENTRIES) */
+static void
+korb_ivg_put(struct korb_ivgcache *const ic, const unsigned k, const uint32_t id, const int32_t slot)
+{
+    switch (k) {
+      case 0: ic->shape_id = id; ic->slot = slot; break;
+      case 1: ic->shape_id2 = id; ic->slot2 = slot; break;
+      case 2: ic->shape_id3 = id; ic->slot3 = slot; break;
+      default: ic->shape_id4 = id; ic->slot4 = slot; break;
+    }
+}
+void
+korb_prof_ivg(struct korb_prof_walk *const w, struct korb_ivgcache *const ic, const uint32_t name)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x73687033u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots += 1u + KORB_IVG_ENTRIES; break;
+      case KORB_PROF_RECORD: {
+        uint64_t s[1 + KORB_IVG_ENTRIES] = {0};
+        {
+            const uint32_t ids[KORB_IVG_ENTRIES] = {ic->shape_id, ic->shape_id2, ic->shape_id3, ic->shape_id4};
+            unsigned k = 0;
+            for (unsigned i = 0; i < KORB_IVG_ENTRIES; i++) {
+                if (ids[i] == 0) continue;
+                s[0] |= 1;
+                if (ids[i] != KORB_IVC_CLASS) s[1 + k++] = korb_prof_shape_dig(w->vm, ids[i], w->shout);
+            }
+            if (ic->flags & KORB_IVG_MEGA) s[0] |= 2;
+        }
+        for (unsigned i = 0; i <= KORB_IVG_ENTRIES; i++) korb_prof_slot_push(w, s[i], i == 0 ? 2 : 3);
+        break;
+      }
+      case KORB_PROF_MARK: {   /* the cache from P (spec §13.4): the shapes that have the ivar first (entry 0 reads unchecked) */
+        const uint64_t *const ps = w->nslots + 1u + KORB_IVG_ENTRIES <= w->pnslots ? &w->pslot[w->nslots] : NULL;
+        if (w->shape_on && ps && ps[0] == 1) {   /* seen, at most KORB_IVG_ENTRIES shapes */
+            uint32_t id[KORB_IVG_ENTRIES];
+            int32_t sl[KORB_IVG_ENTRIES];
+            unsigned n = 0;
+            for (unsigned i = 1; i <= KORB_IVG_ENTRIES; i++) {
+                if (ps[i] == 0 || !korb_prof_shape_bind(w, ps[i], &id[n])) continue;
+                sl[n] = korb_shape_index(w->bind_vm, id[n], name);
+                n++;
+            }
+            if (n) {
+                struct korb_ivgcache f = {0};
+                f.slot3 = f.slot4 = KORB_SHAPE_NONE;
+                f.flags = KORB_IVG_FROM_P;
+                unsigned k = 0;
+                for (unsigned i = 0; i < n; i++) if (sl[i] >= 0) korb_ivg_put(&f, k++, id[i], sl[i]);
+                if (k == 0) { f.slot = KORB_SHAPE_NONE; k = 1; }   /* no shape has it: entry 0 stays empty */
+                for (unsigned i = 0; i < n && k < KORB_IVG_ENTRIES; i++) if (sl[i] < 0) korb_ivg_put(&f, k++, id[i], sl[i]);
+                if (k < 2) f.slot2 = KORB_SHAPE_NONE;
+                *ic = f;
+                w->nshape++;
+            }
+        }
+        w->nslots += 1u + KORB_IVG_ENTRIES;
+        break;
+      }
+    }
+}
+/* H: a P-filled cache's slots (the ids are holes); 0 = not from P, so the body keeps its H */
+node_hash_t
+korb_ivg_hash(const struct korb_ivgcache *const ic)
+{
+    if (!(ic->flags & KORB_IVG_FROM_P)) return 0;
+    const int32_t sl[KORB_IVG_ENTRIES] = {ic->slot, ic->slot2, ic->slot3, ic->slot4};
+    node_hash_t h = hash_uint32(0x73687033u);
+    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
+    return h;
+}
+
 /* §5: calls >= min and count * k < calls; k = 0 means "never dispatched" */
 static bool
 korb_prof_cold(const uint64_t cnt, const uint64_t calls, const uint64_t min, const uint64_t k)
@@ -267,6 +438,17 @@ korb_prof_install(NODE *const ast, const uint32_t from)
 }
 
 /* ---- the file ---- */
+/* this app's P in another fmt / schema: its counts cannot be read, so a collecting run replaces it (magic..app_key keep
+ * their place in every fmt) */
+static bool
+korb_prof_older(const uint8_t *const m, const size_t len, const uint64_t app_key)
+{
+    if (len < offsetof(struct korb_prof_header, app_key) + sizeof(uint64_t)) return false;
+    const struct korb_prof_header *const h = (const struct korb_prof_header *)(const void *)m;
+    return memcmp(h->magic, korb_prof_magic, 8) == 0 && h->app_key == app_key &&
+           (h->fmt_version != KORB_PROF_FMT || h->schema_version != KORB_PROF_SCHEMA);
+}
+
 static bool
 korb_prof_valid(const uint8_t *const m, const size_t len, const uint64_t app_key)
 {
@@ -288,6 +470,7 @@ korb_prof_valid(const uint8_t *const m, const size_t len, const uint64_t app_key
     if (h->strtab_len != 0 && (h->strtab_len != sizeof(struct korb_prof_frozen) || h->strtab_off % 8 != 0 ||
                                h->strtab_off > len - sizeof(struct korb_prof_frozen) ||
                                memcmp(m + h->strtab_off, korb_prof_frozen_magic, 8) != 0)) return false;
+    if (h->shapes_len != 0 && (h->shapes_off % 8 != 0 || h->shapes_off > len || h->shapes_len > len - h->shapes_off)) return false;
     return n == h->nrecords;
 }
 static const struct korb_prof_frozen *
@@ -381,6 +564,7 @@ korb_prof_open(const char *const path, const uint64_t app_key, const int mode)
     p->rule.k = korb_prof_env_u64("KORUBY_PROFILE_K", 0);
     p->rule.flags = (korb_prof_env_u64("KORUBY_PROFILE_KIND", 1) != 0 ? 1u : 0u);
     if (p->rule.flags && korb_prof_env_u64("KORUBY_PROFILE_SITE", 1) != 0) p->rule.flags |= 2u;
+    if (korb_prof_env_u64("KORUBY_PROFILE_SHAPE", 1) != 0) p->rule.flags |= 4u;
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         size_t len = 0;
@@ -497,16 +681,19 @@ korb_prof_merge_into(struct korb_prof_recs *const rs, const struct korb_prof_rec
         return;
     }
     d->r.calls = korb_prof_sat_add(d->r.calls, r->calls);
-    for (uint32_t i = 0; i < r->nslots; i++)
-        d->slot[i] = d->stype[i] ? korb_prof_join(d->slot[i], slot[i]) : korb_prof_sat_add(d->slot[i], slot[i]);
+    for (uint32_t i = 0; i < r->nslots; i++) {
+        if (d->stype[i] == 2 && i + KORB_IVG_ENTRIES < r->nslots) { korb_prof_shape_join(&d->slot[i], &slot[i]); i += KORB_IVG_ENTRIES; }
+        else d->slot[i] = d->stype[i] ? korb_prof_join(d->slot[i], slot[i]) : korb_prof_sat_add(d->slot[i], slot[i]);
+    }
 }
 
 static void
-korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const vm, const struct korb_prof_set *const es, NODE *const e)
+korb_prof_entry_rec(struct korb_prof_recs *const rs, const struct korb_vm *const vm, const struct korb_prof_set *const es, NODE *const e,
+                    struct korb_prof_shnames *const shout)
 {
     if (!korb_prof_counted(e) || e->head.hash_opt == 0) return;
     struct korb_prof_walk w = {0};
-    w.vm = vm; w.root = e; w.entries = es; w.mode = KORB_PROF_RECORD;
+    w.vm = vm; w.root = e; w.entries = es; w.mode = KORB_PROF_RECORD; w.shout = shout;
     korb_prof_visit(&w, e);
     struct korb_prof_record r = {0};
     r.h = HASH(e);
@@ -563,16 +750,20 @@ korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE 
     m.min = p->rule.min; m.k = p->rule.k;
     m.kind_on = r && (p->rule.flags & 1u);
     m.site_on = m.kind_on && (p->rule.flags & 2u);
+    m.shape_on = r && (p->rule.flags & 4u);
+    m.pmap = p->map;
+    m.bind_vm = (struct korb_vm *)(uintptr_t)vm;   /* binding D's shapes may create them (libc, no GC) */
     korb_prof_visit(&m, b);
     if (ncount) *ncount += m.ncount;
-    if (nkind) *nkind += m.nkind;
-    return (int)(m.ncold + m.nkind);
+    if (nkind) *nkind += m.nkind + m.nshape;
+    return (int)(m.ncold + m.nkind + m.nshape);
 }
 
 static uint32_t korb_prof_rec_size(const struct korb_prof_record *const r) { return (uint32_t)(sizeof(*r) + 8u * r->nslots); }
 
 static bool
-korb_prof_write_file(const char *const tmp, const struct korb_prof_recs *const rs, const uint64_t app_key)
+korb_prof_write_file(const char *const tmp, const struct korb_prof_recs *const rs, const uint64_t app_key,
+                     const struct korb_prof_shnames *const sn)
 {
     uint32_t nb = 16;
     while (nb < rs->n * 2u) nb *= 2;
@@ -590,13 +781,22 @@ korb_prof_write_file(const char *const tmp, const struct korb_prof_recs *const r
         b[j] = off;
         off += korb_prof_rec_size(&rs->v[i].r);
     }
+    h.shapes_off = off;
+    for (uint32_t i = 0; i < sn->n; i++) h.shapes_len += 16u + ((sn->v[i].blen + 7u) & ~7u);
     FILE *const f = fopen(tmp, "wb");
     bool ok = f != NULL;
     if (ok) {
+        static const uint8_t zero[8] = {0};
         ok = fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(b, 8, nb, f) == nb;
         for (uint32_t i = 0; ok && i < rs->n; i++)
             ok = fwrite(&rs->v[i].r, sizeof(rs->v[i].r), 1, f) == 1 &&
                  fwrite(rs->v[i].slot, 8, rs->v[i].r.nslots, f) == rs->v[i].r.nslots;
+        for (uint32_t i = 0; ok && i < sn->n; i++) {
+            const struct korb_prof_shname *const e = &sn->v[i];
+            const uint32_t pad = ((e->blen + 7u) & ~7u) - e->blen;
+            ok = fwrite(&e->dig, 8, 1, f) == 1 && fwrite(&e->nn, 4, 1, f) == 1 && fwrite(&e->blen, 4, 1, f) == 1 &&
+                 fwrite(e->b, 1, e->blen, f) == e->blen && fwrite(zero, 1, pad, f) == pad;
+        }
         ok = (fclose(f) == 0) && ok;
     }
     free(b);
@@ -633,8 +833,9 @@ korb_prof_exit(const struct korb_vm *const vm, struct korb_prof *const p, NODE *
     for (uint32_t i = 0; i < cnt; i++) korb_prof_set_add(&es, code_repo_body_at(i));
     if (ast) korb_prof_set_add(&es, ast);
     struct korb_prof_recs rs = {0};
-    if (ast) korb_prof_entry_rec(&rs, vm, &es, ast);
-    for (uint32_t i = 0; i < cnt; i++) korb_prof_entry_rec(&rs, vm, &es, code_repo_body_at(i));
+    struct korb_prof_shnames sn = {0};
+    if (ast) korb_prof_entry_rec(&rs, vm, &es, ast, &sn);
+    for (uint32_t i = 0; i < cnt; i++) korb_prof_entry_rec(&rs, vm, &es, code_repo_body_at(i), &sn);
     const uint32_t ndelta = rs.n;
 
     const size_t pl = strlen(p->path);
@@ -659,12 +860,22 @@ korb_prof_exit(const struct korb_vm *const vm, struct korb_prof *const p, NODE *
                 /* a slot's type comes from this run's walk; a record this run did not see is copied whole */
                 korb_prof_merge_into(&rs, r, (const uint64_t *)(const void *)(r + 1), d ? d->stype : NULL);
             }
+            /* the file's shape names go on (a record kept whole names them) */
+            for (uint64_t off = h->shapes_off; h->shapes_len && off + 16u <= h->shapes_off + h->shapes_len; ) {
+                uint64_t dg; uint32_t nn, bl;
+                memcpy(&dg, m + off, 8); memcpy(&nn, m + off + 8, 4); memcpy(&bl, m + off + 12, 4);
+                if (bl > h->shapes_off + h->shapes_len - off - 16u) break;
+                korb_prof_shnames_add(&sn, dg, nn, (const char *)(m + off + 16), bl);
+                off += 16u + ((bl + 7u) & ~7u);
+            }
         }
         const bool foreign = m && !korb_prof_valid(m, len, p->app_key);
+        const bool older = foreign && korb_prof_older(m, len, p->app_key);
         if (m) munmap((void *)m, len);
-        if (foreign) { fprintf(stderr, "koruby: profile %s: another app's or version's, not overwritten\n", p->path); goto unlock; }
+        if (older) fprintf(stderr, "koruby: profile %s: this app's in another format, collected afresh\n", p->path);
+        else if (foreign) { fprintf(stderr, "koruby: profile %s: another app's or version's, not overwritten\n", p->path); goto unlock; }
     }
-    if (korb_prof_write_file(tmp, &rs, p->app_key) && rename(tmp, p->path) == 0) {
+    if (korb_prof_write_file(tmp, &rs, p->app_key, &sn) && rename(tmp, p->path) == 0) {
         if (getenv("KORUBY_PROFILE_VERBOSE"))
             fprintf(stderr, "koruby: profile %s: %u entries this run, %u records\n", p->path, ndelta, rs.n);
     }
@@ -680,4 +891,6 @@ done:
     free(lock); free(tmp);
     for (uint32_t i = 0; i < rs.n; i++) { free(rs.v[i].slot); free(rs.v[i].stype); }
     free(rs.v); free(es.t);
+    for (uint32_t i = 0; i < sn.n; i++) free(sn.v[i].b);
+    free(sn.v);
 }
