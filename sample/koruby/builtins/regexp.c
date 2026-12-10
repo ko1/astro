@@ -2650,7 +2650,7 @@ static int korb_re_expand_repl(CTX *c, struct korb_bb *const ms, const char *rep
             else if (nx == '\\') { korb_bb_putc(ms, '\\'); i++; continue; }
             else if (nx == 'k' && i + 2 < rn && rep[i + 2] == '<') {
                 uint32_t j = i + 3; while (j < rn && rep[j] != '>') j++;
-                if (j >= rn || j == i + 3) return 2;          /* "\k<" with no name / no closing '>' */
+                if (j >= rn) return 2;                         /* "\k<" with no closing ">" (an empty name is an unknown group: IndexError) */
                 int gi = -1; korb_re_named_fn_t nf = c->vm->re_named_fn;
                 if (nf.fn && KORB_REGEXP_P(re)) { const KorbString *pat = VAL2STR(VAL2RE(re)->source); const uint32_t fl = VAL2RE(re)->flags;
                     /* A name may be on SEVERAL groups (one per alternative, as in

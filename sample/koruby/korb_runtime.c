@@ -26839,7 +26839,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     korb_value a0 = KORB_SLICE_GET(args, 0);
     /* A base (2nd arg) is only meaningful for a String value → reject numerics. */
     if (n >= 2 && KORB_SLICE_GET(args, 1) != KORB_NIL && KORB_SLICE_GET(args, 1) != LONG2FIX(0) &&
-        (FIXNUM_P(a0) || KORB_FLOAT_P(a0) || KORB_BIGNUM_P(a0) || KORB_RATIONAL_P(a0)))
+        (FIXNUM_P(a0) || KORB_FLOAT_P(a0) || KORB_BIGNUM_P(a0) || KORB_RATIONAL_P(a0) || KORB_COMPLEX_P(a0)))
         INT_FAIL(KORB_E_ARGUMENT, 0, "base specified for non string value");
     if (FIXNUM_P(a0)) return RESULT_OK(a0);
     if (KORB_BIGNUM_P(a0)) return RESULT_OK(a0);
