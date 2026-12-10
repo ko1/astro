@@ -557,8 +557,8 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return RESULT_OK(r->rend);
         }
     }
-    /* An exclusive numeric range needs end-1, which only exists for an Integer end. */
-    if (UNLIKELY(r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
+    /* An exclusive numeric range needs end-1, which only exists for an Integer end (max(n) goes to reverse_each instead). */
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 && r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
     if (UNLIKELY(r->exclude_end && KORB_INTEGER_P(r->rend) && r->rbegin != KORB_NIL && !KORB_INTEGER_P(r->rbegin)
                  && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) && korb_range_num_p(c, r->rbegin))) {
@@ -628,8 +628,15 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             r = SELF_RANGE;   /* #<=> ran Ruby: the range may have moved */
             if (cmp != 2) return RESULT_OK(cmp <= 0 ? r->rend : KORB_NIL);
         }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
-        return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
+        if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* range_max: NUM2LEN(n) comes before reverse_each iterates (Float begin: "can't iterate") */
+            korb_sword_t cn;
+            CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
+            if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
+            slots[1] = LONG2FIX(cn);                      /* #to_int is called once */
+            a = KORB_SLICE_MAKE(&slots[1], 1);
+        }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
+        return korb_m_ary_max(c, slots + 2, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
     }
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* max(n) → last n descending */
         korb_sword_t n;
@@ -691,9 +698,11 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         { korb_sword_t cn;                                /* Enumerable#take checks n before it iterates: (1.0..2.0).take(0) is [] */
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
           if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
-          if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0); }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+          if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0);
+          slots[1] = LONG2FIX(cn);                        /* the converted n: #to_int is called once */
+          a = KORB_SLICE_MAKE(&slots[1], 1); }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
+        return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
@@ -1170,6 +1179,7 @@ static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[1] = ID2SYM(korb_intern_lit(c->vm, "map", 3));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
+        if (UNLIKELY(KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "map", a, NULL, NULL, NULL);   /* an Enumerator that raises only when iterated */
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "map"));
         return korb_enum_map_like(korb_enum_new(c, slots + 2, slots[0], slots[1]));
@@ -1431,6 +1441,7 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid slice size");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_slice", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);   /* names the range (CRuby) */
         return korb_m_ary_each_slice(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -1655,6 +1666,7 @@ static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, k
         korb_sword_t cn;
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &cn));
         if (UNLIKELY(cn <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid size");
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_cons", a, NULL, NULL, NULL);
     }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -1735,9 +1747,11 @@ static RESULT korb_m_range_drop(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         { korb_sword_t cn;                                /* n is checked before the iteration (Enumerable#drop) */
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
-          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size"); }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_drop(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
+          slots[1] = LONG2FIX(cn);                        /* #to_int is called once */
+          a = KORB_SLICE_MAKE(&slots[1], 1); }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
+        return korb_m_ary_drop(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
@@ -1863,6 +1877,7 @@ static RESULT korb_m_range_each_wi(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_with_index", a, block, def_env, cself);
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_with_index", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_with_index", a);   /* names the range (CRuby) */
         RESULT r = korb_m_ary_each_wi(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
