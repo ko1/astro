@@ -19886,6 +19886,9 @@ KORB_HASH_ITER_FN(korb_m_hash_find_all)
 KORB_HASH_ITER_FN(korb_m_hash_find_index)
 KORB_HASH_ITER_FN(korb_m_hash_group_by)
 KORB_HASH_ITER_FN(korb_m_hash_transform_values_b)
+KORB_HASH_ITER_FN(korb_m_hash_transform_keys)
+KORB_HASH_ITER_FN(korb_m_hash_zip)
+KORB_HASH_ITER_FN(korb_m_hash_min)
 #include "builtins/prism_bridge.c"
 #include "builtins/yaml_bridge.c"
 #include "builtins/marshal_fast.c"
@@ -20424,7 +20427,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "minmax", korb_m_hash_minmax, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values", korb_m_hash_transform_values, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_values!", korb_m_hash_transform_values_b__it, 0);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys", korb_m_hash_transform_keys, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys", korb_m_hash_transform_keys__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "transform_keys!", korb_m_hash_transform_keys_b, -1);
     korb_def_cmethod(c, KORB_C_HASH, "compact!", korb_m_hash_compact_bang, 0);
     korb_def_cmethod(c, KORB_C_HASH, "default_proc", korb_m_hash_default_proc, 0);
@@ -20472,8 +20475,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "find_index", korb_m_hash_find_index__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "group_by", korb_m_hash_group_by__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "max", korb_m_hash_max, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "min", korb_m_hash_min, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "zip", korb_m_hash_zip, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "min", korb_m_hash_min__it, -1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "zip", korb_m_hash_zip__it, -1);
     korb_def_cmethod(c, KORB_C_HASH, "grep", korb_m_hash_grep, 1);
     korb_def_cmethod(c, KORB_C_HASH, "grep_v", korb_m_hash_grep_v, 1);
 
