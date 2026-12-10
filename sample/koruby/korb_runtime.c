@@ -795,6 +795,8 @@ RESULT korb_int_rat_divmod(CTX *c, korb_value *slots, korb_value s, korb_value r
         RESULT ir = korb_rat_intdiv(c, slots + 3, VAL2RAT(slots[2])->num, VAL2RAT(slots[2])->den, op == 3 ? 2 : 0);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         slots[2] = ir.value;
+    } else if (UNLIKELY(KORB_COMPLEX_P(slots[2]))) {           /* Rational % Complex: CRuby's (x / y).floor, a NoMethodError on the Complex */
+        return korb_send(c, slots + 3, korb_intern_lit(c->vm, "floor", 5), 0, 0);
     }
     if (op == 0) return RESULT_OK(slots[2]);                   /* div */
     RESULT pr;

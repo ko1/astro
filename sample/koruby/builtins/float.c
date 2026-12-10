@@ -265,6 +265,11 @@ static RESULT korb_m_flt_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         korb_value ov = KORB_SLICE_GET(a, 0);
         if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "div", 0, &h); if (h) return cr; }
+        if (KORB_COMPLEX_P(ov)) {                        /* CRuby num_div: (x / y).floor, and Complex has no #floor */
+            slots[0] = KORB_REF_GET(self); slots[1] = ov;
+            slots[0] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1));
+            return korb_send(c, slots + 1, korb_intern_lit(c->vm, "floor", 5), 0, 0);
+        }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
