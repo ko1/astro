@@ -25197,15 +25197,17 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
      * args.p[-1] is the receiver cell the dispatch staged below the arguments. */
     {
         const korb_value out0 = korb_out_target(c, "$stdout", 7, &(bool){false});
-        if (AROH_IS_GC_OBJECT(out0) && out0 != args.p[-1]) {
+        if (AROH_IS_GC_OBJECT(out0) && out0 != args.p[-1] && out0 != c->vm->puts_fwd_out) {   /* puts_fwd_out: a `super` reaches here without a receiver cell */
             const uint32_t mid_puts = korb_intern_lit(c->vm, "puts", 4);
             const struct korb_method *const pm =
                 korb_class_find_method(korb_dispatch_class(c, out0), mid_puts, NULL);
             if (pm != NULL && pm->kind != KORB_METHOD_BUILTIN) {   /* BUILTIN = Kernel#puts itself */
                 slots[0] = out0;
                 for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(args, i);
-                CHECK(korb_send(c, slots + 1 + n, mid_puts, 0, n));
-                return RESULT_OK(KORB_NIL);
+                c->vm->puts_fwd_out = out0;                  /* a vm root, so a moving GC keeps it equal to $stdout */
+                const RESULT fr = korb_send(c, slots + 1 + n, mid_puts, 0, n);
+                c->vm->puts_fwd_out = KORB_NIL;
+                return fr;                                   /* rb_f_puts answers what $stdout.puts answered */
             }
         }
     }

@@ -2456,7 +2456,7 @@ static RESULT korb_m_str_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * without ever asking the replacement for #to_str) and only the plain index
      * path converts first. */
     /* rb_str_update: an Integer start with a length >= 0 checks the encodings before the index */
-    const bool span_first = !FIXNUM_P(idx) || (len_v != KORB_NIL && !(FIXNUM_P(len_v) && FIX2LONG(len_v) >= 0));
+    const bool span_first = (!FIXNUM_P(idx) && !KORB_FLOAT_P(idx)) || (len_v != KORB_NIL && !(FIXNUM_P(len_v) && FIX2LONG(len_v) >= 0));
     bool found; uint32_t bs = 0, be = 0;
     if (span_first) {
         RESULT sp = korb_str_target_span(c, slots, self, idx, len_v, &found, &bs, &be, true);
@@ -3369,7 +3369,7 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             pv = sr.value;                             /* the coerced String pattern; downstream roots it like the literal-String path */
-        } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_type_name(pv));
+        } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, pv));
     }
     if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(pv), KORB_STR_ENC(pv)))) {   /* get_pat_quoted: a broken String pattern is a RegexpError */
         char ebuf[160]; size_t o = 0;
