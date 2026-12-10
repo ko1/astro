@@ -2571,23 +2571,39 @@ static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, 
     const uint32_t enc = KORB_STR_ENC(v);
     const signed char (*const trans)[256] = enc >= KORB_ENC_OTHER_MIN ? korb_enc_trans_of(c->vm, enc) : NULL;   /* EUC-JP, Shift_JIS … */
     bool be32 = true;
-    if (enc >= KORB_ENC_OTHER_MIN && korb_enc_fixed_unit(c->vm, enc, &be32) == 4) {   /* UTF-32: a unit above U+10FFFF / a surrogate / a partial tail is broken */
+    const uint32_t wu = enc >= KORB_ENC_OTHER_MIN ? korb_enc_fixed_unit(c->vm, enc, &be32) : 0;
+    if (wu != 0) {   /* UTF-32: a unit above U+10FFFF / a surrogate / a partial tail is broken; UTF-16: a lone or truncated surrogate / an odd tail */
         const KorbString *const s32 = VAL2STR(v);
         const unsigned char *const q = (const unsigned char *)korb_str_ptr(s32);
-        uint32_t bad = s32->len, i = 0;                     /* offset of the first broken unit; len = none */
-        for (; i + 4 <= s32->len; i += 4) {
-            const uint32_t u = be32 ? ((uint32_t)q[i] << 24 | q[i + 1] << 16 | q[i + 2] << 8 | q[i + 3])
-                                    : ((uint32_t)q[i + 3] << 24 | q[i + 2] << 16 | q[i + 1] << 8 | q[i]);
-            if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { bad = i; break; }
+        const uint32_t n32 = s32->len;
+        uint32_t bad = n32, i = 0;                          /* offset of the first broken unit; len = none */
+        if (wu == 4) {
+            for (; i + 4 <= n32; i += 4) {
+                const uint32_t u = be32 ? ((uint32_t)q[i] << 24 | q[i + 1] << 16 | q[i + 2] << 8 | q[i + 3])
+                                        : ((uint32_t)q[i + 3] << 24 | q[i + 2] << 16 | q[i + 1] << 8 | q[i]);
+                if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { bad = i; break; }
+            }
+        } else {
+            while (i + 2 <= n32) {
+                const uint32_t u = be32 ? ((uint32_t)q[i] << 8 | q[i + 1]) : ((uint32_t)q[i + 1] << 8 | q[i]);
+                if (u >= 0xD800 && u <= 0xDBFF) {
+                    const uint32_t lo = i + 4 <= n32 ? (be32 ? ((uint32_t)q[i + 2] << 8 | q[i + 3]) : ((uint32_t)q[i + 3] << 8 | q[i + 2])) : 0;
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) { i += 4; continue; }
+                    bad = i; break;
+                }
+                if (u >= 0xDC00 && u <= 0xDFFF) { bad = i; break; }
+                i += 2;
+            }
         }
-        if (bad == s32->len && i < s32->len) bad = i;       /* the partial tail */
-        if (bad == s32->len) return RESULT_OK(KORB_NIL);
+        if (bad == n32 && i < n32) bad = i;                 /* the partial tail */
+        if (bad == n32) return RESULT_OK(KORB_NIL);
         char m32[96];
         snprintf(m32, sizeof m32, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         if (mode != 2) {                                    /* lstrip reaches the broken unit only through leading spaces */
             uint32_t j = 0;
-            while (j < bad && j + 4 <= s32->len && (be32 ? (q[j] | q[j + 1] | q[j + 2]) == 0 && q[j + 3] <= ' '
-                                                         : (q[j + 1] | q[j + 2] | q[j + 3]) == 0 && q[j] <= ' ')) j += 4;
+            while (j < bad && j + wu <= n32 && (wu == 4 ? (be32 ? (q[j] | q[j + 1] | q[j + 2]) == 0 && q[j + 3] <= ' '
+                                                                 : (q[j + 1] | q[j + 2] | q[j + 3]) == 0 && q[j] <= ' ')
+                                                         : (be32 ? q[j] == 0 && q[j + 1] <= ' ' : q[j + 1] == 0 && q[j] <= ' '))) j += wu;
             if (j >= bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", m32);
         }
         if (mode != 1) return korb_raise_enc_compat_msg(c, slots, m32);
