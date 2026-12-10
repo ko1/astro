@@ -618,8 +618,7 @@ class Enumerator::Lazy
   end
   def grep(pattern, &blk) = super(pattern, &blk)
   def grep_v(pattern, &blk) = super(pattern, &blk)
-  def force = __force   # Lazy#to_a / #force take no arguments (CRuby lazy_to_a, arity 0)
-  def to_a = __force
+  def force(*args) = __force(*args)
   def lazy = self
 
   # Operations koruby's C op-chain does not model are built as generator-backed
