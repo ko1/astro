@@ -1113,6 +1113,13 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         korb_mp_clear(zn); korb_mp_clear(zd); korb_mp_clear(rn); korb_mp_clear(rd);
         return korb_rat_new_v(c, slots + 4, slots[2], slots[3]);
     }
+    if (KORB_COMPLEX_P(e)) {   /* nurat_expt: an exact zero exponent is 1/1 (Complex == 0, so 0.0 parts too); 1/1 stays 1; 0/1 asks rb_num_negative_p, which a Complex (no #<) refuses */
+        double dre, dim;
+        const bool zero = korb_num_to_d(VAL2CPX(e)->re, &dre) && korb_num_to_d(VAL2CPX(e)->im, &dim) && dre == 0.0 && dim == 0.0;
+        if (zero || (slots[1] == LONG2FIX(1) && slots[0] == LONG2FIX(1))) return korb_rat_new_v(c, slots + 2, LONG2FIX(1), LONG2FIX(1));
+        if (slots[1] == LONG2FIX(1) && slots[0] == LONG2FIX(0))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "comparison of Complex with 0 failed: unable to compare with zero");
+    }
     if (KORB_RATIONAL_P(e) && slots[1] == LONG2FIX(1) && (slots[0] == LONG2FIX(0) || slots[0] == LONG2FIX(1))) {
         /* CRuby nurat_expt: (0/1) / (1/1) ** a Rational stay exact */
         if (slots[0] == LONG2FIX(0) && korb_int_cmp(VAL2RAT(e)->num, LONG2FIX(0)) < 0)
