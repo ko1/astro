@@ -1701,28 +1701,33 @@ UTF-8>UTF-32 1e
   # The conversion-failure pair carries the transcoding stage that failed:
   # which encodings were in play and the offending character / bytes.
   class UndefinedConversionError < EncodingError
-    attr_reader :source_encoding_name, :destination_encoding_name, :error_char
-    def source_encoding = Encoding.find(@source_encoding_name)
-    def destination_encoding = Encoding.find(@destination_encoding_name)
+    def source_encoding_name = @__source_encoding_name
+    def destination_encoding_name = @__destination_encoding_name
+    def error_char = @__error_char
+    def source_encoding = Encoding.find(@__source_encoding_name)
+    def destination_encoding = Encoding.find(@__destination_encoding_name)
     def __set_info(src, dst, char)   # :nodoc:
-      @source_encoding_name = src
-      @destination_encoding_name = dst
-      @error_char = char
+      @__source_encoding_name = src
+      @__destination_encoding_name = dst
+      @__error_char = char
       self
     end
   end
 
   class InvalidByteSequenceError < EncodingError
-    attr_reader :source_encoding_name, :destination_encoding_name, :error_bytes, :readagain_bytes
-    def source_encoding = Encoding.find(@source_encoding_name)
-    def destination_encoding = Encoding.find(@destination_encoding_name)
-    def incomplete_input? = @incomplete_input.nil? ? nil : !!@incomplete_input
+    def source_encoding_name = @__source_encoding_name
+    def destination_encoding_name = @__destination_encoding_name
+    def error_bytes = @__error_bytes
+    def readagain_bytes = @__readagain_bytes
+    def source_encoding = Encoding.find(@__source_encoding_name)
+    def destination_encoding = Encoding.find(@__destination_encoding_name)
+    def incomplete_input? = @__incomplete_input.nil? ? nil : !!@__incomplete_input
     def __set_info(src, dst, errb, again, incomplete)   # :nodoc:
-      @source_encoding_name = src
-      @destination_encoding_name = dst
-      @error_bytes = errb
-      @readagain_bytes = (again.nil? || again.empty?) ? nil : again
-      @incomplete_input = incomplete
+      @__source_encoding_name = src
+      @__destination_encoding_name = dst
+      @__error_bytes = errb
+      @__readagain_bytes = (again.nil? || again.empty?) ? nil : again
+      @__incomplete_input = incomplete
       self
     end
   end

@@ -2,7 +2,9 @@
 class Exception
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
-                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt].freeze
+                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt
+                             @__errno @__signo @__signm @__result @__source_encoding_name @__destination_encoding_name
+                             @__error_char @__error_bytes @__readagain_bytes @__incomplete_input].freeze
   def instance_variables
     v = super - KORB_INTERNAL_IVARS__
     is_a?(UncaughtThrowError) ? v - [:@tag, :@value] : v   # CRuby keeps these two hidden
@@ -544,8 +546,8 @@ class SystemCallError < StandardError
       end
       errno = SystemCallError.__scerr_num(errno)
     end
-    @errno = errno || self.class.__errno_num
-    base = @errno ? __strerror(@errno) : nil
+    @__errno = errno || self.class.__errno_num
+    base = @__errno ? __strerror(@__errno) : nil
     base = "unknown error" if base.nil? || base.empty?
     base = "#{base} @ #{loc}" if loc
     super(msg ? "#{base} - #{msg}" : base)
@@ -553,7 +555,7 @@ class SystemCallError < StandardError
   # The C raise path builds the exception without running #initialize, so fall
   # back to the class's own number.
   def errno
-    @errno || self.class.__errno_num
+    @__errno || self.class.__errno_num
   end
   # The errno an Errno::X class (or a user subclass of one) stands for; nil for
   # SystemCallError itself.  Walks up so `Class.new(Errno::ENOENT)` inherits it.
@@ -792,5 +794,5 @@ class UncaughtThrowError < ArgumentError
 end
 
 class StopIteration
-  def result = @result   # what the underlying `each` returned (external enumeration)
+  def result = @__result   # what the underlying `each` returned (external enumeration)
 end
