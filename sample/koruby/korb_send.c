@@ -1463,6 +1463,8 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * 3. 受け手なしの呼び出し（node_call とその仲間、self は別渡し）
  * ==================================================================================================== */
 
+static RESULT korb_call_nomethod(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, korb_value self,
+                                 korb_value key, const NODE *site);   /* fwd */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                     uint32_t argc, korb_value self, const NODE *site)
@@ -1524,8 +1526,8 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, s
             korb_ic_kwsite(ic, slots, argc);
         }
     }
-    if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
-        return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
+    if (UNLIKELY(m == NULL))   /* `send(:name, ...)` on self, then method_missing / NoMethodError, include on main */
+        return korb_call_nomethod(c, slots, mid, flink, argc, self, key, site);
     /* korb_invoke_simple keeps the caller's refinement set: only when it has none (an is_simple callee has none) */
     if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && LIKELY(c->refinements == KORB_NIL))
         return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
@@ -1927,6 +1929,42 @@ korb_call_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
     slots[0] = self;                            /* recv below the args */
     korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the call site's frame, past the restage */
     return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
+}
+
+/* A bare call whose name the class does not define.  `send(:name, args...)` / `__send__` on self is one (the universal
+ * forms are in no method table): korb_call_send's fast path without korb_call_impl in front, into the method's entry as
+ * korb_send_sym_hit (optcarrot: 20k a frame, 300 instructions each through korb_call_impl + korb_call_send). */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_call_nomethod(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, korb_value self,
+                   korb_value key, const NODE *site)
+{
+    struct korb_vm *const vm = c->vm;
+    if ((mid == vm->mid_send || mid == vm->mid___send__) && argc != 0 && KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
+        const korb_value name = slots[-(korb_sword_t)argc];
+        if (LIKELY(SYMBOL_P(name)) && LIKELY(!korb_send_user_p(vm, key, mid)) &&
+            !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(vm, key, mid))) {
+            const uint32_t rmid = (uint32_t)SYM2ID(name), n = argc - 1;
+            korb_value def_class = KORB_NIL;
+            struct korb_method *const m = korb_mcache_find(vm, key, rmid, &def_class);
+            if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->simple_entry != NULL && n == (uint32_t)m->params_cnt)) {
+                korb_value *const a = slots - argc;   /* drop the name: the args slide down one cell */
+                switch (argc) {   /* not a memmove call for the usual few */
+                  case 1: break;
+                  case 2: a[0] = a[1]; break;
+                  case 3: a[0] = a[1]; a[1] = a[2]; break;
+                  default: for (uint32_t j = 0; j < n; j++) a[j] = a[j + 1]; break;
+                }
+                korb_value *const ns = slots - 1;
+                if (n != 0) korb_kwargs_unmark_pos(c, ns, &ns[-1]);
+                korb_id_set(a, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
+                NODE *const e = m->simple_entry;
+                const RESULT r = (*e->head.dispatcher)(c, e, ns);
+                if (LIKELY(r.state == KORB_NORMAL)) return r;
+                return korb_call_ret_cold_s(c, r, ns, n, rmid);
+            }
+        }
+    }
+    return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
 }
 
 /* Invoke a resolved user-instance method with EXPLICIT self (implicit-call
