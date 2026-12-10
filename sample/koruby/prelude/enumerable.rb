@@ -398,7 +398,7 @@ module Enumerable
     raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     Enumerator.new do |y|
       cur = nil
-      __each_el { |x| t = b ? b.call(x) : (pat[0] === x); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
+      __each_el { |x| t = b ? b.call(x) : (pat[0].nil? ? nil.call(x) : (pat[0] === x)); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
       y << cur if cur
       nil
     end
