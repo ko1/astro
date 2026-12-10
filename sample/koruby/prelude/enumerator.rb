@@ -695,7 +695,7 @@ class Enumerator::Lazy
       cur = nil
       src.each do |*__vs|
         x = __vs.size <= 1 ? __vs[0] : __vs
-        hit = b ? b.call(x) : pat[0] === x
+        hit = b ? b.call(x) : (pat[0].nil? ? nil.call(x) : pat[0] === x)   # CRuby treats a nil pattern as "no pattern" and calls the (absent) block
         if cur.nil? then cur = [x]
         elsif hit then y << cur; cur = [x]
         else cur << x
@@ -1048,6 +1048,7 @@ class Enumerator::ArithmeticSequence
   def peek = __ext_enum.peek
   def next_values = __ext_enum.next_values
   def peek_values = __ext_enum.peek_values
+  def feed(value) = __ext_enum.feed(value)
   def rewind = (@__ext_enum = nil; self)   # not Enumerator#rewind: that rewinds its source = self
   private def __ext_enum = (@__ext_enum ||= to_enum(:each))
 
@@ -1137,6 +1138,10 @@ class Array
 end
 
 class Enumerator::Chain
+  undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
+end
+
+class Enumerator::Product
   undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
 end
 

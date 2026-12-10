@@ -2953,6 +2953,7 @@ RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re,
     /* the capture argument outlives the match run (which allocates), so it is
      * parked in a slot rather than kept in a C local */
     slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = group_or_nil; KORB_RE_MATCH(m);
+    CHECK(korb_re_check_subject(c, slots + 3, slots[0]));   /* a broken subject raises before any match, as str[re]= does in CRuby */
     RESULT rr = korb_re_run(c, slots + 3, slots[1], slots[0], 0, &m);
     if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
     if (rr.value != KORB_TRUE) {

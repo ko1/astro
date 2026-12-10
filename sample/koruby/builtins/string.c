@@ -2022,6 +2022,7 @@ static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_
      * below has them all pinned across any dispatch-induced GC. */
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, KORB_SLICE_LEN(a)));
     korb_ref arr = KORB_REF_AT(&slots[0]);
+    uint32_t renc = KORB_STR_ENC(KORB_REF_GET(self));   /* the union of the encodings, as CRuby's rb_enc_check leaves it */
     for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) {
         slots[1] = KORB_SLICE_GET(a, j);
         if (UNLIKELY(!KORB_STRING_P(slots[1]))) {
@@ -2037,6 +2038,7 @@ static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_
         if (UNLIKELY(KORB_STR_ENC(slots[1]) != KORB_STR_ENC(KORB_REF_GET(self)))) {   /* rb_enc_check (cold: encodings differ) */
             uint32_t ne;
             if (!korb_str_enc_combine(c->vm, KORB_REF_GET(self), slots[1], &ne)) return korb_raise_enc_compat(c, slots + 2, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(slots[1]));
+            renc = ne;
         }
         CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
     }
@@ -2053,6 +2055,7 @@ static RESULT korb_m_str_prepend(CTX *c, korb_value *slots, korb_ref self, korb_
         memcpy(korb_str_ptr_w(s) + off, korb_str_ptr(o), o->len); off += o->len;
     }
     korb_str_set_len(s, slen + pn); korb_str_ptr_w(s)[s->len] = '\0';
+    if (UNLIKELY(renc != KORB_STR_ENC(KORB_REF_GET(self)))) KORB_STR_ENC_SET(KORB_REF_GET(self), renc);
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_clear(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
