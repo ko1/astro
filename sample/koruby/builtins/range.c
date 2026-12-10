@@ -698,9 +698,11 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         { korb_sword_t cn;                                /* Enumerable#take checks n before it iterates: (1.0..2.0).take(0) is [] */
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
           if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
-          if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0); }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+          if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0);
+          slots[1] = LONG2FIX(cn);                        /* the converted n: #to_int is called once */
+          a = KORB_SLICE_MAKE(&slots[1], 1); }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
+        return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
@@ -1745,9 +1747,11 @@ static RESULT korb_m_range_drop(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         { korb_sword_t cn;                                /* n is checked before the iteration (Enumerable#drop) */
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
-          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size"); }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-        return korb_m_ary_drop(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
+          slots[1] = LONG2FIX(cn);                        /* #to_int is called once */
+          a = KORB_SLICE_MAKE(&slots[1], 1); }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
+        return korb_m_ary_drop(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }
     korb_sword_t n;
     CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
