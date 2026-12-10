@@ -510,6 +510,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[1] = wv;                                  /* a `*` width may be any #to_int object */
             const bool wask = !korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
             wv = slots[1];
+            if (UNLIKELY(KORB_COMPLEX_P(wv))) {             /* Numeric#to_int: an exact-0 imaginary is its real part, else RangeError */
+                if (VAL2CPX(wv)->im != LONG2FIX(0)) { coerce_err = korb_raise_complex_conv(c, slots + 2, wv, "Integer"); has_coerce_err = true; err = true; break; }
+                wv = VAL2CPX(wv)->re;
+            }
             if (wask) {
                 FMT_REREAD_ARGS();
                 const char *const wnm = korb_coerce_name(c, slots[1]);   /* interned: outlives the dispatch */
@@ -571,6 +575,10 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 slots[1] = pv;                              /* a `*` precision may be any #to_int object, like the width */
                 const bool pask = !korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
                 pv = slots[1];
+                if (UNLIKELY(KORB_COMPLEX_P(pv))) {
+                    if (VAL2CPX(pv)->im != LONG2FIX(0)) { coerce_err = korb_raise_complex_conv(c, slots + 2, pv, "Integer"); has_coerce_err = true; err = true; break; }
+                    pv = VAL2CPX(pv)->re;
+                }
                 if (pask) {
                     FMT_REREAD_ARGS();
                     const char *const pnm = korb_coerce_name(c, slots[1]);
@@ -937,7 +945,13 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             const char *cbytes = NULL; int cnbytes = 0;
             if (FIXNUM_P(arg)) {
                 cp = FIX2LONG(arg);
+                if (UNLIKELY(cp < -2147483647L - 1)) { coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", cp); has_coerce_err = true; err = true; break; }   /* NUM2INT first */
                 if (cp < 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break; }
+            }
+            else if (KORB_BIGNUM_P(arg) && korb_mp_fits_slong_p(VAL2BIG(arg)->z)) {   /* a long past koruby's Fixnum: NUM2INT's RangeError */
+                const long bl = (long)korb_mp_get_si(VAL2BIG(arg)->z);
+                coerce_err = korb_raise(c, slots + 1, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", bl, bl > 0 ? "big" : "small");
+                has_coerce_err = true; err = true; break;
             }
             else if (KORB_FLOAT_P(arg)) {                   /* %c of a Float: truncated, then NUM2INT's range */
                 const double dv = korb_float_val(arg);

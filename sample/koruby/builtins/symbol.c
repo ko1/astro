@@ -428,7 +428,17 @@ static RESULT korb_obj_rtm(CTX *c, korb_value *slots, const korb_ref self, const
  * that never got a singleton class (CRuby makes one only for singleton methods) names Module. */
 static void korb_meth_err_owner(CTX *c, const korb_value recv, char *const out, const size_t outsz) {
     const korb_value dc = korb_dispatch_class(c, recv);
-    if (!KORB_CLASS_P(recv)) { korb_class_desc_into(c, dc, out, outsz); return; }
+    if (!KORB_CLASS_P(recv)) {
+        if (KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton) {   /* an object with a singleton class: "#<Class:#<Obj:0x…>>" */
+            char *sb = NULL; size_t ssz = 0;
+            FILE *const sms = open_memstream(&sb, &ssz);
+            if (sms) { korb_fprint_class_tostr(c, sms, dc); fclose(sms); snprintf(out, outsz, "%s", sb ? sb : ""); free(sb); return; }
+        }
+        korb_class_desc_into(c, dc, out, outsz); return;
+    }
+    if (UNLIKELY(korb_env_obj_p(c, recv))) {   /* ENV is a module here but an Object in CRuby */
+        snprintf(out, outsz, "#<Class:#<Object:0x%016zx>>", korb_inspect_addr(c, recv)); return;
+    }
     if (VAL2CLASS(recv)->is_module && !(KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton && VAL2CLASS(dc)->method_cnt > 0)) {
         snprintf(out, outsz, "Module"); return;
     }

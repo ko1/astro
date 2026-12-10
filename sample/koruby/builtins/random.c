@@ -451,6 +451,10 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
         slots[2] = VAL2RANGE(slots[1])->rbegin;           /* re-read: the dispatches above may have moved it */
         return korb_send(c, slots + 4, korb_intern_lit(c->vm, "+", 1), 0, 1);
     }
+    if (UNLIKELY(KORB_COMPLEX_P(arg))) {              /* NUM2LONG: an exact-0 imaginary is its real part, else RangeError */
+        if (VAL2CPX(arg)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, slots, arg, "Integer");
+        arg = VAL2CPX(arg)->re;
+    }
     if (KORB_RATIONAL_P(arg)) {                       /* NUM2LONG truncates a Rational (terminal: nothing below reads rng_owner after this GC) */
         slots[0] = rng_owner; slots[1] = arg;
         const RESULT ir = korb_m_rat_to_i(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(NULL, 0));
@@ -486,7 +490,7 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
         if (f == 0) return korb_float_new(c, slots, korb_mt_real(st));
         return korb_float_new(c, slots, korb_mt_real(st) * f);
     }
-    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, arg));   /* NUM2LONG (CRuby) */
+    return korb_raise_no_int(c, slots, arg);   /* NUM2LONG (CRuby) */
 }
 
 /* Random#initialize(seed = nil). */

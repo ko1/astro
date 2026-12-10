@@ -116,6 +116,7 @@ static void korb_pack_rat_trunc(korb_value r, korb_mp_t out) {
     korb_mp_clear(n); korb_mp_clear(d); korb_mp_clear(rem);
 }
 static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *out) {
+    if (UNLIKELY(KORB_COMPLEX_P(e))) { if (VAL2CPX(e)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, sc, e, "Integer"); e = VAL2CPX(e)->re; }   /* Numeric#to_int: an exact-0 imaginary is its real part */
     if (FIXNUM_P(e)) { *out = FIX2LONG(e); return RESULT_OK(KORB_NIL); }
     if (KORB_FLOAT_P(e)) {
         const double dv = korb_float_val(e);
@@ -147,6 +148,7 @@ static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *o
  * path above truncates a Bignum, and pack("r") is specified over any Integer.
  * Initialises `out` only on success (the caller korb_mp_clear's it). */
 static RESULT korb_pack_mpz_val(CTX *c, korb_value *sc, korb_value e, korb_mp_t out) {
+    if (UNLIKELY(KORB_COMPLEX_P(e))) { if (VAL2CPX(e)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, sc, e, "Integer"); e = VAL2CPX(e)->re; }
     if (FIXNUM_P(e)) { korb_mp_init_set_si(out, (korb_mp_si_t)FIX2LONG(e)); return RESULT_OK(KORB_NIL); }
     if (KORB_BIGNUM_P(e)) { korb_to_mpz(e, out); return RESULT_OK(KORB_NIL); }
     if (KORB_RATIONAL_P(e)) { korb_mp_init(out); korb_pack_rat_trunc(e, out); return RESULT_OK(KORB_NIL); }
