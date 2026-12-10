@@ -234,30 +234,9 @@ static RESULT korb_count_alloc_check(CTX *const c, korb_value *const slots, cons
 static const char *korb_class_name_of(CTX *const c, const korb_value v) {
     return v == KORB_NIL ? "NilClass" : v == KORB_TRUE ? "TrueClass" : v == KORB_FALSE ? "FalseClass" : korb_coerce_name(c, v);
 }
+static RESULT korb_nmin_run(CTX *c, korb_value *slots, korb_ref self, bool rev, bool by, korb_sword_t n, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_ary_minmax_n(CTX *c, korb_value *slots, korb_ref self, int want, korb_sword_t n, NODE *block, korb_value *def_env, korb_value *cself) {
-    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);   /* rb_nmin_run */
-    if (UNLIKELY(n > LONG_MAX / 4)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too big size");   /* rb_nmin_run */
-    CHECK(korb_count_alloc_check(c, slots, n));
-    if (n == 0) return korb_ary_new(c, slots, 0);          /* max(0)/min(0) → [] (no comparison) */
-    uint32_t len = SELF_ARY->len;
-    slots[0] = UNWRAP(korb_ary_new(c, slots, len));        /* sorted-ascending working copy */
-    korb_ref tmp = KORB_REF_AT(&slots[0]);
-    for (uint32_t i = 0; i < len; i++) CHECK(korb_ary_push_val(c, slots + 1, tmp, korb_ary_ptr(SELF_ARY)[i]));
-    if (block != NULL) {                                 /* min(n)/max(n) { |a,b| ... } — block is the comparator */
-        const struct korb_msort_blk k = { block, def_env, cself };
-        CHECK(korb_ary_msort(c, slots + 1, tmp, korb_msort_cmp_block, &k));
-    } else {
-        CHECK(korb_ary_msort(c, slots + 1, tmp, korb_msort_cmp_spaceship, NULL));
-    }
-    if (n > (korb_sword_t)len) n = (korb_sword_t)len;   /* clamp before narrowing */
-    const uint32_t take = (uint32_t)n;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, take));
-    korb_ref dst = KORB_REF_AT(slots + 1);              /* tmp(slots[0]) stays rooted below */
-    for (uint32_t i = 0; i < take; i++) {
-        uint32_t src = want < 0 ? i : len - 1 - i;        /* min: ascending; max: descending */
-        CHECK(korb_ary_push_val(c, slots + 2, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(tmp)))[src]));
-    }
-    return RESULT_OK(KORB_REF_GET(dst));
+    return korb_nmin_run(c, slots, self, want > 0, false, n, block, def_env, cself);
 }
 static RESULT korb_m_ary_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                              NODE *block, korb_value *def_env, korb_value *cself) {
@@ -543,6 +522,137 @@ static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, 
     return RESULT_OK(KORB_NIL);
 }
 
+/* rb_nmin_run (enum.c): min(n) / max(n) / min_by(n) / max_by(n) over *self's elements, comparing in CRuby's order
+ * (a buffer of 4n elements, nmin_filter's quickselect when it fills, then a stable merge sort of what is left).
+ * The buffer (an Array of the elements, or of key, element pairs for _by) and the limit live in slots; every
+ * compare or yield may GC / run Ruby, so all values are re-read from there by index.
+ * slots: 0 buf, 1 limit, 2 / 3 comparator operands, 4 element, 5 key; callees use slots + 6. */
+struct korb_nmin {
+    korb_sword_t n;
+    uint32_t elt;               /* 2 for _by (key, element), else 1 */
+    bool rev, by, have_limit;
+    NODE *block; korb_value *def_env; korb_value *cself;
+};
+/* the sign of cmp(slots[2], slots[3]), negated for max */
+static RESULT korb_nmin_cmp(CTX *const c, korb_value *const slots, const struct korb_nmin *const st, int *const out) {
+    int r = 0;
+    if (!st->by && st->block != NULL) CHECK(korb_cmp_block(c, slots + 6, slots[2], slots[3], st->block, st->def_env, st->cself, &r));
+    else CHECK(korb_msort_cmp_spaceship(c, slots + 6, slots[2], slots[3], NULL, &r));
+    *out = r;
+    return RESULT_OK(KORB_NIL);
+}
+/* buf[i * elt] vs buf[j * elt] (an element, or its key) */
+static RESULT korb_nmin_cmp_idx(CTX *const c, korb_value *const slots, const struct korb_nmin *const st, const korb_sword_t i, const korb_sword_t j, int *const out) {
+    const korb_value *const p = korb_ary_ptr(VAL2ARY(slots[0]));
+    slots[2] = p[i * st->elt]; slots[3] = p[j * st->elt];
+    CHECK(korb_nmin_cmp(c, slots, st, out));
+    if (st->rev) *out = -*out;
+    return RESULT_OK(KORB_NIL);
+}
+static void korb_nmin_swap(CTX *const c, const korb_value buf, const uint32_t elt, const korb_sword_t i, const korb_sword_t j) {
+    KorbArray *const ar = VAL2ARY(buf);
+    korb_value *const p = korb_ary_ptr(ar);
+    for (uint32_t k = 0; k < elt; k++) {
+        const korb_value t = p[i * elt + k], u = p[j * elt + k];
+        ARO_STORE(c, korb_ary_owner(ar), &p[i * elt + k], u);
+        ARO_STORE(c, korb_ary_owner(ar), &p[j * elt + k], t);
+    }
+}
+/* nmin_filter: quickselect so that the n smallest (largest for max) are in front; the nth becomes the limit */
+static RESULT korb_nmin_filter(CTX *const c, korb_value *const slots, struct korb_nmin *const st) {
+    const korb_sword_t n = st->n;
+    const korb_sword_t numelts = (korb_sword_t)(VAL2ARY(slots[0])->len / st->elt);
+    if (numelts <= n) return RESULT_OK(KORB_NIL);
+    korb_sword_t left = 0, right = numelts - 1, store_index;
+    for (;;) {
+        korb_sword_t pivot_index = left + (right - left) / 2, num_pivots = 1;
+        korb_nmin_swap(c, slots[0], st->elt, pivot_index, right);
+        pivot_index = right;
+        store_index = left;
+        korb_sword_t i = left;
+        while (i <= right - num_pivots) {
+            int r;
+            CHECK(korb_nmin_cmp_idx(c, slots, st, i, pivot_index, &r));
+            if (r == 0) {
+                korb_nmin_swap(c, slots[0], st->elt, i, right - num_pivots);
+                num_pivots++;
+                continue;
+            }
+            if (r < 0) {
+                korb_nmin_swap(c, slots[0], st->elt, i, store_index);
+                store_index++;
+            }
+            i++;
+        }
+        korb_sword_t j = store_index;
+        for (i = right; right - num_pivots < i; i--) {
+            if (i <= j) break;
+            korb_nmin_swap(c, slots[0], st->elt, j, i);
+            j++;
+        }
+        if (store_index <= n && n <= store_index + num_pivots) break;
+        if (n < store_index) right = store_index - 1;
+        else left = store_index + num_pivots;
+    }
+    slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[store_index * st->elt];   /* the last pivot */
+    st->have_limit = true;
+    VAL2ARY(slots[0])->len = (uint32_t)(n * st->elt);
+    return RESULT_OK(KORB_NIL);
+}
+static RESULT korb_nmin_run(CTX *const c, korb_value *const slots, const korb_ref self, const bool rev, const bool by, const korb_sword_t n,
+                            NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);   /* rb_nmin_run */
+    if (UNLIKELY(n > LONG_MAX / 4 / (by ? 2 : 1))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too big size");
+    CHECK(korb_count_alloc_check(c, slots, n));
+    if (n == 0) return korb_ary_new(c, slots, 0);          /* nothing is compared or yielded */
+    struct korb_nmin st = { n, by ? 2u : 1u, rev, by, false, block, def_env, cself };
+    const korb_sword_t bufmax = n * 4;
+    const uint32_t len0 = VAL2ARY(KORB_REF_GET(self))->len;
+    const korb_sword_t want = (korb_sword_t)len0 < bufmax ? (korb_sword_t)len0 : bufmax;
+    slots[0] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)(want * st.elt)));
+    slots[1] = KORB_NIL;
+    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++) {   /* the length is read again: the block may change self */
+        slots[4] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
+        if (by) {
+            const RESULT r = korb_block_yield(c, slots + 6, block, def_env, &slots[4], 1, cself);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            slots[5] = r.value;
+        } else slots[5] = slots[4];
+        if (st.have_limit) {
+            slots[2] = slots[5]; slots[3] = slots[1];
+            int r;
+            CHECK(korb_nmin_cmp(c, slots, &st, &r));
+            if (rev) r = -r;
+            if (r >= 0) continue;
+        }
+        if (by) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[5]));
+        CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[4]));
+        if ((korb_sword_t)(VAL2ARY(slots[0])->len / st.elt) == bufmax) CHECK(korb_nmin_filter(c, slots, &st));
+    }
+    CHECK(korb_nmin_filter(c, slots, &st));
+    const uint32_t cnt = VAL2ARY(slots[0])->len / st.elt;
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 3, cnt));    /* the result */
+    if (by) {                                              /* sort the keys, then the elements by the same order */
+        slots[3] = UNWRAP(korb_ary_new(c, slots + 4, cnt));
+        for (uint32_t i = 0; i < cnt; i++) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), korb_ary_ptr(VAL2ARY(slots[0]))[i * 2]));
+        RESULT err = RESULT_OK(KORB_NIL);
+        uint32_t *const perm = korb_ary_msort_perm(c, slots + 6, KORB_REF_AT(&slots[3]), korb_msort_cmp_spaceship, NULL, &err);
+        if (!perm) return err;
+        for (uint32_t k = 0; k < cnt; k++) {
+            const uint32_t i = perm[rev ? cnt - 1 - k : k];
+            const RESULT r = korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[0]))[i * 2 + 1]);
+            if (UNLIKELY(r.state != KORB_NORMAL)) { free(perm); return r; }
+        }
+        free(perm);
+    } else {
+        if (block != NULL) { const struct korb_msort_blk k = { block, def_env, cself }; CHECK(korb_ary_msort(c, slots + 6, KORB_REF_AT(&slots[0]), korb_msort_cmp_block, &k)); }
+        else CHECK(korb_ary_msort(c, slots + 6, KORB_REF_AT(&slots[0]), korb_msort_cmp_spaceship, NULL));
+        for (uint32_t k = 0; k < cnt; k++)
+            CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[0]))[rev ? cnt - 1 - k : k]));
+    }
+    return RESULT_OK(slots[2]);
+}
+
 static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                               NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
@@ -731,27 +841,11 @@ static RESULT korb_ary_count_arg(CTX *c, korb_value *slots, const korb_value v, 
     if (!korb_to_index(iv, out)) return korb_raise(c, slots + 1, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     return RESULT_OK(KORB_NIL);
 }
-/* min_by(n)/max_by(n): sort by the block key (ascending), then take the first n
- * (min) or the last n reversed (max).  `want_max` picks the end + reversal. */
+/* min_by(n)/max_by(n): rb_nmin_run with the block as the key function. */
 static RESULT korb_ary_minmax_by_n(CTX *c, korb_value *slots, korb_ref self, korb_value nv, NODE *block, korb_value *def_env, korb_value *cself, bool want_max) {
     korb_sword_t n;
     CHECK(korb_ary_count_arg(c, slots, nv, &n));
-    if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative size (%ld)", (long)n);
-    if (UNLIKELY(n == 0)) return korb_ary_new(c, slots, 0);   /* the block is never called */
-    RESULT sr = korb_m_ary_sort_by(c, slots, self, KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);   /* ascending by key */
-    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-    slots[0] = sr.value;                                 /* sorted copy (rooted) */
-    const uint32_t len = VAL2ARY(slots[0])->len;
-    uint32_t take = (n < (korb_sword_t)len) ? (uint32_t)n : len;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 1, take));
-    korb_ref dst = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; i < take; i++) {
-        const KorbArray *const s = VAL2ARY(slots[0]);    /* re-read after push (GC) */
-        const korb_value e = want_max ? korb_ary_ptr(s)[len - 1 - i]   /* last n, largest first */
-                                 : korb_ary_ptr(s)[i];            /* first n, smallest first */
-        CHECK(korb_ary_push_val(c, slots + 2, dst, e));
-    }
-    return RESULT_OK(KORB_REF_GET(dst));
+    return korb_nmin_run(c, slots, self, want_max, true, n, block, def_env, cself);
 }
 static RESULT korb_m_ary_min_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
