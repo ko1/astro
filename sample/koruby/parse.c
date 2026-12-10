@@ -3004,6 +3004,23 @@ static const char *kp_xeval_helper(const char *const name)
     return name[0] == 'i' ? "__ieval_b" : name[0] == 'c' ? "__ceval_b" : "__meval_b";
 }
 
+/* a literal prism compiles to duparray (a frozen static array), where CRuby's opt_newarray_send does not apply */
+static bool kp_static_literal_p(const pm_node_t *const n)
+{
+    switch (PM_NODE_TYPE(n)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_NIL_NODE: case PM_TRUE_NODE:
+      case PM_FALSE_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE:
+        return true;
+      case PM_ARRAY_NODE: {
+        const pm_array_node_t *const an = (const pm_array_node_t *)n;
+        for (size_t i = 0; i < an->elements.size; i++) if (!kp_static_literal_p(an->elements.nodes[i])) return false;
+        return true;
+      }
+      default:
+        return false;
+    }
+}
+
 /* A VARIABLE call (`foo` — no receiver, no parens, no args, no block) that
  * misses is a NameError, not a NoMethodError.  Only the parser can tell, so it
  * marks the node; korb_call_impl reads the mark on the miss path.  A wrapper
@@ -3916,6 +3933,28 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             }
             if (sn) return ALLOC_node_seq(tc->na, sn_set, ALLOC_node_nil_guard(tc->na, bake_lget(tc, (uint32_t)sn_tmp), _sp));
             return _sp;
+        }
+    }
+    /* `[x, y].max` / `.min` with a non-static literal array: CRuby's opt_newarray_send compares `e <=> best` (not Array#max's
+     * `best <=> e`), so the failure message and the receiver of #<=> differ.  Lower to BasicObject#__nmax / __nmin(x, y). */
+    if (!sn && cn->block == NULL && cn->arguments == NULL && cn->receiver != NULL && PM_NODE_TYPE_P(cn->receiver, PM_ARRAY_NODE) &&
+        (strcmp(name, "max") == 0 || strcmp(name, "min") == 0)) {
+        const pm_array_node_t *const an = (const pm_array_node_t *)cn->receiver;
+        bool plain = an->elements.size >= 1 && an->elements.size < 0x100 && !kp_static_literal_p(cn->receiver);
+        for (size_t i = 0; plain && i < an->elements.size; i++)
+            if (PM_NODE_TYPE_P(an->elements.nodes[i], PM_SPLAT_NODE) || PM_NODE_TYPE_P(an->elements.nodes[i], PM_KEYWORD_HASH_NODE)) plain = false;
+        if (plain) {
+            const size_t ne = an->elements.size;
+            const uint32_t cnt = 1u + (uint32_t)ne;      /* [self, elements...] */
+            NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * cnt);
+            if (!argv) abort();
+            int32_t saved = tc->chain;
+            tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
+            argv[0] = bake_self(tc);
+            for (size_t i = 0; i < ne; i++)
+                argv[1 + i] = transduce(tc, an->elements.nodes[i]);
+            tc->chain = saved;
+            return KP_LINK(tc, node_call, korb_intern_lit(tc->c->vm, name[1] == 'a' ? "__nmax" : "__nmin", 6), kp_flink(tc, line), argv, cnt);
         }
     }
     /* instance_eval / class_eval / module_eval with positional args (the String

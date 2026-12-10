@@ -178,7 +178,8 @@ static RESULT korb_cmpint_slots(CTX *c, korb_value *slots, const korb_value v, i
 static RESULT korb_minmax_cmperr(CTX *c, korb_value *slots, const korb_value best, const korb_value e) {
     return korb_raise_cmperr(c, slots, 0, best, e, false);
 }
-static RESULT korb_ary_minmax(CTX *c, korb_value *slots, korb_ref self, int want) {
+/* opt: opt_newarray_send's `[x, y].max` (vm_opt_newarray_max) compares `e <=> best`, so a failure names (e, best) */
+static RESULT korb_ary_minmax_x(CTX *c, korb_value *slots, korb_ref self, int want, const bool opt) {
     const uint32_t len = SELF_ARY->len;
     if (len == 0) return RESULT_OK(KORB_NIL);
     slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[0];   /* best (rooted across any <=> dispatch GC) */
@@ -188,21 +189,25 @@ static RESULT korb_ary_minmax(CTX *c, korb_value *slots, korb_ref self, int want
         /* CRuby's ary_max_generic / ary_min_generic: `best <=> e`, replaced only when strictly better */
         if (UNLIKELY(korb_eq_needs_send(e) || korb_eq_needs_send(slots[0]) || KORB_CLASS_P(e) || KORB_CLASS_P(slots[0]))) {   /* user/Comparable/class → dispatch <=> */
             slots[1] = e;                                             /* root e across the dispatch */
-            slots[2] = slots[0]; slots[3] = slots[1];
+            if (opt) { slots[2] = slots[1]; slots[3] = slots[0]; } else { slots[2] = slots[0]; slots[3] = slots[1]; }
             const RESULT r = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (UNLIKELY(r.value == KORB_NIL)) return korb_minmax_cmperr(c, slots + 2, slots[0], slots[1]);
+            if (UNLIKELY(r.value == KORB_NIL)) return korb_minmax_cmperr(c, slots + 2, slots[2], slots[3]);
             if (FIXNUM_P(r.value)) cmp = FIX2LONG(r.value) > 0 ? 1 : FIX2LONG(r.value) < 0 ? -1 : 0;
-            else { slots[2] = slots[0]; slots[3] = slots[1]; CHECK(korb_cmpint_slots(c, slots + 2, r.value, &cmp)); }
+            else {
+                if (opt) { slots[2] = slots[1]; slots[3] = slots[0]; } else { slots[2] = slots[0]; slots[3] = slots[1]; }
+                CHECK(korb_cmpint_slots(c, slots + 2, r.value, &cmp));
+            }
             e = slots[1];                                            /* re-read (may have moved) */
         } else {
-            cmp = korb_cmp_full(c, slots[0], e);
-            if (UNLIKELY(cmp == 2)) return korb_minmax_cmperr(c, slots + 1, slots[0], e);
+            cmp = opt ? korb_cmp_full(c, e, slots[0]) : korb_cmp_full(c, slots[0], e);
+            if (UNLIKELY(cmp == 2)) return opt ? korb_minmax_cmperr(c, slots + 1, e, slots[0]) : korb_minmax_cmperr(c, slots + 1, slots[0], e);
         }
-        if (cmp == -want) slots[0] = e;
+        if (cmp == (opt ? want : -want)) slots[0] = e;
     }
     return RESULT_OK(slots[0]);
 }
+static RESULT korb_ary_minmax(CTX *c, korb_value *slots, korb_ref self, int want) { return korb_ary_minmax_x(c, slots, self, want, false); }
 static RESULT korb_cmp_block(CTX *c, korb_value *slots, korb_value lhs, korb_value rhs,
                              NODE *block, korb_value *def_env, korb_value *cself, int *out);
 /* min (want=-1) / max (want=1) via a comparator block.  The running best lives
@@ -261,6 +266,22 @@ static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (block != NULL) return korb_ary_minmax_blk(c, slots, self, 1, block, def_env, cself);
     return korb_ary_minmax(c, slots, self,  1);
 }
+/* parse.c lowers a literal `[x, y].max` / `.min` (CRuby's opt_newarray_send) to BasicObject#__nmax / __nmin(x, y).
+ * An Array#max / #min the program redefined or refined is called on a real Array, as vm_opt_newarray_max's else branch does. */
+static RESULT korb_newarray_minmax(CTX *c, korb_value *slots, korb_slice args, const int want) {
+    const uint32_t n = KORB_SLICE_LEN(args);
+    const uint32_t mid = want > 0 ? korb_intern_lit(c->vm, "max", 3) : korb_intern_lit(c->vm, "min", 3);
+    for (uint32_t i = 0; i < n; i++) slots[i] = KORB_SLICE_GET(args, i);
+    slots[n] = UNWRAP(korb_ary_new_vals(c, slots + n, n));   /* the n values staged at slots[0..n-1] */
+    const korb_value k = korb_dispatch_class(c, slots[n]);
+    const struct korb_method *const m = KORB_CLASS_P(k) ? korb_class_find_method(k, mid, NULL) : NULL;
+    if (c->refinements == KORB_NIL && m != NULL && m->kind == KORB_METHOD_CFUNC && m->rbfn == (want > 0 ? korb_m_ary_max : korb_m_ary_min))
+        return korb_ary_minmax_x(c, slots + n + 1, KORB_REF_AT(&slots[n]), want, true);
+    slots[0] = slots[n];
+    return korb_send(c, slots + 1, mid, 0, 0);
+}
+static RESULT korb_m_nmax(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_newarray_minmax(c, slots, a, 1); }
+static RESULT korb_m_nmin(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_newarray_minmax(c, slots, a, -1); }
 static RESULT korb_m_ary_transpose(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     uint32_t rows = SELF_ARY->len;
