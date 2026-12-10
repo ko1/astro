@@ -799,17 +799,11 @@ static bool korb_hash_kwonly_lambda(const korb_value *const cself) {
 }
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
-        const KorbProc *const pp = VAL2PROC(p);
-        korb_sword_t n;
-        if (pp->iseq == NULL) n = -2;                        /* symbol/method proc */
-        else {
-            const NODE *const e = pp->iseq;
-            const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-            const uint32_t reqc = var ? e->u.node_entry.req_cnt : e->u.node_entry.params_cnt;
-            n = var ? -((korb_sword_t)reqc + 1) : (korb_sword_t)reqc;
-        }
-        if (n != 2 && (n >= 0 || n < -3))                    /* fixed arity != 2, or needs >2 before a splat */
+        korb_sword_t n = korb_proc_arity_of(c, VAL2PROC(p));   /* CRuby: rb_proc_arity (kw, post, Method#to_proc included) */
+        if (n != 2 && (n >= 0 || n < -3)) {                  /* fixed arity != 2, or needs >2 before a splat */
+            if (n < 0) n = -n - 1;
             return korb_raise(c, slots, KORB_E_TYPE, 0, "default_proc takes two arguments (2 for %ld)", (long)n);
+        }
     }
     return RESULT_OK(KORB_NIL);
 }
