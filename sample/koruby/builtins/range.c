@@ -1672,8 +1672,7 @@ static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, k
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &cn));
         if (UNLIKELY(cn <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid size");
         if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_cons", a, NULL, NULL, NULL);
-        slots[1] = LONG2FIX(cn);                           /* #to_int is called once */
-        ca = KORB_SLICE_MAKE(&slots[1], 1);
+        if (!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)) && FIXABLE(cn)) ca = (slots[1] = LONG2FIX(cn), KORB_SLICE_MAKE(&slots[1], 1));   /* #to_int is called once; an Integer n (2**62 is past a Fixnum) is passed as is */
     }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 2, KORB_REF_AT(&slots[0]), ca, block, def_env, cself);
