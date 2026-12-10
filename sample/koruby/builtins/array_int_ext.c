@@ -1619,13 +1619,7 @@ static RESULT korb_m_hash_sort_by(CTX *c, korb_value *slots, korb_ref self, korb
         CHECK(korb_ary_push_val(c, slots + 6, vals, slots[4]));
         CHECK(korb_ary_push_val(c, slots + 6, keys, slots[5]));
     }
-    RESULT err = RESULT_OK(KORB_NIL);                    /* sort the keys' indices, reorder both columns */
-    uint32_t *const perm = korb_ary_msort_perm(c, slots + 2, keys, korb_msort_cmp_spaceship, NULL, &err);
-    if (!perm) return err;
-    const bool ok = korb_ary_apply_perm(c, vals, perm) && korb_ary_apply_perm(c, keys, perm);
-    free(perm);
-    if (!ok) return korb_raise(c, slots + 2, KORB_E_RUNTIME, 0, "out of memory");
-    return RESULT_OK(KORB_REF_GET(vals));
+    return korb_sort_by_cols(c, slots, vals, keys);      /* as Array#sort_by: reorder both columns by the keys */
 }
 /* min_by/max_by → the [k,v] pair with the extreme block key */
 static RESULT korb_hash_minmax_by(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *cself, int want) {
