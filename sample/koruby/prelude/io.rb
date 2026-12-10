@@ -366,7 +366,7 @@ class IO
     if !v.nil? && !v.is_a?(Encoding) && !v.is_a?(String)   # rb_to_encoding: #to_str only, never #to_s
       raise TypeError, "no implicit conversion of #{v == true || v == false ? v : v.class} into String" unless v.respond_to?(:to_str)
       s = v.to_str
-      raise TypeError, "can't convert #{v.class} into String (#{v.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(s)})" unless s.is_a?(String)
       v = s
     end
     if v.is_a?(String) && v.downcase.start_with?("bom|")   # BOM は読み取り時の話
@@ -484,9 +484,9 @@ class IO
         raise TypeError, "wrong argument type #{set.class} (expected Array)" unless set.is_a?(Array)
         set.map { |o|
           next [o, o] if o.is_a?(IO)
-          raise TypeError, "no implicit conversion of #{o.class} into IO" unless o.respond_to?(:to_io)
+          raise TypeError, "no implicit conversion of #{Kernel.__cname(o)} into IO" unless o.respond_to?(:to_io)
           io = o.to_io
-          raise TypeError, "can't convert #{o.class} into IO (#{o.class}#to_io gives #{io.class})" unless io.is_a?(IO)
+          raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(io)})" unless io.is_a?(IO)
           [o, io]
         }
       }
@@ -630,7 +630,7 @@ class IO
     # a BasicObject has no #is_a?/#respond_to? of its own — reach them through Object
     return nil unless ::Object.instance_method(:respond_to?).bind_call(obj, :to_io)
     io = obj.to_io
-    raise TypeError, "can't convert #{obj.class} into IO (#{obj.class}#to_io gives #{io.class})" unless io.is_a?(IO)
+    raise TypeError, "can't convert #{Kernel.__cname(obj)} into IO (#{Kernel.__cname(obj)}#to_io gives #{Kernel.__cname(io)})" unless io.is_a?(IO)
     io
   end
 
@@ -700,11 +700,11 @@ class IO
   def self.__cs_int(v)
     return v if v.nil? || v.is_a?(Integer)
     unless v.respond_to?(:to_int)
-      raise TypeError, "no implicit conversion of #{v.class} into Integer"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into Integer"
     end
     n = v.to_int
     unless n.is_a?(Integer)
-      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.class})"
+      raise TypeError, "can't convert #{Kernel.__cname(v)} into Integer (#{Kernel.__cname(v)}#to_int gives #{Kernel.__cname(n)})"
     end
     n
   end
@@ -726,7 +726,7 @@ class IO
       path = obj.to_path if obj.respond_to?(:to_path)
       path = String.try_convert(path) || path unless path.is_a?(String)
       # a #to_path that does not give a String is a TypeError, not an fd
-      raise TypeError, "no implicit conversion of #{path.class} into String" unless path.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(path)} into String" unless path.is_a?(String)
     end
     [File.open(path, mode), true]
   end

@@ -48,7 +48,7 @@ module Etc
     def endpwent = (@pw_index = 0; nil)
 
     def getpwnam(name)
-      raise TypeError, "no implicit conversion of #{name.class} into String" unless name.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
       __passwd_all.find { |p| p.name == name } or
         raise ArgumentError, "can't find user for #{name}"
     end
@@ -81,7 +81,7 @@ module Etc
     def endgrent = (@gr_index = 0; nil)
 
     def getgrnam(name)
-      raise TypeError, "no implicit conversion of #{name.class} into String" unless name.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
       __group_all.find { |g| g.name == name } or
         raise ArgumentError, "can't find group for #{name}"
     end

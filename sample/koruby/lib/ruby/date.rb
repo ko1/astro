@@ -2622,7 +2622,7 @@ class Date
       s = str.to_str
       return s if s.is_a?(String)
     end
-    raise TypeError, "no implicit conversion of #{str.nil? ? 'nil' : str.class} into String"
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(str)} into String"
   end
 
   def self.__check_limit(str, opt)
@@ -2888,7 +2888,7 @@ class DateTime < Date
 
   # iso8601_timediv: n is NUM2LONG'd (a Float truncates)
   private def __iso8601_timediv(n)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless n.respond_to?(:to_int)
     n = n.to_int
     __strftimev("T%H:%M:%S" + (n > 0 ? ".%#{n}N" : "") + "%:z")
   end

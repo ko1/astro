@@ -207,8 +207,8 @@ module Zlib
 
   class Deflate < ZStream
     def self.deflate(str, level = DEFAULT_COMPRESSION, &blk)
-      raise TypeError, "no implicit conversion of #{str.nil? ? 'nil' : str.class} into String" unless str.respond_to?(:to_str)
-      raise TypeError, "no implicit conversion of #{level.nil? ? 'nil' : level.class} into Integer" unless level.nil? || level.is_a?(Integer) || level.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(str)} into String" unless str.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(level)} into Integer" unless level.nil? || level.is_a?(Integer) || level.respond_to?(:to_int)
       level = DEFAULT_COMPRESSION if level.nil?
       raise Zlib::StreamError, "stream error" if level.is_a?(Integer) && (level < -1 || level > 9)
       Zlib.__chunked(__zlib_deflate(str.to_str.b, level == DEFAULT_COMPRESSION ? 6 : level, MAX_WBITS), &blk)
@@ -446,7 +446,7 @@ module Zlib
     # before anything is written (CRuby writes the header on the first write).
     def mtime=(t)
       __check_header
-      raise TypeError, "can't convert #{t.nil? ? 'nil' : t.class} into Integer" unless t.is_a?(Integer) || t.respond_to?(:to_int) || t.is_a?(Time)
+      raise TypeError, "can't convert #{Kernel.__cname(t)} into Integer" unless t.is_a?(Integer) || t.respond_to?(:to_int) || t.is_a?(Time)
       @mtime = t.is_a?(Time) ? t : Time.at(t.to_int)
     end
     def orig_name=(n)
@@ -916,7 +916,7 @@ module Zlib
   end
 
   def gzip(str, level: nil, strategy: nil)
-    raise TypeError, "no implicit conversion of #{str.nil? ? 'nil' : str.class} into String" unless str.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(str)} into String" unless str.respond_to?(:to_str)
     io = StringIO.new(+"".b)
     w = GzipWriter.new(io, level, strategy)
     w.write(str)

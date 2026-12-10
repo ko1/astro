@@ -845,7 +845,7 @@ class Enumerator::Lazy
     src = self
     sz = lambda do                              # CRuby's enum_cycle_size
       unless n.nil?                             # NUM2LONG(n) comes before the size
-        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless n.respond_to?(:to_int)
         m = n.to_int
       end
       s = src.size
@@ -909,7 +909,7 @@ class Enumerator
     return 0 if off.nil?
     return off if off.is_a?(Integer)
     return off.to_i if off.is_a?(Float)
-    raise TypeError, "no implicit conversion of #{off.class} into Integer" unless off.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(off)} into Integer" unless off.respond_to?(:to_int)
     n = off.to_int
     unless n.is_a?(Integer)
       raise TypeError, "can't convert #{off.class} into Integer (#{off.class}#to_int gives #{n.nil? || n == true || n == false ? n.inspect : n.class})"

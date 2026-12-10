@@ -25,7 +25,7 @@ module NKF
   module_function
 
   def nkf(opt, str)
-    raise TypeError, "no implicit conversion of #{opt.class} into String" unless opt.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(opt)} into String" unless opt.respond_to?(:to_str)
     str = str.to_str
     out = JIS                                          # nkf's default output
     inp = nil

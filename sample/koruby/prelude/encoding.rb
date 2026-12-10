@@ -279,10 +279,10 @@ class Encoding
     return v if v.is_a?(Encoding)
     return find(v) if v.is_a?(String)
     unless v.respond_to?(:to_str)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String"
     end
     n = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless n.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
     find(n)
   end
   def self.default_external=(e)
@@ -304,7 +304,7 @@ class Encoding
     n = if name.is_a?(Encoding) then name.name
         elsif name.is_a?(String) then name
         elsif name.respond_to?(:to_str) then String.try_convert(name) || name.to_str
-        else raise TypeError, "no implicit conversion of #{name.class} into String"
+        else raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"
         end
     raise ArgumentError, "invalid encoding name (non ASCII)" unless n.encoding.ascii_compatible?
     return default_external if n == 'external' || n == 'filesystem'
@@ -1062,13 +1062,13 @@ UTF-8>UTF-32 1e
 
     def self.__int(v)
       return v if v.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into Integer" unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into Integer" unless v.respond_to?(:to_int)
       v.to_int
     end
 
     def self.__strval(v)
       return v if v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
       r = v.to_str
       raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
       r
@@ -1791,9 +1791,9 @@ class String
     return nil if v.nil?
     return v.name if v.is_a?(Encoding)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     n = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless n.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
     n
   end
   private :__enc_arg
@@ -2131,9 +2131,9 @@ class String
         end
     return nil if v.nil?
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless s.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless s.is_a?(String)
     s
   end
   private :__encode_fallback

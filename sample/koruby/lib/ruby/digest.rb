@@ -10,7 +10,7 @@ module Digest
   # Coerce to a String the way the C digest does: String as-is, else #to_str.
   def self.__str(obj)
     return obj if obj.is_a?(String)
-    raise TypeError, "no implicit conversion of #{obj.class} into String" unless obj.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(obj)} into String" unless obj.respond_to?(:to_str)
     s = obj.to_str
     raise TypeError, "can't convert #{obj.class} into String" unless s.is_a?(String)
     s

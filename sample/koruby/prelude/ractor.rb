@@ -61,7 +61,7 @@ class Ractor
         Warning.warn("#{loc&.path}:#{loc&.lineno}: warning: Ractor API is experimental and may change in future versions of Ruby.\n", category: :experimental)
       end
     end
-    raise TypeError, "no implicit conversion of #{name.class} into String" unless name.nil? || name.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.nil? || name.is_a?(String)
     case __proc_isolation(blk)                        # what CRuby's rb_proc_isolate refuses
     when :outer then raise IsolationError, "can not isolate a Proc because it accesses outer variables."
     when :yield then raise IsolationError, "can not isolate a Proc because it uses 'yield'."

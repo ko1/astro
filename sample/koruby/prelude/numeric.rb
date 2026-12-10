@@ -606,7 +606,7 @@ class Complex
     elsif o.is_a?(Numeric) && o.real?
       Complex.rect(real.fdiv(o), imaginary.fdiv(o))
     else
-      raise TypeError, "#{o.nil? ? 'nil' : o.class} can't be coerced into Complex" unless o.respond_to?(:coerce)
+      raise TypeError, "#{Kernel.__cname(o)} can't be coerced into Complex" unless o.respond_to?(:coerce)
       a, b = o.coerce(self)
       a.fdiv(b)
     end

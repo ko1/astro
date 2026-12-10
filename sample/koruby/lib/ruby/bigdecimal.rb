@@ -877,7 +877,7 @@ module BigMath
   module_function
 
   def __chk_prec(prec, name)
-    raise TypeError, "no implicit conversion of #{prec.class} into Integer" unless prec.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(prec)} into Integer" unless prec.respond_to?(:to_int)
     prec = prec.to_int
     raise ArgumentError, "Zero or negative precision for #{name}" if prec <= 0
     prec

@@ -274,7 +274,7 @@ class IO
       raise ArgumentError, "Size can't be negative!" if size && size < 0
       raise ArgumentError, "Size can't be zero!" if size == 0
       unless offset.is_a?(Integer)
-        raise TypeError, "no implicit conversion of #{offset.class} into Integer"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(offset)} into Integer"
       end
       raise ArgumentError, "Offset (#{offset}) can't be negative!" if offset < 0
       if offset % MAP_ALIGNMENT != 0

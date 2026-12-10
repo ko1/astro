@@ -8,7 +8,7 @@ class CGI
     def self.__str(v) # :nodoc:
       return v if v.is_a?(String)
       s = String.try_convert(v)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless s
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless s
       s
     end
     def escapeHTML(string)
