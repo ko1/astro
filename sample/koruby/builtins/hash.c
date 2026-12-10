@@ -209,10 +209,14 @@ static RESULT korb_deep_hash_rx(CTX *c, korb_value *slots, korb_value v, uint32_
         RESULT err = RESULT_OK(KORB_NIL);
         for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
             uint64_t kh, vh;
+            const bool kuser = korb_has_user_hash(c, korb_hash_pairs(VAL2HASH(slots[0]))[2*i]);   /* a user #hash is already the visible value (as in an Array) */
             err = korb_deep_hash_r(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2*i], depth + 1, cycle, &kh);
             if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (!kuser) kh = korb_hash_vis(kh);
+            const bool vuser = korb_has_user_hash(c, korb_hash_pairs(VAL2HASH(slots[0]))[2*i+1]);
             err = korb_deep_hash_r(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2*i+1], depth + 1, cycle, &vh);
             if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (!vuser) vh = korb_hash_vis(vh);
             h ^= kh * 31u + vh;
         }
         VAL2HASH(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;
@@ -223,8 +227,12 @@ static RESULT korb_deep_hash_rx(CTX *c, korb_value *slots, korb_value v, uint32_
     if (KORB_RANGE_P(v)) {                                /* same mix as korb_deep_hash_d, ends dispatched */
         slots[0] = v;
         uint64_t bh, eh;
+        const bool buser = korb_has_user_hash(c, VAL2RANGE(slots[0])->rbegin);   /* a user #hash is already the visible value (as in an Array) */
         CHECK(korb_deep_hash_r(c, slots + 1, VAL2RANGE(slots[0])->rbegin, depth + 1, cycle, &bh));
+        if (!buser) bh = korb_hash_vis(bh);
+        const bool euser = korb_has_user_hash(c, VAL2RANGE(slots[0])->rend);
         CHECK(korb_deep_hash_r(c, slots + 1, VAL2RANGE(slots[0])->rend, depth + 1, cycle, &eh));
+        if (!euser) eh = korb_hash_vis(eh);
         *out = ((0x9e3779b1ULL + (VAL2RANGE(slots[0])->exclude_end ? 1u : 0u)) * 31u + bh) * 31u + eh;
         return RESULT_OK(KORB_NIL);
     }

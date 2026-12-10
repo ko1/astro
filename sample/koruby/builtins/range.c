@@ -45,7 +45,7 @@ static bool korb_range_num_p(CTX *c, korb_value v) {
 
 /* "can't iterate from X" names the value's *class* (CRuby), not its builtin type. */
 static const char *korb_range_iter_name(CTX *c, korb_value v, char *buf, size_t sz) {
-    korb_class_qname_into(c, korb_dispatch_class(c, v), buf, sz);
+    korb_class_qname_into(c, KORB_CLASS_P(v) ? korb_class_obj_of(c, v) : korb_dispatch_class(c, v), buf, sz);   /* a Class's dispatch class is its singleton: name Class / Module */
     return buf;
 }
 
@@ -304,7 +304,10 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
         if (linear) return RESULT_OK(KORB_TRUE);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
     }
-    if (KORB_RANGE_P(x) || KORB_ARRAY_P(x) || KORB_HASH_P(x)) return RESULT_OK(KORB_FALSE);
+    /* a container never matches, but CRuby checks the bounds first: a String range with a nil end, and a begin without #succ, raise */
+    if ((KORB_RANGE_P(x) || KORB_ARRAY_P(x) || KORB_HASH_P(x)) &&
+        !KORB_STRING_P(r->rbegin) && !KORB_STRING_P(r->rend) && !KORB_OBJECT_P(r->rbegin) && !KORB_OBJECT_P(r->rend) &&
+        !KORB_ARRAY_P(r->rbegin) && !KORB_HASH_P(r->rbegin) && !KORB_CLASS_P(r->rbegin)) return RESULT_OK(KORB_FALSE);
     /* String-element range: CRuby uses #succ-membership (a value is in the range
      * iff it appears in the begin, begin.succ, … , end sequence), with #to_str
      * coercion of the argument, and raises TypeError for an open (nil) bound. */
@@ -349,7 +352,7 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
             }
             const int cmp = digits && bl != ell ? (bl > ell ? 1 : -1) : memcmp(bp, ep, bl < ell ? bl : ell);
             const int ord = cmp != 0 ? cmp : (bl > ell) - (bl < ell);
-            if (ord > 0 || (excl && ord == 0)) return RESULT_OK(KORB_FALSE);
+            if (ord > 0 || (excl && ord == 0) || (bs->len == 0 && es->len == 0)) return RESULT_OK(KORB_FALSE);   /* "".succ is "": the walk ends at once */
         }
         slots[3] = end;                                  /* end (rooted) */
         const uint32_t el = korb_utf8_count(korb_str_ptr(VAL2STR(end)), VAL2STR(end)->len);
@@ -375,6 +378,11 @@ not_both_strings: ;
      * open range).  Numeric → cover (works for open ranges).  Custom Comparable
      * → succ-membership, but an open bound can't be walked → TypeError. */
     const korb_value defb = (r->rbegin != KORB_NIL) ? r->rbegin : r->rend;
+    if (KORB_ARRAY_P(defb) || KORB_HASH_P(defb) || KORB_CLASS_P(defb)) {   /* not linear, no #succ: Enumerable#include? iterates */
+        char nm[128];
+        if (r->rbegin == KORB_NIL || r->rend == KORB_NIL) return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, defb, nm, sizeof nm));
+    }
     if (!KORB_OBJECT_P(defb)) {
         return korb_m_range_cover(c, slots, self, a);        /* numeric/other → cover-based (fast) */
     }
@@ -404,9 +412,13 @@ not_both_strings: ;
     else {
         /* custom-object range → succ-membership: walk begin, begin.succ, ...
          * checking == x, until current passes end (CRuby: include? ≠ cover here). */
-        slots[0] = r->rbegin;                                /* current (rooted) */
-        slots[1] = x;                                        /* target */
-        slots[2] = r->rend;                                  /* end (may be nil) */
+        if (!korb_responds_to(c, r->rbegin, korb_intern_lit(c->vm, "succ", 4))) {   /* range_each: no #succ is a TypeError */
+            char nm[128];
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, VAL2RANGE(KORB_REF_GET(self))->rbegin, nm, sizeof nm));
+        }
+        slots[0] = VAL2RANGE(KORB_REF_GET(self))->rbegin;    /* current (rooted; re-read: respond_to? ran Ruby) */
+        slots[1] = KORB_SLICE_GET(a, 0);                     /* target */
+        slots[2] = VAL2RANGE(KORB_REF_GET(self))->rend;                                  /* end (may be nil) */
         const bool excl = VAL2RANGE(KORB_REF_GET(self))->exclude_end;
         const uint32_t mid_eq = korb_intern_lit(c->vm, "==", 2);
         const uint32_t mid_cmp = korb_intern_lit(c->vm, "<=>", 3);
