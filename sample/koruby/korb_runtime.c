@@ -2167,7 +2167,7 @@ korb_unknown_kw_list(CTX *c, const KorbHash *kh, const struct korb_kw_info *kw, 
         if (off < (int)bsz - 1) {
             const char *const sep = n ? ", " : "";
             if (SYMBOL_P(key))
-                off += snprintf(buf + off, bsz - off, "%s:%s", sep, korb_sym_name(c->vm, SYM2ID(key)));
+                off += snprintf(buf + off, bsz - off, "%s%s", sep, KORB_INSPECT_TMP(c, key));
             else if (KORB_STRING_P(key))                    /* a String key is reported quoted (CRuby) */
                 off += snprintf(buf + off, bsz - off, "%s\"%.*s\"", sep,
                                 (int)VAL2STR(key)->len, korb_str_ptr(VAL2STR(key)));
@@ -6200,8 +6200,8 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
                     const korb_value bad = korb_hash_pairs(h)[2 * j];
                     if (!kw_syntax)
                         return korb_raise_not_sym(c, slots, sym);
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s",
-                                      SYMBOL_P(bad) ? korb_sym_name(vm, SYM2ID(bad)) : korb_type_name(bad));
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s",
+                                      SYMBOL_P(bad) ? KORB_INSPECT_TMP(c, bad) : korb_type_name(bad));
                 }
             int32_t ki = korb_hash_find(h, kw_sym);
             if (ki >= 0) {                                   /* keyword_init: true → 1, false → 2 (explicit), nil → 0 (unspecified) */
@@ -6297,16 +6297,16 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
 /* true if every key of `h` is a Symbol that names a member of data class `k`. */
 /* Data.new / #with keywords against the members: "missing keyword(s): :a, :b" (when `missing`), else
  * "unknown keyword(s): ..." into buf.  false = nothing to report. */
-static bool korb_data_kw_error(const struct korb_vm *vm, const KorbArray *mm, const KorbHash *h, char *buf, size_t bsz, bool missing) {
+static bool korb_data_kw_error(CTX *const c, const KorbArray *mm, const KorbHash *h, char *buf, size_t bsz, bool missing) {
     uint32_t n = 0; int off = 0;
     char list[480]; list[0] = '\0';
     if (missing)
         for (uint32_t k = 0; k < mm->len; k++) {
             if (korb_hash_find(h, korb_ary_ptr(mm)[k]) >= 0) continue;
-            { const char *const mn = korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k])); const size_t ml = strlen(mn); bool sfound = false;   /* a String key naming the member counts */
+            { const char *const mn = korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(mm)[k])); const size_t ml = strlen(mn); bool sfound = false;   /* a String key naming the member counts */
               for (uint32_t j = 0; j < h->len && !sfound; j++) { const korb_value sk = korb_hash_pairs(h)[2 * j]; sfound = KORB_STRING_P(sk) && VAL2STR(sk)->len == ml && memcmp(korb_str_ptr(VAL2STR(sk)), mn, ml) == 0; }
               if (sfound) continue; }
-            if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s:%s", n ? ", " : "", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[k])));
+            if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s%s", n ? ", " : "", KORB_INSPECT_TMP(c, korb_ary_ptr(mm)[k]));
             n++;
         }
     if (n > 0) { snprintf(buf, bsz, "missing keyword%s: %s", n > 1 ? "s" : "", list); return true; }
@@ -6315,7 +6315,7 @@ static bool korb_data_kw_error(const struct korb_vm *vm, const KorbArray *mm, co
         bool found = false;
         for (uint32_t k = 0; k < mm->len; k++) if (korb_ary_ptr(mm)[k] == key) { found = true; break; }
         if (found || !SYMBOL_P(key)) continue;
-        if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s:%s", n ? ", " : "", korb_sym_name(vm, SYM2ID(key)));
+        if (off < (int)sizeof list - 64) off += snprintf(list + off, sizeof list - (size_t)off, "%s%s", n ? ", " : "", KORB_INSPECT_TMP(c, key));
         n++;
     }
     if (n > 0) { snprintf(buf, bsz, "unknown keyword%s: %s", n > 1 ? "s" : "", list); return true; }
@@ -6349,14 +6349,14 @@ static RESULT korb_m_data_initialize(CTX *c, korb_value *slots, korb_ref self, k
     slots[0] = kw ? KORB_SLICE_GET(a, 0) : KORB_NIL;                     /* kwargs hash (rooted) */
     if (kw) {
         char kb[512];
-        if (korb_data_kw_error(vm, VAL2ARY(slots[2]), VAL2HASH(slots[0]), kb, sizeof kb, true))
+        if (korb_data_kw_error(c, VAL2ARY(slots[2]), VAL2HASH(slots[0]), kb, sizeof kb, true))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", kb);
     } else if (UNLIKELY(argc != mlen)) {
         const KorbArray *const mm = VAL2ARY(slots[2]);
         if (argc < mlen) {                                               /* shortfall → the unfilled members are missing keywords */
             char buf[512]; int off = snprintf(buf, sizeof buf, "missing keyword%s:", (mlen - argc) > 1 ? "s" : "");
             for (uint32_t i = argc; i < mm->len && off < (int)sizeof buf; i++)
-                off += snprintf(buf + off, sizeof buf - off, "%s :%s", i > argc ? "," : "", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[i])));
+                off += snprintf(buf + off, sizeof buf - off, "%s %s", i > argc ? "," : "", KORB_INSPECT_TMP(c, korb_ary_ptr(mm)[i]));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", buf);
         }
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..%u)", argc, mlen);
@@ -6399,7 +6399,7 @@ static RESULT korb_m_data_with(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     if (slots[1] != KORB_NIL) {   /* a key that names no member */
         char kb[512];
-        if (korb_data_kw_error(c->vm, VAL2ARY(VAL2CLASS(slots[0])->members), VAL2HASH(slots[1]), kb, sizeof kb, false))
+        if (korb_data_kw_error(c, VAL2ARY(VAL2CLASS(slots[0])->members), VAL2HASH(slots[1]), kb, sizeof kb, false))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", kb);
     }
     slots[2] = UNWRAP(korb_obj_new(c, slots + 2, slots[0]));  /* new instance (rooted) */
@@ -13662,6 +13662,13 @@ korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
     if (ms_buf) memcpy(buf, ms_buf, n);
     buf[ms_buf ? n : 0] = '\0';
     free(ms_buf);
+}
+
+char *
+korb_inspect_into(CTX *c, korb_value v, char *buf, size_t sz)
+{
+    korb_desc_inspect(c, v, buf, sz);
+    return buf;
 }
 
 /* "no implicit conversion of X into Integer".  (CRuby 4.0 worded the nil case
@@ -25749,7 +25756,7 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
         for (uint32_t k = 0; k < h->len; k++) {               /* rb_scan_args "11:" */
             const korb_value kk = korb_hash_pairs(h)[2 * k];
             if (SYMBOL_P(kk) && kk != ID2SYM(korb_intern_lit(c->vm, "exception", 9)))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(kk)));
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, kk));
         }
     }
     if (UNLIKELY(n < 1 || n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);

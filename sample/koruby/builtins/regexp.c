@@ -1465,7 +1465,7 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
             const korb_value key = korb_hash_pairs(kh)[2 * k];
             if (SYMBOL_P(key) && SYM2ID(key) == korb_intern_lit(c->vm, "symbolize_names", 15)) continue;
             slots[1] = key;
-            return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
+            return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: %s", SYMBOL_P(key) ? KORB_INSPECT_TMP(c, key) : "?");
         }
         npos--;
     }
@@ -3348,8 +3348,8 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
                 const korb_value key = korb_hash_pairs(oh)[2 * k];
                 if (SYMBOL_P(key) && SYM2ID(key) == korb_intern_lit(c->vm, "timeout", 7)) continue;
                 slots[1] = key;
-                return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: :%s",
-                                  SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : "?");
+                return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "unknown keyword: %s",
+                                  SYMBOL_P(key) ? KORB_INSPECT_TMP(c, key) : "?");
             }
             timeout_ti = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "timeout", 7)));
         }

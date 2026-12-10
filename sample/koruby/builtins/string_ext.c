@@ -1621,7 +1621,7 @@ static RESULT korb_str_bit_kw(CTX *c, korb_value *slots, const korb_value kw, bo
     for (uint32_t i = 0; i < h->len; i++) {
         const korb_value k = d[2 * i], v = d[2 * i + 1];
         if (k != want) {
-            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword");
         }
         if (v != KORB_TRUE && v != KORB_FALSE) {

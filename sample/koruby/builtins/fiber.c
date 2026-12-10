@@ -748,7 +748,7 @@ RESULT korb_fiber_check_opts(CTX *c, korb_value *slots, korb_value opts) {
     for (uint32_t k = 0; k < kh->len; k++) {
         const korb_value kk = korb_hash_pairs(kh)[2 * k];
         if (kk != ID2SYM(korb_intern_lit(c->vm, "storage", 7)) && kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", SYMBOL_P(kk) ? KORB_INSPECT_TMP(c, kk) : korb_type_name(kk));
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -773,7 +773,7 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
             const korb_value kk = korb_hash_pairs(kh)[2 * k];
             if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) { sv = korb_hash_pairs(kh)[2 * k + 1]; has_sv = true; }
             else if (kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", SYMBOL_P(kk) ? KORB_INSPECT_TMP(c, kk) : korb_type_name(kk));
         }
         n--;
     }

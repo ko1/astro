@@ -2736,7 +2736,7 @@ static RESULT korb_dir_enc_kw(CTX *c, korb_value *slots, korb_value h, uint32_t 
     for (uint32_t i = 0; i < VAL2HASH(h)->len; i++) {        /* encoding: is the only keyword */
         const korb_value k = korb_hash_pairs(VAL2HASH(h))[2 * i];
         if (UNLIKELY(k != enc_sym)) {
-            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
         }
     }

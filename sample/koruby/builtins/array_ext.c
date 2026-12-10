@@ -240,7 +240,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
         for (uint32_t k = 0; k < kh->len; k++) {          /* pack(fmt, buffer: nil): any other key, or a bare {} */
             const korb_value kk = korb_hash_pairs(kh)[2 * k];
             if (SYMBOL_P(kk) && kk != ID2SYM(korb_intern_lit(c->vm, "buffer", 6)))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(kk)));
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, kk));
         }
         if (kh->len == 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", na);
         if (bi >= 0 && korb_hash_pairs(kh)[2 * bi + 1] != KORB_NIL) {   /* buffer: nil = no buffer */

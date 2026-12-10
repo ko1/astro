@@ -1961,7 +1961,7 @@ static RESULT korb_str_init_check_kw(CTX *c, korb_value *slots, korb_value kw) {
     for (uint32_t i = 0; i < h->len; i++) {
         const korb_value k = korb_hash_pairs(h)[2 * i];
         if (UNLIKELY(k != ke && k != kc && k != KORB_UNDEF)) {
-            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 1, expected 0)");
         }
     }
@@ -5447,7 +5447,7 @@ static RESULT korb_line_kw_check(CTX *c, korb_value *slots, korb_slice a) {
         const uint32_t cid = korb_intern_lit(c->vm, "chomp", 5);
         for (uint32_t i = 0; i < hh->len; i++) {
             const korb_value k = korb_hash_pairs(hh)[2 * i];
-            if (SYMBOL_P(k) && SYM2ID(k) != cid) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (SYMBOL_P(k) && SYM2ID(k) != cid) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
         }
     }
     return RESULT_OK(KORB_NIL);

@@ -208,7 +208,7 @@ class Enumerator
   def self.produce(*args, **opts, &block)
     raise ArgumentError, "no block given" unless block
     size = opts.key?(:size) ? opts.delete(:size) : Float::INFINITY
-    raise ArgumentError, "unknown keywords: #{opts.keys.join(', ')}" unless opts.empty?
+    raise ArgumentError, "unknown keyword#{'s' if opts.size > 1}: #{opts.keys.map(&:inspect).join(', ')}" unless opts.empty?
     raise ArgumentError, "wrong number of arguments" if args.size > 1
     Enumerator.new(size) do |y|
       begin   # CRuby rescues StopIteration around the whole body, including the first block.call
