@@ -4796,9 +4796,9 @@ massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t 
     /* posts only ever accompany a rest; without one the extras are just dropped */
     const uint32_t npre  = (uint32_t)lefts->size;
     const uint32_t npost = has_splat && rights ? (uint32_t)rights->size : 0u;
-    const uint32_t no    = npre + 1u + npost;
-    /* the splat slot is always allocated: with no splat target it is the
-     * throwaway that node_massign_splat collects the surplus elements into */
+    /* with a splat (named or `*`) node_massign_splat collects the surplus into an Array at slot npre; without one
+     * node_massign drops it and allocates nothing */
+    const uint32_t no    = has_splat ? npre + 1u + npost : npre;
     const pm_node_t *const splat_t = has_splat ? ((const pm_splat_node_t *)rest)->expression : NULL;
 
     uint32_t *const synth = malloc(sizeof(uint32_t) * no);
@@ -4817,7 +4817,8 @@ massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t 
         kp_hoist_targets(tc, lefts, rest, rights, &prologue);
     }
     for (uint32_t k = 0; k < no; k++) rcv[k] = -1;
-    NODE *massign = KP_LINK(tc, node_massign_splat, offs, npre, npost, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign_splat.slot_count), rhs);
+    NODE *massign = has_splat ? KP_LINK(tc, node_massign_splat, offs, npre, npost, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign_splat.slot_count), rhs)
+                              : KP_LINK(tc, node_massign, offs, npre, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign.slot_count), rhs);
     for (uint32_t k = 0; k < no; k++) bake_add(tc, &offs[k]);
     const uint32_t rettmp = alloc_synth_local(tc);          /* hold the massign value across the plumbing */
     NODE *acc = bake_lset(tc, rettmp, massign);
@@ -6738,7 +6739,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                         all_local = false; needs_general = true;   /* outer-scope local → general synth-temp desugar (depth-aware) */
                     }
                 } else if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-                    all_local = false;
+                    all_local = false; needs_general = true;   /* node_ivar_set per target: its shape cache (node_massign_het had none) */
                 } else if (PM_NODE_TYPE_P(t, PM_CONSTANT_TARGET_NODE)) {
                     /* node_massign_het defines constants at top level; the
                      * general path goes through build_const_set, which keeps the
