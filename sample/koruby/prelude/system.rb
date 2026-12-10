@@ -2540,9 +2540,10 @@ class File
     def empty?(path) = (io = __chk_io(path)) ? io.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
     alias_method :zero?, :empty?      # CRuby: File.zero? IS File.empty?
     def identical?(a, b)
-      if a.is_a?(IO) || b.is_a?(IO)         # an open file is fstat'ed: it may have been renamed (Logger's shift)
-        sa = a.is_a?(IO) ? a.stat : File.stat(File.path(a))
-        sb = b.is_a?(IO) ? b.stat : File.stat(File.path(b))
+      ia = __chk_io(a); ib = __chk_io(b)    # rb_stat order: a, then b (a bad #to_io is a TypeError)
+      if ia || ib                           # an open file is fstat'ed: it may have been renamed (Logger's shift)
+        sa = ia ? ia.stat : File.stat(File.path(a))
+        sb = ib ? ib.stat : File.stat(File.path(b))
         return sa.dev == sb.dev && sa.ino == sb.ino
       end
       __process_test("-".ord, File.path(a), File.path(b))
@@ -2558,7 +2559,12 @@ class File
     def setgid?(path)    = (io = __chk_io(path)) ? io.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
     def owned?(path)     = (io = __chk_io(path)) ? io.stat.owned?    : __process_test("o".ord, File.path(path), nil)
     # any of the process's groups (File::Stat#grpowned? knows the supplementary ones)
-    def grpowned?(path)  = ((IO === path ? path.stat : File.stat(File.path(path))).grpowned? rescue false)
+    def grpowned?(path)
+      io = __chk_io(path)
+      (io ? io.stat : File.stat(File.path(path))).grpowned?
+    rescue SystemCallError
+      false
+    end
     # The _real? family uses real (not effective) ids; with no setuid in play
     # access(2) already answers with the real ids' rights on this runtime.
     def readable_real?(path)   = __process_test("r".ord, File.path(path), nil)
@@ -2566,11 +2572,13 @@ class File
     def executable_real?(path) = __process_test("x".ord, File.path(path), nil)
 
     def world_readable?(path)
-      m = __mode_bits(File.path(path), true)
+      io = __chk_io(path)
+      m = io ? [io.stat.mode] : __mode_bits(File.path(path), true)
       (m && (m[0] & 0o004) != 0) ? (m[0] & 0o777) : nil
     end
     def world_writable?(path)
-      m = __mode_bits(File.path(path), true)
+      io = __chk_io(path)
+      m = io ? [io.stat.mode] : __mode_bits(File.path(path), true)
       (m && (m[0] & 0o002) != 0) ? (m[0] & 0o777) : nil
     end
 

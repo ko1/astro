@@ -688,6 +688,10 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
         if (korb_range_endless_p(SELF_RANGE) || (KORB_BIGNUM_P(SELF_RANGE->rbegin) && KORB_FLOAT_P(SELF_RANGE->rend))) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);
         if (KORB_OBJECT_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* a #succ that never ends: take n, not to_a */
+        { korb_sword_t cn;                                /* Enumerable#take checks n before it iterates: (1.0..2.0).take(0) is [] */
+          CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
+          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
+          if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0); }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
@@ -745,6 +749,7 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[1] = LONG2FIX(n);
             return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
         }
+        if (UNLIKELY(n == 0 && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_cant_iterate(c, slots, SELF_RANGE->rbegin);   /* first(0) iterates (take(0) does not) */
         slots[0] = LONG2FIX(n);
         return korb_m_range_take(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     }
@@ -1646,6 +1651,11 @@ static RESULT korb_m_range_minmax_cmp(CTX *c, korb_value *slots, korb_ref self, 
 }
 static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_cons", a, block, def_env, cself);
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 1)) {                /* the size is checked before the iteration */
+        korb_sword_t cn;
+        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &cn));
+        if (UNLIKELY(cn <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid size");
+    }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
     if (r.state != KORB_NORMAL) return r;
@@ -1723,6 +1733,9 @@ static RESULT korb_m_ary_drop(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_range_drop(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        { korb_sword_t cn;                                /* n is checked before the iteration (Enumerable#drop) */
+          CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
+          if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size"); }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_drop(c, slots + 1, KORB_REF_AT(&slots[0]), a);
     }
