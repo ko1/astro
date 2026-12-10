@@ -882,15 +882,10 @@ static RESULT korb_hash_is_subset(CTX *c, korb_value *slots) {
 static RESULT korb_hash_cmp_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
     korb_value ov = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_HASH_P(ov))) {                            /* coerce the operand via #to_hash (Hash subclasses are already KORB_HASH_P) */
-        const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
-        if (KORB_OBJECT_P(ov) && korb_responds_to_coerce_p(c, slots, &ov, to_hash)) {
-            slots[1] = ov;
-            RESULT hr = korb_send_impl(c, slots + 2, to_hash, 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
-            ov = hr.value;
-        }
-        if (UNLIKELY(!KORB_HASH_P(ov)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        const RESULT cr = korb_coerce_to_hash(c, slots + 2, &ov);   /* a wrong-typed #to_hash result raises "can't convert ... gives" */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value != KORB_TRUE))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, ov));
     }
     const uint32_t mylen = VAL2HASH(KORB_REF_GET(self))->len, olen = VAL2HASH(ov)->len;
     bool pre;                                                    /* size precondition, checked before any #== call */

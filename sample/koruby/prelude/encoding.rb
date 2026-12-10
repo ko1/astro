@@ -1814,6 +1814,16 @@ class String
     raise Encoding::InvalidByteSequenceError.new("#{bin[0, 2].inspect} on #{from}")
   end
 
+  # rb_econv_open_exc's "from to to with decorators": the newline / xml options as the converter's flags
+  def __encode_nf_description(from_name, to_name, opts)
+    flags = begin
+      Encoding::Converter.__opts(opts)[0]
+    rescue ArgumentError
+      0
+    end
+    Encoding::Converter.__description(from_name, to_name, flags)
+  end
+
   # encode / encode! with these arguments (no options) would convert nothing
   def __encode_noop?(args)
     if args.empty?
@@ -1879,14 +1889,13 @@ class String
     senc = Encoding.__find_or_nil(from_name)
     same = to_name.casecmp(from_name) == 0 || (!tenc.nil? && tenc == senc)   # "sjis" is Windows-31J
     if (tenc.nil? || senc.nil?) && !same
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{from_name} to #{to_name})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(from_name, to_name, opts)})"
     end
     if (r = opts[:replace]) && !(r = Encoding::Converter.__strval(r)).valid_encoding?
       raise ArgumentError, "replacement string is broken: #{r.dump} as #{r.encoding}"
     end
     if opts[:universal_newline] && (opts[:crlf_newline] || opts[:cr_newline])   # the decorators cannot be chained
-      nl = opts[:crlf_newline] ? "crlf_newline" : "cr_newline"
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? '' : "#{from_name} to #{to_name} with "}universal_newline,#{nl})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? __encode_nf_description("", "", opts) : __encode_nf_description(from_name, to_name, opts)})"
     end
     xml = opts[:xml]
     # escaping around a stateful or ASCII-incompatible side needs the decorator inside the econv chain
@@ -1936,7 +1945,7 @@ class String
     unless __transcodable?(to_name) && __transcodable?(from_name)
       # 7-bit content needs no converter at all (CRuby allows it)
       return src.force_encoding(to_name) if src.ascii_only? && tenc.ascii_compatible?
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{senc.name} to #{tenc.name})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(senc.name, tenc.name, opts)})"
     end
 
     # The replacement is inserted verbatim, so it has to be in the TARGET

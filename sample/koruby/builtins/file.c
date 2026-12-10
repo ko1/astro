@@ -2450,7 +2450,7 @@ static RESULT korb_m_stat_spaceship(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
     if (KORB_STRING_P(*v) && UNLIKELY(c->vm->enc_internal != UINT32_MAX)) *v = UNWRAP(korb_path_to_os(c, slots, *v));
     if (LIKELY(KORB_STRING_P(*v))) { CHECK(korb_path_enc_check(c, slots, *v)); CHECK(korb_path_nul_check(c, slots, *v)); return RESULT_OK(KORB_TRUE); }
-    const char *const cls = korb_type_name(*v);            /* capture before dispatch */
+    const char *const cls = korb_coerce_name(c, *v);       /* the class name (interned), captured before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
     static const uint32_t convlen[2] = { 7, 6 };
     for (int i = 0; i < 2; i++) {
@@ -2461,7 +2461,7 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
         const RESULT pr = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         *v = pr.value;
-        if (UNLIKELY(!KORB_STRING_P(*v) && *v != KORB_NIL))   /* the wrong type: #to_str names itself, #to_path's result goes through StringValue (CRuby) */
+        if (UNLIKELY(!KORB_STRING_P(*v) && (*v != KORB_NIL || i == 1)))   /* the wrong type (nil from #to_str too): #to_str names itself, #to_path's result goes through StringValue (CRuby) */
             return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", cls, cls, conv[i], korb_coerce_name(c, *v))
                           : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));
         if (KORB_STRING_P(*v)) { slots[0] = *v; CHECK(korb_path_enc_check(c, slots + 1, slots[0])); CHECK(korb_path_nul_check(c, slots + 1, slots[0])); *v = slots[0]; return RESULT_OK(KORB_TRUE); }
