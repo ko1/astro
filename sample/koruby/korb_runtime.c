@@ -14205,7 +14205,7 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
 static __attribute__((noinline)) RESULT
 korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    bool user = KORB_PROC_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
+    bool user = KORB_PROC_P(pat) || KORB_METHOD_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
     if (!user && UNLIKELY(c->eqq_defined_any) && AROH_IS_GC_OBJECT(pat)) {   /* a class / regexp / ... whose #=== was (re)defined, maybe on its singleton */
         const korb_value dcls = korb_dispatch_class(c, pat);
         korb_value def = KORB_NIL;
@@ -14222,7 +14222,7 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    if (LIKELY(!KORB_PROC_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
+    if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
                !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
         *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
         return RESULT_OK(KORB_NIL);
