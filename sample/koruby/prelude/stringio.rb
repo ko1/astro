@@ -664,6 +664,7 @@ class StringIO
       rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0]).b   # bytewise (memchr), also in UTF-16 / UTF-32
       lead = rest[/\A\n*/].length                    # leading blank lines are skipped
       body = rest[lead..]
+      return nil if body.empty?                       # only blank lines left: no paragraph, and the position stays (CRuby)
       i = body.index("\n\n")
       if i
         stop = i + 2
@@ -687,7 +688,8 @@ class StringIO
     line.force_encoding(@__enc) if @__enc && line.encoding != @__enc   # the io's encoding labels what it returns, not the buffer's
     return line unless chomp
     return (line.getbyte(-1) == 10 && line.getbyte(-2) == 10 ? line.chomp("") : line) if sep == ""   # paragraph mode: only a blank-line terminator goes
-    return line.chomp if sep.nil? || sep == "\n"
+    return line if sep.nil?                         # a slurp read has no separator to chomp (CRuby)
+    return line.chomp if sep == "\n"
     has_sep ? line.byteslice(0, line.bytesize - sep.bytesize) : line.delete_suffix(sep)
   end
 
