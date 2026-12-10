@@ -6738,7 +6738,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                         all_local = false; needs_general = true;   /* outer-scope local → general synth-temp desugar (depth-aware) */
                     }
                 } else if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-                    all_local = false;
+                    all_local = false; needs_general = true;   /* node_ivar_set per target: its shape cache (node_massign_het had none) */
                 } else if (PM_NODE_TYPE_P(t, PM_CONSTANT_TARGET_NODE)) {
                     /* node_massign_het defines constants at top level; the
                      * general path goes through build_const_set, which keeps the
