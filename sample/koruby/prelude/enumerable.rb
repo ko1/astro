@@ -171,13 +171,18 @@ module Enumerable
   # min/max: (), (n), { cmp }, (n) { cmp }.  n → the n smallest/largest as an Array.
   # Running min/max (not sort-based): honours a degenerate comparator block that
   # keeps the first element (CRuby semantics). The n form returns the n smallest/largest.
-  def min(n = nil, &blk); return __nmin_stream(n, -1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).first(n) if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c < 0; end }; r; end
-  def max(n = nil, &blk); return __nmin_stream(n, 1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).last(n).reverse if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c > 0; end }; r; end
+  def min(n = nil, &blk); n = __nmin_n(n) if n; return __nmin_stream(n, -1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).first(n) if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c < 0; end }; r; end
+  def max(n = nil, &blk); n = __nmin_n(n) if n; return __nmin_stream(n, 1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).last(n).reverse if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c > 0; end }; r; end
   # the 1-element form runs a running min/max so a tie keeps the element that
   # came first out of #each (a sort would hand back the last of the tie group).
   # min(n) / max(n) { cmp } over a huge Integer range: a port of CRuby's enum.c nmin_i / nmin_filter (4n buffer, quickselect), so the
   # comparison order, the survivors among ties and a breaking block all match
   private def __huge_int_range? = self.begin.is_a?(::Integer) && self.end.is_a?(::Integer) && self.end - self.begin > (1 << 20)
+  private def __nmin_n(n)   # rb_nmin_run: NUM2LEN, then the negative check before anything is iterated
+    n = __as_int(n)
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    n
+  end
   private def __nmin_cmp(blk, a, b)   # rb_cmpint of the block's result
     c = blk.call(a, b)
     ::Kernel.__cmperr(a, b) if c.nil?
@@ -248,8 +253,8 @@ module Enumerable
     buf = buf.sort(&blk)
     rev ? buf.reverse : buf
   end
-  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).first(n)) if n; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
-  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).last(n).reverse) if n; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : sort_by(&blk).first(n); end; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
+  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : sort_by(&blk).last(n).reverse; end; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
   private def __by_extreme_fb(want, blk)
     best = nil; bk = nil; f = true
     each { |*w|
