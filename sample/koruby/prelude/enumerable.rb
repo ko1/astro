@@ -261,8 +261,16 @@ module Enumerable
     buf = buf.sort(&blk)
     rev ? buf.reverse : buf
   end
-  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : to_a.min_by(n, &blk); end; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
-  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : to_a.max_by(n, &blk); end; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :min_by, blk); end; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
+  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :max_by, blk); end; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  # min_by(n) / max_by(n): the keys are taken while #each runs (nmin_i calls the block there: a kept block still calls it), then Array's nmin port picks.
+  private def __nby(n, meth, blk)
+    xs = []; ks = []
+    if __fb_spread?(blk) then each { |*w| xs << (w.size <= 1 ? w[0] : w); ks << __fbc(blk, w); nil }
+    else __each_el { |x| xs << x; ks << blk.call(x) }
+    end
+    (0...xs.size).to_a.__send__(meth, n) { |i| ks[i] }.map! { |i| xs[i] }
+  end
   private def __by_extreme_fb(want, blk)
     best = nil; bk = nil; f = true
     each { |*w|
