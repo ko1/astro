@@ -561,8 +561,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 }
                 RESULT sr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) { free(ob); return sr; }
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) { free(ob); return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str"); }
-                if (!KORB_STRING_P(sr.value)) { free(ob); return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String"); }
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) { free(ob); return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str"); }
                 slots[1] = sr.value;                      /* root the coerced String; ed used immediately (no GC before emit) */
                 ed = korb_str_ptr(VAL2STR(slots[1])); elen = VAL2STR(slots[1])->len;
                 ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }    /* re-read: the dispatch may have moved them */
@@ -743,7 +742,7 @@ static RESULT korb_m_str_unpack(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
             const RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             slots[0] = sr.value;
         }
         if (UNLIKELY(!KORB_STRING_P(slots[0])))
@@ -1527,8 +1526,16 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool en) {
     const uint32_t k = KORB_SLICE_LEN(a);
-    if (!en && VAL2ARY(KORB_REF_GET(self))->len == 0)    /* empty Array: no rows, args never validated (CRuby); Enumerable#zip validates them */
+    if (!en && VAL2ARY(KORB_REF_GET(self))->len == 0)    /* empty Array: no rows; only #to_ary is asked (CRuby take_items); Enumerable#zip validates the rest */
+    {   /* take_items still asks each argument #to_ary (a wrong-typed answer raises) */
+        for (uint32_t j = 0; j < k; j++) {
+            korb_value av = KORB_SLICE_GET(a, j);
+            if (KORB_ARRAY_P(av) || !KORB_OBJECT_P(av)) continue;
+            const RESULT cr = korb_coerce_to_ary_x(c, slots, &av, true);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        }
         return block != NULL ? RESULT_OK(KORB_NIL) : korb_ary_new(c, slots, 0);
+    }
     /* coerce each arg: Array/Range/ArithSeq stay as-is (korb_zip_elem indexes them
      * lazily, so infinite sequences don't materialize); a user object with #to_ary
      * (or #to_a) is converted up-front. */

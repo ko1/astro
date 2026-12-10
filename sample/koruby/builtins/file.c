@@ -900,6 +900,8 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(m ? KORB_TRUE : KORB_FALSE);
 }
 
+typedef struct KorbIORep KorbIORep;
+static KorbIORep *korb_io_rep(CTX *c, korb_value self);   /* fwd (io.c) */
 /* stat-based File predicates.  The path pointer is used before any allocation,
  * so it stays valid (no moving-GC hazard). */
 static RESULT korb_m_file_stat_pred(CTX *c, korb_value *slots, korb_slice a, int kind) {
@@ -910,6 +912,8 @@ static RESULT korb_m_file_stat_pred(CTX *c, korb_value *slots, korb_slice a, int
         slots[0] = pv;                                   /* an IO-like: #to_io, then fstat its #fileno */
         const RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
         slots[0] = ir.value;
         const RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "fileno", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
@@ -951,6 +955,8 @@ static RESULT korb_file_size_of(CTX *c, korb_value *slots, korb_slice a, int mod
         slots[0] = arg;
         RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
         slots[0] = ir.value;
         RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "fileno", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
