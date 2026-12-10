@@ -1127,6 +1127,15 @@ static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref s
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     return korb_m_obj_initialize_copy(c, slots, self, a);
 }
+/* Set#initialize_copy: a frozen receiver raises even for `initialize_copy(self)`; a non-Set argument is a typed-data TypeError (CRuby). */
+static RESULT korb_m_set_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    const korb_value o = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!KORB_SET_P(o)))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected set)",
+                          o == KORB_NIL ? "nil" : o == KORB_TRUE ? "true" : o == KORB_FALSE ? "false" : KORB_OBJECT_P(o) ? korb_coerce_name(c, o) : korb_type_name(o));
+    return korb_m_obj_initialize_copy(c, slots, self, a);
+}
 /* Object#define_singleton_method(name, &block|proc) — define_method on self's
  * singleton class. */
 static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
