@@ -1630,6 +1630,7 @@ struct korb_vm {
      * ancestry.  Reassigning an existing constant does not move its index, so it
      * does not need one. */
     uint64_t const_serial;
+    korb_value puts_fwd_out;      /* transient: the $stdout whose own #puts Kernel#puts is running (its `super` must write) */
     korb_value super_new_skip;    /* transient: the singleton whose `def self.new` is
                               * super-ing right now — korb_send_impl skips that
                               * override once so the default allocator runs.
@@ -2590,6 +2591,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->cvar_cref); \
     }                                                                        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->super_new_skip);         \
+    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->puts_fwd_out);           \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->kernel_mod);            \
     if ((c)->vm->cfunc_sigs != 0)                                            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->cfunc_sigs);         \
