@@ -14471,7 +14471,12 @@ korb_cmperr_operand(CTX *const c, korb_value v, char *buf, size_t cap)
     else if (v == KORB_NIL)   snprintf(buf, cap, "nil");
     else if (v == KORB_TRUE)  snprintf(buf, cap, "true");
     else if (v == KORB_FALSE) snprintf(buf, cap, "false");
-    else if (SYMBOL_P(v))     snprintf(buf, cap, ":%s", korb_sym_name(c->vm, SYM2ID(v)));
+    else if (SYMBOL_P(v)) {                                  /* rb_inspect: :"a b" is quoted */
+        char *mb = NULL; size_t ms = 0;
+        FILE *const mf = open_memstream(&mb, &ms);
+        if (mf == NULL) snprintf(buf, cap, ":%s", korb_sym_name(c->vm, SYM2ID(v)));
+        else { korb_fprint_inspect_s(c, NULL, mf, v); fclose(mf); snprintf(buf, cap, "%s", mb); free(mb); }
+    }
     else if (KORB_FLOAT_P(v)) { char fb[32]; korb_float_to_s(korb_float_val(v), fb); snprintf(buf, cap, "%s", fb); }
     else                      korb_class_desc_into(c, korb_class_obj_of(c, v), buf, cap);
 }
