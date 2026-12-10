@@ -2878,6 +2878,8 @@ static RESULT korb_io_mode_coerce(CTX *c, korb_value *slots, korb_value *mv, cha
                     (int)VAL2STR(*mv)->len, korb_str_ptr(VAL2STR(*mv)))          \
        : korb_raise(c, (sl), KORB_E_ARGUMENT, 0, "invalid access mode"))
     if (UNLIKELY(FIXNUM_P(*mv) || KORB_BIGNUM_P(*mv))) CHECK(korb_mode_int_check(c, slots + 1, *mv));
+    if (UNLIKELY(KORB_STRING_P(*mv) && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(*mv)) && memchr(korb_str_ptr(VAL2STR(*mv)), '\0', VAL2STR(*mv)->len) != NULL))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");   /* StringValueCStr */
     if (LIKELY(korb_io_mode_arg(*mv, mode, cap))) return RESULT_OK(KORB_TRUE);
     if (KORB_STRING_P(*mv) || FIXNUM_P(*mv)) return KORB_IO_BAD_MODE(slots);
     if (KORB_OBJECT_P(*mv) || KORB_FLOAT_P(*mv) || KORB_BIGNUM_P(*mv)) {   /* a Float / Bignum mode goes through #to_int like CRuby */
@@ -4252,6 +4254,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
             if (!via_int) {
                 const KorbString *const ms = VAL2STR(mv);
+                if (UNLIKELY(korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(mv)) && memchr(korb_str_ptr(ms), '\0', ms->len) != NULL))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");   /* StringValueCStr */
                 const uint32_t ml = ms->len < sizeof modestr - 1 ? ms->len : (uint32_t)(sizeof modestr - 1);
                 memcpy(modestr, korb_str_ptr(ms), ml); modestr[ml] = '\0';
                 have_modestr = true;

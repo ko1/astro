@@ -2595,6 +2595,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             return pr;
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_ENUMERATOR) && block != NULL) {   /* Enumerator.new([size]) { |y| ... } — deferred generator */
+            if (UNLIKELY(argc > 1)) return korb_raise_argc(c, slots, argc, 0, 1);
             if (argc >= 1) CHECK(korb_enum_size_arg(c, slots, &slots[-(korb_sword_t)argc]));
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, captured_self));
             const korb_value gsize = (argc >= 1) ? slots[-(korb_sword_t)argc] : KORB_NIL;   /* optional leading size arg — re-read after proc alloc (may be a heap callable) */

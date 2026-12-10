@@ -191,7 +191,7 @@ static RESULT korb_m_str_enc_same_p(CTX *c, korb_value *slots, korb_ref self, ko
     if (!KORB_STRING_P(to)) return RESULT_OK(KORB_FALSE);
     const KorbString *const ts = VAL2STR(to);
     char nbuf[64];
-    if (ts->len == 0 || ts->len >= sizeof nbuf) return RESULT_OK(KORB_FALSE);
+    if (ts->len == 0 || ts->len >= sizeof nbuf || memchr(korb_str_ptr(ts), '\0', ts->len) != NULL) return RESULT_OK(KORB_FALSE);   /* a NUL is an error for the full path to raise */
     memcpy(nbuf, korb_str_ptr(ts), ts->len); nbuf[ts->len] = '\0';
     const uint32_t idx = korb_enc_index_known(c->vm, nbuf);
     return RESULT_OK(idx != UINT32_MAX && idx == KORB_STR_ENC(KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);

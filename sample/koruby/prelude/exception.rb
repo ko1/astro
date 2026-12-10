@@ -577,12 +577,14 @@ class SystemCallError < StandardError
       unless msg.nil?
         msg = msg.to_str if !msg.is_a?(String) && msg.respond_to?(:to_str)
         raise TypeError, "no implicit conversion of #{args[0].class} into String" unless msg.is_a?(String)
+        raise ArgumentError, "string contains null byte" if msg.encoding.ascii_compatible? && msg.include?("\0")   # StringValueCStr
       end
     else
       msg, errno, loc = args[0], args[1], args[2]
       unless msg.nil?
         msg = msg.to_str if !msg.is_a?(String) && msg.respond_to?(:to_str)
         raise TypeError, "no implicit conversion of #{args[0].class} into String" unless msg.is_a?(String)
+        raise ArgumentError, "string contains null byte" if msg.encoding.ascii_compatible? && msg.include?("\0")   # StringValueCStr
       end
       errno = SystemCallError.__scerr_num(errno)
     end
