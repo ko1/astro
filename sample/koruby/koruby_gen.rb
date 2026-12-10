@@ -225,11 +225,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
       lazy_ops.each do |op|
         lz = op.typed.lazy
-        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}").sub("\n{\n", "\n{\n#define #{op.name} #{lz[:get]}(#{op.name})\n")
-        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}") && h.include?("#define #{op.name}")
+        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}")
+        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}")
+        # each use of the operand reads the hole; a member of the same name (`e->mid`) is not the operand
+        sig, body = h.split("\n{\n", 2)
+        h = "#{sig}\n{\n#{body.gsub(/(?<!->)(?<![.\w])#{op.name}\b/) { "#{lz[:get]}(#{op.name})" }}"
       end
-      undefs = lazy_ops.map { |op| "#undef #{op.name}" }.join("\n")
-      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#{undefs}\n#endif"
+      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#endif"
     end
 
     # The base suffixes (@ref / @eval_all / @eval_seq / @eval) plus `@count_profile`.
@@ -635,6 +637,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn: 'korb_prof_ivg(w, &%{f}, %{op:korb_id});',
           holes: %w[shape_id shape_id2 shape_id3 shape_id4], consts: %w[slot slot2 slot3 slot4], unused: 'KORB_SHAPE_NONE',
           fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
+        # opt_holes: a field that is 0 or differs per run (0 is baked, in H by the type's hash)
+        'struct korb_ivcache *' => {
+          on: '(%{f}.flags & KORB_IVC_FROM_P)', hash: 'korb_ivc_hash(&%{f})',
+          hn: 'korb_prof_ivc(w, &%{f}, %{op:korb_id});',
+          holes: %w[shape_id], consts: %w[slot], unused: 'KORB_SHAPE_NONE', opt_holes: %w[from_shape],
+          fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
       }.freeze
       def compiled_const? = @compiled_const
       def compiled = COMPILED_TYPES[@type]
@@ -653,6 +661,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
           id = pool_mode? ? ["HOLE_U32(%u)", "astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1), "] : ["#{f}.#{h}", '']
           lines << "        if (#{f}.#{k} == #{r[:unused]}) fprintf(fp, \".#{h} = 0, .#{k} = #{r[:unused]}, \");"
           lines << "        else fprintf(fp, \".#{h} = #{id[0]}, .#{k} = %d, \", #{id[1]}(int)#{f}.#{k});"
+        end
+        (r[:opt_holes] || []).each do |h|
+          id = pool_mode? ? ["HOLE_U32(%u)", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1)"] : ["#{f}.#{h}", '']
+          lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
+          lines << "        else fprintf(fp, \".#{h} = #{id[0]}, \"#{id[1]});"
         end
         lines << "        fprintf(fp, \"#{r[:fixed].map { |k, v| ".#{k} = #{v}" }.join(', ')}}\");"
         "    if #{compiled_c(:on, f)} {\n#{lines.join("\n")}\n    } else {\n#{other}\n    }"
@@ -685,6 +698,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn:      'korb_prof_sym(w, %{f});',
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   'korb_label_sym(fp, vm, %{f});',
           dump:    'fprintf(fp, "%u", %{f});'),
         # %{n} IDs packed as uint32 in a const char * (typedef); allocated with the AST
@@ -720,6 +734,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn:      :none,
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   :none,
           dump:    'fprintf(fp, "%u", %{f});'),
         # the frame link word (context.h, korb_flink_make: line + distance to the enclosing frame); depends on the

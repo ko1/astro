@@ -9,8 +9,9 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value *slots, korb_ref self, korb_
     const uint32_t n = KORB_SLICE_LEN(a);
     if (n >= 1) {
         const korb_value last = KORB_SLICE_GET(a, n - 1);
-        if (UNLIKELY(!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)))   /* a braced Hash is a positional argument */
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+        const bool kw = KORB_HASH_P(last) && korb_kwargs_hash_p(last);   /* a braced Hash is a positional argument */
+        if (UNLIKELY(!kw || n > 1))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", kw ? n - 1 : n);
         const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
         const KorbHash *const lh = VAL2HASH(last);
         for (uint32_t i = 0; i < lh->len; i++) {

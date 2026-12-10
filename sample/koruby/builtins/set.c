@@ -3915,6 +3915,8 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (KORB_BIGNUM_P(slots[0])) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", lnm);
             }
+            if (UNLIKELY(l > INT_MAX || l < INT_MIN))   /* NUM2INT */
+                return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l < 0 ? "small" : "big");
             line = (int32_t)l;
         }
         src = KORB_SLICE_GET(a, 0);                      /* the coercions above may GC; a converted source was stored there */

@@ -2274,6 +2274,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             const bool recv_is_subclass = (self != korb_builtin_class_obj(vm, KORB_C_CLASS) &&
                                            self != c_module);
 
+            if (UNLIKELY(!recv_is_subclass && argc > (is_mod ? 0 : 1)))   /* Class#initialize 0..1, Module#initialize 0 */
+                return korb_raise_argc(c, slots, (uint32_t)argc, 0, is_mod ? 0 : 1);
             slots[0] = (!is_mod && argc >= 1) ? slots[-(korb_sword_t)argc] : korb_builtin_class_obj(vm, KORB_C_OBJECT);   /* super (rooted) */
             if (UNLIKELY(!is_mod && (!KORB_CLASS_P(slots[0]) || VAL2CLASS(slots[0])->is_module || VAL2CLASS(slots[0])->is_singleton)))
                 { char rdb[224];   /* a Module or a metaclass is not a valid superclass */
@@ -2633,6 +2635,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             return pr;
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_ENUMERATOR) && block != NULL) {   /* Enumerator.new([size]) { |y| ... } — deferred generator */
+            if (UNLIKELY(argc > 1)) return korb_raise_argc(c, slots, argc, 0, 1);
             if (argc >= 1) CHECK(korb_enum_size_arg(c, slots, &slots[-(korb_sword_t)argc]));
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, captured_self));
             const korb_value gsize = (argc >= 1) ? slots[-(korb_sword_t)argc] : KORB_NIL;   /* optional leading size arg — re-read after proc alloc (may be a heap callable) */

@@ -1941,6 +1941,8 @@ korb_num2uint(CTX *c, korb_value *slots, const korb_value v, unsigned int *restr
             const unsigned long u = (unsigned long)korb_mp_get_ui(VAL2BIG(cv)->z);
             return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", u);
         }
+        if (korb_mp_sgn(VAL2BIG(cv)->z) < 0 && korb_mp_sizeinbase(VAL2BIG(cv)->z, 2) <= 64)   /* rb_big2ulong: one word, negative, below LONG_MIN */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
     }
     korb_sword_t l;
@@ -14916,7 +14918,13 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
         }
         else {
             const int32_t idx = korb_shape_index(c->vm, o->shape_id, name);
-            if (idx >= 0) { ic->shape_id = o->shape_id; ic->slot = idx; cur = korb_obj_iv(o)[idx]; }
+            if (idx >= 0) {
+                if (!(ic->flags & KORB_IVC_FROM_P)) {
+                    if (ic->shape_id != 0 && ic->shape_id != KORB_IVC_CLASS) ic->flags = KORB_IVC_MULTI;
+                    ic->shape_id = o->shape_id; ic->slot = idx; ic->from_shape = 0;
+                }
+                cur = korb_obj_iv(o)[idx];
+            }
         }
     }
     else if (AROH_IS_GC_OBJECT(self)) {
@@ -14980,6 +14988,12 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
         }
     }
     return korb_ivar_arith_rest(c, slots, self_off, name, sub, rhs, ic, line);
+}
+RESULT
+korb_ivar_arith_ro(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, uint32_t line)
+{
+    struct korb_ivcache none = {0};
+    return korb_ivar_arith_slow(c, slots, self_off, name, sub, rhs, &none, line);
 }
 
 /* `-` cold ladder, kept out-of-line so node_opt_minus's SD stays small (mirrors
@@ -26703,12 +26717,10 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
         sv = KORB_SLICE_GET(args, 0);                 /* the dispatch above may have moved the source */
     }
     if (KORB_SLICE_LEN(args) >= 4) {
-        korb_sword_t l = 1;
-        if (KORB_SLICE_GET(args, 3) == KORB_NIL || !korb_to_index(KORB_SLICE_GET(args, 3), &l))
-            return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 3));
-        if (UNLIKELY(l > INT32_MAX || l < INT32_MIN))     /* CRuby: NUM2INT */
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l > 0 ? "big" : "small");
-        eline = (int32_t)l;
+        int el = 1;
+        if (KORB_SLICE_GET(args, 3) == KORB_NIL) return korb_raise_no_int(c, slots, KORB_NIL);
+        CHECK(korb_num2int(c, slots, KORB_SLICE_GET(args, 3), &el));     /* NUM2INT: #to_int too */
+        eline = (int32_t)el;
     }
     const KorbString *s = VAL2STR(sv);
     if (have_bind) {                                    /* eval(str, binding) — seed the eval frame from the binding, run, write back */
@@ -29771,7 +29783,9 @@ korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, k
         if (LIKELY(r.state == KORB_NORMAL)) {             /* refill from the (re-read) object's new shape */
             const KorbObject *const o2 = VAL2OBJ(*selfp);
             const int32_t idx = korb_shape_index(c->vm, o2->shape_id, name);
-            if (idx >= 0) {
+            if (idx >= 0 && !(ic->flags & KORB_IVC_FROM_P)) {
+                /* the shape an `initialize` site transitions from is not another shape of the site */
+                if (ic->shape_id != 0 && ic->shape_id != KORB_IVC_CLASS && ic->shape_id != o2->shape_id) ic->flags = KORB_IVC_MULTI;
                 ic->shape_id = o2->shape_id; ic->slot = idx;
                 ic->from_shape = (o2->shape_id != before && c->vm->shapes[o2->shape_id].ivar_count == (uint32_t)idx + 1) ? before : 0;
             }
@@ -29790,6 +29804,12 @@ korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, k
     if (AROH_IS_GC_OBJECT(*selfp))   /* class / exception / container / heap object → side storage (cold) */
         return korb_ivar_set(c, slots, KORB_REF_AT(selfp), ID2SYM(name), val);
     return korb_raise_frozen_at(c, slots, *selfp, line);   /* immediates are frozen (CRuby's FrozenError) */
+}
+RESULT
+korb_ivar_set_ro(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, const uint32_t line)
+{
+    struct korb_ivcache none = {0};
+    return korb_ivar_set_alt(c, slots, selfp, name, val, &none, line);
 }
 
 #include "korb_send.c"   /* the send / call / invoke / super paths, grouped by call relation */

@@ -307,8 +307,10 @@ module Marshal
 
   # CRuby raises TypeError for objects with no _dump_data (unmarshalable core types).
   # (StringIO, StringScanner, Monitor ... are Ruby here but C data objects there.)
+  # T_DATA in CRuby; ArithmeticSequence is an Enumerator there but not a subclass here
   UNDUMPABLE = %w[Thread Mutex Thread::Mutex Binding Method UnboundMethod
                   StringIO StringScanner File::Stat Enumerator Dir Fiber Ractor::Port Monitor
+                  Enumerator::ArithmeticSequence Thread::Backtrace::Location
                   ObjectSpace::WeakMap ObjectSpace::WeakKeyMap].freeze
   # these say "can't dump X" instead
   CANT_DUMP = %w[IO MatchData Thread::Queue Thread::ConditionVariable].freeze

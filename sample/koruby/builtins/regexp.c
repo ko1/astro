@@ -3362,7 +3362,8 @@ static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice
         korb_value opt = KORB_SLICE_GET(a, 1);
         if (opt == KORB_NIL || opt == KORB_FALSE) {}
         else if (opt == KORB_TRUE) flags |= 4u;           /* the documented boolean form: no warning */
-        else if (FIXNUM_P(opt)) { const long o = FIX2LONG(opt);
+        else if (FIXNUM_P(opt)) {
+            int o; CHECK(korb_num2int(c, slots + 1, opt, &o));   /* FIX2INT */
             if (o & 1)  flags |= 4u;
             if (o & 2)  flags |= 8u;
             if (o & 4)  flags |= 16u;

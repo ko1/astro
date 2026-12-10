@@ -1687,7 +1687,7 @@ module ObjectSpace
     def each(&blk)
       ps = __pairs
       return self if ps.empty? && blk.nil?
-      raise LocalJumpError, "no block given (yield)" if blk.nil?
+      raise LocalJumpError, "no block given" if blk.nil?   # rb_yield from C: no "(yield)"
       ps.each { |k, v| blk.call(k, v) if __wmap_op(self, 3, k) }   # an entry deleted by the block is skipped (CRuby)
       self
     end
@@ -1696,7 +1696,7 @@ module ObjectSpace
     def each_key(&blk)
       ps = __pairs
       return self if ps.empty? && blk.nil?
-      raise LocalJumpError, "no block given (yield)" if blk.nil?
+      raise LocalJumpError, "no block given" if blk.nil?   # rb_yield from C: no "(yield)"
       ps.each { |k, _| blk.call(k) if __wmap_op(self, 3, k) }
       self
     end
@@ -1704,7 +1704,7 @@ module ObjectSpace
     def each_value(&blk)
       ps = __pairs
       return self if ps.empty? && blk.nil?
-      raise LocalJumpError, "no block given (yield)" if blk.nil?
+      raise LocalJumpError, "no block given" if blk.nil?   # rb_yield from C: no "(yield)"
       ps.each { |k, v| blk.call(v) if __wmap_op(self, 3, k) }
       self
     end
@@ -2382,7 +2382,19 @@ module Kernel
   module_function :trap
 
   # test(cmd, file[, file2]) — the file predicates, spelled as a character.
-  def test(cmd, file1, file2 = nil) = __process_test(cmd, File.path(file1), file2 && File.path(file2))
+  def test(*args)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 2..3)" if args.empty?
+    cmd = args[0]
+    ch = (cmd.is_a?(String) && cmd.getbyte(0)) || (Kernel.__num2int(cmd) & 0xff)   # NUM2CHR
+    ch -= 256 if ch >= 128                                                         # a (signed) char
+    n = ch > 0 && ch < 128 && ("bcdefgGkloOprRsSuwWxXzMAC".include?(ch.chr) ? 2 : "-=<>".include?(ch.chr) ? 3 : nil)
+    unless n
+      raise ArgumentError, "unknown command '#{"\\" if ch == 39 || ch == 92}#{ch.chr}'" if ch > 31 && ch < 127
+      raise ArgumentError, "unknown command \"\\x%02X\"" % (ch & 0xffffffff)
+    end
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected #{n})" if args.size != n   # test_check
+    __process_test(cmd, File.path(args[1]), args[2] && File.path(args[2]))
+  end
   module_function :test
 
   def select(*args) = IO.select(*args)

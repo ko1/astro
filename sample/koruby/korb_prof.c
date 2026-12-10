@@ -379,6 +379,47 @@ korb_prof_ivg(struct korb_prof_walk *const w, struct korb_ivgcache *const ic, co
       }
     }
 }
+/* node_ivar_set / node_ivar_arith's cache, in korb_prof_ivg's slots: head (1 seen, 2 several shapes, 4 a transition) and
+ * the one shape.  MARK fills a site of one shape; the shape it transitions from is that shape's parent. */
+void
+korb_prof_ivc(struct korb_prof_walk *const w, struct korb_ivcache *const ic, const uint32_t name)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x73687034u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots += 1u + KORB_IVG_ENTRIES; break;
+      case KORB_PROF_RECORD: {
+        uint64_t s[1 + KORB_IVG_ENTRIES] = {0};
+        if (ic->shape_id != 0) {
+            s[0] = 1u | (ic->flags & KORB_IVC_MULTI ? 2u : 0u) | (ic->from_shape ? 4u : 0u);
+            if (ic->shape_id != KORB_IVC_CLASS) s[1] = korb_prof_shape_dig(w->vm, ic->shape_id, w->shout);
+        }
+        for (unsigned i = 0; i <= KORB_IVG_ENTRIES; i++) korb_prof_slot_push(w, s[i], i == 0 ? 2 : 3);
+        break;
+      }
+      case KORB_PROF_MARK: {
+        const uint64_t *const ps = w->nslots + 1u + KORB_IVG_ENTRIES <= w->pnslots ? &w->pslot[w->nslots] : NULL;
+        uint32_t id;
+        if (w->shape_on && ps && (ps[0] & 3u) == 1 && ps[1] != 0 && ps[2] == 0 && korb_prof_shape_bind(w, ps[1], &id)) {
+            const int32_t sl = korb_shape_index(w->bind_vm, id, name);
+            if (sl >= 0) {
+                const struct korb_shape *const sh = &w->bind_vm->shapes[id];
+                const bool tr = (ps[0] & 4u) && sh->edge_sym == name && sh->parent != 0;
+                *ic = (struct korb_ivcache){ .shape_id = id, .slot = sl, .from_shape = tr ? sh->parent : 0, .flags = KORB_IVC_FROM_P };
+                w->nshape++;
+            }
+        }
+        w->nslots += 1u + KORB_IVG_ENTRIES;
+        break;
+      }
+    }
+}
+/* H: the slot and whether the copy tests a transition (the ids are holes); 0 = not from P */
+node_hash_t
+korb_ivc_hash(const struct korb_ivcache *const ic)
+{
+    if (!(ic->flags & KORB_IVC_FROM_P)) return 0;
+    return hash_merge(hash_merge(hash_uint32(0x73687034u), hash_uint32((uint32_t)ic->slot)), hash_uint32(ic->from_shape != 0));
+}
 /* H: a P-filled cache's slots (the ids are holes); 0 = not from P, so the body keeps its H */
 node_hash_t
 korb_ivg_hash(const struct korb_ivgcache *const ic)
