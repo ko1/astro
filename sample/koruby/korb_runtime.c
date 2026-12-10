@@ -1941,6 +1941,8 @@ korb_num2uint(CTX *c, korb_value *slots, const korb_value v, unsigned int *restr
             const unsigned long u = (unsigned long)korb_mp_get_ui(VAL2BIG(cv)->z);
             return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", u);
         }
+        if (korb_mp_sgn(VAL2BIG(cv)->z) < 0 && korb_mp_sizeinbase(VAL2BIG(cv)->z, 2) <= 64)   /* rb_big2ulong: one word, negative, below LONG_MIN */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
     }
     korb_sword_t l;

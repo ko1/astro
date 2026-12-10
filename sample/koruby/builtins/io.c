@@ -1337,6 +1337,14 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * different descriptor; the object identity is kept. */
 static RESULT korb_m_io_s_new_fd(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                  struct Node *block, korb_value *def_env, korb_value *cself);   /* fwd (below) */
+/* k = 0: the 3rd positional (perm), 1: the options Hash's perm:, 2: its flags: (else nil) */
+static korb_value korb_file_open_optval(const korb_slice a, const uint32_t npos, const int32_t fopts_idx, const int k, CTX *const c) {
+    if (k == 0) return npos >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL;
+    if (fopts_idx < 0 || !KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))) return KORB_NIL;
+    const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
+    const int32_t i = korb_hash_find(oh, ID2SYM(k == 1 ? korb_intern_lit(c->vm, "perm", 4) : korb_intern_lit(c->vm, "flags", 5)));
+    return i >= 0 ? korb_hash_pairs(oh)[2 * i + 1] : KORB_NIL;
+}
 static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                struct Node *block, korb_value *def_env, korb_value *captured_self);   /* fwd (below) */
 
@@ -3926,10 +3934,14 @@ static RESULT korb_m_io_s_sysopen(CTX *c, korb_value *slots, korb_ref self, korb
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode");
         }
     }
+    mode_t perm = 0666;
+    if (KORB_SLICE_LEN(a) >= 3 && KORB_SLICE_GET(a, 2) != KORB_NIL) {
+        unsigned int pu;
+        CHECK(korb_num2uint(c, slots + 2, KORB_SLICE_GET(a, 2), &pu));   /* NUM2MODET */
+        perm = (mode_t)pu;
+    }
     pv = slots[0];
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
-    mode_t perm = 0666;
-    if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) perm = (mode_t)FIX2LONG(KORB_SLICE_GET(a, 2));
     int fd = open(path, flags, perm);
     char pcopy[PATH_MAX]; const char *rp;
     if (fd < 0 && (rp = korb_gc_for_fd_path(c, slots, errno, path, pcopy, sizeof pcopy)) != NULL) { path = rp; fd = open(path, flags, perm); }
@@ -4206,20 +4218,20 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     char modestr[128] = ""; bool have_modestr = false;
     bool mode_is_int = false; long mode_int = 0;
     {   /* perm (3rd positional / perm:) and flags: are NUM2INT: an Integer or #to_int, else TypeError (CRuby) */
-        korb_value pvs[3] = { npos >= 3 ? KORB_SLICE_GET(a, 2) : KORB_NIL, KORB_NIL, KORB_NIL };
-        if (fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))) {
-            const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
-            const int32_t pi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "perm", 4)));
-            const int32_t fi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
-            if (pi >= 0) pvs[1] = korb_hash_pairs(oh)[2 * pi + 1];
-            if (fi >= 0) pvs[2] = korb_hash_pairs(oh)[2 * fi + 1];
-        }
         for (int k = 0; k < 3; k++) {
-            if (LIKELY(pvs[k] == KORB_NIL || FIXNUM_P(pvs[k]))) continue;
-            korb_sword_t n;
-            CHECK(korb_num2long(c, slots + 1, pvs[k], &n));   /* rb_num2long: a Float truncates */
-            if (k == 2) { CHECK(korb_mode_int_check(c, slots + 1, pvs[k])); extra_flags = (int)n; }
-            else if (k == (npos >= 3 ? 0 : 1)) perm_cv = (long)n;
+            const korb_value pk = korb_file_open_optval(a, npos, fopts_idx, k, c);   /* re-read: an earlier #to_int may have moved things */
+            if (pk == KORB_NIL) continue;
+            if (k == 2) {
+                if (LIKELY(FIXNUM_P(pk))) continue;
+                korb_sword_t n;
+                CHECK(korb_num2long(c, slots + 1, pk, &n));   /* rb_num2long: a Float truncates */
+                CHECK(korb_mode_int_check(c, slots + 1, pk));
+                extra_flags = (int)n;
+            } else {
+                unsigned int u;
+                CHECK(korb_num2uint(c, slots + 1, pk, &u));   /* NUM2MODET */
+                if (k == (npos >= 3 ? 0 : 1)) perm_cv = (long)u;
+            }
         }
         if (fopts_idx >= 0) fopts = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* the coercion may have run Ruby */
         pv = KORB_SLICE_GET(a, 0); slots[0] = pv;
