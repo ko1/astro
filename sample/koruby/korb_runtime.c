@@ -21111,6 +21111,8 @@ korb_register_core_methods(CTX *c)
           korb_class_def_cfn(c, bo, "__ieval_b", korb_m_ieval_b, -1);   /* parse.c's instance_eval / class_eval / module_eval(str) */
           korb_class_def_cfn(c, bo, "__ceval_b", korb_m_ceval_b, -1);   /* (BasicObject's: a bare call there reaches them) */
           korb_class_def_cfn(c, bo, "__meval_b", korb_m_meval_b, -1);
+          korb_class_def_cfn(c, bo, "__nmax", korb_m_nmax, -1);   /* parse.c's literal `[x, y].max` / `.min` (opt_newarray_send) */
+          korb_class_def_cfn(c, bo, "__nmin", korb_m_nmin, -1);
           korb_class_def_cfn(c, bo, "equal?", korb_m_obj_equal, 1);      /* BasicObject-level: a bare BasicObject responds to these */
           korb_class_def_cfn(c, bo, "__id__", korb_m_obj_object_id, 0);
           korb_class_def_cfn(c, bo, "==", korb_m_obj_equal, 1);          /* #== is identity — the same rfn as #equal? (alias) */
