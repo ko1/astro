@@ -548,7 +548,7 @@ class BigDecimal < Numeric
   end
 
   def sqrt(prec)
-    prec = __prec_arg(prec)
+    prec = __prec_arg(prec, "Negative precision for sqrt")
     raise FloatDomainError, "sqrt of 'NaN'(Not a Number)" if nan?
     raise FloatDomainError, "sqrt of negative value" if negative?
     return BigDecimal.__new(1, 0, 0, :inf) if @special == :inf
@@ -712,12 +712,12 @@ class BigDecimal < Numeric
   def >=(other) = __cmp_op(other, :>=)
 
   # a precision argument: an Integer (or to_int), never negative
-  private def __prec_arg(prec)
+  private def __prec_arg(prec, negmsg = "negative precision")
     unless prec.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{BigDecimal.__desc(prec)} into Integer" unless prec.respond_to?(:to_int)
       prec = prec.to_int
     end
-    raise ArgumentError, "negative precision" if prec < 0
+    raise ArgumentError, negmsg if prec < 0
     prec
   end
 
