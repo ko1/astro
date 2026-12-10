@@ -1674,7 +1674,7 @@ UTF-8>UTF-32 1e
     def putback(max = nil)
       e = @elems[0]
       able = e ? e.ra : 0
-      n = max.nil? ? able : max.to_int
+      n = max.nil? ? able : Kernel.__num2int(max)
       n = able if n > able
       r = n > 0 ? e.rbuf.byteslice(e.rec + e.ra - n, n) : "".b
       e.ra -= n if n > 0

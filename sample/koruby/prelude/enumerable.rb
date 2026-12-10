@@ -240,7 +240,7 @@ module Enumerable
     limit
   end
   private def __nmin_stream(n, dir, &blk)
-    n = n.to_int
+    n = Kernel.__num2long(n)
     raise ArgumentError, "negative size (#{n})" if n < 0
     return [] if n == 0
     rev = dir > 0

@@ -2,6 +2,30 @@
 module Kernel
   # how a TypeError names a value (type_err_cname): nil / true / false by value, else its class
   def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : v.class
+  # rb_to_int / NUM2LONG: #to_int once; no #to_int is a TypeError (not a NoMethodError), a non-Integer result a TypeError
+  def self.__to_int(v)
+    return v if Integer === v
+    raise TypeError, "no implicit conversion of #{__cname(v)} into Integer" unless v.respond_to?(:to_int)
+    r = v.to_int
+    raise TypeError, "can't convert #{__cname(v)} into Integer (#{__cname(v)}#to_int gives #{__cname(r)})" unless Integer === r
+    r
+  end
+  # NUM2LONG / NUM2INT: rb_to_int, then the range check (a Float truncates, one no long holds is a RangeError of its own)
+  def self.__num2long(v)
+    if Float === v
+      raise RangeError, "float #{format('%-.10g', v)} out of range of integer" unless v.finite? && v >= -(2**63) && v < 2**63
+      return v.to_i
+    end
+    r = __to_int(v)
+    raise RangeError, "bignum too big to convert into 'long'" unless r >= -(2**63) && r < 2**63
+    r
+  end
+  def self.__num2int(v)
+    r = __num2long(v)
+    raise RangeError, "integer #{r} too big to convert to 'int'" if r > 2**31 - 1
+    raise RangeError, "integer #{r} too small to convert to 'int'" if r < -(2**31)
+    r
+  end
 end
 
 class Exception

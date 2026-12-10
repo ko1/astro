@@ -73,6 +73,7 @@ static RESULT korb_m_flt_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     double o;
     if (!korb_num_to_d(ov, &o)) {                            /* coercible object → a, b = o.coerce(self); a <=> b */
         const double si = SELF_FLT;
+        if (UNLIKELY(isnan(si))) return RESULT_OK(KORB_NIL);   /* flo_cmp answers nil for a NaN receiver before it asks the other side */
         if (isinf(si) && KORB_OBJECT_P(ov)) {                /* ±Inf <=> obj#infinite? (1=+Inf, -1=-Inf, nil=finite) */
             const uint32_t inf_mid = korb_intern_lit(c->vm, "infinite?", 9);
             if (korb_responds_to(c, ov, inf_mid)) {
