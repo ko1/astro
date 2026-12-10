@@ -4935,6 +4935,8 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
     const uint32_t t0 = alloc_synth_local(tc);           /* receiver */
     const uint32_t ta = alloc_synth_local(tc);           /* the index Array */
     const uint32_t tn = alloc_synth_local(tc);           /* the computed value */
+    const uint32_t tr = logic ? alloc_synth_local(tc) : tn;   /* ||= / &&=: the one read of recv[*args] */
+    NODE *lval = NULL;                                   /* ||= / &&=: the value expression, run only when the read says so */
     NODE *stores = bake_lset(tc, t0, transduce(tc, iw->receiver));   /* receiver is at the same offset in all three */
     NODE *const arr = build_array(tc, args->arguments.nodes, argc, argc);
     stores = ALLOC_node_seq(tc->na, stores, bake_lset(tc, ta, arr));
@@ -4948,12 +4950,13 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
           tc->chain = _s; }
         get = KP_LINK(tc, node_send_splat, aref, kp_flink_at(tc, line, 3), INT32_MIN, g_recv, g_arr);
         val = transduce(tc, value);
-        newval = logic ? (logic == 1 ? ALLOC_node_or(tc->na, get, val) : ALLOC_node_and(tc->na, get, val))
+        if (logic) lval = val;
+        newval = logic ? get
                : (op != KP_BINOP_NONE) ? alloc_binop(tc, op, get, val, line)
                : kp_send1(tc, opmid, line, get, val);
         newval;
     }));
-    NODE *seq = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tn, newval));
+    NODE *seq = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tr, newval));
     NODE *s_recv, *s_arr;
     { const int32_t _s = tc->chain; tc->chain = _s + 2;
       s_recv = bake_lget(tc, t0);
@@ -4963,17 +4966,11 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
       tc->chain = _s; }
     NODE *const store = KP_LINK(tc, node_send_splat, aset, kp_flink_at(tc, line, 3), INT32_MIN, s_recv, s_arr);
     if (logic) {
-        /* ||= assigns only when the read was falsy, &&= only when it was truthy —
-         * re-test the computed value against the original read so a no-op stays
-         * a no-op (`h[*k] &&= v` must not create the key). */
-        NODE *guard;
-        { const int32_t _s = tc->chain; tc->chain = _s + 2;
-          NODE *g2_recv = bake_lget(tc, t0), *g2_arr = bake_lget(tc, ta);
-          tc->chain = _s;
-          guard = KP_LINK(tc, node_send_splat, aref, kp_flink_at(tc, line, 3), INT32_MIN, g2_recv, g2_arr); }
-        seq = ALLOC_node_seq(tc->na, seq, (logic == 1) ? ALLOC_node_or(tc->na, guard, store)
-                                               : ALLOC_node_and(tc->na, guard, store));
-        return ALLOC_node_seq(tc->na, seq, bake_lget(tc, tn));
+        /* ||= assigns only when the read was falsy, &&= only when it was truthy: the read happens once (a second
+         * recv[*args] would call #[] twice), the or / and yields the read itself when it does not assign. */
+        NODE *const branch = ALLOC_node_seq(tc->na, bake_lset(tc, tn, lval), ALLOC_node_seq(tc->na, store, bake_lget(tc, tn)));
+        return ALLOC_node_seq(tc->na, seq, (logic == 1) ? ALLOC_node_or(tc->na, bake_lget(tc, tr), branch)
+                                                       : ALLOC_node_and(tc->na, bake_lget(tc, tr), branch));
     }
     seq = ALLOC_node_seq(tc->na, seq, store);
     return ALLOC_node_seq(tc->na, seq, bake_lget(tc, tn));       /* the expression yields the assigned value */
@@ -6845,9 +6842,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* both node types share receiver/arguments/block/value field layout */
         const pm_index_or_write_node_t *iw = (const pm_index_or_write_node_t *)node;
         size_t argc = iw->arguments ? iw->arguments->arguments.size : 0;
-        if (iw->block || argc < 1)
-            return kp_unsupported(tc, node, is_or ? "index ||= with block or zero index args"
-                                                  : "index &&= with block or zero index args");
+        if (iw->block)
+            return kp_unsupported(tc, node, is_or ? "index ||= with block"
+                                                  : "index &&= with block");
         { bool spl = false;                              /* `h[*a] ||= v` — the splat form shares the op= shape */
           for (size_t i = 0; i < argc; i++) if (PM_NODE_TYPE_P(iw->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { spl = true; break; }
           if (spl) return index_opassign_splat(tc, (const pm_index_operator_write_node_t *)node, node, iw->arguments, iw->value); }
@@ -6855,7 +6852,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t aset = korb_intern(tc->c->vm, "[]=", 3);
         uint32_t line = kp_line(tc, node);
         uint32_t t0 = alloc_synth_local(tc);
-        uint32_t *tk = malloc(sizeof(uint32_t) * argc); if (!tk) abort();
+        uint32_t *tk = malloc(sizeof(uint32_t) * (argc + 1)); if (!tk) abort();
         for (size_t i = 0; i < argc; i++) tk[i] = alloc_synth_local(tc);
         uint32_t t_val = alloc_synth_local(tc);
         const uint32_t sc_get = (uint32_t)(1 + argc) + KORB_FRAME_HDR;
@@ -6865,7 +6862,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         for (size_t i = 0; i < argc; i++)
             stores = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tk[i], transduce(tc, iw->arguments->arguments.nodes[i])));
 
-        NODE *g_recv, **g_k = malloc(sizeof(NODE *) * argc); if (!g_k) abort();
+        NODE *g_recv, **g_k = malloc(sizeof(NODE *) * (argc + 1)); if (!g_k) abort();
         { int32_t _s = tc->chain; tc->chain = _s + (int32_t)sc_get;
           g_recv = bake_lget(tc, t0);
           for (size_t i = 0; i < argc; i++) g_k[i] = bake_lget(tc, tk[i]);
@@ -6894,8 +6891,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_INDEX_OPERATOR_WRITE_NODE: {  /* recv[k...] op= value  →  recv[k...] = recv[k...] op value */
         const pm_index_operator_write_node_t *iw = (const pm_index_operator_write_node_t *)node;
         size_t argc = iw->arguments ? iw->arguments->arguments.size : 0;
-        if (iw->block || argc < 1)                       /* argc>=1: single OR multi index (grid[y,x] += 1) */
-            return kp_unsupported(tc, node, "index op= with block or zero index args");
+        if (iw->block)                                   /* single, multi (grid[y,x] += 1) and empty (a[] += 1) index lists */
+            return kp_unsupported(tc, node, "index op= with block");
         { bool spl = false;
           for (size_t i = 0; i < argc; i++) if (PM_NODE_TYPE_P(iw->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { spl = true; break; }
           if (spl) return index_opassign_splat(tc, iw, node, iw->arguments, iw->value); }
@@ -6907,7 +6904,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* temps: t0 = recv, tk[0..argc) = each index arg, t_new = computed value.
          * Single-eval: recv + every index expression are evaluated exactly once. */
         uint32_t t0 = alloc_synth_local(tc);
-        uint32_t *tk = malloc(sizeof(uint32_t) * argc); if (!tk) abort();
+        uint32_t *tk = malloc(sizeof(uint32_t) * (argc + 1)); if (!tk) abort();
         for (size_t i = 0; i < argc; i++) tk[i] = alloc_synth_local(tc);
         uint32_t t_new = alloc_synth_local(tc);
         const uint32_t sc_get = (uint32_t)(1 + argc) + KORB_FRAME_HDR;   /* []  children: recv + argc keys      */
@@ -6922,7 +6919,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *newval;
         const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC;
         WITH_CHAIN(tc, bsc, ({
-            NODE *g_recv, **g_k = malloc(sizeof(NODE *) * argc), *get, *val;
+            NODE *g_recv, **g_k = malloc(sizeof(NODE *) * (argc + 1)), *get, *val;
             if (!g_k) abort();
             { int32_t _s = tc->chain; tc->chain = _s + (int32_t)sc_get;   /* stage the [] send's children */
               g_recv = bake_lget(tc, t0);
