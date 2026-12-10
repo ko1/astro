@@ -467,8 +467,8 @@ class Object
     return e unless respond_to?(:size) && (args.empty? || meth == :each_with_object || meth == :each_entry || meth == :each_with_index || meth == :reverse_each || meth == :each_slice || meth == :each_cons)   # each_with_object's arg is the memo; the others' args go to #each, so the size stays the receiver's
     case meth
     when :find, :detect, :find_index, :index, :take_while, :drop_while then e   # Array#index is find_index's alias in CRuby
-    when :each_slice then k = args[0].to_int; to_enum(meth, *args) { (z = size) && (z + k - 1) / k }
-    when :each_cons then k = args[0].to_int; to_enum(meth, *args) { (z = size) && [z - k + 1, 0].max }
+    when :each_slice then to_enum(meth, *args) { k = args[0].to_int; (z = size) && (z + k - 1) / k }   # n is converted when #size asks (enum_each_slice_size), not at creation
+    when :each_cons then to_enum(meth, *args) { k = args[0].to_int; (z = size) && [z - k + 1, 0].max }
     else to_enum(meth, *args) { size }   # live: CRuby re-asks the receiver on each #size
     end
   end
