@@ -46,8 +46,15 @@ extern char _astro_hole_base[];
 typedef const char *astro_pool_ptr_t;
 #define ASTRO_POOL_PARAM astro_pool_ptr_t const P
 #define ASTRO_POOL_ROOT  astro_pool_ptr_t const P = _astro_hole_base
-#define HOLE_U32(k) ((uint32_t)ASTRO_ARCH_HOLE_IMM(k))
-#define HOLE_I32(k) ((int32_t)(uint32_t)ASTRO_ARCH_HOLE_IMM(k))
+// A 4-byte field's hole value is its bits zero-extended (astro_hole_walk), an
+// int32_t's included, so both fit the backend's unsigned 32-bit form if it has one.
+#ifdef ASTRO_ARCH_HOLE_IMM32
+#define ASTRO_HOLE_IMM32(k) ASTRO_ARCH_HOLE_IMM32(k)
+#else
+#define ASTRO_HOLE_IMM32(k) ASTRO_ARCH_HOLE_IMM(k)
+#endif
+#define HOLE_U32(k) ((uint32_t)ASTRO_HOLE_IMM32(k))
+#define HOLE_I32(k) ((int32_t)(uint32_t)ASTRO_HOLE_IMM32(k))
 #define HOLE_U64(k) ((uint64_t)ASTRO_ARCH_HOLE_IMM(k))
 #define HOLE_PTR(k) ((void *)ASTRO_ARCH_HOLE_IMM(k))
 #define ASTRO_SD_INLINE_ATTR __attribute__((always_inline))
