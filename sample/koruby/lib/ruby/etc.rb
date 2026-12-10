@@ -54,8 +54,7 @@ module Etc
     end
 
     def getpwuid(*args)                 # explicit nil is a TypeError; no argument is not
-      uid = args.empty? ? Process.uid : args[0]
-      raise TypeError, "no implicit conversion of #{uid.class} into Integer" unless uid.is_a?(Integer)
+      uid = args.empty? ? Process.uid : __etc_uid_arg(args[0])
       __passwd_all.find { |p| p.uid == uid } or
         raise ArgumentError, "can't find user for #{uid}"
     end
@@ -88,8 +87,7 @@ module Etc
     end
 
     def getgrgid(*args)
-      gid = args.empty? ? Process.gid : args[0]
-      raise TypeError, "no implicit conversion of #{gid.class} into Integer" unless gid.is_a?(Integer)
+      gid = args.empty? ? Process.gid : __etc_uid_arg(args[0])
       __group_all.find { |g| g.gid == gid } or
         raise ArgumentError, "can't find group for #{gid}"
     end

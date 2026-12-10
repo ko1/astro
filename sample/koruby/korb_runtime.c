@@ -1913,6 +1913,32 @@ korb_num2int(CTX *c, korb_value *slots, const korb_value v, int *restrict out)
     return RESULT_OK(KORB_NIL);
 }
 
+/* NUM2UINT: #to_int, then rb_num2ulong's and check_uint's RangeErrors (a negative down to INT_MIN wraps). */
+static RESULT
+korb_num2uint(CTX *c, korb_value *slots, const korb_value v, unsigned int *restrict out)
+{
+    korb_value cv = v;
+    if (!FIXNUM_P(cv) && !KORB_BIGNUM_P(cv) && !KORB_FLOAT_P(cv)) {
+        const RESULT ci = korb_coerce_to_int(c, slots, &cv);
+        if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
+        if (UNLIKELY(ci.value != KORB_TRUE && !KORB_BIGNUM_P(cv))) return korb_raise_no_int(c, slots, cv);
+    }
+    if (KORB_BIGNUM_P(cv) && !korb_mp_fits_slong_p(VAL2BIG(cv)->z)) {
+        if (korb_mp_fits_ulong_p(VAL2BIG(cv)->z)) {
+            const unsigned long u = (unsigned long)korb_mp_get_ui(VAL2BIG(cv)->z);
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", u);
+        }
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+    }
+    korb_sword_t l;
+    const RESULT r = korb_num2long(c, slots, cv, &l);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(l > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)l);
+    if (UNLIKELY(l < INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)l);
+    *out = (unsigned int)l;
+    return RESULT_OK(KORB_NIL);
+}
+
 /* the Float in rb_num2long's "float %s out of range of integer": "%-.10g", with Inf / -Inf / NaN */
 static void
 korb_float_range_str(double d, char *buf, size_t cap)
@@ -24215,7 +24241,7 @@ korb_uncaught_signo(CTX *c, korb_value exc, bool *quiet)
     const korb_value cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "SignalException", 15));
     const korb_value ec = VAL2EXC(exc)->exc_class;
     if (!KORB_CLASS_P(cls) || !KORB_CLASS_P(ec) || !korb_class_le(ec, cls)) return 0;
-    const korb_value sig = korb_ivar_get(c, exc, ID2SYM(korb_intern_lit(c->vm, "@signo", 6)));
+    const korb_value sig = korb_ivar_get(c, exc, ID2SYM(korb_intern_lit(c->vm, "@__signo", 8)));
     if (!FIXNUM_P(sig)) return 0;
     *quiet = ec == cls;
     return (int)FIX2LONG(sig);
@@ -24266,20 +24292,8 @@ static RESULT korb_exit_status_arg(CTX *c, korb_value *slots, korb_slice args, i
     korb_value s = KORB_SLICE_GET(args, 0);
     if (s == KORB_TRUE)  { *out = 0; return RESULT_OK(KORB_TRUE); }
     if (s == KORB_FALSE) { *out = 1; return RESULT_OK(KORB_TRUE); }
-    if (FIXNUM_P(s) || KORB_FLOAT_P(s) || KORB_BIGNUM_P(s)) {   /* NUM2INT: RangeError outside int */
-        int nd; CHECK(korb_num2int(c, slots, s, &nd));
-        *out = nd; return RESULT_OK(KORB_TRUE);
-    }
-    {
-        const char *const cls = s == KORB_NIL ? "nil" : korb_type_name(s);   /* before the #to_int dispatch */
-        korb_value t = s;
-        if (KORB_OBJECT_P(t)) {
-            const RESULT cr = korb_coerce_to_int(c, slots, &t);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_TRUE && FIXNUM_P(t)) { *out = (int)FIX2LONG(t); return RESULT_OK(KORB_TRUE); }
-        }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
-    }
+    int nd; CHECK(korb_num2int(c, slots, s, &nd));   /* NUM2INT: #to_int (a Rational too), RangeError outside int */
+    *out = nd; return RESULT_OK(KORB_TRUE);
 }
 static RESULT
 korb_bi_exit(CTX *c, korb_value *slots, korb_slice args)

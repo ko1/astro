@@ -2172,8 +2172,9 @@ static RESULT korb_str_splice(CTX *c, korb_value *slots, korb_ref self, uint32_t
 static RESULT korb_raise_conv_mismatch(CTX *c, korb_value *slots, korb_value recv, korb_value got,
                                        const char *const target, const char *const meth) {
     const char *const rn = korb_coerce_name(c, recv);   /* interned / literal: no GC hazard */
+    const char *const gn = got == KORB_NIL ? "nil" : got == KORB_TRUE ? "true" : got == KORB_FALSE ? "false" : korb_coerce_name(c, got);   /* the answer is named as inspect does for nil / true / false */
     return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into %s (%s#%s gives %s)",
-                      rn, target, rn, meth, korb_coerce_name(c, got));
+                      rn, target, rn, meth, gn);
 }
 /* raise_mismatch = false leaves a wrong-typed #to_int as a plain FALSE, for the
  * one caller that goes on to another protocol (Kernel#Integer tries #to_str and

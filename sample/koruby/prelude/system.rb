@@ -560,7 +560,7 @@ module Process
     unless v.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.equal?(true) ? 'true' : v.equal?(false) ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
       n = v.to_int
-      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
       v = n
     end
     raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63   # NUM2LONG
@@ -594,11 +594,11 @@ module Process
       return tbl[key] if tbl.key?(key)
       rk = "RLIMIT_#{key}"
       return tbl[rk] if tbl.key?(rk)
-      raise ArgumentError, "unknown resource name - #{key}"
+      raise ArgumentError, "invalid resource name: #{key}"
     end
-    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into Integer" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v == true ? 'true' : v == false ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
     i = v.to_int
-    raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{i.class})" unless i.is_a?(Integer)
+    raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{i.nil? ? 'nil' : i.equal?(true) ? 'true' : i.equal?(false) ? 'false' : i.class})" unless i.is_a?(Integer)
     i
   end
   private_class_method :__as_rlimit_int
@@ -643,7 +643,7 @@ module Process
     unless pid.is_a?(Integer)                        # NUM2PIDT: #to_int, and it must give an Integer
       raise TypeError, "no implicit conversion of #{pid.nil? ? 'nil' : pid.equal?(true) ? 'true' : pid.equal?(false) ? 'false' : pid.class} into Integer" unless pid.respond_to?(:to_int)
       n = pid.to_int
-      raise TypeError, "can't convert #{pid.class} into Integer (#{pid.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{pid.class} into Integer (#{pid.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
       pid = n
     end
     raise RangeError, "bignum too big to convert into 'long'" if pid >= 2**63 || pid < -2**63   # NUM2PIDT
@@ -2321,7 +2321,8 @@ end
 # SignalException / Interrupt carry the signal they stand for.  Both classes are
 # created on the C side; this gives them their #signo / #signm behaviour.
 class SignalException < Exception
-  attr_reader :signo, :signm
+  def signo = @__signo
+  def signm = @__signm
 
   def initialize(*args)
     raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
@@ -2330,23 +2331,23 @@ class SignalException < Exception
     if sig.is_a?(Integer)
       nm = Signal.signame(sig)
       raise ArgumentError, "invalid signal number (#{sig})" if nm.nil?
-      @signo = sig
-      @signm = msg || "SIG#{nm}"
+      @__signo = sig
+      @__signm = msg || "SIG#{nm}"
     elsif sig.is_a?(String) || sig.is_a?(Symbol)
       raise ArgumentError, "wrong number of arguments (given 2, expected 1)" unless msg.nil?
       nm = sig.to_s.sub(/\ASIG/, "")
       n = Signal.list[nm]
       raise ArgumentError, "unsupported signal 'SIG#{nm}'" if n.nil?
-      @signo = n
-      @signm = "SIG#{nm}"
+      @__signo = n
+      @__signm = "SIG#{nm}"
     else
       raise ArgumentError, "bad signal type #{sig.class}"
     end
-    super(@signm)
+    super(@__signm)
   end
 
-  def message = @signm
-  def to_s = @signm
+  def message = @__signm
+  def to_s = @__signm
 end
 
 class Interrupt < SignalException
