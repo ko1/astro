@@ -662,6 +662,7 @@ module Process
   def self.__uid_arg(v)
     return v if v.is_a?(Integer)
     if v.is_a?(String)
+      raise ArgumentError, "string contains null byte" if v.include?("\0")   # obj2uid: StringValueCStr
       require 'etc'
       pw = (Etc.getpwnam(v) rescue nil)
       raise ArgumentError, "can't find user for #{v}" unless pw
@@ -672,6 +673,7 @@ module Process
   def self.__gid_arg(v)
     return v if v.is_a?(Integer)
     if v.is_a?(String)
+      raise ArgumentError, "string contains null byte" if v.include?("\0")
       require 'etc'
       gr = (Etc.getgrnam(v) rescue nil)
       raise ArgumentError, "can't find group for #{v}" unless gr

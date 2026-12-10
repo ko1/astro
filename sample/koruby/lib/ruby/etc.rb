@@ -48,7 +48,9 @@ module Etc
     def endpwent = (@pw_index = 0; nil)
 
     def getpwnam(name)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
+      (str = String.try_convert(name)) or raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"   # StringValueCStr
+      name = str
+      raise ArgumentError, "string contains null byte" if name.include?("\0")   # StringValueCStr
       __passwd_all.find { |p| p.name == name } or
         raise ArgumentError, "can't find user for #{name}"
     end
@@ -81,7 +83,9 @@ module Etc
     def endgrent = (@gr_index = 0; nil)
 
     def getgrnam(name)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
+      (str = String.try_convert(name)) or raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"   # StringValueCStr
+      name = str
+      raise ArgumentError, "string contains null byte" if name.include?("\0")   # StringValueCStr
       __group_all.find { |g| g.name == name } or
         raise ArgumentError, "can't find group for #{name}"
     end

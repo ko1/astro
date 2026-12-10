@@ -372,6 +372,8 @@ node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value v
             if (KORB_STRING_P(sr.value)) slots[0] = sr.value;
         }
         if (KORB_STRING_P(slots[0])) {                 /* CRuby keeps a frozen copy */
+            if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL))   /* ruby_setproctitle: StringValueCStr */
+                return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string contains null byte");
             korb_set_proctitle(c->vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len);
             slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 1, &slots[0]));
             ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_FROZEN;
