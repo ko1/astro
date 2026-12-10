@@ -68,7 +68,8 @@ class StringIO
       raise ArgumentError, "invalid access mode #{mode}"
     end
     enc_spec ||= opts[:encoding] || opts[:external_encoding]
-    mode += "b" if opts[:binmode] && !mode.include?("b")
+    bin_kw = opts[:binmode] && !mode.include?("b")    # binmode: true as a keyword
+    mode += "b" if bin_kw
     @__append = mode.start_with?("a")
     plus = mode.include?("+")
     @__readable = plus || mode.start_with?("r")
@@ -91,7 +92,7 @@ class StringIO
       if @__readable && !mode.include?("b") && !@__enc.ascii_compatible?
         raise ArgumentError, "ASCII incompatible encoding needs binmode"
       end
-    elsif mode.include?("b")
+    elsif mode.include?("b") && !(bin_kw && keep_enc)   # CRuby: binmode: true with no mode argument leaves the string's encoding
       @__enc = Encoding::BINARY
     elsif keep_enc
       @__enc = @__buf.encoding
