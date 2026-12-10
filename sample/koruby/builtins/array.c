@@ -1084,8 +1084,7 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
         korb_ref dst = KORB_REF_AT(&slots[0]);
         if (up) for (korb_sword_t i = from; i <= to; i++) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
         else    for (korb_sword_t i = from; i >= to; i--) CHECK(korb_ary_push_val(c, slots + 1, dst, LONG2FIX(i)));
-        korb_value lim = lv;
-        slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), meth, KORB_SLICE_MAKE(&lim, 1)));
+        slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), meth, a));   /* not lv: a heap limit (a Float) may have moved */
         const RESULT er = korb_enum_new(c, slots + 2, KORB_REF_GET(dst), slots[1]);
         return korb_enum_each_like(c, er, KORB_REF_GET(self));   /* `.each {}` / `.with_index {}` give the receiver back, as times does */
     }
