@@ -2625,6 +2625,7 @@ static RESULT korb_m_cmpbl_clamp(CTX *c, korb_value *slots, korb_ref self, korb_
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (UNLIKELY(cl == 2)) return korb_raise_cmperr(c, slots + 2, 0, KORB_REF_GET(self), slots[0], false);
         if (cl < 0) return RESULT_OK(slots[0]);           /* self < lo → lo */
+        if (cl == 0) return RESULT_OK(KORB_REF_GET(self));   /* cmp_clamp: equal to min returns before comparing with max */
     }
     if (slots[1] != KORB_NIL) {
         int ch; RESULT r = korb_comparable_cmp(c, slots + 2, KORB_REF_GET(self), slots[1], &ch);

@@ -3515,7 +3515,7 @@ static RESULT korb_io_take_buffered(CTX *c, korb_value *slots, KorbIORep *const 
     rep->rpos += take;
     KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
     if (slots[1] == KORB_NIL) return sr;
-    if (UNLIKELY(!KORB_STRING_P(slots[1]))) return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (UNLIKELY(!KORB_STRING_P(slots[1]))) return korb_raise_no_conv(c, slots + 2, slots[1], "String");
     slots[0] = sr.value;
     return korb_io_fill_buf(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1));
 }
@@ -3667,7 +3667,7 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
     if (slots[0] == KORB_NIL) return sr;
-    if (UNLIKELY(!KORB_STRING_P(slots[0]))) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (UNLIKELY(!KORB_STRING_P(slots[0]))) return korb_raise_no_conv(c, slots + 1, slots[0], "String");
     slots[1] = sr.value;
     return korb_io_fill_buf(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
 }

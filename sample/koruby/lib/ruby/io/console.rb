@@ -27,6 +27,7 @@ class IO
 
   def raw(min: nil, time: nil, intr: nil)
     saved = __tty_get
+    raise LocalJumpError, "no block given" unless block_given?   # console.c ttymode: the tty is read (ENOTTY) first, then rb_need_block
     __tty_mode(0, intr)
     begin
       yield self
@@ -42,6 +43,7 @@ class IO
 
   def cooked
     saved = __tty_get
+    raise LocalJumpError, "no block given" unless block_given?   # console.c ttymode: the tty is read (ENOTTY) first, then rb_need_block
     __tty_mode(1)
     begin
       yield self
@@ -64,6 +66,7 @@ class IO
 
   def noecho
     saved = __tty_get
+    raise LocalJumpError, "no block given" unless block_given?   # console.c ttymode: the tty is read (ENOTTY) first, then rb_need_block
     __tty_mode(2)
     begin
       yield self

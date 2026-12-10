@@ -743,22 +743,3 @@ static bool korb_rationalize_internal(double a, double b, int64_t *restrict pn, 
     }
     return false;
 }
-/* Simplest fraction p/q that round-trips to f as a double (CF convergents of f,
- * first convergent reproducing f exactly).  Used by no-arg Float#rationalize. */
-static bool korb_flt_simplest_roundtrip(double f, int64_t *restrict pn, int64_t *restrict pd) {
-    double af = fabs(f), x = af;
-    int64_t hm1 = 1, hm2 = 0, km1 = 0, km2 = 1;
-    for (int i = 0; i < 64; i++) {
-        double fl = floor(x);
-        if (fabs(fl) > 9.0e18) return false;
-        int64_t a = (int64_t)fl;
-        if (hm1 != 0 && fabs((double)a * (double)hm1) > 9.0e18) return false;
-        int64_t h = a * hm1 + hm2, k = a * km1 + km2;
-        if (k != 0 && (double)h / (double)k == af) { *pn = f < 0 ? -h : h; *pd = k; return true; }
-        double frac = x - fl;
-        if (frac == 0.0) { *pn = f < 0 ? -h : h; *pd = (k != 0 ? k : 1); return true; }
-        x = 1.0 / frac;
-        hm2 = hm1; hm1 = h; km2 = km1; km1 = k;
-    }
-    return false;
-}

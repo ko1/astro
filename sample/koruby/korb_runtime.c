@@ -13695,6 +13695,14 @@ korb_raise_no_int(CTX *c, korb_value *slots, korb_value v)
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
 
+/* convert_type's "no implicit conversion of <class of v> into <to>" (an Integer target goes through NUM2LONG's own errors) */
+RESULT
+korb_raise_no_conv(CTX *c, korb_value *slots, korb_value v, const char *to)
+{
+    if (strcmp(to, "Integer") == 0) return korb_raise_no_int(c, slots, v);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into %s", korb_coerce_name(c, v), to);
+}
+
 /* "1 is not a symbol nor a string" — CRuby names the korb_value, not its class. */
 RESULT
 korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v)
