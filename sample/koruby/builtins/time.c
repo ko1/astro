@@ -421,9 +421,9 @@ static bool korb_exact_ns(korb_value v, int64_t mul, __int128 *tot, int64_t *rn,
             korb_to_mpz(nv, n); korb_to_mpz(dv, d); korb_mp_init(q); korb_mp_init(r);
             korb_mp_mul_ui(n, n, (unsigned long)mul);
             korb_mp_fdiv_qr(q, r, n, d);
-            bool ok = korb_mp_sgn(d) > 0 && korb_mp_fits_slong_p(q);
+            bool ok = korb_mp_sgn(d) > 0;
+            if (ok) ok = korb_mp_fits_slong_p(q) ? (*tot = korb_mp_get_si(q), true) : korb_mpz_to_i128(q, tot);   /* a bignum count of seconds: 128 bits */
             if (ok) {
-                *tot = korb_mp_get_si(q);
                 if (korb_mp_sgn(r) != 0) {
                     korb_mp_gcd(q, r, d); korb_mp_divexact(r, r, q); korb_mp_divexact(d, d, q);
                     if (korb_mp_fits_slong_p(d) && (int64_t)korb_mp_get_si(d) <= ((int64_t)1 << 61)) { *rn = korb_mp_get_si(r); *rd = korb_mp_get_si(d); }
@@ -1482,11 +1482,19 @@ static bool korb_time_split_delta(CTX *c, korb_value o, korb_sword_t *sec, korb_
     return true;
 }
 
+/* an addend Time#+ / #- can take: split_delta's range, or a bignum / big Rational that korb_time_shift's 128-bit path holds */
+static bool korb_time_delta_ok(CTX *c, korb_value o) {
+    korb_sword_t s, n;
+    if (korb_time_split_delta(c, o, &s, &n, 1)) return true;
+    __int128 dt; int64_t rn, rd;
+    return (KORB_BIGNUM_P(o) || KORB_RATIONAL_P(o)) && korb_exact_ns(o, 1000000000, &dt, &rn, &rd) &&
+           dt > -((__int128)1 << 100) && dt < ((__int128)1 << 100);
+}
+
 /* self ± delta with the sub-second part carried exactly. */
 static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_value o, int sign) {
-    korb_sword_t dsec, dns;
-    if (!korb_time_split_delta(c, o, &dsec, &dns, sign))
-        return korb_time_derive(c, slots, self, 0, KORB_NIL);      /* caller checked; unreachable */
+    korb_sword_t dsec = 0, dns = 0;
+    const bool split_ok = korb_time_split_delta(c, o, &dsec, &dns, sign);
     const korb_value t = KORB_REF_GET(self);
     int64_t rn = 0, rd = 1;
     __int128 dt;
@@ -1505,6 +1513,8 @@ static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_val
         wsec = korb_time_sec128(c, t) + dq + ns2 / 1000000000;
         nsec = (korb_sword_t)(ns2 % 1000000000);
         epoch = (double)wsec + (double)nsec / 1e9;
+    } else if (UNLIKELY(!split_ok)) {
+        return korb_time_derive(c, slots, self, 0, KORB_NIL);      /* caller checked; unreachable */
     } else {
         const double src = korb_time_epoch(c, t);
         const korb_value nsv = korb_ivar_get(c, t, korb_time_ns_sym(c->vm));
@@ -1537,15 +1547,14 @@ static RESULT korb_m_time_plus(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(KORB_OBJECT_P(o) && korb_ivar_get(c, o, korb_time_t_sym(c->vm)) != KORB_NIL))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "time + time?");   /* Time + Time is invalid */
-    korb_sword_t ds, dn;
-    if (UNLIKELY(!korb_time_split_delta(c, o, &ds, &dn, 1))) {
+    if (UNLIKELY(!korb_time_delta_ok(c, o))) {
         korb_value cand = o;                                      /* a foreign Numeric converts through #to_r (as Time#- does) */
         if ((korb_obj_is_numeric(c, cand) || korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) &&
             korb_responds_to_coerce_p(c, slots, &cand, korb_intern_lit(c->vm, "to_r", 4))) {   /* a delegator too (CRuby's num_exact) */
             slots[0] = cand;
             const RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            if (korb_time_split_delta(c, rr.value, &ds, &dn, 1)) {
+            if (korb_time_delta_ok(c, rr.value)) {
                 slots[0] = rr.value;
                 return korb_time_shift(c, slots + 1, self, slots[0], +1);
             }
@@ -1575,8 +1584,7 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
             return korb_float_new(c, slots, (double)((long double)(int64_t)(dsec * 1000000000 + dns) / 1e9L));
         return korb_float_new(c, slots, (double)dsec + (double)dns / 1e9);
     }
-    korb_sword_t ds, dn;
-    if (UNLIKELY(!korb_time_split_delta(c, o, &ds, &dn, 1))) {
+    if (UNLIKELY(!korb_time_delta_ok(c, o))) {
         /* a Numeric that is not one of ours converts through #to_r; a String or
          * a plain object has no exact value (CRuby: TypeError) */
         korb_value cand = o;
@@ -1585,7 +1593,7 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[0] = cand;
             const RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            if (korb_time_split_delta(c, rr.value, &ds, &dn, 1)) {
+            if (korb_time_delta_ok(c, rr.value)) {
                 slots[0] = rr.value;
                 return korb_time_shift(c, slots + 1, self, slots[0], -1);
             }
