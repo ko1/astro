@@ -266,9 +266,16 @@ static int korb_fmt_named_arg(CTX *c, korb_value *slots, const char *fmt, uint32
     i++; const uint32_t nstart = i;                      /* caller guarantees fmt[i] == '<' */
     while (i < flen && fmt[i] != '>') i++;
     korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
-    if (i >= flen || argn != 1 || !KORB_HASH_P(nh)) {   /* CRuby's get_hash: exactly (fmt, hash) */
+    if (i >= flen || argn != 1) {                        /* CRuby's get_hash: exactly (fmt, hash) */
         *out_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, i >= flen ? "malformed name - unmatched parenthesis" : "one hash required");
         return -1;
+    }
+    if (!KORB_HASH_P(nh)) {                              /* rb_check_hash_type: #to_hash, nil = "one hash required" */
+        slots[1] = nh;
+        const RESULT hr = korb_coerce_to_hash_x(c, slots + 1, &slots[1], true);
+        if (UNLIKELY(hr.state != KORB_NORMAL)) { *out_err = hr; return -1; }
+        if (hr.value != KORB_TRUE) { *out_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "one hash required"); return -1; }
+        nh = slots[1];
     }
     const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
     const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
@@ -428,7 +435,15 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             while (i < flen && fmt[i] != '}') i++;
             korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
-            if (argn != 1 || !KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
+            if (argn != 1) { err = true; errmsg = "one hash required"; break; }
+            if (!KORB_HASH_P(nh)) {                        /* CRuby's get_hash: rb_check_hash_type (#to_hash; nil = "one hash required") */
+                slots[1] = nh;
+                const RESULT hr = korb_coerce_to_hash_x(c, slots + 1, &slots[1], true);
+                if (UNLIKELY(hr.state != KORB_NORMAL)) { coerce_err = hr; has_coerce_err = true; err = true; break; }
+                FMT_REREAD_ARGS();
+                if (hr.value != KORB_TRUE) { err = true; errmsg = "one hash required"; break; }
+                nh = slots[1];
+            }
             const korb_value key_sym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), key_sym);
             if (hidx >= 0) {
@@ -541,6 +556,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             if (w < 0) { if (si < 70) spec[si++] = '-'; w = -w; }                           /* negative width → left-justify */
             si += snprintf(spec + si, sizeof(spec) - (size_t)si, "%ld", (long)w);
             saw_width_digits = true;                        /* a `*` width counts for the %*[0-9] message too */
+            if (i < flen && (fmt[i] == '*' || (fmt[i] >= '1' && fmt[i] <= '9'))) { err = true; errmsg = "width given twice"; break; }   /* %**d / %*5d (CHECK_FOR_WIDTH) */
         } else {
             long long wv = 0;                               /* a literal width must fit an int (CRuby's GETNUM) */
             while (i < flen && isdigit((unsigned char)fmt[i])) { if (wv < 100000000000LL) wv = wv * 10 + (fmt[i] - '0'); if (si < 70) spec[si++] = fmt[i]; i++; saw_width_digits = true; }
@@ -644,9 +660,17 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             saw_named = true;
             i++; const uint32_t nstart = i;
             while (i < flen && fmt[i] != '}') i++;
-            const korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
+            korb_value nh = (argn >= 1) ? args[0] : KORB_NIL;
             if (i >= flen) { err = true; errmsg = "malformed name - unmatched parenthesis"; break; }
-            if (argn != 1 || !KORB_HASH_P(nh)) { err = true; errmsg = "one hash required"; break; }
+            if (argn != 1) { err = true; errmsg = "one hash required"; break; }
+            if (!KORB_HASH_P(nh)) {                        /* CRuby's get_hash: rb_check_hash_type (#to_hash; nil = "one hash required") */
+                slots[1] = nh;
+                const RESULT hr = korb_coerce_to_hash_x(c, slots + 1, &slots[1], true);
+                if (UNLIKELY(hr.state != KORB_NORMAL)) { coerce_err = hr; has_coerce_err = true; err = true; break; }
+                FMT_REREAD_ARGS();
+                if (hr.value != KORB_TRUE) { err = true; errmsg = "one hash required"; break; }
+                nh = slots[1];
+            }
             const korb_value ksym = ID2SYM(korb_intern_enc(c->vm, fmt + nstart, i - nstart, fenc));
             const int32_t hidx = korb_hash_find(VAL2HASH(nh), ksym);
             if (UNLIKELY(hidx < 0)) {

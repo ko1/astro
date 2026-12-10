@@ -1957,8 +1957,8 @@ class String
       repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
     elsif repl.encoding.name.casecmp(to_name) != 0
       conv = __transcode(repl, repl.encoding.name, to_name, 0, "")
-      # CRuby converts the replacement only when it is used: 7-bit content never uses it
-      raise Encoding::UndefinedConversionError, "replacement not representable" unless conv.is_a?(String) || (src.ascii_only? && tenc.ascii_compatible?)
+      # CRuby opens no converter for 7-bit content; else a replacement it cannot convert (rb_econv_set_replacement) is a ConverterNotFoundError
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(senc.name, tenc.name, {})})" unless conv.is_a?(String) || (src.ascii_only? && tenc.ascii_compatible?)
       repl = conv.is_a?(String) ? conv : +""
     end
 

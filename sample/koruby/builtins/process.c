@@ -717,7 +717,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                     if (UNLIKELY(id < 0))
                         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "can't find %s for %s", is_uid ? "user" : "group", nm);
                 } else {
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_type_name(v));
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
                 }
                 if (is_uid) p->uid = id; else p->gid = id;
                 continue;

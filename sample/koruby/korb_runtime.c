@@ -13556,6 +13556,7 @@ korb_type_name(korb_value v)
       case KORB_OBJ_REGEXP:    return "Regexp";
       case KORB_OBJ_FIBER:     return "Fiber";
       case KORB_OBJ_THREAD:    return "Thread";
+      case KORB_OBJ_METHOD:    return VAL2METH(v)->unbound ? "UnboundMethod" : "Method";
       case KORB_OBJ_MUTEX:     return "Thread::Mutex";
       case KORB_OBJ_CONDVAR:   return "Thread::ConditionVariable";
     }
@@ -14609,7 +14610,7 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
             return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
         }
     }
-    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l)) && KORB_OBJECT_P(r)) {
+    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l)) && (KORB_OBJECT_P(r) || (KORB_COMPLEX_P(r) && !KORB_RATIONAL_P(l)))) {   /* an Integer / Float vs a Complex too (Rational stays on <=>): its #coerce answers, then `Complex < Complex` is a NoMethodError (rb_num_coerce_relop) */
         bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &r, korb_cmp_op_name[op], line, &h);   /* a, b = r.coerce(l); a OP b */
         if (h) return cr;
     }
