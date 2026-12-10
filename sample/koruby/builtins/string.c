@@ -2571,23 +2571,39 @@ static RESULT korb_str_strip_enc_check(CTX *c, korb_value *slots, korb_value v, 
     const uint32_t enc = KORB_STR_ENC(v);
     const signed char (*const trans)[256] = enc >= KORB_ENC_OTHER_MIN ? korb_enc_trans_of(c->vm, enc) : NULL;   /* EUC-JP, Shift_JIS … */
     bool be32 = true;
-    if (enc >= KORB_ENC_OTHER_MIN && korb_enc_fixed_unit(c->vm, enc, &be32) == 4) {   /* UTF-32: a unit above U+10FFFF / a surrogate / a partial tail is broken */
+    const uint32_t wu = enc >= KORB_ENC_OTHER_MIN ? korb_enc_fixed_unit(c->vm, enc, &be32) : 0;
+    if (wu != 0) {   /* UTF-32: a unit above U+10FFFF / a surrogate / a partial tail is broken; UTF-16: a lone or truncated surrogate / an odd tail */
         const KorbString *const s32 = VAL2STR(v);
         const unsigned char *const q = (const unsigned char *)korb_str_ptr(s32);
-        uint32_t bad = s32->len, i = 0;                     /* offset of the first broken unit; len = none */
-        for (; i + 4 <= s32->len; i += 4) {
-            const uint32_t u = be32 ? ((uint32_t)q[i] << 24 | q[i + 1] << 16 | q[i + 2] << 8 | q[i + 3])
-                                    : ((uint32_t)q[i + 3] << 24 | q[i + 2] << 16 | q[i + 1] << 8 | q[i]);
-            if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { bad = i; break; }
+        const uint32_t n32 = s32->len;
+        uint32_t bad = n32, i = 0;                          /* offset of the first broken unit; len = none */
+        if (wu == 4) {
+            for (; i + 4 <= n32; i += 4) {
+                const uint32_t u = be32 ? ((uint32_t)q[i] << 24 | q[i + 1] << 16 | q[i + 2] << 8 | q[i + 3])
+                                        : ((uint32_t)q[i + 3] << 24 | q[i + 2] << 16 | q[i + 1] << 8 | q[i]);
+                if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { bad = i; break; }
+            }
+        } else {
+            while (i + 2 <= n32) {
+                const uint32_t u = be32 ? ((uint32_t)q[i] << 8 | q[i + 1]) : ((uint32_t)q[i + 1] << 8 | q[i]);
+                if (u >= 0xD800 && u <= 0xDBFF) {
+                    const uint32_t lo = i + 4 <= n32 ? (be32 ? ((uint32_t)q[i + 2] << 8 | q[i + 3]) : ((uint32_t)q[i + 3] << 8 | q[i + 2])) : 0;
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) { i += 4; continue; }
+                    bad = i; break;
+                }
+                if (u >= 0xDC00 && u <= 0xDFFF) { bad = i; break; }
+                i += 2;
+            }
         }
-        if (bad == s32->len && i < s32->len) bad = i;       /* the partial tail */
-        if (bad == s32->len) return RESULT_OK(KORB_NIL);
+        if (bad == n32 && i < n32) bad = i;                 /* the partial tail */
+        if (bad == n32) return RESULT_OK(KORB_NIL);
         char m32[96];
         snprintf(m32, sizeof m32, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         if (mode != 2) {                                    /* lstrip reaches the broken unit only through leading spaces */
             uint32_t j = 0;
-            while (j < bad && j + 4 <= s32->len && (be32 ? (q[j] | q[j + 1] | q[j + 2]) == 0 && q[j + 3] <= ' '
-                                                         : (q[j + 1] | q[j + 2] | q[j + 3]) == 0 && q[j] <= ' ')) j += 4;
+            while (j < bad && j + wu <= n32 && (wu == 4 ? (be32 ? (q[j] | q[j + 1] | q[j + 2]) == 0 && q[j + 3] <= ' '
+                                                                 : (q[j + 1] | q[j + 2] | q[j + 3]) == 0 && q[j] <= ' ')
+                                                         : (be32 ? q[j] == 0 && q[j + 1] <= ' ' : q[j + 1] == 0 && q[j] <= ' '))) j += wu;
             if (j >= bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", m32);
         }
         if (mode != 1) return korb_raise_enc_compat_msg(c, slots, m32);
@@ -3403,7 +3419,12 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
      * $~ / MatchData / block-$~ behave exactly as CRuby.  Falls back to the byte
      * path below when the regex engine can't be loaded, or when the subject is in
      * a non-ASCII-compatible encoding the byte-oriented matcher cannot read. */
-    if (korb_re_load(c->vm).fn != NULL && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))) {
+    bool wide_be;
+    if (korb_re_load(c->vm).fn != NULL && (korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))) ||
+                                           (KORB_STR_ENC(pv) == KORB_STR_ENC(KORB_REF_GET(self)) &&
+                                            (KORB_SLICE_LEN(a) < 2 || !KORB_STRING_P(KORB_SLICE_GET(a, 1)) ||
+                                             KORB_STR_ENC(KORB_SLICE_GET(a, 1)) == KORB_STR_ENC(KORB_REF_GET(self))) &&   /* an ASCII UTF-8 replacement stays on the byte path (its \0 expands to the wide match) */
+                                            korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &wide_be) != 0))) {   /* UTF-16/32 pattern in the receiver's own encoding: the engine reads code units */
         korb_value litre; RESULT cr = korb_re_literal_regexp(c, slots, pv, &litre);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         NODE *const eff_block = (KORB_SLICE_LEN(a) >= 2) ? NULL : block;   /* a replacement arg wins over a block */

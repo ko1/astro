@@ -2215,6 +2215,8 @@ static RESULT korb_m_str_ord(CTX *c, korb_value *slots, korb_ref self, korb_slic
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         uint32_t cl = 0;
         const uint32_t cp = korb_enc_codepoint_at(c->vm, enc, d, 0, s->len, &cl);
+        if (trans == NULL && UNLIKELY(!korb_enc_bytes_valid(c->vm, enc, (const char *)d, cl)))   /* rb_enc_codepoint_len: the first character must be a whole one */
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         return RESULT_OK(LONG2FIX((korb_sword_t)cp));
     }
     if (UNLIKELY(KORB_ENC_NEEDS_HOOK(c->vm, enc)) && !korb_str_bytes_ascii(v)) {
