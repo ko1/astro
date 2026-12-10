@@ -934,18 +934,15 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
  * it variable.  (Symbol#to_proc → -2, matching CRuby.) */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
 static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
-static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CFUNC_SIGS_ENSURE(c, slots);
-    (void)c;(void)slots;(void)a;
-    const KorbProc *p = VAL2PROC(KORB_REF_GET(self));
+static korb_sword_t korb_proc_arity_of(CTX *c, const KorbProc *const p) {
     if (p->iseq == NULL) {
         if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
             km = korb_dm_mproc_target(c, km);             /* a define_method(&meth) method reports the captured Method's */
-            return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
+            return km ? korb_method_arity(km) : -1;
         }
-        return RESULT_OK(LONG2FIX(-2));                   /* Symbol#to_proc */
+        return -2;                                        /* Symbol#to_proc */
     }
     const NODE *e = p->iseq;
     const bool lam = p->is_lambda;
@@ -956,9 +953,7 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
      * a lambda) optional-only keyword args. A plain proc never negates for its
      * optionals/keywords. */
     const struct korb_param_info *const pi = (const struct korb_param_info *)e->u.node_entry.param_info;
-    if (pi == NULL) {                                     /* no params → 0 */
-        return RESULT_OK(LONG2FIX(0));
-    }
+    if (pi == NULL) return 0;                             /* no params → 0 */
     uint32_t reqp = 0, optp = 0; bool has_rest = false, kreq = false, kopt = false, kwrest = false;
     for (uint32_t i = 0; i < pi->n; i++) {
         switch (pi->e[i].kind) {
@@ -973,7 +968,12 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     const uint32_t req = reqp + (kreq ? 1u : 0u);
     const bool negate = has_rest || (lam && optp > 0) || (lam && (kopt || kwrest) && !kreq);
-    return RESULT_OK(LONG2FIX(negate ? -((korb_sword_t)req + 1) : (korb_sword_t)req));
+    return negate ? -((korb_sword_t)req + 1) : (korb_sword_t)req;
+}
+static RESULT korb_m_proc_arity(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
+    (void)a;
+    return RESULT_OK(LONG2FIX(korb_proc_arity_of(c, VAL2PROC(KORB_REF_GET(self)))));
 }
 /* The NODE that carries a method entry's source location: define_method takes it
  * from the block it was given, everything else from the def body (NULL for C). */
