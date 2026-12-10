@@ -343,7 +343,11 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 ### 13.6 他の地点
 
 - send の IC（`struct korb_inlcache`、ic4 で 4 entries）も同じ型の道具で焼ける（クラスは名前で保存して穴、PGO のインライン化・profile_targets の土台）。ivar の IC の 4 entries 化は send と一緒に（user 2026-12-09）。
-- node_ivar_set / node_ivar_arith の IC（`korb_ivcache`）は今回は対象外。第 1 案の §13.6 の案を、同じ型の道具で書き直せるかは後で。
+- node_ivar_set / node_ivar_arith の IC（`korb_ivcache`）も同じ型の表（`COMPILED_TYPES`）で焼く（2026-12-10、f1）。
+  - IC は 1 entry のまま。`flags` を足した: 別の shape で埋め直したら `KORB_IVC_MULTI`、P から埋めたら `KORB_IVC_FROM_P`（以後は interp も書かない）。
+  - P の形は ivar_get と同じ 1 + 4 語（先頭: 1 = 見た、2 = shape が複数、4 = 遷移を見た。続きは shape の digest 1 つ）。埋めるのは shape が 1 つの地点だけ。遷移元（`from_shape`）は「その shape の最後の ivar がこの名前」のときの親 shape。
+  - SD の写しは `shape_id` が穴、`slot` が定数、`from_shape` は遷移を見た地点だけ穴で、見ていない地点は定数 0（遷移の検査と shape の書き戻しが畳まれる。`KORB_IVC_NO_TR`）。H には slot と「遷移あり」を足す（`korb_ivc_hash`）。
+  - 写しの外れは `korb_ivar_set_ro` / `korb_ivar_arith_ro`（IC を渡さない。空の IC で今の遅い道を呼ぶ）。
 
 ### 13.7 未決
 
