@@ -5,7 +5,7 @@ class Hash
     if meth == :cycle
       enum_for(:cycle, *args) do
         n = args[0]
-        empty? ? 0 : n.nil? ? Float::INFINITY : [n.to_int, 0].max * size
+        empty? ? 0 : n.nil? ? Float::INFINITY : [Kernel.__num2long(n), 0].max * size
       end
     else
       enum_for(meth) { size }

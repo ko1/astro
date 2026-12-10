@@ -33,7 +33,7 @@ class Time
 
   # ISO-8601 / W3C XML Schema timestamp.  "Z" for UTC, else "+HH:MM".
   def iso8601(fraction_digits = 0)
-    fraction_digits = fraction_digits.to_int unless fraction_digits.is_a?(Integer) # NUM2LONG: 1.9 -> 1
+    fraction_digits = Kernel.__num2long(fraction_digits) # NUM2LONG: 1.9 -> 1
     y = year
     s = format("%s-%02d-%02dT%02d:%02d:%02d", y < 0 ? format("-%04d", -y) : format("%04d", y), month, day, hour, min, sec)
     if fraction_digits > 0

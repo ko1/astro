@@ -92,10 +92,10 @@ class Thread
       raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..2)" if args.length > 1
       return list[a]
     end
-    start = a.to_int
+    start = Kernel.__num2long(a)
     raise ArgumentError, "negative level (#{start})" if start < 0
     return nil if start > list.length
-    len = (args.length >= 2 && !args[1].nil?) ? args[1].to_int : nil
+    len = (args.length >= 2 && !args[1].nil?) ? Kernel.__num2long(args[1]) : nil
     raise ArgumentError, "negative size (#{len})" if len && len < 0
     len ? list[start, len] : list[start..-1]
   end
@@ -1161,7 +1161,7 @@ class File
   # NULL / LOCK_* / SEPARATOR* are defined in C (File::Constants / File).
   # LOCK_NB answers false when the lock is held elsewhere; without it, wait.
   def flock(op)
-    op = op.to_int unless op.is_a?(Integer)
+    op = Kernel.__num2int(op)
     loop do
       r = __flock_nb(op)
       return r if r == 0 || (op & File::LOCK_NB) != 0
@@ -1515,6 +1515,7 @@ class ARGFClass
       return buffer.replace(res) if buffer
       return res
     end
+    length = Kernel.__num2long(length)
     raise ArgumentError, "negative length #{length} given" if length < 0
     return (buffer ? buffer.replace("") : "") if length == 0
     res = nil
@@ -2763,7 +2764,7 @@ class Dir
 
   # Dir.for_fd(fd): the directory an open descriptor names; the Dir owns that fd from now on
   def self.for_fd(fd)
-    fd = Integer === fd ? fd : fd.to_int
+    fd = Kernel.__num2int(fd)
     target = begin
       File.readlink("/proc/self/fd/#{fd}")
     rescue SystemCallError
@@ -2782,7 +2783,7 @@ module Process
   def self.groups; __getgroups; end
   def self.groups=(v); __setgroups(v); end
   def self.maxgroups; @__maxgroups || 65536; end
-  def self.maxgroups=(v); @__maxgroups = v.to_int; v; end
+  def self.maxgroups=(v); @__maxgroups = Kernel.__num2int(v); v; end
   def self.initgroups(user, group)
     u = user.is_a?(::String) ? user : (::String.try_convert(user) || raise(::TypeError, "no implicit conversion of #{user.nil? ? 'nil' : user == true ? 'true' : user == false ? 'false' : user.class} into String"))
     if group.is_a?(::Integer)   # NUM2GIDT: the range checks and their wording (rb_num2ulong, then the 32-bit check)

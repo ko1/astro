@@ -41,7 +41,7 @@ class Enumerator
     # Enumerator's own iterators read the C enumerator struct as well, which a Ruby subclass lacks
     def with_index(offset = 0, &b)
       return to_enum(:with_index, offset) { size } unless b
-      i = offset.nil? ? 0 : offset.to_int
+      i = offset.nil? ? 0 : Kernel.__to_int(offset)
       each { |*x| r = b.call(x.size <= 1 ? x[0] : x, i); i += 1; r }
     end
     def with_object(memo, &b)
@@ -1104,7 +1104,7 @@ class Enumerator::ArithmeticSequence
     return last if args.empty?
     len = adjusted ? len_1 : len_1 + 1
     nv = args[0]
-    nv = Integer === nv ? nv : nv.to_int
+    nv = Kernel.__to_int(nv)
     nv = len if nv > len
     raise ArgumentError, "negative array size" if nv < 0
     raise ArgumentError, "array size too big" if nv > (1 << 60) - 1
