@@ -206,18 +206,13 @@ static RESULT korb_int_shift_arg(CTX *c, korb_value *slots, korb_ref self, korb_
             const double d = korb_float_val(o);
             return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
         }
-        /* otherwise coerce once via #to_int, then re-check (Bignum/Fixnum) */
-        const uint32_t mid = korb_intern_lit(c->vm, "to_int", 6);
+        /* otherwise coerce once via #to_int (a Rational / Complex too: Numeric#to_int), then re-check (Bignum/Fixnum) */
         slots[1] = o;
-        if (!KORB_OBJECT_P(o) || !korb_responds_to_coerce_p(c, slots + 2, &slots[1], mid))   /* shift keeps the "of X into Integer" wording, nil included (CRuby) */
+        const RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[1]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value != KORB_TRUE && !KORB_BIGNUM_P(slots[1])))   /* shift keeps the "of X into Integer" wording, nil included (CRuby) */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, slots[1]));
-        RESULT r = korb_send_impl(c, slots + 2, mid, 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        if (UNLIKELY(!KORB_INTEGER_P(r.value))) {
-            const char *on = korb_coerce_name(c, slots[1]);
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, r.value));
-        }
-        o = r.value;                                     /* Fixnum or Bignum → loop once more */
+        o = slots[1];                                    /* Fixnum or Bignum → loop once more */
     }
 }
 static RESULT korb_m_int_lshift(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
