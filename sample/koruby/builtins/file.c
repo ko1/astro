@@ -1722,6 +1722,28 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
  * The limit counts bytes of the returned String, separator included. */
 struct korb_line_args { bool slurp, paragraph, chomp, limit_hit, wbe, bin; korb_sword_t limit; uint32_t unit, wu; const char *mbenc; };   /* wu: 2/4 when the separator was widened to the UTF-16/32 stream (wbe: big-endian) */   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0); mbenc: a table-driven multibyte encoding a limit must not split */
 
+/* IO#readline alone rejects keywords other than chomp: (CRuby; #gets / #readlines / #each_line ignore them) */
+static RESULT
+korb_io_line_kw_check(CTX *c, korb_value *slots, korb_slice a)
+{
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (n == 0 || !KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) || !korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1))) return RESULT_OK(KORB_NIL);
+    const korb_value ck = ID2SYM(korb_intern_lit(c->vm, "chomp", 5));
+    char msg[256]; uint32_t mo = 0, bad = 0;
+    for (uint32_t i = 0; i < VAL2HASH(KORB_SLICE_GET(a, n - 1))->len; i++) {
+        const korb_value k = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, n - 1)))[2 * i];
+        if (k == ck) continue;
+        slots[0] = k;                                /* root it across #inspect */
+        const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        const KorbString *const is = VAL2STR(ir.value);
+        const int w = snprintf(msg + mo, sizeof msg - mo, "%s%.*s", bad++ ? ", " : "", (int)is->len, korb_str_ptr(is));
+        if (w > 0 && (uint32_t)w < sizeof msg - mo) mo += (uint32_t)w;
+    }
+    if (bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", bad > 1 ? "s" : "", msg);
+    return RESULT_OK(KORB_NIL);
+}
+
 /* Parse them, starting at positional index `from`.  The separator is left in
  * slots[0] (rooted, so a reader that allocates can re-read its bytes through the
  * slot instead of caching a pointer across a GC); paragraph mode leaves the
@@ -1829,7 +1851,7 @@ korb_line_next(const char *buf, size_t len, size_t *pos, const char *sep, size_t
     *rs = i; *re = end; *pos = end;
     if (matched && la->paragraph) while (*pos < len && buf[*pos] == '\n') (*pos)++;
     if (la->chomp && !la->slurp) {                     /* drop the separator we matched */
-        if (la->paragraph) { while (*re > *rs && buf[*re - 1] == '\n') (*re)--; }
+        if (la->paragraph) { if (matched) while (*re > *rs && buf[*re - 1] == '\n') (*re)--; }   /* the last record keeps its "\n" */
         else if (matched) {
             *re -= seplen;
             if (seplen == 1 && sep[0] == '\n' && *re > *rs && buf[*re - 1] == '\r') (*re)--;

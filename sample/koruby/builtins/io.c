@@ -1784,7 +1784,7 @@ static RESULT
 korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, struct korb_line_args *la)
 {
     RESULT err = RESULT_OK(KORB_NIL);
-    if (la->limit == 0) return korb_str_new(c, slots, "", 0);   /* even at EOF (CRuby) */
+    if (la->limit == 0) { la->limit_hit = true; return korb_str_new(c, slots, "", 0); }   /* even at EOF (CRuby); no record, no lineno */
     if (la->paragraph) {                               /* skip a leading run of blank lines */
         for (;;) {
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);
@@ -2059,17 +2059,19 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 16));
     const korb_ref arr = KORB_REF_AT(&slots[1]);
+    bool bumped = false;
     for (;;) {
         rep = korb_io_rep(c, KORB_REF_GET(self));
         slots[2] = UNWRAP(korb_io_read_sep(c, slots + 2, rep, sepref, &la));
         if (slots[2] == KORB_NIL) break;
-        if (!la.limit_hit) korb_io_rep(c, KORB_REF_GET(self))->lineno++;   /* #readlines advances #lineno (CRuby): whole records only */
+        if (!la.limit_hit) { korb_io_rep(c, KORB_REF_GET(self))->lineno++; bumped = true; }   /* #readlines advances #lineno (CRuby): whole records only */
         { const uint32_t re = korb_io_read_enc(c, slots + 3, self, korb_io_rep(c, KORB_REF_GET(self)));
           CHECK(korb_io_apply_read_enc(c, slots + 3, self, &slots[2], re)); }   /* tag + transcode ext→int */
         CHECK(korb_ary_push_val(c, slots + 3, arr, slots[2]));
     }
-    korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
-                      LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
+    if (bumped)                                         /* $. follows a record that moved the count (CRuby) */
+        korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
+                          LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
     return RESULT_OK(KORB_REF_GET(arr));
 }
 static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
@@ -2101,8 +2103,9 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
         if (!la.limit_hit) korb_io_rep(c, KORB_REF_GET(self))->lineno++;   /* whole records only */
         { const uint32_t re = korb_io_read_enc(c, slots + 2, self, korb_io_rep(c, KORB_REF_GET(self)));
           CHECK(korb_io_apply_read_enc(c, slots + 2, self, &slots[1], re)); }   /* tag + transcode ext→int */
-        korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),   /* $. follows #each_line too */
-                          LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
+        if (!la.limit_hit)                                      /* $. follows #each_line too, when a record moved the count */
+            korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
+                              LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
         rr = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
         if (rr.state != KORB_NORMAL) break;
     }
@@ -2478,6 +2481,7 @@ static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_sl
 
 /* IO#readline — like gets but raises EOFError at end of file. */
 static RESULT korb_m_io_readline(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    CHECK(korb_io_line_kw_check(c, slots, a));
     RESULT r = korb_m_io_gets(c, slots, self, a);
     if (r.state == KORB_NORMAL && r.value == KORB_NIL) return korb_io_raise_eof(c, slots);
     return r;
