@@ -17,7 +17,7 @@ korb_bi_prism_dump(CTX *c, korb_value *slots, korb_slice args)
     const korb_value sv = KORB_SLICE_GET(args, 1);
     const korb_value ov = KORB_SLICE_LEN(args) > 2 ? KORB_SLICE_GET(args, 2) : KORB_NIL;
     if (UNLIKELY(!FIXNUM_P(kv)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+        return korb_raise_no_conv(c, slots, kv, "Integer");
     if (UNLIKELY(!KORB_STRING_P(sv)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sv));
     if (UNLIKELY(ov != KORB_NIL && !KORB_STRING_P(ov)))

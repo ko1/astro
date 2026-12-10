@@ -37,6 +37,17 @@
  * send to our own pid (korb_kill_self), and — for the ones CRuby arms at
  * startup — while the process sleeps in the pump (korb_signal_sleep_begin).
  * Anything else arriving from outside keeps the OS default. */
+/* a Float that NUM2LONG truncates (finite, within a long): the spawn / rlimit / test arguments accept it */
+static inline bool korb_proc_float_fits(const korb_value v) { return KORB_FLOAT_P(v) && fabs(korb_float_val(v)) < 4.0e18; }
+/* NUM2PIDT / NUM2CHR on a non-Fixnum: a long past an int is a RangeError, anything else a failed conversion */
+static RESULT korb_proc_int_err(CTX *c, korb_value *slots, const korb_value v) {
+    if (KORB_BIGNUM_P(v) && !korb_big_over_long(v)) {
+        const char *const s = KORB_INSPECT_TMP(c, v);
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %s too %s to convert to 'int'", s, s[0] == '-' ? "small" : "big");
+    }
+    return korb_raise_no_int(c, slots, v);
+}
+
 static void korb_fork_child_threads(struct korb_vm *vm);   /* fwd: every child that goes on running Ruby */
 static void korb_timer_start(struct korb_vm *vm);          /* fwd (thread.c): it also watches the signalfd */
 static const int korb_sig_deliverable[] = {
@@ -657,13 +668,13 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
             /* pgroup: true (or 0) starts a new group, an Integer joins that group */
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == pgroup_id) {
                 if (v == KORB_TRUE) p->pgroup = 0;
-                else if (FIXNUM_P(v)) {
-                    const long g = FIX2LONG(v);
+                else if (FIXNUM_P(v) || korb_proc_float_fits(v)) {
+                    const long g = FIXNUM_P(v) ? FIX2LONG(v) : (long)korb_float_val(v);   /* NUM2PIDT: a Float truncates */
                     if (UNLIKELY(g < 0))
                         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative process group ID : %ld", g);
                     p->pgroup = (int)g;
                 } else if (UNLIKELY(v != KORB_FALSE && v != KORB_NIL)) {
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+                    return korb_proc_int_err(c, slots, v);
                 }
                 continue;
             }
@@ -694,7 +705,9 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 if (KORB_ARRAY_P(v)) { cv = korb_ary_ptr(VAL2ARY(v))[0]; mv = VAL2ARY(v)->len >= 2 ? korb_ary_ptr(VAL2ARY(v))[1] : cv; }
                 if (KORB_BIGNUM_P(cv) || KORB_BIGNUM_P(mv))       /* rlimit_resource_value → NUM2RLIM */
                     return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-                if (!FIXNUM_P(cv) || !FIXNUM_P(mv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+                if (korb_proc_float_fits(cv)) cv = LONG2FIX((long)korb_float_val(cv));   /* NUM2RLIM: a Float truncates */
+                if (korb_proc_float_fits(mv)) mv = LONG2FIX((long)korb_float_val(mv));
+                if (!FIXNUM_P(cv) || !FIXNUM_P(mv)) return korb_raise_no_int(c, slots, FIXNUM_P(cv) ? mv : cv);
                 if (p->nrlim < sizeof p->rlim / sizeof p->rlim[0]) {
                     p->rlim[p->nrlim].res = res;
                     p->rlim[p->nrlim].cur = FIX2LONG(cv) < 0 ? RLIM_INFINITY : (rlim_t)FIX2LONG(cv);
@@ -1883,12 +1896,15 @@ static RESULT korb_m_setrlimit(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)self;
     for (uint32_t i = 1; i < KORB_SLICE_LEN(a) && i < 3; i++)   /* NUM2RLIM */
         if (KORB_BIGNUM_P(KORB_SLICE_GET(a, i))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-    if (!FIXNUM_P(KORB_SLICE_GET(a, 0)) || !FIXNUM_P(KORB_SLICE_GET(a, 1)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    korb_value rv = KORB_SLICE_GET(a, 0), cur = KORB_SLICE_GET(a, 1);
+    if (korb_proc_float_fits(rv)) rv = LONG2FIX((long)korb_float_val(rv));   /* NUM2INT / NUM2RLIM: a Float truncates */
+    if (korb_proc_float_fits(cur)) cur = LONG2FIX((long)korb_float_val(cur));
+    if (!FIXNUM_P(rv) || !FIXNUM_P(cur))
+        return korb_raise_no_int(c, slots, FIXNUM_P(rv) ? cur : rv);
     struct rlimit rl;
-    const int res = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
+    const int res = (int)FIX2LONG(rv);
     if (getrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, NULL, "getrlimit");
-    rl.rlim_cur = (rlim_t)FIX2LONG(KORB_SLICE_GET(a, 1));
+    rl.rlim_cur = (rlim_t)FIX2LONG(cur);
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2)))
         rl.rlim_max = (rlim_t)FIX2LONG(KORB_SLICE_GET(a, 2));
     if (setrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, NULL, "setrlimit");
@@ -1913,10 +1929,11 @@ static RESULT korb_m_process_test(CTX *c, korb_value *slots, korb_ref self, korb
     int cmd = 0;
     if (FIXNUM_P(cv)) cmd = (int)FIX2LONG(cv);
     else if (KORB_STRING_P(cv) && VAL2STR(cv)->len >= 1) cmd = (unsigned char)korb_str_ptr(VAL2STR(cv))[0];
-    else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+    else if (korb_proc_float_fits(cv)) cmd = (int)korb_float_val(cv);   /* NUM2CHR: a Float truncates */
+    else return korb_proc_int_err(c, slots, cv);
     char path[4096];
     if (!korb_cstr_arg(KORB_SLICE_GET(a, 1), path, sizeof path))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 1), "String");
     struct stat st;
     const bool ok = stat(path, &st) == 0;
     struct stat lst;
@@ -2233,7 +2250,7 @@ static RESULT korb_m_process_getgroups(CTX *c, korb_value *slots, korb_ref self,
 static RESULT korb_m_process_setgroups(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     const korb_value av = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(!KORB_ARRAY_P(av))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Array");
+    if (UNLIKELY(!KORB_ARRAY_P(av))) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Array)", korb_coerce_name(c, av));   /* Check_Type */
     const KorbArray *const ar = VAL2ARY(av);
     if (UNLIKELY(ar->len > NGROUPS_MAX)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too many groups, %d max", (int)NGROUPS_MAX);
     gid_t buf[NGROUPS_MAX];
@@ -2253,7 +2270,7 @@ static RESULT korb_m_process_initgroups(CTX *c, korb_value *slots, korb_ref self
         memchr(korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))), 0, VAL2STR(KORB_SLICE_GET(a, 0))->len) != NULL)
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");   /* StringValueCStr */
     if (!korb_cstr_arg(KORB_SLICE_GET(a, 0), user, sizeof user))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 0), "String");
     korb_value g = KORB_SLICE_GET(a, 1);
     if (UNLIKELY(!FIXNUM_P(g))) {                      /* OBJ2GID: a Float truncates, a Bignum is out of range, else #to_int */
         if (KORB_FLOAT_P(g)) g = LONG2FIX((korb_sword_t)korb_float_val(g));

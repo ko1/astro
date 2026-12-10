@@ -230,7 +230,7 @@ static RESULT korb_m_sock_connect(CTX *c, korb_value *slots, korb_ref self, korb
     const int fam = korb_sock_family_of(c, KORB_SLICE_GET(a, 1));
     char host[512], serv[64];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 2), host, sizeof host))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 2), "String");
     korb_sock_serv_arg(c, KORB_SLICE_GET(a, 3), serv, sizeof serv);
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr_s(fam, host, serv, 0, &ss, &len);
@@ -278,7 +278,7 @@ static RESULT korb_m_sock_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const int fam = korb_sock_family_of(c, KORB_SLICE_GET(a, 1));
     char host[512];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 2), host, sizeof host))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 2), "String");
     char serv[64];
     korb_sock_serv_arg(c, KORB_SLICE_GET(a, 3), serv, sizeof serv);
     struct sockaddr_storage ss; socklen_t len = 0;
@@ -369,7 +369,7 @@ static RESULT korb_m_sock_getaddrinfo(CTX *c, korb_value *slots, korb_ref self, 
     (void)self;
     char host[512], portbuf[64];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 0), host, sizeof host))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 0), "String");
     const korb_value pv = KORB_SLICE_GET(a, 1);
     if (FIXNUM_P(pv)) snprintf(portbuf, sizeof portbuf, "%lld", (long long)FIX2LONG(pv));
     else if (!korb_sock_cstr(pv, portbuf, sizeof portbuf)) portbuf[0] = '\0';
@@ -414,7 +414,7 @@ static RESULT korb_m_sock_servbyname(CTX *c, korb_value *slots, korb_ref self, k
     (void)self;
     char nm[128], pr[32];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 0), nm, sizeof nm))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 0), "String");
     if (KORB_SLICE_LEN(a) < 2 || !korb_sock_cstr(KORB_SLICE_GET(a, 1), pr, sizeof pr)) snprintf(pr, sizeof pr, "tcp");
     const struct servent *const se = getservbyname(nm, pr);
     if (se == NULL) return RESULT_OK(KORB_NIL);
@@ -426,7 +426,7 @@ static RESULT korb_m_sock_servbyport(CTX *c, korb_value *slots, korb_ref self, k
     (void)self;
     const korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!FIXNUM_P(pv)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
+        return korb_raise_no_conv(c, slots, pv, "Integer");
     char pr[32];
     if (KORB_SLICE_LEN(a) < 2 || !korb_sock_cstr(KORB_SLICE_GET(a, 1), pr, sizeof pr)) snprintf(pr, sizeof pr, "tcp");
     const struct servent *const se = getservbyport(htons((uint16_t)FIX2LONG(pv)), pr);
@@ -439,7 +439,7 @@ static RESULT korb_m_sock_hostbyaddr(CTX *c, korb_value *slots, korb_ref self, k
     (void)self;
     const korb_value av = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(av)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, av, "String");
     const uint32_t alen = VAL2STR(av)->len;
     int fam = (KORB_SLICE_LEN(a) >= 2 && FIXNUM_P(KORB_SLICE_GET(a, 1)))
                 ? (int)FIX2LONG(KORB_SLICE_GET(a, 1)) : (alen == 16 ? AF_INET6 : AF_INET);
@@ -554,7 +554,7 @@ static RESULT korb_m_sock_sendmsg(CTX *c, korb_value *slots, korb_ref self, korb
     (void)self;
     const int fd = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
     const korb_value sv = KORB_SLICE_GET(a, 1), dv = KORB_SLICE_GET(a, 3), bv = KORB_SLICE_GET(a, 4);
-    if (!KORB_STRING_P(sv) || !KORB_STRING_P(bv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (!KORB_STRING_P(sv) || !KORB_STRING_P(bv)) return korb_raise_no_conv(c, slots, KORB_STRING_P(sv) ? bv : sv, "String");
     const int fl = FIXNUM_P(KORB_SLICE_GET(a, 2)) ? (int)FIX2LONG(KORB_SLICE_GET(a, 2)) : 0;
     uint32_t bn; const char *const bp = korb_str_cstr_len(bv, &bn);
     size_t space = 0;
@@ -809,7 +809,7 @@ static RESULT korb_m_sock_sendto(CTX *c, korb_value *slots, korb_ref self, korb_
     (void)self;
     const int fd = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
     const korb_value sv = KORB_SLICE_GET(a, 1);
-    if (!KORB_STRING_P(sv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (!KORB_STRING_P(sv)) return korb_raise_no_conv(c, slots, sv, "String");
     const int fl = (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) ? (int)FIX2LONG(KORB_SLICE_GET(a, 2)) : 0;
     struct sockaddr_storage ss;
     socklen_t alen = 0;
@@ -818,7 +818,7 @@ static RESULT korb_m_sock_sendto(CTX *c, korb_value *slots, korb_ref self, korb_
     if (KORB_SLICE_LEN(a) >= 5 && KORB_SLICE_GET(a, 4) != KORB_NIL) {
         fam = korb_sock_family_of(c, KORB_SLICE_GET(a, 3));
         if (!korb_sock_cstr(KORB_SLICE_GET(a, 4), host, sizeof host))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+            return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 4), "String");
         korb_sock_serv_arg(c, KORB_SLICE_LEN(a) >= 6 ? KORB_SLICE_GET(a, 5) : KORB_NIL, serv, sizeof serv);
         { const int gr = korb_sock_fill_addr_s(fam, host, serv, 0, &ss, &alen);
           if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 4)); }
@@ -838,7 +838,7 @@ static RESULT korb_m_sock_hostent(CTX *c, korb_value *slots, korb_ref self, korb
     (void)self;
     char host[512];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 0), host, sizeof host))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 0), "String");
     struct addrinfo hints, *res = NULL, *ai;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
@@ -884,7 +884,7 @@ static RESULT korb_m_sock_send(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)self;
     const int fd = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
     const korb_value sv = KORB_SLICE_GET(a, 1);
-    if (!KORB_STRING_P(sv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (!KORB_STRING_P(sv)) return korb_raise_no_conv(c, slots, sv, "String");
     const int fl = (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2))) ? (int)FIX2LONG(KORB_SLICE_GET(a, 2)) : 0;
     uint32_t n; const char *p = korb_str_cstr_len(sv, &n);
     const ssize_t w = send(fd, p, n, fl);
@@ -920,7 +920,7 @@ static RESULT korb_m_sock_hostname(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_sock_getnameinfo(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     const korb_value sv = KORB_SLICE_GET(a, 0);
-    if (!KORB_STRING_P(sv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (!KORB_STRING_P(sv)) return korb_raise_no_conv(c, slots, sv, "String");
     uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);
     struct sockaddr_storage ss;
     if (n < sizeof(sa_family_t) || n > sizeof ss)
@@ -967,7 +967,7 @@ static RESULT korb_m_sock_pack(CTX *c, korb_value *slots, korb_ref self, korb_sl
     char host[512];
     const korb_value hv = KORB_SLICE_GET(a, 2);
     if (!korb_sock_cstr(hv, host, sizeof host))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, hv, "String");
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr(fam, hv == KORB_NIL ? NULL : host, port, 0, &ss, &len);
       if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
@@ -982,7 +982,7 @@ static RESULT korb_m_sock_pack(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_sock_unpack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     const korb_value sv = KORB_SLICE_GET(a, 0);
-    if (!KORB_STRING_P(sv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+    if (!KORB_STRING_P(sv)) return korb_raise_no_conv(c, slots, sv, "String");
     uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);
     /* Copy out before anything can allocate: `p` points into a movable String. */
     struct sockaddr_storage ss;
@@ -1816,7 +1816,7 @@ static RESULT korb_m_sock_const(CTX *c, korb_value *slots, korb_ref self, korb_s
     (void)self;
     char nm[64];
     if (!korb_sock_cstr(KORB_SLICE_GET(a, 0), nm, sizeof nm))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into String");
+        return korb_raise_no_conv(c, slots, KORB_SLICE_GET(a, 0), "String");
     for (size_t i = 0; i < KORB_SOCK_NCONST; i++)
         if (!strcmp(nm, korb_sock_consts[i].n)) return RESULT_OK(LONG2FIX(korb_sock_consts[i].v));
     return RESULT_OK(KORB_NIL);

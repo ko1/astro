@@ -1208,6 +1208,7 @@ char *korb_inspect_into(CTX *c, korb_value v, char *buf, size_t sz);
 RESULT korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v);
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value str);   /* EncodingError: a malformed name String */
 RESULT korb_raise_no_int(CTX *c, korb_value *slots, korb_value v);
+RESULT korb_raise_no_conv(CTX *c, korb_value *slots, korb_value v, const char *to);   /* "no implicit conversion of <class> into <to>" */
 RESULT korb_raise_complex_conv(CTX *c, korb_value *slots, korb_value v, const char *to);
 RESULT korb_struct_kw_rekey(CTX *c, korb_value *s, korb_value *hslot, korb_ref obj, uint32_t line);
 /* Loop preemption: cheap probe + the actual yield (builtins/thread.c). */
