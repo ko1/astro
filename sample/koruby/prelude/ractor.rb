@@ -158,7 +158,7 @@ class Ractor
 
   def self.store_if_absent(key)
     s = current.__send__(:__store)
-    s.key?(key) ? s[key] : (s[key] = yield(key))
+    s.key?(key) ? s[key] : (s[key] = block_given? ? yield(key) : raise(LocalJumpError, "no block given"))   # rb_yield from C: no "(yield)"
   end
 
   def self.[](key) = current[key]
