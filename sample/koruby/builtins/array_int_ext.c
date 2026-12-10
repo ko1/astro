@@ -899,7 +899,7 @@ static RESULT korb_hash_xform_keys(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = mapv;                                           /* root the rename map BEFORE any alloc moves it */
     slots[1] = UNWRAP(korb_hash_new(c, slots + 1, VAL2HASH(KORB_REF_GET(self))->len));
     korb_ref dst = KORB_REF_AT(&slots[1]);
-    for (uint32_t i = 0; ; i++) {
+    for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[2])) {   /* a delete / shift in the block compacts the slots */
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[2] = korb_hash_pairs(h)[2 * i];                      /* old key */
@@ -1256,12 +1256,18 @@ static RESULT korb_m_hash_reverse_each(CTX *c, korb_value *slots, korb_ref self,
     HASH_REQ_BLOCK("reverse_each");
     CHECK(korb_hash_pair_lambda_check(c, slots, self, block, def_env, cself));
     const uint32_t np = korb_hash_pair_np(block, def_env, cself);
-    uint32_t i = VAL2HASH(KORB_REF_GET(self))->len;
-    while (i > 0) {
-        i--;
-        const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
-        if (i >= h->len) continue;                              /* shrunk during iteration */
-        CHECK(korb_hash_yield(c, slots, block, def_env, cself, np, korb_hash_pairs(h)[2 * i], korb_hash_pairs(h)[2 * i + 1]));
+    /* CRuby's Enumerable#reverse_each walks a to_a snapshot: the block's changes to self do not reach it */
+    slots[0] = UNWRAP(korb_ary_new(c, slots, VAL2HASH(KORB_REF_GET(self))->len * 2));
+    for (uint32_t i = 0; i < VAL2HASH(KORB_REF_GET(self))->len; i++) {
+        const KorbHash *const h = VAL2HASH(KORB_REF_GET(self));
+        slots[1] = korb_hash_pairs(h)[2 * i]; slots[2] = korb_hash_pairs(h)[2 * i + 1];
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[0]), slots[1]));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[0]), slots[2]));
+    }
+    for (uint32_t i = VAL2ARY(slots[0])->len; i >= 2; i -= 2) {
+        const korb_value *const pr = korb_ary_ptr(VAL2ARY(slots[0]));
+        slots[1] = pr[i - 2]; slots[2] = pr[i - 1];
+        CHECK(korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[1], slots[2]));
     }
     return RESULT_OK(KORB_REF_GET(self));
 }

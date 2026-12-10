@@ -726,6 +726,7 @@ static RESULT korb_m_hash_each_key(CTX *c, korb_value *slots, korb_ref self, kor
  * left-to-right into a copy of self; a block resolves key conflicts. */
 static RESULT korb_copy_gen_ivars(CTX *c, korb_value *slots, korb_ref self, korb_value *pdst);   /* fwd (int_float_ext.c) */
 static RESULT korb_hash_copy_table(CTX *c, korb_value *slots, korb_ref self);   /* fwd (array_int_ext.c) */
+static inline uint32_t korb_hash_adv_i(const KorbHash *const h, const uint32_t i, const korb_value key);   /* fwd (array_int_ext.c) */
 static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = UNWRAP(korb_hash_copy_table(c, slots, self));   /* dst = copy of self: no key re-hashed (CRuby's rb_hash_dup), keeps compare_by_identity */
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -744,7 +745,7 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, ov));
         }
         slots[1] = ov;                                           /* root the arg hash */
-        for (uint32_t i = 0; ; i++) {
+        for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(slots[1]), i, slots[2])) {   /* the block may delete from the argument (compacting it) */
             const KorbHash *oh = VAL2HASH(slots[1]);
             if (i >= oh->len) break;
             slots[2] = korb_hash_pairs(oh)[2 * i];                   /* key */
@@ -753,7 +754,9 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
                 int32_t idx = korb_hash_find(VAL2HASH(KORB_REF_GET(dst)), slots[2]);
                 if (idx >= 0) {                                  /* conflict → yield(key, old, new) */
                     slots[4] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(dst)))[2 * idx + 1];
+                    VAL2HASH(slots[1])->iter_lev++;                      /* CRuby's hash_foreach over the argument */
                     RESULT r = korb_block_yield3(c, slots + 5, block, def_env, slots[2], slots[4], slots[3], cself);
+                    VAL2HASH(slots[1])->iter_lev--;
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     slots[3] = r.value;
                 }
@@ -781,7 +784,7 @@ static RESULT korb_m_hash_update(CTX *c, korb_value *slots, korb_ref self, korb_
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, ov));
         }
         slots[0] = ov;                                           /* root the arg hash */
-        for (uint32_t i = 0; ; i++) {
+        for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(slots[0]), i, slots[1])) {
             const KorbHash *oh = VAL2HASH(slots[0]);
             if (i >= oh->len) break;
             slots[1] = korb_hash_pairs(oh)[2 * i];                   /* key */
@@ -791,7 +794,9 @@ static RESULT korb_m_hash_update(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (idx >= 0) {                                  /* conflict → yield(key, old, new) */
                     slots[3] = korb_hash_pairs(VAL2HASH(KORB_REF_GET(self)))[2 * idx + 1];
                     VAL2HASH(KORB_REF_GET(self))->iter_lev++;    /* CRuby's RHASH_UPDATE: self is being iterated here */
+                    VAL2HASH(slots[0])->iter_lev++;              /* and the argument (hash_foreach) */
                     RESULT r = korb_block_yield3(c, slots + 4, block, def_env, slots[1], slots[3], slots[2], cself);
+                    VAL2HASH(slots[0])->iter_lev--;
                     VAL2HASH(KORB_REF_GET(self))->iter_lev--;
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     slots[2] = r.value;

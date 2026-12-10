@@ -3277,12 +3277,15 @@ node_gvar_set(CTX *c, NODE *n, korb_value *slots, korb_id name, korb_value val@e
     const char *const rn = korb_sym_name(c->vm, rs);
     if (UNLIKELY(rs != name) && korb_gvar_readonly_p(rn))
         return korb_raise(c, slots, KORB_E_NAME, 0, "%s is a read-only variable", korb_sym_name(c->vm, name));
+    slots[0] = val;                                      /* `$x = v` evaluates to v as written, not the converted / copied value stored (parked: the check allocates) */
     if (korb_gvar_checked_name_p(rn)) {
-        const RESULT gr = korb_gvar_set_check(c, slots, rn, korb_sym_name(c->vm, name), val);
+        const RESULT gr = korb_gvar_set_check(c, slots + 1, rn, korb_sym_name(c->vm, name), val);
         if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
         val = gr.value;
     }
-    return korb_gvar_assign(c, slots, rs, val);
+    const RESULT ar = korb_gvar_assign(c, slots + 1, rs, val);
+    if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+    return RESULT_OK(slots[0]);
 }
 
 #ifndef NODE_SKIP_COLD
