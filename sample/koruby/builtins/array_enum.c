@@ -471,33 +471,40 @@ static RESULT korb_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_v
  * moves nothing it depends on: both operands are re-read from the rooted array
  * before every call, and the array is rewritten once at the end. */
 /* Stable (ties keep input order): the permutation of *aref's indices, or NULL
- * after a raise (*err).  The caller frees it.  Uses slots[0..1] + the callee's. */
+ * after a raise (*err).  The caller frees it.  Uses slots[0..1] + the callee's.
+ * Top-down merge sort exactly as glibc's msort (what CRuby's ruby_qsort is on Linux): the
+ * first half is sorted, then the second, and the merge takes the left run when cmp <= 0,
+ * so a comparator that raises or logs sees the pairs in CRuby's order. */
+struct korb_msort_st { CTX *c; korb_value *slots; korb_ref aref; korb_msort_cmp_fn cmp; const void *ud; uint32_t *tmp; RESULT err; };
+static bool korb_msort_rec(struct korb_msort_st *const st, uint32_t *const b, const uint32_t n) {
+    if (n <= 1) return true;
+    const uint32_t n1 = n / 2, n2 = n - n1;
+    uint32_t *b1 = b, *b2 = b + n1, *tmp = st->tmp;
+    if (!korb_msort_rec(st, b1, n1) || !korb_msort_rec(st, b2, n2)) return false;
+    uint32_t r1 = n1, r2 = n2;
+    korb_value *const slots = st->slots;
+    while (r1 > 0 && r2 > 0) {
+        const KorbArray *const ar = VAL2ARY(KORB_REF_GET(st->aref));   /* re-read: the last compare may have GC'd */
+        slots[0] = korb_ary_ptr(ar)[*b1];
+        slots[1] = korb_ary_ptr(ar)[*b2];
+        int r = 0;
+        const RESULT cr = st->cmp(st->c, slots + 2, slots[0], slots[1], st->ud, &r);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) { st->err = cr; return false; }
+        if (r <= 0) { *tmp++ = *b1++; r1--; }
+        else        { *tmp++ = *b2++; r2--; }
+    }
+    if (r1 > 0) memcpy(tmp, b1, sizeof(uint32_t) * r1);
+    memcpy(b, st->tmp, sizeof(uint32_t) * (n - r2));
+    return true;
+}
 static uint32_t *korb_ary_msort_perm(CTX *c, korb_value *slots, korb_ref aref, korb_msort_cmp_fn cmp,
                                      const void *ud, RESULT *err) {
     const uint32_t n = VAL2ARY(KORB_REF_GET(aref))->len;
     uint32_t *const perm = malloc(sizeof(uint32_t) * 2u * (n ? n : 1));
     if (!perm) { *err = korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); return NULL; }
-    uint32_t *src = perm, *dst = perm + n;
-    for (uint32_t i = 0; i < n; i++) src[i] = i;
-    for (uint32_t w = 1; w < n; w *= 2) {
-        for (uint32_t lo = 0; lo < n; lo += 2 * w) {
-            const uint32_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
-            uint32_t i = lo, j = mid, o = lo;
-            while (i < mid && j < hi) {
-                const KorbArray *const ar = VAL2ARY(KORB_REF_GET(aref));   /* re-read: the last compare may have GC'd */
-                slots[0] = korb_ary_ptr(ar)[src[i]];
-                slots[1] = korb_ary_ptr(ar)[src[j]];
-                int r = 0;
-                const RESULT cr = cmp(c, slots + 2, slots[0], slots[1], ud, &r);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) { free(perm); *err = cr; return NULL; }
-                dst[o++] = (r <= 0) ? src[i++] : src[j++];
-            }
-            while (i < mid) dst[o++] = src[i++];
-            while (j < hi) dst[o++] = src[j++];
-        }
-        uint32_t *const t = src; src = dst; dst = t;
-    }
-    if (src != perm) memcpy(perm, src, sizeof(uint32_t) * n);
+    for (uint32_t i = 0; i < n; i++) perm[i] = i;
+    struct korb_msort_st st = { c, slots, aref, cmp, ud, perm + n, RESULT_OK(KORB_NIL) };
+    if (!korb_msort_rec(&st, perm, n)) { free(perm); *err = st.err; return NULL; }
     return perm;
 }
 /* Reorder *aref by perm (from korb_ary_msort_perm on an array of the same length).
