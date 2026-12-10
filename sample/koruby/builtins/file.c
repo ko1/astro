@@ -494,7 +494,7 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
             const RESULT r = korb_send(c, slots + 1, mid, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             pv = r.value;
-            if (UNLIKELY(!KORB_STRING_P(pv) && pv != KORB_NIL))   /* as korb_file_path_arg */
+            if (UNLIKELY(!KORB_STRING_P(pv) && (pv != KORB_NIL || k == 1)))   /* as korb_file_path_arg; #to_str answering nil is a "gives nil" TypeError too */
                 return k == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tname, tname, conv[k], korb_coerce_name(c, pv))
                               : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
         }
@@ -2510,9 +2510,22 @@ static RESULT korb_file_stat_impl(CTX *c, korb_value *slots, korb_slice a, bool 
 }
 static RESULT korb_m_file_stat(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)self; return korb_file_stat_impl(c, slots, a, false); }
 static RESULT korb_m_file_lstat(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_file_stat_impl(c, slots, a, true); }
+/* rb_stat's rb_check_io: an object whose #to_io answers a non-IO is its own TypeError (the error path only; a good IO falls through). */
+static RESULT korb_file_check_to_io(CTX *c, korb_value *slots, korb_slice a) {
+    const korb_value pv = KORB_SLICE_GET(a, 0);
+    const uint32_t to_io = korb_intern_lit(c->vm, "to_io", 5);
+    if (KORB_STRING_P(pv) || !KORB_OBJECT_P(pv) || !korb_responds_to(c, pv, to_io)) return RESULT_OK(KORB_NIL);
+    slots[0] = pv;
+    const RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
+    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+    if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))
+        return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
+    return RESULT_OK(KORB_NIL);
+}
 /* File.atime/ctime/mtime(path) → the corresponding Time (via stat). */
 static RESULT korb_file_time_impl(CTX *c, korb_value *slots, korb_slice a, int which) {
     char pb[4096];
+    CHECK(korb_file_check_to_io(c, slots, a));
     korb_value pv = KORB_SLICE_GET(a, 0);
     CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv;   /* #to_path / #to_str */
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
@@ -2548,6 +2561,7 @@ static RESULT korb_m_file_abs_path_p(CTX *c, korb_value *slots, korb_ref self, k
 /* File.birthtime(path) — statx's birth time (NotImplementedError without it). */
 static RESULT korb_m_file_birthtime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; char pb[4096];
+    CHECK(korb_file_check_to_io(c, slots, a));
     korb_value pv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_STRING_P(pv))) { CHECK(korb_file_path_arg(c, slots, &pv)); slots[0] = pv; }
     if (!korb_file_pathbuf(c->vm, pv, pb, sizeof pb))
