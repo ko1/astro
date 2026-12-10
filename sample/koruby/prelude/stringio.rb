@@ -44,6 +44,7 @@ class StringIO
       end
       mode = mode.to_str
     end
+    keep_enc = !no_string && !null_dev && mode.nil?       # no mode: CRuby pins the io's encoding to the string's at open (#string= keeps it)
     mode ||= string.frozen? ? "r" : "r+"
     mode = mode.to_s
     # CRuby refuses a spelling given both in the mode string and as a keyword
@@ -92,6 +93,8 @@ class StringIO
       end
     elsif mode.include?("b")
       @__enc = Encoding::BINARY
+    elsif keep_enc
+      @__enc = @__buf.encoding
     elsif no_string
       @__buf.force_encoding(Encoding.default_external)   # only the implicit "" buffer
     end
@@ -661,7 +664,9 @@ class StringIO
       line = __limit_cut(line, limit) if limit
       @__st[0] += line.bytesize
     elsif sep == ""                                 # paragraph mode
-      rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0]).b   # bytewise (memchr), also in UTF-16 / UTF-32
+      rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0])
+      rest = __limit_cut(rest, limit) if limit        # CRuby clips the window to limit before skipping the leading newlines
+      rest = rest.b                                   # bytewise (memchr), also in UTF-16 / UTF-32
       lead = rest[/\A\n*/].length                    # leading blank lines are skipped
       body = rest[lead..]
       return nil if body.empty?                       # only blank lines left: no paragraph, and the position stays (CRuby)
