@@ -1876,20 +1876,24 @@ korb_big_over_long(korb_value v)
     return KORB_BIGNUM_P(v) && !korb_mp_fits_slong_p(VAL2BIG(v)->z);
 }
 
+/* rb_num2long's RangeError for a Float no long holds */
+static RESULT
+korb_raise_float_range(CTX *c, korb_value *slots, const double d)
+{
+    char b[40];
+    if (isnan(d)) snprintf(b, sizeof b, "NaN");
+    else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
+    else snprintf(b, sizeof b, "%-.10g", d);
+    return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
+}
+
 /* NUM2LONG: #to_int (may run Ruby; v is the caller's rooted value), then CRuby's "bignum too big" RangeError. */
 static RESULT
 korb_num2long(CTX *c, korb_value *slots, const korb_value v, korb_sword_t *restrict out)
 {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(KORB_BIGNUM_P(v))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (UNLIKELY(KORB_FLOAT_P(v))) {                       /* a Float no long holds (NaN, ±Inf, 1e30): rb_num2long's RangeError, not Float#to_int's */
-        const double d = korb_float_val(v);
-        char b[40];
-        if (isnan(d)) snprintf(b, sizeof b, "NaN");
-        else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
-        else snprintf(b, sizeof b, "%-.10g", d);
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
-    }
+    if (UNLIKELY(KORB_FLOAT_P(v))) return korb_raise_float_range(c, slots, korb_float_val(v));   /* a Float no long holds (NaN, ±Inf, 1e30): rb_num2long's RangeError, not Float#to_int's */
     korb_value cv = v;
     const RESULT ci = korb_coerce_to_int(c, slots, &cv);
     if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
@@ -5704,6 +5708,7 @@ static RESULT korb_m_struct_class_members(CTX *c, korb_value *slots, korb_ref se
 }
 /* StructClass#keyword_init? — true / false (explicit) / nil (unspecified). */
 static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
+static bool korb_env_obj_p(CTX *c, const korb_value v);   /* fwd (builtins/set.c) */
 /* a keyword_init: true Struct class shows it: "Point(keyword_init: true)" (rb_struct_s_inspect) */
 static RESULT korb_m_struct_s_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -13647,11 +13652,25 @@ korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
 
 /* "no implicit conversion of X into Integer".  (CRuby 4.0 worded the nil case
  * "no implicit conversion from nil to integer"; 4.1 dropped that form.) */
+/* rb_num2long / rb_Float on a Complex with an imaginary part: RangeError naming the value ("1+2i") */
+RESULT
+korb_raise_complex_conv(CTX *c, korb_value *slots, const korb_value v, const char *const to)
+{
+    char *cb = NULL; size_t cl = 0;
+    FILE *const cms = open_memstream(&cb, &cl);
+    if (cms) { korb_fprint_to_s(c, cms, v); fclose(cms); }
+    const RESULT r = korb_raise(c, slots, KORB_E_RANGE, 0, "can't convert %s into %s", cb ? cb : "Complex", to);
+    free(cb);
+    return r;
+}
+
 RESULT
 korb_raise_no_int(CTX *c, korb_value *slots, korb_value v)
 {
     if (KORB_BIGNUM_P(v) && korb_big_over_long(v))   /* an Integer that is no long: NUM2LONG's RangeError, not a failed conversion */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (KORB_FLOAT_P(v)) return korb_raise_float_range(c, slots, korb_float_val(v));   /* only an out-of-range Float gets here */
+    if (KORB_COMPLEX_P(v)) return korb_raise_complex_conv(c, slots, v, "Integer");
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
 
@@ -14956,7 +14975,7 @@ RESULT
 korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line)
 {
     korb_value l = KORB_REF_GET(lhs);
-    if (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs)) return korb_cpx_arith(c, slots, l, rhs, 2);
+    if (KORB_COMPLEX_P(l) || (KORB_COMPLEX_P(rhs) && !KORB_STRING_P(l) && !KORB_ARRAY_P(l))) return korb_cpx_arith(c, slots, l, rhs, 2);   /* "ab" * Complex is String#*'s count conversion */
     /* Only a NUMERIC lhs goes to the numeric paths: `obj * 1.5` on a user class
      * that defines #* must reach korb_user_binop, not "can't be coerced". */
     if (KORB_FLOAT_P(l) || (KORB_FLOAT_P(rhs) && (KORB_INTEGER_P(l) || KORB_RATIONAL_P(l))))
@@ -15003,6 +15022,10 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         if (KORB_INTEGER_P(ir.value)) rhs = ir.value;
         l = KORB_REF_GET(lhs);
+    }
+    if (UNLIKELY(KORB_ARRAY_P(l) && KORB_COMPLEX_P(rhs))) {   /* Numeric#to_int: an exact-0 imaginary is its real part, else RangeError */
+        if (VAL2CPX(rhs)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, slots, rhs, "Integer");
+        rhs = VAL2CPX(rhs)->re;
     }
     if (KORB_ARRAY_P(l) && KORB_BIGNUM_P(rhs)) {         /* a count past a Fixnum (2**62) that still fits a long, as for String * above */
         if (!korb_mp_fits_slong_p(VAL2BIG(rhs)->z)) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");

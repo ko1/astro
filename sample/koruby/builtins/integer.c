@@ -592,7 +592,7 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
         double od;
         if (korb_num_to_d(o, &od)) {                     /* Float/Rational → its double */
             slots[0] = UNWRAP(korb_float_new(c, slots, od));
-        } else if (KORB_STRING_P(o)) {                   /* "2.5" → Float() parse (ArgumentError if invalid) */
+        } else if (KORB_STRING_P(o) || KORB_COMPLEX_P(o)) {   /* "2.5" → Float() parse (ArgumentError if invalid); a Complex → its real part, else RangeError */
             RESULT fr = korb_bi_float(c, slots, a);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             slots[0] = fr.value;

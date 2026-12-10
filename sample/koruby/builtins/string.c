@@ -2185,6 +2185,8 @@ static RESULT korb_coerce_to_int_x(CTX *c, korb_value *slots, korb_value *v, boo
     /* a Bignum IS an Integer, just past the index range — the caller's RangeError,
      * never a conversion mismatch, and nothing to ask #to_int about. */
     if (KORB_BIGNUM_P(*v)) return RESULT_OK(KORB_FALSE);
+    if (raise_mismatch && KORB_COMPLEX_P(*v) && VAL2CPX(*v)->im != LONG2FIX(0))   /* Numeric#to_int is #to_i: an imaginary part is a RangeError (an exact 0 goes on to #to_int) */
+        return korb_raise_complex_conv(c, slots, *v, "Integer");
     if (raise_mismatch && KORB_FLOAT_P(*v)) {          /* rb_num2long reads a Float itself: RangeError, not Float#to_int's FloatDomainError */
         const double d = korb_float_val(*v);
         if (UNLIKELY(!(d >= -9223372036854775808.0 && d < 9223372036854775808.0))) {

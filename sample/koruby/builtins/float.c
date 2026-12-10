@@ -335,7 +335,7 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
     double o;
     if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
         /* CRuby coerces via Float(): a numeric String parses, else TypeError. */
-        if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {
+        if (KORB_STRING_P(KORB_SLICE_GET(a, 0)) || KORB_COMPLEX_P(KORB_SLICE_GET(a, 0))) {   /* Float(): a Complex is its real part, else RangeError */
             RESULT fr = korb_bi_float(c, slots, a);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             o = korb_float_val(fr.value);

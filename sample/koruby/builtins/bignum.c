@@ -282,6 +282,10 @@ static RESULT korb_m_integer_sqrt(CTX *c, korb_value *slots, korb_ref self, korb
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
     korb_value n = KORB_SLICE_GET(a, 0);
     korb_mp_t z, r;
+    if (UNLIKELY(KORB_COMPLEX_P(n))) {   /* Numeric#to_int: an exact-0 imaginary is its real part, else RangeError */
+        if (VAL2CPX(n)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, slots, n, "Integer");
+        n = VAL2CPX(n)->re;
+    }
     if (KORB_FLOAT_P(n)) {   /* Integer.sqrt(8.5) → isqrt(8) (CRuby truncates; NaN / Infinity raise) */
         const double d = korb_float_val(n);
         if (UNLIKELY(!isfinite(d)))
