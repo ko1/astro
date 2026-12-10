@@ -1134,7 +1134,17 @@ static RESULT korb_m_set_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
     if (UNLIKELY(!KORB_SET_P(o)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected set)",
                           o == KORB_NIL ? "nil" : o == KORB_TRUE ? "true" : o == KORB_FALSE ? "false" : KORB_OBJECT_P(o) ? korb_coerce_name(c, o) : korb_type_name(o));
-    return korb_m_obj_initialize_copy(c, slots, self, a);
+    CHECK(korb_m_obj_initialize_copy(c, slots, self, a));
+    if (KORB_REF_GET(self) == KORB_SLICE_GET(a, 0)) return RESULT_OK(KORB_REF_GET(self));
+    /* CRuby set_i_initialize_copy: the members and the compare_by_identity flag of the argument replace self's */
+    slots[0] = VAL2SET(KORB_SLICE_GET(a, 0))->elems;
+    slots[1] = UNWRAP(korb_set_from_array_id(c, slots + 1, KORB_REF_AT(&slots[0]), VAL2SET(KORB_SLICE_GET(a, 0))->by_identity));
+    KorbSet *const s = SELF_SET;
+    const KorbSet *const e = VAL2SET(slots[1]);
+    s->by_identity = e->by_identity;
+    ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->elems, e->elems);
+    ARO_STORE(c, s, (korb_value *)(uintptr_t)&s->tbl, e->tbl);
+    return RESULT_OK(KORB_REF_GET(self));
 }
 /* Object#define_singleton_method(name, &block|proc) — define_method on self's
  * singleton class. */
