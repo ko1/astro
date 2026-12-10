@@ -781,6 +781,7 @@ class Binding
     format("#<Binding:0x%016x>", object_id << 1)
   end
   alias_method :to_s, :inspect
+  def clone = super()   # no arguments, not even freeze: (CRuby)
 end
 
 class SystemExit

@@ -2236,6 +2236,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             const bool recv_is_subclass = (self != korb_builtin_class_obj(vm, KORB_C_CLASS) &&
                                            self != c_module);
 
+            if (UNLIKELY(!recv_is_subclass && argc > (is_mod ? 0 : 1)))   /* Class#initialize 0..1, Module#initialize 0 */
+                return korb_raise_argc(c, slots, (uint32_t)argc, 0, is_mod ? 0 : 1);
             slots[0] = (!is_mod && argc >= 1) ? slots[-(korb_sword_t)argc] : korb_builtin_class_obj(vm, KORB_C_OBJECT);   /* super (rooted) */
             if (UNLIKELY(!is_mod && (!KORB_CLASS_P(slots[0]) || VAL2CLASS(slots[0])->is_module || VAL2CLASS(slots[0])->is_singleton)))
                 { char rdb[224];   /* a Module or a metaclass is not a valid superclass */

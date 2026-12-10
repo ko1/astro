@@ -3622,6 +3622,11 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    {   /* the positionals: all but a trailing keyword Hash */
+        const uint32_t n = KORB_SLICE_LEN(a);
+        const uint32_t np = (n > 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? n - 1 : n;
+        if (UNLIKELY(np > 2)) return korb_raise_argc(c, slots, np, 1, 2);
+    }
     korb_sword_t want;
     CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &want));
     rep = korb_io_rep(c, KORB_REF_GET(self));                    /* #to_int may have GC'd */
@@ -3685,6 +3690,12 @@ static RESULT korb_m_io_read_nonblock(CTX *c, korb_value *slots, korb_ref self, 
 /* IO#write_nonblock(string[, exception: true]) */
 static RESULT korb_m_io_write_nonblock(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
+    {   /* the positionals: all but a trailing keyword Hash */
+        const uint32_t n = KORB_SLICE_LEN(a);
+        const korb_value last = KORB_SLICE_GET(a, n - 1);
+        const uint32_t np = (n > 1 && KORB_HASH_P(last)) ? n - 1 : n;
+        if (UNLIKELY(np > 1)) return korb_raise_argc(c, slots, np, 1, 1);
+    }
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_WRITE(c, slots, self);
