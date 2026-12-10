@@ -20,6 +20,17 @@ module Kernel
     raise RangeError, "bignum too big to convert into 'long'" unless r >= -(2**63) && r < 2**63
     r
   end
+  # NUM2ULONG: a negative long wraps; a Float in (LONG_MIN - 1, ULONG_MAX + 1) truncates (rb_num2ulong_internal / rb_big2ulong)
+  def self.__num2ulong(v)
+    if Float === v
+      raise RangeError, "float #{format('%-.10g', v)} out of range of integer" unless v.finite? && v > -(2**63) - 1 && v < 2**64
+      return v.to_i
+    end
+    r = __to_int(v)
+    raise RangeError, "bignum too big to convert into 'unsigned long'" if r >= 2**64 || r <= -(2**64)
+    raise RangeError, "bignum out of range of unsigned long" if r < -(2**63)
+    r
+  end
   def self.__num2int(v)
     r = __num2long(v)
     raise RangeError, "integer #{r} too big to convert to 'int'" if r > 2**31 - 1

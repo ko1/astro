@@ -91,9 +91,8 @@ module Zlib
 
   # zlib 1.3.1 loops forever on a negative length (CRuby cda37f537d); NUM2ULEN already rejects below -2**63
   def crc32_combine(crc1, crc2, len2)
-    len = Kernel.__num2long(len2)
-    raise RangeError, "bignum too big to convert into 'unsigned long'" if len < -(1 << 63)
-    raise ArgumentError, "negative length" if len < 0 || len2 < 0   # CRuby also asks the original len2 for #<
+    len = Kernel.__num2ulong(len2)   # NUM2ULEN, then (z_off_t): 2**63 and above is negative too
+    raise ArgumentError, "negative length" if len < 0 || len >= 2**63 || len2 < 0   # CRuby also asks the original len2 for #<
     __zlib_combine(false, Kernel.__to_int(crc1), Kernel.__to_int(crc2), len)
   end
   def adler32_combine(a1, a2, len2) = __zlib_combine(true, Kernel.__to_int(a1), Kernel.__to_int(a2), Kernel.__num2long(len2))
