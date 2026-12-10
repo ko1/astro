@@ -14623,6 +14623,9 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         }
         l = slots[0]; r = slots[1];                      /* the dispatch may have moved them */
     }
+    /* Complex#coerce succeeds for a real left operand, then the coerced Complex has no #< */
+    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l)) && KORB_COMPLEX_P(r))
+        return korb_raise_op_nomethod(c, slots, line, korb_cmp_op_name[op], r, l);
     if (KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_STRING_P(l) || SYMBOL_P(l)) {
         /* numeric/String/Symbol vs incomparable → ArgumentError.  A NUMERIC left
          * operand got here through the refused #coerce above, everything else
