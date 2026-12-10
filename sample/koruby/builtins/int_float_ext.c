@@ -129,7 +129,7 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else { vlo = KORB_SLICE_GET(a, 0); vhi = KORB_SLICE_GET(a, 1); }
     if (vlo != KORB_NIL && vhi != KORB_NIL) {          /* CRuby: min must be <= max */
         double al, ah;
-        if (UNLIKELY(!isnan(s) && (!korb_num_to_d(vlo, &al) || !korb_num_to_d(vhi, &ah)))) return korb_m_cmpbl_clamp(c, slots, self, a);   /* a user object bound: Comparable's <=> path */
+        if (UNLIKELY(!korb_num_to_d(vlo, &al) || !korb_num_to_d(vhi, &ah))) return korb_m_cmpbl_clamp(c, slots, self, a);   /* a user object bound: Comparable's <=> path */
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && (isnan(al) || isnan(ah)))   /* min <=> max is nil */
             return korb_raise_cmperr(c, slots, 0, vlo, vhi, false);
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && al > ah)
