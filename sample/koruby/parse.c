@@ -7908,13 +7908,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_global_variable_operator_write_node_t *gw =
             (const pm_global_variable_operator_write_node_t *)node;
         enum kp_binop op = kp_binop_kind(kp_cid_cstr(tc, gw->binary_operator));
-        if (op == KP_BINOP_NONE) return kp_unsupported(tc, node, "global operator-assign");
+        const uint32_t opmid = kp_intern_cid(tc, gw->binary_operator);
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name)), line = kp_line(tc, node);
         NODE *binop = WITH_CHAIN(tc, kind_node_gvar_set.slot_count, ({
             NODE *lhs, *rhs;
-            WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
+            WITH_CHAIN(tc, (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC,
                        (lhs = KP_GVAR(tc, name, 0, kp_line(tc, node)), rhs = transduce(tc, gw->value)));
-            alloc_binop(tc, op, lhs, rhs, line);
+            (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
         return ALLOC_node_gvar_set(tc->na, name, binop);
       }
