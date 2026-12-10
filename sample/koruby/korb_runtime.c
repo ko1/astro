@@ -25530,7 +25530,7 @@ bad:
     if (n >= 2 && KORB_SLICE_GET(args, 0) != KORB_NIL && KORB_SLICE_GET(args, 1) != KORB_NIL)
         return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
     {   /* CRuby names the offending operand: nil/true/false read as literals */
-        const korb_value bad =(n >= 2 && !korb_arg_rational_ok(KORB_SLICE_GET(args, 1)))
+        const korb_value bad = (n >= 2 && !korb_arg_rational_ok(KORB_SLICE_GET(args, 1)))
                             ? KORB_SLICE_GET(args, 1) : KORB_SLICE_GET(args, 0);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Rational",
                           bad == KORB_NIL ? "nil" : bad == KORB_TRUE ? "true" : bad == KORB_FALSE ? "false"
