@@ -557,8 +557,8 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return RESULT_OK(r->rend);
         }
     }
-    /* An exclusive numeric range needs end-1, which only exists for an Integer end. */
-    if (UNLIKELY(r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
+    /* An exclusive numeric range needs end-1, which only exists for an Integer end (max(n) goes to reverse_each instead). */
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 && r->exclude_end && !KORB_INTEGER_P(r->rend) && korb_range_num_p(c, r->rend)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
     if (UNLIKELY(r->exclude_end && KORB_INTEGER_P(r->rend) && r->rbegin != KORB_NIL && !KORB_INTEGER_P(r->rbegin)
                  && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) && korb_range_num_p(c, r->rbegin))) {
@@ -628,8 +628,15 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             r = SELF_RANGE;   /* #<=> ran Ruby: the range may have moved */
             if (cmp != 2) return RESULT_OK(cmp <= 0 ? r->rend : KORB_NIL);
         }
-        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
-        return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
+        if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* range_max: NUM2LEN(n) comes before reverse_each iterates (Float begin: "can't iterate") */
+            korb_sword_t cn;
+            CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
+            if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
+            slots[1] = LONG2FIX(cn);                      /* #to_int is called once */
+            a = KORB_SLICE_MAKE(&slots[1], 1);
+        }
+        slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
+        return korb_m_ary_max(c, slots + 2, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
     }
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* max(n) → last n descending */
         korb_sword_t n;
