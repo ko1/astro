@@ -1086,21 +1086,9 @@ static RESULT korb_m_file_mode_bits(CTX *c, korb_value *slots, korb_ref self, ko
 /* File.chmod(mode, *paths) → chmod each; returns the number of files. */
 /* A mode argument as NUM2UINT / NUM2MODET reads it: #to_int (a Float truncates), then the 32-bit range. */
 static RESULT korb_file_mode_arg(CTX *c, korb_value *slots, korb_value v, mode_t *out) {
-    korb_sword_t m;
-    if (!FIXNUM_P(v) && !KORB_BIGNUM_P(v) && !KORB_FLOAT_P(v)) {   /* #to_int first (a Bignum from it is out of range too) */
-        slots[0] = v;
-        korb_value cv = v;
-        const RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value != KORB_TRUE && !KORB_BIGNUM_P(cv)) return korb_raise_no_int(c, slots + 1, slots[0]);
-        v = cv;
-    }
-    if (KORB_BIGNUM_P(v) && korb_big_over_long(v)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-    if (KORB_BIGNUM_P(v)) m = korb_mp_get_si(VAL2BIG(v)->z);
-    else CHECK(korb_num2long(c, slots, v, &m));
-    if (UNLIKELY(m > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)m);
-    if (UNLIKELY(m < (korb_sword_t)INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)m);
-    *out = (mode_t)m;
+    unsigned int u;
+    CHECK(korb_num2uint(c, slots, v, &u));
+    *out = (mode_t)u;
     return RESULT_OK(KORB_TRUE);
 }
 static RESULT korb_file_chmod_impl(CTX *c, korb_value *slots, korb_slice a, const bool follow) {
@@ -1131,13 +1119,8 @@ static RESULT korb_m_file_umask(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)",
                           KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                              /* NUM2MODET = NUM2UINT: #to_int, then the 32-bit range (the kernel keeps 0777) */
-        korb_sword_t m;
-        const korb_value mv = KORB_SLICE_GET(a, 0);
-        if (KORB_BIGNUM_P(mv) && !korb_big_over_long(mv)) m = korb_mp_get_si(VAL2BIG(mv)->z);
-        else if (KORB_BIGNUM_P(mv) && korb_mp_sgn(VAL2BIG(mv)->z) > 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
-        else CHECK(korb_num2long(c, slots, mv, &m));
-        if (UNLIKELY(m > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)m);
-        if (UNLIKELY(m < (korb_sword_t)INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)m);
+        unsigned int m;
+        CHECK(korb_num2uint(c, slots, KORB_SLICE_GET(a, 0), &m));
         return RESULT_OK(LONG2FIX((korb_sword_t)umask((mode_t)m)));
     }
     const mode_t cur = umask(0); umask(cur);                  /* read current without changing it */
@@ -2594,15 +2577,9 @@ ARO_BORROW static const char *korb_path_arg(CTX *c, korb_value *slots, korb_slic
 /* mode argument: nil → 0777, else Integer / #to_int. */
 static RESULT korb_dir_mode_arg(CTX *c, korb_value *slots, korb_value mv, long *mode) {
     if (mv == KORB_NIL) { *mode = 0777; return RESULT_OK(KORB_NIL); }
-    korb_sword_t m;
-    if (!korb_to_index(mv, &m)) {                  /* not already an Integer: #to_int */
-        const char *const cls = korb_coerce_name(c, mv);
-        const RESULT cr = korb_coerce_to_int_pub(c, slots, &mv);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (UNLIKELY(!korb_to_index(mv, &m)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
-    }
-    *mode = (long)m;
+    unsigned int u;
+    CHECK(korb_num2uint(c, slots, mv, &u));         /* NUM2MODET */
+    *mode = (long)u;
     return RESULT_OK(KORB_NIL);
 }
 /* mkdir that accepts an existing directory (parents: true). */
@@ -3577,10 +3554,8 @@ static RESULT korb_m_dir_fchdir(CTX *c, korb_value *slots, korb_ref self, korb_s
                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     (void)self;
-    korb_sword_t fd = -1;
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || !korb_to_index(KORB_SLICE_GET(a, 0), &fd)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                          korb_coerce_name(c, KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_NIL));
+    int fd = -1;
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &fd));   /* NUM2INT: #to_int, RangeError outside int */
     char old[8192];
     if (block != NULL && !getcwd(old, sizeof old)) old[0] = '\0';
     if (fchdir((int)fd) != 0) return korb_raise_errno(c, slots, errno, "fchdir", NULL);

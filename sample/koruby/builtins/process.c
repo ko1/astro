@@ -1590,7 +1590,7 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
     bool group = false;
     const korb_value sv = KORB_SLICE_GET(a, 0);
     if (FIXNUM_P(sv)) {
-        sig = (int)FIX2LONG(sv);
+        CHECK(korb_num2int(c, slots, sv, &sig));          /* FIX2INT: RangeError outside int */
         if (sig < 0) { sig = -sig; group = true; }
     } else {
         char nm[32];
