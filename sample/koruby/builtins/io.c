@@ -1317,6 +1317,14 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
         }
     }
+    if (KORB_DEFEXT_INCOMPAT(c) && KORB_SLICE_LEN(a) == 0) {   /* no encoding given: the read end is text in default_external */
+        slots[3] = slots[1];
+        const RESULT dr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0);
+        if (UNLIKELY(dr.state != KORB_NORMAL)) {
+            (void)korb_io_close_rep_fd(c->vm, korb_io_rep(c, slots[2]), 0);
+            return dr;
+        }
+    }
     slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 2));
     { korb_ref pr = KORB_REF_AT(&slots[3]);
       CHECK(korb_ary_push_val(c, slots + 4, pr, slots[1]));
@@ -4070,6 +4078,10 @@ static RESULT korb_m_io_s_new_fd(CTX *c, korb_value *slots, korb_ref self, korb_
         /* no mode: CRuby's io_initialize takes the fd's flags and drops the text/newline setting */
         if (slots[1] == KORB_NIL) korb_io_rep(c, KORB_REF_GET(nio))->univ = 0;
     }
+    if (KORB_DEFEXT_INCOMPAT(c)) {
+        slots[3] = KORB_REF_GET(nio);
+        CHECK(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0));
+    }
     return RESULT_OK(KORB_REF_GET(nio));
 }
 
@@ -4380,6 +4392,10 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[2] = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* re-read: the slice is rooted, the C local was not */
         slots[3] = KORB_TRUE;                            /* a path open: autoclose: is not an option here (CRuby) */
         CHECK(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 2));
+    }
+    if (KORB_DEFEXT_INCOMPAT(c)) {
+        slots[1] = KORB_REF_GET(io);
+        CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0));
     }
     if (block == NULL) return RESULT_OK(KORB_REF_GET(io));
     return korb_file_open_yield(c, slots, io, block, def_env, captured_self);

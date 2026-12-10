@@ -203,6 +203,17 @@ class IO
     raise ArgumentError, "ASCII incompatible encoding needs binmode"
   end
 
+  # CRuby's validate_enc_binmode for a stream with no external encoding of its own:
+  # Encoding.default_external stands in, so an ASCII-incompatible one needs binmode.
+  # Called from the C open paths only when default_external is ASCII-incompatible.
+  private def __check_defext_binmode
+    __resolve_enc
+    return if @__enc2 || __io_binmode_raw? || !__io_readable?
+    return if (@__enc || @__ext_enc0 || Encoding.default_external).ascii_compatible?
+    close
+    raise ArgumentError, "ASCII incompatible encoding needs binmode"
+  end
+
   # A leading byte-order mark decides the external encoding (and is consumed).
   # CRuby refuses when the stream is not in binary mode or already carries an
   # encoding of its own.
