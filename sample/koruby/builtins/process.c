@@ -742,10 +742,12 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 continue;
             }
             if (SYMBOL_P(k) && (uint32_t)SYM2ID(k) == chdir_id) {
-                if (!KORB_STRING_P(v) && KORB_OBJECT_P(v)) {     /* accepts a #to_path / #to_str object */
+                if (!KORB_STRING_P(v)) {                         /* FilePathValue: #to_path / #to_str, else TypeError */
                     korb_value pv = v;
-                    if (korb_file_path_arg(c, slots + 2, &pv).state == KORB_NORMAL && KORB_STRING_P(pv)) slots[1] = pv;
-                    v = slots[1];
+                    slots[1] = v;
+                    const RESULT pr = korb_file_path_arg(c, slots + 2, &pv);
+                    if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+                    slots[1] = pv; v = pv;
                 }
                 if (KORB_STRING_P(v)) {
                     uint32_t dn; const char *ds = korb_str_cstr_len(v, &dn);
