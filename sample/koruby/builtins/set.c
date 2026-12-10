@@ -2539,15 +2539,15 @@ static RESULT korb_comparable_cmp(CTX *c, korb_value *slots, korb_value self, ko
         return RESULT_OK(KORB_TRUE);
     }
     /* general object: (val > 0) ? 1 : (val < 0) ? -1 : 0.  Re-stage the receiver
-     * before each dispatch (slots[0]) with the literal 0 arg at slots[1]. */
+     * before each dispatch (slots[3]) with the literal 0 arg at slots[4]; slots[2] parks the value (a callee frame starts at slots[5]). */
     slots[2] = r.value;                                   /* park across dispatch */
-    slots[0] = slots[2]; slots[1] = LONG2FIX(0);
-    RESULT g = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, ">", 1), 0, 1,
+    slots[3] = slots[2]; slots[4] = LONG2FIX(0);
+    RESULT g = korb_send_impl(c, slots + 5, korb_intern_lit(c->vm, ">", 1), 0, 1,
                               NULL, NULL, NULL);
     if (UNLIKELY(g.state != KORB_NORMAL)) return g;
     if (g.value != KORB_NIL && g.value != KORB_FALSE) { *out = 1; return RESULT_OK(KORB_TRUE); }
-    slots[0] = slots[2]; slots[1] = LONG2FIX(0);
-    RESULT l = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "<", 1), 0, 1,
+    slots[3] = slots[2]; slots[4] = LONG2FIX(0);
+    RESULT l = korb_send_impl(c, slots + 5, korb_intern_lit(c->vm, "<", 1), 0, 1,
                               NULL, NULL, NULL);
     if (UNLIKELY(l.state != KORB_NORMAL)) return l;
     *out = (l.value != KORB_NIL && l.value != KORB_FALSE) ? -1 : 0;
