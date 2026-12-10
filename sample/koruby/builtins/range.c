@@ -1177,6 +1177,7 @@ static RESULT korb_m_range_map(CTX *c, korb_value *slots, korb_ref self, korb_sl
             slots[1] = ID2SYM(korb_intern_lit(c->vm, "map", 3));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
+        if (UNLIKELY(KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "map", a, NULL, NULL, NULL);   /* an Enumerator that raises only when iterated */
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, a));
         slots[1] = UNWRAP(korb_enum_desc(c, slots + 1, KORB_REF_GET(self), "map"));
         return korb_enum_map_like(korb_enum_new(c, slots + 2, slots[0], slots[1]));
@@ -1438,6 +1439,7 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(n <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid slice size");
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_slice", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);   /* names the range (CRuby) */
         return korb_m_ary_each_slice(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -1662,6 +1664,7 @@ static RESULT korb_m_range_each_cons(CTX *c, korb_value *slots, korb_ref self, k
         korb_sword_t cn;
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &cn));
         if (UNLIKELY(cn <= 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid size");
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_cons", a, NULL, NULL, NULL);
     }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     RESULT r = korb_m_ary_each_cons(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -1870,6 +1873,7 @@ static RESULT korb_m_range_each_wi(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "each_with_index", a, block, def_env, cself);
     korb_sword_t lo, hi;
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
+        if (UNLIKELY(block == NULL && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_via_enum(c, slots, self, "each_with_index", a, NULL, NULL, NULL);
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_with_index", a);   /* names the range (CRuby) */
         RESULT r = korb_m_ary_each_wi(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
