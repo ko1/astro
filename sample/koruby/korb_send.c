@@ -3048,7 +3048,14 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
         if (argc == 1 && KORB_ARRAY_P(base[0])) {                         /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(base[0])->len;
             for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
+                korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
+                if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {      /* rb_check_array_type: a wrong-typed #to_ary answer is its own TypeError */
+                    korb_value ev = pr;
+                    slots[1] = pr;
+                    const RESULT cr = korb_coerce_to_ary_x(c, slots + 1, &ev, true);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                    pr = cr.value == KORB_TRUE ? ev : slots[1];             /* the Array, or the (moved) element when it has no usable #to_ary */
+                }
                 if (UNLIKELY(!KORB_ARRAY_P(pr)))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
                 if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
@@ -3118,7 +3125,14 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
         } else if (argc == 1 && KORB_ARRAY_P(abase[0])) {  /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(abase[0])->len;
             for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
+                korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
+                if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {
+                    korb_value ev = pr;
+                    slots[2] = pr;
+                    const RESULT cr = korb_coerce_to_ary_x(c, slots + 2, &ev, true);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                    pr = cr.value == KORB_TRUE ? ev : slots[2];
+                }
                 if (UNLIKELY(!KORB_ARRAY_P(pr))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
                 if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);

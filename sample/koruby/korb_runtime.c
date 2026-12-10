@@ -3463,7 +3463,7 @@ korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, co
             slots[0] = src;
             RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_HASH_P(r.value) && r.value != KORB_NIL)
+            if (!KORB_HASH_P(r.value))
                 return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
                                   korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
             src = r.value;

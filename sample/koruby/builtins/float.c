@@ -344,7 +344,7 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
             const RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             if (UNLIKELY(!KORB_FLOAT_P(fr.value)))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0]));
+                return korb_raise_conv_mismatch(c, slots + 1, slots[0], fr.value, "Float", "to_f");
             o = korb_float_val(fr.value);
         } else {
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
