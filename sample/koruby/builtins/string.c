@@ -3403,7 +3403,9 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
      * $~ / MatchData / block-$~ behave exactly as CRuby.  Falls back to the byte
      * path below when the regex engine can't be loaded, or when the subject is in
      * a non-ASCII-compatible encoding the byte-oriented matcher cannot read. */
-    if (korb_re_load(c->vm).fn != NULL && korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))) {
+    bool wide_be;
+    if (korb_re_load(c->vm).fn != NULL && (korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))) ||
+                                           korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &wide_be) != 0)) {   /* UTF-16/32: the engine reads code units */
         korb_value litre; RESULT cr = korb_re_literal_regexp(c, slots, pv, &litre);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         NODE *const eff_block = (KORB_SLICE_LEN(a) >= 2) ? NULL : block;   /* a replacement arg wins over a block */
