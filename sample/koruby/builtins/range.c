@@ -758,7 +758,11 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[1] = LONG2FIX(n);
             return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
         }
-        if (UNLIKELY(n == 0 && KORB_FLOAT_P(SELF_RANGE->rbegin))) return korb_range_cant_iterate(c, slots, SELF_RANGE->rbegin);   /* first(0) iterates (take(0) does not) */
+        if (UNLIKELY(n == 0)) {                           /* first(0) still calls #each, which refuses a begin without #succ (take(0) does not iterate) */
+            const korb_value b = SELF_RANGE->rbegin;
+            if (!KORB_INTEGER_P(b) && !KORB_STRING_P(b) && !korb_responds_to(c, b, korb_intern_lit(c->vm, "succ", 4)))
+                return korb_range_cant_iterate(c, slots, b);
+        }
         slots[0] = LONG2FIX(n);
         return korb_m_range_take(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
     }

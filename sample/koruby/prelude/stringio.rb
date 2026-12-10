@@ -98,7 +98,7 @@ class StringIO
     elsif no_string
       @__buf.force_encoding(Encoding.default_external)   # only the implicit "" buffer
     end
-    @__buf.force_encoding(@__enc) if @__enc && !@__buf.frozen?   # CRuby leaves a frozen buffer alone
+    @__buf.force_encoding(@__enc) if @__enc && !@__buf.frozen? && @__buf.encoding != @__enc   # CRuby leaves a frozen buffer alone; the same label is no write (a chilled literal stays chilled)
     @__st ||= [0, 0]                  # [pos, lineno]: kept apart from the object so a frozen one still reads; dup / clone share it (CRuby's ptr)
     @__st[0] = 0
     @__st[1] = 0
