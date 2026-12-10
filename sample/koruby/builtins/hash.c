@@ -209,10 +209,14 @@ static RESULT korb_deep_hash_rx(CTX *c, korb_value *slots, korb_value v, uint32_
         RESULT err = RESULT_OK(KORB_NIL);
         for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
             uint64_t kh, vh;
+            const bool kuser = korb_has_user_hash(c, korb_hash_pairs(VAL2HASH(slots[0]))[2*i]);   /* a user #hash is already the visible value (as in an Array) */
             err = korb_deep_hash_r(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2*i], depth + 1, cycle, &kh);
             if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (!kuser) kh = korb_hash_vis(kh);
+            const bool vuser = korb_has_user_hash(c, korb_hash_pairs(VAL2HASH(slots[0]))[2*i+1]);
             err = korb_deep_hash_r(c, slots + 1, korb_hash_pairs(VAL2HASH(slots[0]))[2*i+1], depth + 1, cycle, &vh);
             if (UNLIKELY(err.state != KORB_NORMAL)) break;
+            if (!vuser) vh = korb_hash_vis(vh);
             h ^= kh * 31u + vh;
         }
         VAL2HASH(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;
@@ -223,8 +227,12 @@ static RESULT korb_deep_hash_rx(CTX *c, korb_value *slots, korb_value v, uint32_
     if (KORB_RANGE_P(v)) {                                /* same mix as korb_deep_hash_d, ends dispatched */
         slots[0] = v;
         uint64_t bh, eh;
+        const bool buser = korb_has_user_hash(c, VAL2RANGE(slots[0])->rbegin);   /* a user #hash is already the visible value (as in an Array) */
         CHECK(korb_deep_hash_r(c, slots + 1, VAL2RANGE(slots[0])->rbegin, depth + 1, cycle, &bh));
+        if (!buser) bh = korb_hash_vis(bh);
+        const bool euser = korb_has_user_hash(c, VAL2RANGE(slots[0])->rend);
         CHECK(korb_deep_hash_r(c, slots + 1, VAL2RANGE(slots[0])->rend, depth + 1, cycle, &eh));
+        if (!euser) eh = korb_hash_vis(eh);
         *out = ((0x9e3779b1ULL + (VAL2RANGE(slots[0])->exclude_end ? 1u : 0u)) * 31u + bh) * 31u + eh;
         return RESULT_OK(KORB_NIL);
     }
@@ -874,15 +882,10 @@ static RESULT korb_hash_is_subset(CTX *c, korb_value *slots) {
 static RESULT korb_hash_cmp_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
     korb_value ov = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_HASH_P(ov))) {                            /* coerce the operand via #to_hash (Hash subclasses are already KORB_HASH_P) */
-        const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
-        if (KORB_OBJECT_P(ov) && korb_responds_to_coerce_p(c, slots, &ov, to_hash)) {
-            slots[1] = ov;
-            RESULT hr = korb_send_impl(c, slots + 2, to_hash, 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
-            ov = hr.value;
-        }
-        if (UNLIKELY(!KORB_HASH_P(ov)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        const RESULT cr = korb_coerce_to_hash(c, slots + 2, &ov);   /* a wrong-typed #to_hash result raises "can't convert ... gives" */
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value != KORB_TRUE))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, ov));
     }
     const uint32_t mylen = VAL2HASH(KORB_REF_GET(self))->len, olen = VAL2HASH(ov)->len;
     bool pre;                                                    /* size precondition, checked before any #== call */

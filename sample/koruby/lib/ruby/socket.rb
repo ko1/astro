@@ -56,7 +56,7 @@ class BasicSocket < IO
   # TypeError rather than something to parse.
   private def __backlog(n)
     return n if n.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless n.respond_to?(:to_int)
     v = n.to_int
     raise TypeError, "can't convert #{n.class} into Integer" unless v.is_a?(Integer)
     v
@@ -115,7 +115,7 @@ class BasicSocket < IO
     how = how.to_int if !how.is_a?(Integer) && !how.is_a?(Symbol) && !how.is_a?(String) && how.respond_to?(:to_int)
     how = how.to_str if !how.is_a?(Integer) && !how.is_a?(Symbol) && !how.is_a?(String) && how.respond_to?(:to_str)
     unless how.is_a?(Integer) || how.is_a?(Symbol) || how.is_a?(String)
-      raise TypeError, "no implicit conversion of #{how.class} into Integer"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(how)} into Integer"
     end
     unless how.is_a?(Integer)
       n = how.to_s.upcase.sub(/\ASHUT_/, "")
@@ -134,9 +134,9 @@ class BasicSocket < IO
   # The message must be a String or answer #to_str (CRuby: StringValue).
   def self.__str_arg(v)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     r = v.to_str
-    raise TypeError, "can't convert #{v.class} into String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
     r
   end
 
@@ -281,7 +281,7 @@ class BasicSocket < IO
   # NUM2SIZET comes first, the buffered-IO check next, the allocation (ArgumentError) last.
   private def __conv_recvmsg_len(n)
     return if n.nil?
-    n = Integer.try_convert(n) || raise(TypeError, "no implicit conversion of #{n.class} into Integer")
+    n = Integer.try_convert(n) || raise(TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer")
     raise RangeError, "bignum too big to convert into 'unsigned long long'" if n >= 2**64 || n < -2**63
     n
   end
@@ -488,7 +488,7 @@ class TCPServer < TCPSocket
       port = 0
     elsif !port.is_a?(Integer) && !port.is_a?(String)
       unless port.respond_to?(:to_str) || port.respond_to?(:to_int)
-        raise TypeError, "no implicit conversion of #{port.class} into String"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(port)} into String"
       end
       port = port.respond_to?(:to_int) ? port.to_int : port.to_str
       port = 0 if port == ""
@@ -1006,7 +1006,7 @@ class Socket < BasicSocket
   def initialize(family, type, protocol = 0)
     @family, @type = Socket.__family_strict(family), Socket.__socktype_strict(type)
     unless protocol.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{protocol.class} into Integer" unless protocol.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(protocol)} into Integer" unless protocol.respond_to?(:to_int)
       protocol = protocol.to_int
     end
     __init_fd(__sock_open(@family, @type, protocol), "r+b")
@@ -1402,7 +1402,7 @@ class Socket < BasicSocket
   def self.__unpack(sa)
     return sa if sa.is_a?(Array)
     return sa.to_a if sa.is_a?(Addrinfo)
-    raise TypeError, "no implicit conversion of #{sa.class} into String" unless sa.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(sa)} into String" unless sa.respond_to?(:to_str)
     __sock_unpack(sa.to_str)
   end
 

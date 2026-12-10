@@ -1805,7 +1805,7 @@ static RESULT korb_enum_stop(CTX *c, korb_value *slots, korb_ref self) {
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     }
     if (slots[0] != KORB_NIL)
-        korb_exc_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@result", 7)), slots[0]);
+        korb_exc_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]), ID2SYM(korb_intern_lit(c->vm, "@__result", 9)), slots[0]);
     r.value = slots[1];
     return r;
 }

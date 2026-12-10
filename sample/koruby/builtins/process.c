@@ -717,7 +717,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                     if (UNLIKELY(id < 0))
                         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "can't find %s for %s", is_uid ? "user" : "group", nm);
                 } else {
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_type_name(v));
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
                 }
                 if (is_uid) p->uid = id; else p->gid = id;
                 continue;
@@ -1309,8 +1309,11 @@ static RESULT korb_m_process_spawn(CTX *c, korb_value *slots, korb_ref self, kor
 /* A pid / flags argument: CRuby coerces it with #to_int, and rejects anything
  * else — silently falling back to "any child" would wait on the wrong process. */
 static RESULT korb_process_int_arg(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
-    if (LIKELY(FIXNUM_P(v))) { *out = FIX2LONG(v); return RESULT_OK(KORB_NIL); }
-    return korb_num2long(c, slots, v, out);   /* NUM2LONG: #to_int, a Float truncates, a Bignum is RangeError */
+    if (LIKELY(FIXNUM_P(v)) && FIX2LONG(v) >= INT_MIN && FIX2LONG(v) <= INT_MAX) { *out = FIX2LONG(v); return RESULT_OK(KORB_NIL); }
+    int iv;
+    CHECK(korb_num2int(c, slots, v, &iv));    /* NUM2INT / NUM2PIDT: #to_int, a Float truncates, outside int is RangeError */
+    *out = iv;
+    return RESULT_OK(KORB_NIL);
 }
 
 /* Process.wait(pid = -1) → pid ($? gets the status).  wait2 returns [pid, status]. */
@@ -1318,9 +1321,12 @@ static RESULT korb_process_wait_common(CTX *c, korb_value *slots, korb_slice a, 
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 2);   /* before waiting for a child */
     korb_sword_t want = -1, flags = 0;
     if (KORB_SLICE_LEN(a) >= 1)                           /* NUM2PIDT: nil is a TypeError, a Float truncates */
-        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &want));
-    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL)
-        CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 1), &flags));
+        CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &want));
+    if (KORB_SLICE_LEN(a) >= 2 && KORB_SLICE_GET(a, 1) != KORB_NIL) {
+        unsigned int fl;
+        CHECK(korb_num2uint(c, slots, KORB_SLICE_GET(a, 1), &fl));   /* NUM2UINT */
+        flags = (korb_sword_t)fl;
+    }
     int raw = 0; pid_t got;
     CHECK(korb_waitpid_park(c, slots, (pid_t)want, (int)flags, &raw, &got));
     if (got < 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
@@ -1532,11 +1538,11 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
             }
         }
         if (!korb_signal_name_arg(c, sn, nm, sizeof nm))
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad signal type %s", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "bad signal type %s", KORB_SLICE_GET(a, 0) == KORB_NIL ? "NilClass" : KORB_SLICE_GET(a, 0) == KORB_TRUE ? "TrueClass" : KORB_SLICE_GET(a, 0) == KORB_FALSE ? "FalseClass" : korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
         const char *base = nm;
         if (*base == '-') { group = true; base++; }
         sig = strcmp(base, "0") == 0 ? 0 : korb_signo_of_name(base);
-        if (sig < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unsupported signal '%s'", nm);
+        if (sig < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unsupported signal 'SIG%s'", strncmp(base, "SIG", 3) == 0 ? base + 3 : base);
     }
     uint32_t n = 0;
     for (uint32_t i = 1; i < KORB_SLICE_LEN(a); i++) {
@@ -1842,7 +1848,7 @@ static RESULT korb_m_getpriority(CTX *c, korb_value *slots, korb_ref self, korb_
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &who));
     errno = 0;
     const int pr = getpriority((int)which, (id_t)who);
-    if (pr == -1 && errno != 0) return korb_raise_errno(c, slots, errno, "getpriority", "");
+    if (pr == -1 && errno != 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX((korb_sword_t)pr));
 }
 /* __setpriority(which, who, prio) → 0 */
@@ -1853,7 +1859,7 @@ static RESULT korb_m_setpriority(CTX *c, korb_value *slots, korb_ref self, korb_
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &who));
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 2), &prio));
     if (setpriority((int)which, (id_t)who, (int)prio) != 0)
-        return korb_raise_errno(c, slots, errno, "setpriority", "");
+        return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(LONG2FIX(0));
 }
 
@@ -1864,7 +1870,7 @@ static RESULT korb_m_getrlimit(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &res));
     struct rlimit rl;
     if (getrlimit((int)res, &rl) != 0)
-        return korb_raise_errno(c, slots, errno, "getrlimit", "");
+        return korb_raise_errno(c, slots, errno, NULL, "getrlimit");
     slots[0] = UNWRAP(korb_ary_new(c, slots, 2));
     korb_ref ar = KORB_REF_AT(&slots[0]);
     CHECK(korb_ary_push_val(c, slots + 1, ar, LONG2FIX((korb_sword_t)rl.rlim_cur)));
@@ -1881,11 +1887,11 @@ static RESULT korb_m_setrlimit(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion into Integer");
     struct rlimit rl;
     const int res = (int)FIX2LONG(KORB_SLICE_GET(a, 0));
-    if (getrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, "getrlimit", "");
+    if (getrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, NULL, "getrlimit");
     rl.rlim_cur = (rlim_t)FIX2LONG(KORB_SLICE_GET(a, 1));
     if (KORB_SLICE_LEN(a) >= 3 && FIXNUM_P(KORB_SLICE_GET(a, 2)))
         rl.rlim_max = (rlim_t)FIX2LONG(KORB_SLICE_GET(a, 2));
-    if (setrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, "setrlimit", "");
+    if (setrlimit(res, &rl) != 0) return korb_raise_errno(c, slots, errno, NULL, "setrlimit");
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2336,11 +2342,11 @@ static RESULT korb_m_etc_conf_table(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_etc_sysconf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     korb_sword_t nv;
-    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &nv));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &nv));   /* NUM2INT */
     errno = 0;
     const long r = sysconf((int)nv);
     if (r == -1) {
-        if (errno != 0) return korb_raise_errno(c, slots, errno, "sysconf", "");
+        if (errno != 0) return korb_raise_errno(c, slots, errno, NULL, "sysconf");
         return RESULT_OK(KORB_NIL);                    /* no limit / not supported */
     }
     return RESULT_OK(LONG2FIX((korb_sword_t)r));
@@ -2349,12 +2355,22 @@ static RESULT korb_m_etc_sysconf(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_etc_confstr(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     korb_sword_t nv;
-    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &nv));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &nv));   /* NUM2INT */
     errno = 0;
     char buf[4096];
     const size_t r = confstr((int)nv, buf, sizeof buf);
-    if (r == 0) return korb_raise_errno(c, slots, errno ? errno : EINVAL, "confstr", "");
-    return korb_str_new(c, slots, buf, (uint32_t)(r > 0 ? r - 1 : 0));
+    if (r == 0) return korb_raise_errno(c, slots, errno ? errno : EINVAL, NULL, "confstr");
+    slots[0] = UNWRAP(korb_str_new(c, slots, buf, (uint32_t)(r > 0 ? r - 1 : 0)));
+    KORB_STR_ENC_SET(slots[0], KORB_ENC_BINARY);   /* rb_str_new: ASCII-8BIT */
+    return RESULT_OK(slots[0]);
+}
+
+/* Etc.getpwuid / getgrgid argument: NUM2UIDT (#to_int, then the unsigned int range) -> the id as a signed int, as the "can't find" message prints it */
+static RESULT korb_m_etc_uid_arg(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    unsigned int u;
+    CHECK(korb_num2uint(c, slots, KORB_SLICE_GET(a, 0), &u));
+    return RESULT_OK(LONG2FIX((korb_sword_t)(int)u));
 }
 
 static RESULT korb_m_etc_getlogin(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2413,6 +2429,7 @@ void korb_init_process(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__etc_sysconf",    korb_m_etc_sysconf,     1);
     korb_class_def_cfn(c, obj, "__etc_confstr",    korb_m_etc_confstr,     1);
     korb_class_def_cfn(c, obj, "__etc_getlogin",   korb_m_etc_getlogin,    0);
+    korb_class_def_cfn(c, obj, "__etc_uid_arg",    korb_m_etc_uid_arg,     1);
     const korb_value io_cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
     if (KORB_CLASS_P(io_cls)) {
         slots[0] = io_cls;                                /* scratch: the caller's slots, not a C array */

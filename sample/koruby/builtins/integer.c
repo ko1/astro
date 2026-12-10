@@ -506,6 +506,7 @@ static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
 }
 
+static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double *out);   /* fwd (math.c) */
 static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value sv = KORB_REF_GET(self);
     korb_value bv = KORB_SLICE_GET(a, 0);   /* korb_try_coerce writes back a moved bv */
@@ -519,7 +520,13 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
         if (KORB_OBJECT_P(bv)) {
             bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "fdiv", 0, &h);
-            if (h) return cr;
+            if (!h) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
+            if (UNLIKELY(cr.state != KORB_NORMAL) || KORB_FLOAT_P(cr.value)) return cr;
+            slots[0] = cr.value;                          /* rb_int_fdiv_double: NUM2DBL of the coerced a.fdiv(b) */
+            if (slots[0] == KORB_NIL || slots[0] == KORB_TRUE || slots[0] == KORB_FALSE || KORB_STRING_P(slots[0]) || SYMBOL_P(slots[0]))
+                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, slots[0]));
+            CHECK(korb_math_coerce_d(c, slots + 1, slots[0], &o));
+            return korb_float_new(c, slots, o);
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
@@ -585,7 +592,7 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
         double od;
         if (korb_num_to_d(o, &od)) {                     /* Float/Rational → its double */
             slots[0] = UNWRAP(korb_float_new(c, slots, od));
-        } else if (KORB_STRING_P(o)) {                   /* "2.5" → Float() parse (ArgumentError if invalid) */
+        } else if (KORB_STRING_P(o) || KORB_COMPLEX_P(o)) {   /* "2.5" → Float() parse (ArgumentError if invalid); a Complex → its real part, else RangeError */
             RESULT fr = korb_bi_float(c, slots, a);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             slots[0] = fr.value;
@@ -593,7 +600,7 @@ static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_s
             RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             if (UNLIKELY(!KORB_FLOAT_P(fr.value)))           /* #to_f must return a Float (slots[0]=o, re-read after the dispatch's GC) */
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, slots[0]));
+                return korb_raise_conv_mismatch(c, slots + 1, slots[0], fr.value, "Float", "to_f");
             slots[0] = fr.value;
         } else {
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* rb_Float */

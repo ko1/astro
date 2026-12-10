@@ -900,6 +900,8 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(m ? KORB_TRUE : KORB_FALSE);
 }
 
+typedef struct KorbIORep KorbIORep;
+static KorbIORep *korb_io_rep(CTX *c, korb_value self);   /* fwd (io.c) */
 /* stat-based File predicates.  The path pointer is used before any allocation,
  * so it stays valid (no moving-GC hazard). */
 static RESULT korb_m_file_stat_pred(CTX *c, korb_value *slots, korb_slice a, int kind) {
@@ -910,6 +912,8 @@ static RESULT korb_m_file_stat_pred(CTX *c, korb_value *slots, korb_slice a, int
         slots[0] = pv;                                   /* an IO-like: #to_io, then fstat its #fileno */
         const RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
         slots[0] = ir.value;
         const RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "fileno", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
@@ -951,6 +955,8 @@ static RESULT korb_file_size_of(CTX *c, korb_value *slots, korb_slice a, int mod
         slots[0] = arg;
         RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
+            return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
         slots[0] = ir.value;
         RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "fileno", 6), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
@@ -1344,7 +1350,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         /* `encoding: "EUC-JP:UTF-8"` names BOTH sides — the read is tagged with
          * the first and transcoded into the second (CRuby rb_io_ext_int_to_encs). */
         char *en = nm;
-        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { o->bom = true; en += 4; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
+        if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { en += 4; o->bom = strncasecmp(en, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
         if (colon) { *colon = '\0'; if (colon[1]) CHECK(korb_open_enc_idx(c, slots + 1, colon + 1, link, &o->enc2)); }
         CHECK(korb_open_enc_idx(c, slots + 1, en, link, &o->enc));
@@ -1438,7 +1444,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     if (colon) {
         *colon = '\0';
         char *ename = colon + 1;
-        if (strncasecmp(ename, "BOM|", 4) == 0) { o->bom = true; ename += 4; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
+        if (strncasecmp(ename, "BOM|", 4) == 0) { ename += 4; o->bom = strncasecmp(ename, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
         if (colon2) { *colon2 = '\0'; if (colon2[1]) CHECK(korb_open_enc_idx(c, slots, colon2 + 1, link, &o->enc2)); }
         if (*ename) CHECK(korb_open_enc_idx(c, slots, ename, link, &o->enc));
@@ -1716,6 +1722,28 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
  * The limit counts bytes of the returned String, separator included. */
 struct korb_line_args { bool slurp, paragraph, chomp, limit_hit, wbe, bin; korb_sword_t limit; uint32_t unit, wu; const char *mbenc; };   /* wu: 2/4 when the separator was widened to the UTF-16/32 stream (wbe: big-endian) */   /* limit_hit: out, the read stopped at the limit; unit: 2/4 for a UTF-16/32 stream (else 0); mbenc: a table-driven multibyte encoding a limit must not split */
 
+/* IO#readline alone rejects keywords other than chomp: (CRuby; #gets / #readlines / #each_line ignore them) */
+static RESULT
+korb_io_line_kw_check(CTX *c, korb_value *slots, korb_slice a)
+{
+    const uint32_t n = KORB_SLICE_LEN(a);
+    if (n == 0 || !KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) || !korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1))) return RESULT_OK(KORB_NIL);
+    const korb_value ck = ID2SYM(korb_intern_lit(c->vm, "chomp", 5));
+    char msg[256]; uint32_t mo = 0, bad = 0;
+    for (uint32_t i = 0; i < VAL2HASH(KORB_SLICE_GET(a, n - 1))->len; i++) {
+        const korb_value k = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, n - 1)))[2 * i];
+        if (k == ck) continue;
+        slots[0] = k;                                /* root it across #inspect */
+        const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        const KorbString *const is = VAL2STR(ir.value);
+        const int w = snprintf(msg + mo, sizeof msg - mo, "%s%.*s", bad++ ? ", " : "", (int)is->len, korb_str_ptr(is));
+        if (w > 0 && (uint32_t)w < sizeof msg - mo) mo += (uint32_t)w;
+    }
+    if (bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", bad > 1 ? "s" : "", msg);
+    return RESULT_OK(KORB_NIL);
+}
+
 /* Parse them, starting at positional index `from`.  The separator is left in
  * slots[0] (rooted, so a reader that allocates can re-read its bytes through the
  * slot instead of caching a pointer across a GC); paragraph mode leaves the
@@ -1823,7 +1851,7 @@ korb_line_next(const char *buf, size_t len, size_t *pos, const char *sep, size_t
     *rs = i; *re = end; *pos = end;
     if (matched && la->paragraph) while (*pos < len && buf[*pos] == '\n') (*pos)++;
     if (la->chomp && !la->slurp) {                     /* drop the separator we matched */
-        if (la->paragraph) { while (*re > *rs && buf[*re - 1] == '\n') (*re)--; }
+        if (la->paragraph) { if (matched) while (*re > *rs && buf[*re - 1] == '\n') (*re)--; }   /* the last record keeps its "\n" */
         else if (matched) {
             *re -= seplen;
             if (seplen == 1 && sep[0] == '\n' && *re > *rs && buf[*re - 1] == '\r') (*re)--;
@@ -2450,7 +2478,7 @@ static RESULT korb_m_stat_spaceship(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
     if (KORB_STRING_P(*v) && UNLIKELY(c->vm->enc_internal != UINT32_MAX)) *v = UNWRAP(korb_path_to_os(c, slots, *v));
     if (LIKELY(KORB_STRING_P(*v))) { CHECK(korb_path_enc_check(c, slots, *v)); CHECK(korb_path_nul_check(c, slots, *v)); return RESULT_OK(KORB_TRUE); }
-    const char *const cls = korb_type_name(*v);            /* capture before dispatch */
+    const char *const cls = korb_coerce_name(c, *v);       /* the class name (interned), captured before dispatch */
     static const char *const conv[2] = { "to_path", "to_str" };
     static const uint32_t convlen[2] = { 7, 6 };
     for (int i = 0; i < 2; i++) {
@@ -2461,7 +2489,7 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
         const RESULT pr = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         *v = pr.value;
-        if (UNLIKELY(!KORB_STRING_P(*v) && *v != KORB_NIL))   /* the wrong type: #to_str names itself, #to_path's result goes through StringValue (CRuby) */
+        if (UNLIKELY(!KORB_STRING_P(*v) && (*v != KORB_NIL || i == 1)))   /* the wrong type (nil from #to_str too): #to_str names itself, #to_path's result goes through StringValue (CRuby) */
             return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", cls, cls, conv[i], korb_coerce_name(c, *v))
                           : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));
         if (KORB_STRING_P(*v)) { slots[0] = *v; CHECK(korb_path_enc_check(c, slots + 1, slots[0])); CHECK(korb_path_nul_check(c, slots + 1, slots[0])); *v = slots[0]; return RESULT_OK(KORB_TRUE); }

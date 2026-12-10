@@ -1067,6 +1067,7 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
                 RESULT r = korb_send_impl(c, slots + 1, to_str_id, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { rr = r; goto done; }
                 if (KORB_STRING_P(r.value)) scalar = r.value;
+                else if (UNLIKELY(r.value != KORB_NIL)) { rr = korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "String", "to_str"); goto done; }   /* rb_check_string_type */
             }
             if (scalar == KORB_NIL && korb_responds_to_coerce(c, slots + 1, slots[0], to_ary_id)) {   /* #to_ary: Array → recurse */
                 RESULT r = korb_send_impl(c, slots + 1, to_ary_id, 0, 0, NULL, NULL, NULL);
@@ -1370,15 +1371,13 @@ static RESULT korb_m_ary_to_h(CTX *c, korb_value *slots, korb_ref self, korb_sli
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             slots[1] = r.value;
         }
-        if (UNLIKELY(!KORB_ARRAY_P(slots[1]))) {               /* coerce a pair-like element via #to_ary */
-            const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-            if (!korb_responds_to_coerce(c, slots + 2, slots[1], to_ary))
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong element type %s at %u (expected array)", korb_class_name_of(c, slots[1]), i);
-            RESULT ar = korb_send_impl(c, slots + 2, to_ary, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(!KORB_ARRAY_P(slots[1]))) {               /* rb_check_array_type: #to_ary answering a non-Array is its own TypeError, nil is "wrong element type" */
+            korb_value ev = slots[1];
+            const RESULT ar = korb_coerce_to_ary_x(c, slots + 2, &ev, true);
             if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-            if (UNLIKELY(!KORB_ARRAY_P(ar.value)))
+            if (ar.value == KORB_FALSE)
                 return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong element type %s at %u (expected array)", korb_class_name_of(c, slots[1]), i);
-            slots[1] = ar.value;
+            slots[1] = ev;
         }
         if (UNLIKELY(VAL2ARY(slots[1])->len != 2))
             return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "wrong array length at %u (expected 2, was %u)", i, VAL2ARY(slots[1])->len);

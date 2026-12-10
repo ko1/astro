@@ -279,10 +279,10 @@ class Encoding
     return v if v.is_a?(Encoding)
     return find(v) if v.is_a?(String)
     unless v.respond_to?(:to_str)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String"
     end
     n = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless n.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
     find(n)
   end
   def self.default_external=(e)
@@ -304,7 +304,7 @@ class Encoding
     n = if name.is_a?(Encoding) then name.name
         elsif name.is_a?(String) then name
         elsif name.respond_to?(:to_str) then String.try_convert(name) || name.to_str
-        else raise TypeError, "no implicit conversion of #{name.class} into String"
+        else raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"
         end
     raise ArgumentError, "invalid encoding name (non ASCII)" unless n.encoding.ascii_compatible?
     return default_external if n == 'external' || n == 'filesystem'
@@ -1062,13 +1062,13 @@ UTF-8>UTF-32 1e
 
     def self.__int(v)
       return v if v.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into Integer" unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into Integer" unless v.respond_to?(:to_int)
       v.to_int
     end
 
     def self.__strval(v)
       return v if v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
       r = v.to_str
       raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
       r
@@ -1701,28 +1701,33 @@ UTF-8>UTF-32 1e
   # The conversion-failure pair carries the transcoding stage that failed:
   # which encodings were in play and the offending character / bytes.
   class UndefinedConversionError < EncodingError
-    attr_reader :source_encoding_name, :destination_encoding_name, :error_char
-    def source_encoding = Encoding.find(@source_encoding_name)
-    def destination_encoding = Encoding.find(@destination_encoding_name)
+    def source_encoding_name = @__source_encoding_name
+    def destination_encoding_name = @__destination_encoding_name
+    def error_char = @__error_char
+    def source_encoding = Encoding.find(@__source_encoding_name)
+    def destination_encoding = Encoding.find(@__destination_encoding_name)
     def __set_info(src, dst, char)   # :nodoc:
-      @source_encoding_name = src
-      @destination_encoding_name = dst
-      @error_char = char
+      @__source_encoding_name = src
+      @__destination_encoding_name = dst
+      @__error_char = char
       self
     end
   end
 
   class InvalidByteSequenceError < EncodingError
-    attr_reader :source_encoding_name, :destination_encoding_name, :error_bytes, :readagain_bytes
-    def source_encoding = Encoding.find(@source_encoding_name)
-    def destination_encoding = Encoding.find(@destination_encoding_name)
-    def incomplete_input? = @incomplete_input.nil? ? nil : !!@incomplete_input
+    def source_encoding_name = @__source_encoding_name
+    def destination_encoding_name = @__destination_encoding_name
+    def error_bytes = @__error_bytes
+    def readagain_bytes = @__readagain_bytes
+    def source_encoding = Encoding.find(@__source_encoding_name)
+    def destination_encoding = Encoding.find(@__destination_encoding_name)
+    def incomplete_input? = @__incomplete_input.nil? ? nil : !!@__incomplete_input
     def __set_info(src, dst, errb, again, incomplete)   # :nodoc:
-      @source_encoding_name = src
-      @destination_encoding_name = dst
-      @error_bytes = errb
-      @readagain_bytes = (again.nil? || again.empty?) ? nil : again
-      @incomplete_input = incomplete
+      @__source_encoding_name = src
+      @__destination_encoding_name = dst
+      @__error_bytes = errb
+      @__readagain_bytes = (again.nil? || again.empty?) ? nil : again
+      @__incomplete_input = incomplete
       self
     end
   end
@@ -1786,9 +1791,9 @@ class String
     return nil if v.nil?
     return v.name if v.is_a?(Encoding)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     n = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless n.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
     n
   end
   private :__enc_arg
@@ -1807,6 +1812,16 @@ class String
       return [k, bin.byteslice(b.bytesize, bin.bytesize - b.bytesize)] if bin.start_with?(b)
     end
     raise Encoding::InvalidByteSequenceError.new("#{bin[0, 2].inspect} on #{from}")
+  end
+
+  # rb_econv_open_exc's "from to to with decorators": the newline / xml options as the converter's flags
+  def __encode_nf_description(from_name, to_name, opts)
+    flags = begin
+      Encoding::Converter.__opts(opts)[0]
+    rescue ArgumentError
+      0
+    end
+    Encoding::Converter.__description(from_name, to_name, flags)
   end
 
   # encode / encode! with these arguments (no options) would convert nothing
@@ -1874,14 +1889,13 @@ class String
     senc = Encoding.__find_or_nil(from_name)
     same = to_name.casecmp(from_name) == 0 || (!tenc.nil? && tenc == senc)   # "sjis" is Windows-31J
     if (tenc.nil? || senc.nil?) && !same
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{from_name} to #{to_name})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(from_name, to_name, opts)})"
     end
     if (r = opts[:replace]) && !(r = Encoding::Converter.__strval(r)).valid_encoding?
       raise ArgumentError, "replacement string is broken: #{r.dump} as #{r.encoding}"
     end
     if opts[:universal_newline] && (opts[:crlf_newline] || opts[:cr_newline])   # the decorators cannot be chained
-      nl = opts[:crlf_newline] ? "crlf_newline" : "cr_newline"
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? '' : "#{from_name} to #{to_name} with "}universal_newline,#{nl})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? __encode_nf_description("", "", opts) : __encode_nf_description(from_name, to_name, opts)})"
     end
     xml = opts[:xml]
     # escaping around a stateful or ASCII-incompatible side needs the decorator inside the econv chain
@@ -1931,7 +1945,7 @@ class String
     unless __transcodable?(to_name) && __transcodable?(from_name)
       # 7-bit content needs no converter at all (CRuby allows it)
       return src.force_encoding(to_name) if src.ascii_only? && tenc.ascii_compatible?
-      raise Encoding::ConverterNotFoundError, "code converter not found (#{senc.name} to #{tenc.name})"
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(senc.name, tenc.name, opts)})"
     end
 
     # The replacement is inserted verbatim, so it has to be in the TARGET
@@ -1943,8 +1957,8 @@ class String
       repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
     elsif repl.encoding.name.casecmp(to_name) != 0
       conv = __transcode(repl, repl.encoding.name, to_name, 0, "")
-      # CRuby converts the replacement only when it is used: 7-bit content never uses it
-      raise Encoding::UndefinedConversionError, "replacement not representable" unless conv.is_a?(String) || (src.ascii_only? && tenc.ascii_compatible?)
+      # CRuby opens no converter for 7-bit content; else a replacement it cannot convert (rb_econv_set_replacement) is a ConverterNotFoundError
+      raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(senc.name, tenc.name, {})})" unless conv.is_a?(String) || (src.ascii_only? && tenc.ascii_compatible?)
       repl = conv.is_a?(String) ? conv : +""
     end
 
@@ -2117,9 +2131,9 @@ class String
         end
     return nil if v.nil?
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless s.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless s.is_a?(String)
     s
   end
   private :__encode_fallback

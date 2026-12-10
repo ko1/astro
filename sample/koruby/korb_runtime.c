@@ -613,7 +613,7 @@ static RESULT korb_rat_arith_body(CTX *c, korb_value *slots, korb_value l, korb_
             static const char *const ratop[] = { "+", "-", "*", "/", "%" };
             bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &r, ratop[op], 0, &h); if (h) return cr;
         }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, KORB_RATIONAL_P(l) ? r : l));
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Rational", korb_coerce_fail_name(c, KORB_RATIONAL_P(l) || !KORB_RATIONAL_P(r) ? r : l));   /* Integer#quo(nil): neither is Rational, the bad one is r */
     }
     /* Modulo is not a variant of division: it needs the floored quotient, which
      * korb_int_rat_divmod computes (it only ever calls back with ops 1/2/3). */
@@ -1876,20 +1876,24 @@ korb_big_over_long(korb_value v)
     return KORB_BIGNUM_P(v) && !korb_mp_fits_slong_p(VAL2BIG(v)->z);
 }
 
+/* rb_num2long's RangeError for a Float no long holds */
+static RESULT
+korb_raise_float_range(CTX *c, korb_value *slots, const double d)
+{
+    char b[40];
+    if (isnan(d)) snprintf(b, sizeof b, "NaN");
+    else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
+    else snprintf(b, sizeof b, "%-.10g", d);
+    return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
+}
+
 /* NUM2LONG: #to_int (may run Ruby; v is the caller's rooted value), then CRuby's "bignum too big" RangeError. */
 static RESULT
 korb_num2long(CTX *c, korb_value *slots, const korb_value v, korb_sword_t *restrict out)
 {
     if (LIKELY(korb_to_index(v, out))) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(KORB_BIGNUM_P(v))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-    if (UNLIKELY(KORB_FLOAT_P(v))) {                       /* a Float no long holds (NaN, ±Inf, 1e30): rb_num2long's RangeError, not Float#to_int's */
-        const double d = korb_float_val(v);
-        char b[40];
-        if (isnan(d)) snprintf(b, sizeof b, "NaN");
-        else if (isinf(d)) snprintf(b, sizeof b, d < 0 ? "-Inf" : "Inf");
-        else snprintf(b, sizeof b, "%-.10g", d);
-        return korb_raise(c, slots, KORB_E_RANGE, 0, "float %s out of range of integer", b);
-    }
+    if (UNLIKELY(KORB_FLOAT_P(v))) return korb_raise_float_range(c, slots, korb_float_val(v));   /* a Float no long holds (NaN, ±Inf, 1e30): rb_num2long's RangeError, not Float#to_int's */
     korb_value cv = v;
     const RESULT ci = korb_coerce_to_int(c, slots, &cv);
     if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
@@ -1910,6 +1914,32 @@ korb_num2int(CTX *c, korb_value *slots, const korb_value v, int *restrict out)
     if (UNLIKELY(l > INT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)l);
     if (UNLIKELY(l < INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)l);
     *out = (int)l;
+    return RESULT_OK(KORB_NIL);
+}
+
+/* NUM2UINT: #to_int, then rb_num2ulong's and check_uint's RangeErrors (a negative down to INT_MIN wraps). */
+static RESULT
+korb_num2uint(CTX *c, korb_value *slots, const korb_value v, unsigned int *restrict out)
+{
+    korb_value cv = v;
+    if (!FIXNUM_P(cv) && !KORB_BIGNUM_P(cv) && !KORB_FLOAT_P(cv)) {
+        const RESULT ci = korb_coerce_to_int(c, slots, &cv);
+        if (UNLIKELY(ci.state != KORB_NORMAL)) return ci;
+        if (UNLIKELY(ci.value != KORB_TRUE && !KORB_BIGNUM_P(cv))) return korb_raise_no_int(c, slots, cv);
+    }
+    if (KORB_BIGNUM_P(cv) && !korb_mp_fits_slong_p(VAL2BIG(cv)->z)) {
+        if (korb_mp_fits_ulong_p(VAL2BIG(cv)->z)) {
+            const unsigned long u = (unsigned long)korb_mp_get_ui(VAL2BIG(cv)->z);
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", u);
+        }
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
+    }
+    korb_sword_t l;
+    const RESULT r = korb_num2long(c, slots, cv, &l);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(l > (korb_sword_t)UINT_MAX)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'unsigned int'", (long)l);
+    if (UNLIKELY(l < INT_MIN)) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'unsigned int'", (long)l);
+    *out = (unsigned int)l;
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2417,6 +2447,7 @@ static inline RESULT korb_str_interp_add(CTX *c, korb_value *slots, korb_ref are
     return korb_str_plus_ref(c, slots, aref, pref);
 }
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* builtins/set.c: Kernel#to_s */
+static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* builtins/set.c */
 static RESULT korb_m_meth_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* Method / UnboundMethod#inspect */
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     return korb_m_obj_to_s(c, slots, self, a);
@@ -3432,7 +3463,7 @@ korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, co
             slots[0] = src;
             RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_HASH_P(r.value) && r.value != KORB_NIL)
+            if (!KORB_HASH_P(r.value))
                 return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
                                   korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
             src = r.value;
@@ -5679,6 +5710,7 @@ static RESULT korb_m_struct_class_members(CTX *c, korb_value *slots, korb_ref se
 }
 /* StructClass#keyword_init? — true / false (explicit) / nil (unspecified). */
 static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
+static bool korb_env_obj_p(CTX *c, const korb_value v);   /* fwd (builtins/set.c) */
 /* a keyword_init: true Struct class shows it: "Point(keyword_init: true)" (rb_struct_s_inspect) */
 static RESULT korb_m_struct_s_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
@@ -6173,6 +6205,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
         {   const char *const mn = korb_sym_name(vm, SYM2ID(sym)); const size_t ml = strlen(mn);
             static const char *const ops[] = {"+", "-", "*", "/", "%", "**", "==", "!=", "===", "=~", "!~", "<=>", "<", "<=", ">", ">=",
                                               "<<", ">>", "&", "|", "^", "~", "!", "+@", "-@", "`"};
+            if (ml == 0) return korb_raise(c, slots, KORB_E_NAME, 0, "cannot make operator ID :%s attrset", mn);   /* rb_id_attrset of :"" */
             for (size_t k = 0; k < sizeof ops / sizeof ops[0]; k++)   /* rb_id_attrset: [] / []= are the only operators it maps */
                 if (strcmp(mn, ops[k]) == 0)
                     return korb_raise(c, slots, KORB_E_NAME, 0, "cannot make operator ID :%s attrset", mn);
@@ -13525,6 +13558,7 @@ korb_type_name(korb_value v)
       case KORB_OBJ_REGEXP:    return "Regexp";
       case KORB_OBJ_FIBER:     return "Fiber";
       case KORB_OBJ_THREAD:    return "Thread";
+      case KORB_OBJ_METHOD:    return VAL2METH(v)->unbound ? "UnboundMethod" : "Method";
       case KORB_OBJ_MUTEX:     return "Thread::Mutex";
       case KORB_OBJ_CONDVAR:   return "Thread::ConditionVariable";
     }
@@ -13594,6 +13628,18 @@ korb_raise_bad_integer(CTX *c, korb_value *slots, korb_value str)
     return r;
 }
 
+/* Float()'s ArgumentError: the String is shown inspected ("\t1__0"), as CRuby's rb_invalid_str does. */
+static RESULT
+korb_raise_bad_float(CTX *c, korb_value *slots, korb_value str)
+{
+    char *buf = NULL; size_t z = 0;
+    FILE *const ms = open_memstream(&buf, &z);
+    if (ms) { korb_fprint_inspect(c, ms, str); fclose(ms); }
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid value for Float(): %s", buf ? buf : "\"\"");
+    free(buf);
+    return r;
+}
+
 /* v.inspect into a fixed buffer (no GC): for error messages that name a value. */
 void
 korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
@@ -13609,11 +13655,25 @@ korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz)
 
 /* "no implicit conversion of X into Integer".  (CRuby 4.0 worded the nil case
  * "no implicit conversion from nil to integer"; 4.1 dropped that form.) */
+/* rb_num2long / rb_Float on a Complex with an imaginary part: RangeError naming the value ("1+2i") */
+RESULT
+korb_raise_complex_conv(CTX *c, korb_value *slots, const korb_value v, const char *const to)
+{
+    char *cb = NULL; size_t cl = 0;
+    FILE *const cms = open_memstream(&cb, &cl);
+    if (cms) { korb_fprint_to_s(c, cms, v); fclose(cms); }
+    const RESULT r = korb_raise(c, slots, KORB_E_RANGE, 0, "can't convert %s into %s", cb ? cb : "Complex", to);
+    free(cb);
+    return r;
+}
+
 RESULT
 korb_raise_no_int(CTX *c, korb_value *slots, korb_value v)
 {
     if (KORB_BIGNUM_P(v) && korb_big_over_long(v))   /* an Integer that is no long: NUM2LONG's RangeError, not a failed conversion */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+    if (KORB_FLOAT_P(v)) return korb_raise_float_range(c, slots, korb_float_val(v));   /* only an out-of-range Float gets here */
+    if (KORB_COMPLEX_P(v)) return korb_raise_complex_conv(c, slots, v, "Integer");
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
 
@@ -14552,7 +14612,7 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
             return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
         }
     }
-    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l)) && KORB_OBJECT_P(r)) {
+    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l)) && (KORB_OBJECT_P(r) || (KORB_COMPLEX_P(r) && !KORB_RATIONAL_P(l)))) {   /* an Integer / Float vs a Complex too (Rational stays on <=>): its #coerce answers, then `Complex < Complex` is a NoMethodError (rb_num_coerce_relop) */
         bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &r, korb_cmp_op_name[op], line, &h);   /* a, b = r.coerce(l); a OP b */
         if (h) return cr;
     }
@@ -14566,6 +14626,9 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         }
         l = slots[0]; r = slots[1];                      /* the dispatch may have moved them */
     }
+    /* Complex#coerce succeeds for a real left operand, then the coerced Complex has no #< */
+    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l)) && KORB_COMPLEX_P(r))
+        return korb_raise_op_nomethod(c, slots, line, korb_cmp_op_name[op], r, l);
     if (KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_STRING_P(l) || SYMBOL_P(l)) {
         /* numeric/String/Symbol vs incomparable → ArgumentError.  A NUMERIC left
          * operand got here through the refused #coerce above, everything else
@@ -14661,11 +14724,25 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     slots[0] = *lp;
     const bool rt = korb_check_funcall_respond_to(c, slots + 1, rhs, coerce_id);   /* an overridden #respond_to? decides (rb_check_funcall) */
     *lp = slots[0];
-    if (!rt) return RESULT_OK(KORB_NIL);
+    bool via_mm = false;
+    if (!rt) {
+        /* check_funcall_missing: with #respond_to? / #respond_to_missing? both left alone, a user #method_missing gets the call */
+        if (!KORB_OBJECT_P(*rhs)) return RESULT_OK(KORB_NIL);
+        const korb_value dcls = korb_dispatch_class(c, *rhs);
+        if (!KORB_CLASS_P(dcls) || korb_respond_to_overridden_p(c->vm, dcls)) return RESULT_OK(KORB_NIL);
+        korb_value d1 = KORB_NIL, d2 = KORB_NIL;
+        if (korb_class_find_method(dcls, c->vm->mid_respond_to_missing, &d1) != NULL && d1 != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return RESULT_OK(KORB_NIL);
+        const struct korb_method *const mm = korb_class_find_method(dcls, c->vm->mid_method_missing, &d2);
+        if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) return RESULT_OK(KORB_NIL);
+        via_mm = true;
+    }
     *handled = true;
     slots[1] = *rhs; slots[2] = *lp;                         /* recv=rhs, arg=l for #coerce (the callee may reassign its arg) */
     RESULT cr = korb_send_impl(c, slots + 3, coerce_id, line, 1, NULL, NULL, NULL);
     *rhs = slots[1]; *lp = slots[0];                         /* rooted through the dispatch */
+    if (via_mm && cr.state == KORB_RAISE && KORB_EXC_P(cr.value) && VAL2EXC(cr.value)->etype == KORB_E_NOMETHOD) {
+        *handled = false; return RESULT_OK(KORB_NIL);         /* method_missing declined: not coercible */
+    }
     if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     if (cr.value == KORB_NIL) {                              /* a comparison falls back (do_coerce err=FALSE); arithmetic does not */
         if (strcmp(op, "<") && strcmp(op, "<=") && strcmp(op, ">") && strcmp(op, ">=") && strcmp(op, "<=>"))
@@ -14677,7 +14754,12 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     slots[0] = cr.value;
     slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[0];           /* a (recv) */
     slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[1];           /* b (arg) */
-    return korb_send_impl(c, slots + 3, korb_intern(c->vm, op, (uint32_t)strlen(op)), line, 1, NULL, NULL, NULL);
+    const uint32_t opid = korb_intern(c->vm, op, (uint32_t)strlen(op));
+    if (UNLIKELY(op[0] != '\0' && op[1] == '\0' && (op[0] == '&' || op[0] == '|' || op[0] == '^'))) {   /* rb_num_coerce_bit: rb_check_funcall, then coerce_failed on the original operands */
+        const bool has = korb_check_funcall_respond_to(c, slots + 3, &slots[1], opid);
+        if (!has) return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, *rhs));
+    }
+    return korb_send_impl(c, slots + 3, opid, line, 1, NULL, NULL, NULL);
 }
 RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
     return korb_try_coerce_p(c, slots, &l, rhs, op, line, handled);
@@ -14899,7 +14981,7 @@ RESULT
 korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line)
 {
     korb_value l = KORB_REF_GET(lhs);
-    if (KORB_COMPLEX_P(l) || KORB_COMPLEX_P(rhs)) return korb_cpx_arith(c, slots, l, rhs, 2);
+    if (KORB_COMPLEX_P(l) || (KORB_COMPLEX_P(rhs) && !KORB_STRING_P(l) && !KORB_ARRAY_P(l))) return korb_cpx_arith(c, slots, l, rhs, 2);   /* "ab" * Complex is String#*'s count conversion */
     /* Only a NUMERIC lhs goes to the numeric paths: `obj * 1.5` on a user class
      * that defines #* must reach korb_user_binop, not "can't be coerced". */
     if (KORB_FLOAT_P(l) || (KORB_FLOAT_P(rhs) && (KORB_INTEGER_P(l) || KORB_RATIONAL_P(l))))
@@ -14946,6 +15028,10 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         if (KORB_INTEGER_P(ir.value)) rhs = ir.value;
         l = KORB_REF_GET(lhs);
+    }
+    if (UNLIKELY(KORB_ARRAY_P(l) && KORB_COMPLEX_P(rhs))) {   /* Numeric#to_int: an exact-0 imaginary is its real part, else RangeError */
+        if (VAL2CPX(rhs)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, slots, rhs, "Integer");
+        rhs = VAL2CPX(rhs)->re;
     }
     if (KORB_ARRAY_P(l) && KORB_BIGNUM_P(rhs)) {         /* a count past a Fixnum (2**62) that still fits a long, as for String * above */
         if (!korb_mp_fits_slong_p(VAL2BIG(rhs)->z)) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");
@@ -17437,6 +17523,8 @@ static RESULT korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32
                                  NODE *block, korb_value *def_env, korb_value *captured_self, korb_value caller_self);
 static RESULT korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT korb_fiber_check_storage(CTX *c, korb_value *slots, korb_value h);   /* fwd (builtins/fiber.c) */
+RESULT korb_fiber_apply_storage(CTX *c, korb_value *slots, korb_value fib, korb_value sv);   /* fwd (builtins/fiber.c) */
+RESULT korb_fiber_check_opts(CTX *c, korb_value *slots, korb_value opts);   /* fwd (builtins/fiber.c) */
 static RESULT korb_thread_s_new(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* thread.c */
 static RESULT korb_mutex_s_new(CTX *c, korb_value *slots);      /* thread.c */
 static RESULT korb_thread_alloc_handle(CTX *c, korb_value *slots);   /* thread.c: 未初期化 thread */
@@ -20390,6 +20478,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_RANGE, "begin", korb_m_range_begin, 0);
     korb_def_cmethod(c, KORB_C_RANGE, "initialize", korb_m_range_initialize, -1);
     { struct korb_method *const mi = korb_cmethod_slot(c->vm, KORB_C_RANGE, "initialize"); if (mi) mi->visibility = 1; }
+    korb_def_cmethod(c, KORB_C_RANGE, "initialize_copy", korb_m_range_initialize_copy, 1);
+    { struct korb_method *const mi = korb_cmethod_slot(c->vm, KORB_C_RANGE, "initialize_copy"); if (mi) mi->visibility = 1; }
     korb_def_cmethod(c, KORB_C_RANGE, "first", korb_m_range_first, -1);
     korb_def_cmethod(c, KORB_C_RANGE, "take", korb_m_range_take, 1);
     korb_def_cmethod(c, KORB_C_RANGE, "end", korb_m_range_end, 0);
@@ -21428,7 +21518,7 @@ static bool
 korb_enc_unicode_p(const struct korb_vm *const vm, const uint32_t enc)
 {
     bool be;
-    return enc == KORB_ENC_UTF8 || korb_enc_fixed_unit(vm, enc, &be) != 0;
+    return enc == KORB_ENC_UTF8 || korb_enc_fixed_unit(vm, enc, &be) != 0 || korb_enc_is_utf8_family(vm, enc);   /* UTF8-MAC / CESU-8 / UTF8-DoCoMo: ONIGENC_IS_UNICODE */
 }
 
 /* One character at p for #inspect: byte length, plus the value the escape is
@@ -24181,7 +24271,7 @@ korb_uncaught_signo(CTX *c, korb_value exc, bool *quiet)
     const korb_value cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "SignalException", 15));
     const korb_value ec = VAL2EXC(exc)->exc_class;
     if (!KORB_CLASS_P(cls) || !KORB_CLASS_P(ec) || !korb_class_le(ec, cls)) return 0;
-    const korb_value sig = korb_ivar_get(c, exc, ID2SYM(korb_intern_lit(c->vm, "@signo", 6)));
+    const korb_value sig = korb_ivar_get(c, exc, ID2SYM(korb_intern_lit(c->vm, "@__signo", 8)));
     if (!FIXNUM_P(sig)) return 0;
     *quiet = ec == cls;
     return (int)FIX2LONG(sig);
@@ -24232,20 +24322,8 @@ static RESULT korb_exit_status_arg(CTX *c, korb_value *slots, korb_slice args, i
     korb_value s = KORB_SLICE_GET(args, 0);
     if (s == KORB_TRUE)  { *out = 0; return RESULT_OK(KORB_TRUE); }
     if (s == KORB_FALSE) { *out = 1; return RESULT_OK(KORB_TRUE); }
-    if (FIXNUM_P(s) || KORB_FLOAT_P(s) || KORB_BIGNUM_P(s)) {   /* NUM2INT: RangeError outside int */
-        int nd; CHECK(korb_num2int(c, slots, s, &nd));
-        *out = nd; return RESULT_OK(KORB_TRUE);
-    }
-    {
-        const char *const cls = s == KORB_NIL ? "nil" : korb_type_name(s);   /* before the #to_int dispatch */
-        korb_value t = s;
-        if (KORB_OBJECT_P(t)) {
-            const RESULT cr = korb_coerce_to_int(c, slots, &t);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_TRUE && FIXNUM_P(t)) { *out = (int)FIX2LONG(t); return RESULT_OK(KORB_TRUE); }
-        }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", cls);
-    }
+    int nd; CHECK(korb_num2int(c, slots, s, &nd));   /* NUM2INT: #to_int (a Rational too), RangeError outside int */
+    *out = nd; return RESULT_OK(KORB_TRUE);
 }
 static RESULT
 korb_bi_exit(CTX *c, korb_value *slots, korb_slice args)
@@ -25122,15 +25200,17 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
      * args.p[-1] is the receiver cell the dispatch staged below the arguments. */
     {
         const korb_value out0 = korb_out_target(c, "$stdout", 7, &(bool){false});
-        if (AROH_IS_GC_OBJECT(out0) && out0 != args.p[-1]) {
+        if (AROH_IS_GC_OBJECT(out0) && out0 != args.p[-1] && out0 != c->vm->puts_fwd_out) {   /* puts_fwd_out: a `super` reaches here without a receiver cell */
             const uint32_t mid_puts = korb_intern_lit(c->vm, "puts", 4);
             const struct korb_method *const pm =
                 korb_class_find_method(korb_dispatch_class(c, out0), mid_puts, NULL);
             if (pm != NULL && pm->kind != KORB_METHOD_BUILTIN) {   /* BUILTIN = Kernel#puts itself */
                 slots[0] = out0;
                 for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(args, i);
-                CHECK(korb_send(c, slots + 1 + n, mid_puts, 0, n));
-                return RESULT_OK(KORB_NIL);
+                c->vm->puts_fwd_out = out0;                  /* a vm root, so a moving GC keeps it equal to $stdout */
+                const RESULT fr = korb_send(c, slots + 1 + n, mid_puts, 0, n);
+                c->vm->puts_fwd_out = KORB_NIL;
+                return fr;                                   /* rb_f_puts answers what $stdout.puts answered */
             }
         }
     }
@@ -25448,6 +25528,9 @@ bad:
             return er;
         }
     }
+    /* two operands, neither nil: a non-numeric one stays unconverted and nurat_int_value rejects it */
+    if (n >= 2 && KORB_SLICE_GET(args, 0) != KORB_NIL && KORB_SLICE_GET(args, 1) != KORB_NIL)
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "not an integer");
     {   /* CRuby names the offending operand: nil/true/false read as literals */
         const korb_value bad = (n >= 2 && !korb_arg_rational_ok(KORB_SLICE_GET(args, 1)))
                             ? KORB_SLICE_GET(args, 1) : KORB_SLICE_GET(args, 0);
@@ -26758,7 +26841,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     korb_value a0 = KORB_SLICE_GET(args, 0);
     /* A base (2nd arg) is only meaningful for a String value → reject numerics. */
     if (n >= 2 && KORB_SLICE_GET(args, 1) != KORB_NIL && KORB_SLICE_GET(args, 1) != LONG2FIX(0) &&
-        (FIXNUM_P(a0) || KORB_FLOAT_P(a0) || KORB_BIGNUM_P(a0) || KORB_RATIONAL_P(a0)))
+        (FIXNUM_P(a0) || KORB_FLOAT_P(a0) || KORB_BIGNUM_P(a0) || KORB_RATIONAL_P(a0) || KORB_COMPLEX_P(a0)))
         INT_FAIL(KORB_E_ARGUMENT, 0, "base specified for non string value");
     if (FIXNUM_P(a0)) return RESULT_OK(a0);
     if (KORB_BIGNUM_P(a0)) return RESULT_OK(a0);
@@ -27159,8 +27242,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         const bool junk = !bad && *endp != '\0';
         FLT_FREE();
         #undef FLT_FREE
-        if (UNLIKELY(bad || junk))
-            FLT_FAIL(KORB_E_ARGUMENT, 0, "invalid value for Float(): \"%.*s\"", (int)s->len, korb_str_ptr(s));
+        if (UNLIKELY(bad || junk)) return exc ? korb_raise_bad_float(c, slots, a0) : RESULT_OK(KORB_NIL);
         return korb_float_new(c, slots, d);
     }
     if (KORB_COMPLEX_P(a0)) {                                                 /* real-only Complex → its real part; else RangeError */

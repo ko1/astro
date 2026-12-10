@@ -45,8 +45,16 @@ static bool korb_range_num_p(CTX *c, korb_value v) {
 
 /* "can't iterate from X" names the value's *class* (CRuby), not its builtin type. */
 static const char *korb_range_iter_name(CTX *c, korb_value v, char *buf, size_t sz) {
-    korb_class_qname_into(c, korb_dispatch_class(c, v), buf, sz);
+    korb_value k = KORB_CLASS_P(v) ? korb_class_obj_of(c, v) : korb_dispatch_class(c, v);   /* a Class's dispatch class is its singleton: name Class / Module */
+    while (KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton) k = VAL2CLASS(k)->superclass;      /* rb_obj_classname skips singletons */
+    korb_class_desc_into(c, k, buf, sz);                 /* an anonymous class is #<Class:0x...> */
     return buf;
+}
+
+static RESULT korb_range_cant_iterate(CTX *c, korb_value *slots, korb_value v) {
+    char nm[192];
+    korb_range_iter_name(c, v, nm, sizeof nm);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", nm);
 }
 
 /* A count argument (first(n)/last(n)/take(n)): Integer, else #to_int (CRuby). */
@@ -141,7 +149,7 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (!korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {
         const KorbRange *const r = SELF_RANGE;
         if (KORB_FLOAT_P(r->rbegin))                     /* Float begin → not iterable (even endless) */
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(r->rbegin));
+            return korb_range_cant_iterate(c, slots, r->rbegin);
         if ((r->rend == KORB_NIL || (KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == INFINITY)) && KORB_INTEGER_P(r->rbegin))   /* endless / +∞-end Integer → Infinity */
             return korb_float_new(c, slots, INFINITY);
         if (KORB_INTEGER_P(r->rbegin) && KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == -INFINITY)
@@ -159,7 +167,7 @@ static RESULT korb_m_range_size(CTX *c, korb_value *slots, korb_ref self, korb_s
         slots[0] = r->rbegin;                            /* root across the respond_to check */
         if (korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "succ", 4)))
             return RESULT_OK(KORB_NIL);
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(slots[0]));
+        return korb_range_cant_iterate(c, slots, slots[0]);
     }
     return RESULT_OK(LONG2FIX(hi > lo ? hi - lo : 0));
 }
@@ -304,7 +312,10 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
         if (linear) return RESULT_OK(KORB_TRUE);
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
     }
-    if (KORB_RANGE_P(x) || KORB_ARRAY_P(x) || KORB_HASH_P(x)) return RESULT_OK(KORB_FALSE);
+    /* a container never matches, but CRuby checks the bounds first: a String range with a nil end, and a begin without #succ, raise */
+    if ((KORB_RANGE_P(x) || KORB_ARRAY_P(x) || KORB_HASH_P(x)) &&
+        !KORB_STRING_P(r->rbegin) && !KORB_STRING_P(r->rend) && !KORB_OBJECT_P(r->rbegin) && !KORB_OBJECT_P(r->rend) &&
+        !KORB_ARRAY_P(r->rbegin) && !KORB_HASH_P(r->rbegin) && !KORB_CLASS_P(r->rbegin)) return RESULT_OK(KORB_FALSE);
     /* String-element range: CRuby uses #succ-membership (a value is in the range
      * iff it appears in the begin, begin.succ, … , end sequence), with #to_str
      * coercion of the argument, and raises TypeError for an open (nil) bound. */
@@ -349,7 +360,7 @@ static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, kor
             }
             const int cmp = digits && bl != ell ? (bl > ell ? 1 : -1) : memcmp(bp, ep, bl < ell ? bl : ell);
             const int ord = cmp != 0 ? cmp : (bl > ell) - (bl < ell);
-            if (ord > 0 || (excl && ord == 0)) return RESULT_OK(KORB_FALSE);
+            if (ord > 0 || (excl && ord == 0) || (bs->len == 0 && es->len == 0)) return RESULT_OK(KORB_FALSE);   /* "".succ is "": the walk ends at once */
         }
         slots[3] = end;                                  /* end (rooted) */
         const uint32_t el = korb_utf8_count(korb_str_ptr(VAL2STR(end)), VAL2STR(end)->len);
@@ -375,6 +386,11 @@ not_both_strings: ;
      * open range).  Numeric → cover (works for open ranges).  Custom Comparable
      * → succ-membership, but an open bound can't be walked → TypeError. */
     const korb_value defb = (r->rbegin != KORB_NIL) ? r->rbegin : r->rend;
+    if (KORB_ARRAY_P(defb) || KORB_HASH_P(defb) || KORB_CLASS_P(defb)) {   /* not linear, no #succ: Enumerable#include? iterates */
+        char nm[128];
+        if (r->rbegin == KORB_NIL || r->rend == KORB_NIL) return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, defb, nm, sizeof nm));
+    }
     if (!KORB_OBJECT_P(defb)) {
         return korb_m_range_cover(c, slots, self, a);        /* numeric/other → cover-based (fast) */
     }
@@ -404,9 +420,13 @@ not_both_strings: ;
     else {
         /* custom-object range → succ-membership: walk begin, begin.succ, ...
          * checking == x, until current passes end (CRuby: include? ≠ cover here). */
-        slots[0] = r->rbegin;                                /* current (rooted) */
-        slots[1] = x;                                        /* target */
-        slots[2] = r->rend;                                  /* end (may be nil) */
+        if (!korb_responds_to(c, r->rbegin, korb_intern_lit(c->vm, "succ", 4))) {   /* range_each: no #succ is a TypeError */
+            char nm[128];
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, VAL2RANGE(KORB_REF_GET(self))->rbegin, nm, sizeof nm));
+        }
+        slots[0] = VAL2RANGE(KORB_REF_GET(self))->rbegin;    /* current (rooted; re-read: respond_to? ran Ruby) */
+        slots[1] = KORB_SLICE_GET(a, 0);                     /* target */
+        slots[2] = VAL2RANGE(KORB_REF_GET(self))->rend;                                  /* end (may be nil) */
         const bool excl = VAL2RANGE(KORB_REF_GET(self))->exclude_end;
         const uint32_t mid_eq = korb_intern_lit(c->vm, "==", 2);
         const uint32_t mid_cmp = korb_intern_lit(c->vm, "<=>", 3);
@@ -503,7 +523,7 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
             /* endless range with a non-Integer begin can't be iterated from begin */
             if (r->rend == KORB_NIL && !KORB_INTEGER_P(r->rbegin))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(r->rbegin));
+                return korb_range_cant_iterate(c, slots, r->rbegin);
             slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
             return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
         }
@@ -641,9 +661,9 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
             if (slots[0] == KORB_NIL) slots[0] = SELF_RANGE->rbegin;
             else slots[0] = VAL2RANGE(slots[0])->rbegin;
             if (!KORB_OBJECT_P(slots[0]) && !KORB_STRING_P(slots[0]) && !SYMBOL_P(slots[0]))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(slots[0]));
+                return korb_range_cant_iterate(c, slots, slots[0]);
             if (!korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "succ", 4)))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(slots[0]));
+                return korb_range_cant_iterate(c, slots, slots[0]);
             CHECK(korb_range_count_arg(c, slots + 1, KORB_SLICE_GET(a, 0), &n));
             if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
             slots[1] = UNWRAP(korb_ary_new(c, slots + 2, n < 16 ? (uint32_t)n : 16));
@@ -887,7 +907,7 @@ static RESULT korb_range_succ_iter(CTX *c, korb_value *slots, korb_ref self, NOD
         RESULT cr = korb_send_impl(c, slots + 5, mid_cmp, 0, 1, NULL, NULL, NULL);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (cr.value == KORB_NIL) break;                 /* CRuby's r_less: incomparable ends the walk */
-        if (!FIXNUM_P(cr.value)) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(slots[1]));
+        if (!FIXNUM_P(cr.value)) return korb_range_cant_iterate(c, slots, slots[1]);
         const korb_sword_t cmp = FIX2LONG(cr.value);
         if (cmp > 0 || (excl && cmp == 0)) break;
         if (block) {
@@ -1325,7 +1345,7 @@ static RESULT korb_m_range_reverse_each(CTX *c, korb_value *slots, korb_ref self
         return RESULT_OK(slots[0]);
     }
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))           /* endless range → can't reverse-iterate from infinity */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_type_name(SELF_RANGE->rend));
+        return korb_range_cant_iterate(c, slots, SELF_RANGE->rend);
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL && KORB_INTEGER_P(SELF_RANGE->rend))) {
         /* beginless: count down from the end forever (the block is expected to break; CRuby iterates the
          * same way), on Integers so a Bignum end or a run past Fixnum's bottom stays exact */
@@ -1468,7 +1488,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         const bool bok = bb == KORB_NIL || KORB_INTEGER_P(bb) || KORB_FLOAT_P(bb);
         const bool eok = ee == KORB_NIL || KORB_INTEGER_P(ee) || KORB_FLOAT_P(ee);
         if (UNLIKELY(!bok || !eok || (bb == KORB_NIL && ee == KORB_NIL))) {   /* nil..nil has no type to search */
-            char nm[192]; korb_class_qname_into(c, korb_dispatch_class(c, bb), nm, sizeof nm);
+            char nm[192]; korb_range_iter_name(c, bb, nm, sizeof nm);
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't do binary search for %s", nm);
         }
     }

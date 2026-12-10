@@ -61,7 +61,7 @@ class Thread
   def clone(freeze: nil) = ::Kernel.raise(TypeError, "allocator undefined for Thread")
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
   def self.kill(th)
-    raise TypeError, "wrong argument type #{th.nil? ? 'nil' : th.class} (expected VM/thread)" unless th.is_a?(Thread)
+    raise TypeError, "wrong argument type #{Kernel.__cname(th)} (expected VM/thread)" unless th.is_a?(Thread)
     th.kill
   end
   def group; __group || ThreadGroup::Default; end
@@ -106,7 +106,7 @@ class Thread
   def self.handle_interrupt(hash, &blk)
     raise ArgumentError, "block is needed" unless blk
     unless hash.is_a?(Hash)                  # rb_to_hash_type: anything else is a TypeError
-      raise TypeError, "no implicit conversion of #{hash.nil? ? 'nil' : hash.class} into Hash" unless hash.respond_to?(:to_hash)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(hash)} into Hash" unless hash.respond_to?(:to_hash)
       hash = hash.to_hash
     end
     hash.each do |k, v|
@@ -160,7 +160,7 @@ class Queue
       else
         raise TypeError, "can't convert #{enum.class} into Array" unless enum.respond_to?(:to_a)
         arr = enum.to_a
-        raise TypeError, "can't convert #{enum.class} into Array (#{enum.class}#to_a gives #{arr.class})" unless arr.is_a?(Array)
+        raise TypeError, "can't convert #{Kernel.__cname(enum)} into Array (#{Kernel.__cname(enum)}#to_a gives #{Kernel.__cname(arr)})" unless arr.is_a?(Array)
         @__items.concat(arr)
       end
     end
@@ -243,10 +243,10 @@ class SizedQueue < Queue
     raise TypeError, "no implicit conversion of nil into Integer" if v.nil?
     v = v.to_i if v.is_a?(Float)
     unless v.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer" unless v.respond_to?(:to_int)
       c = v
       v = v.to_int
-      raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{v.class})" unless v.is_a?(Integer)
+      raise TypeError, "can't convert #{Kernel.__cname(c)} into Integer (#{Kernel.__cname(c)}#to_int gives #{Kernel.__cname(v)})" unless v.is_a?(Integer)
     end
     raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63
     v
@@ -275,7 +275,7 @@ class SizedQueue < Queue
       while @__items.size >= @__max
         raise ThreadError, "queue full" if non_block
         if timeout
-          @__cond_full.wait(@__mutex, timeout)
+          @__cond_full.wait(@__mutex, timeout) if timeout >= 0   # a negative timeout does not wait (CRuby: nil)
           raise ClosedQueueError, "queue closed" if @__closed
           break if @__items.size < @__max
           break :timeout
@@ -560,7 +560,7 @@ module Process
     unless v.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.equal?(true) ? 'true' : v.equal?(false) ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
       n = v.to_int
-      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
       v = n
     end
     raise RangeError, "bignum too big to convert into 'long'" if v >= 2**63 || v < -2**63   # NUM2LONG
@@ -594,11 +594,11 @@ module Process
       return tbl[key] if tbl.key?(key)
       rk = "RLIMIT_#{key}"
       return tbl[rk] if tbl.key?(rk)
-      raise ArgumentError, "unknown resource name - #{key}"
+      raise ArgumentError, "invalid resource name: #{key}"
     end
-    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into Integer" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v == true ? 'true' : v == false ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
     i = v.to_int
-    raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{i.class})" unless i.is_a?(Integer)
+    raise TypeError, "can't convert #{v.class} into Integer (#{v.class}#to_int gives #{i.nil? ? 'nil' : i.equal?(true) ? 'true' : i.equal?(false) ? 'false' : i.class})" unless i.is_a?(Integer)
     i
   end
   private_class_method :__as_rlimit_int
@@ -643,7 +643,7 @@ module Process
     unless pid.is_a?(Integer)                        # NUM2PIDT: #to_int, and it must give an Integer
       raise TypeError, "no implicit conversion of #{pid.nil? ? 'nil' : pid.equal?(true) ? 'true' : pid.equal?(false) ? 'false' : pid.class} into Integer" unless pid.respond_to?(:to_int)
       n = pid.to_int
-      raise TypeError, "can't convert #{pid.class} into Integer (#{pid.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      raise TypeError, "can't convert #{pid.class} into Integer (#{pid.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
       pid = n
     end
     raise RangeError, "bignum too big to convert into 'long'" if pid >= 2**63 || pid < -2**63   # NUM2PIDT
@@ -667,7 +667,7 @@ module Process
       raise ArgumentError, "can't find user for #{v}" unless pw
       return pw.uid
     end
-    raise TypeError, "no implicit conversion of #{v.class} into Integer"
+    raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer"
   end
   def self.__gid_arg(v)
     return v if v.is_a?(Integer)
@@ -677,7 +677,7 @@ module Process
       raise ArgumentError, "can't find group for #{v}" unless gr
       return gr.gid
     end
-    raise TypeError, "no implicit conversion of #{v.class} into Integer"
+    raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer"
   end
   def self.uid=(v);  __set_id(0, __uid_arg(v)); end
   def self.euid=(v); __set_id(1, __uid_arg(v)); end
@@ -1089,7 +1089,7 @@ class IO
       ev = args[0]
       raise TypeError, "no implicit conversion of nil into Integer" if ev.nil?
       ev = ev.to_int if !ev.is_a?(Integer) && ev.respond_to?(:to_int)
-      raise TypeError, "no implicit conversion of #{ev.class} into Integer" unless ev.is_a?(Integer)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(ev)} into Integer" unless ev.is_a?(Integer)
       raise ArgumentError, "Events must be positive integer!" if ev <= 0
       return READABLE if (ev & READABLE) != 0 && __read_pending?   # io_wait_event: buffered bytes are readable now
       r = __wait_events(__io_poll(ev, args[1]), ev)
@@ -1243,7 +1243,7 @@ class ARGFClass
         name = @argv.shift
         name = name.to_path if !name.is_a?(String) && name.respond_to?(:to_path)
         name = name.to_str if !name.is_a?(String) && name.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{name.nil? ? 'nil' : name.class} into String" unless name.is_a?(String)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
         @current_name = name
         if name == "-"
           warn("Can't do inplace edit for stdio; skipping") if __inplace
@@ -1418,7 +1418,7 @@ class ARGFClass
   # `$. = n` in a program (parse.c): $. and the global ARGF's count (CRuby's argf_lineno_setter)
   def __dot_set(n)
     i = Integer.try_convert(n)                      # NUM2INT: a Float truncates, else #to_int
-    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer" if i.nil?
+    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" if i.nil?
     raise RangeError, "bignum too big to convert into 'long'" if i >= 2**63 || i < -2**63
     raise RangeError, "integer #{i} too big to convert to 'int'" if i > 2**31 - 1
     raise RangeError, "integer #{i} too small to convert to 'int'" if i < -2**31
@@ -2321,7 +2321,8 @@ end
 # SignalException / Interrupt carry the signal they stand for.  Both classes are
 # created on the C side; this gives them their #signo / #signm behaviour.
 class SignalException < Exception
-  attr_reader :signo, :signm
+  def signo = @__signo
+  def signm = @__signm
 
   def initialize(*args)
     raise ArgumentError, "wrong number of arguments (given 0, expected 1)" if args.empty?
@@ -2330,23 +2331,23 @@ class SignalException < Exception
     if sig.is_a?(Integer)
       nm = Signal.signame(sig)
       raise ArgumentError, "invalid signal number (#{sig})" if nm.nil?
-      @signo = sig
-      @signm = msg || "SIG#{nm}"
+      @__signo = sig
+      @__signm = msg || "SIG#{nm}"
     elsif sig.is_a?(String) || sig.is_a?(Symbol)
       raise ArgumentError, "wrong number of arguments (given 2, expected 1)" unless msg.nil?
       nm = sig.to_s.sub(/\ASIG/, "")
       n = Signal.list[nm]
       raise ArgumentError, "unsupported signal 'SIG#{nm}'" if n.nil?
-      @signo = n
-      @signm = "SIG#{nm}"
+      @__signo = n
+      @__signm = "SIG#{nm}"
     else
       raise ArgumentError, "bad signal type #{sig.class}"
     end
-    super(@signm)
+    super(@__signm)
   end
 
-  def message = @signm
-  def to_s = @signm
+  def message = @__signm
+  def to_s = @__signm
 end
 
 class Interrupt < SignalException
@@ -2459,7 +2460,7 @@ class Object
   # The Method object for a singleton method, or NameError when the method is
   # not defined on the singleton class itself.
   def singleton_method(name)
-    sc = singleton_class
+    sc = begin; singleton_class; rescue TypeError; nil; end   # Integer / Float / Symbol have none: NameError below
     sym = name.to_sym
     m = begin
           method(sym)
@@ -2469,7 +2470,7 @@ class Object
     # nil/true/false answer #singleton_class with NilClass/TrueClass/FalseClass,
     # which are ordinary classes -- so they never own a singleton method, however
     # `def nil.foo` looks.  Without this the ancestor walk below accepts them.
-    if m && sc.singleton_class?
+    if m && sc && sc.singleton_class?
       # The singleton class *and* the modules included/prepended into it count; the
       # inherited part of the chain does not -- including a module prepended to a
       # superclass's singleton, which comes before that class in the ancestors.
@@ -2527,7 +2528,16 @@ class File
       end
     end
 
-    def empty?(path) = IO === path ? path.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
+    # rb_stat's rb_check_io: an object with #to_io must answer an IO, else "can't convert X into IO (X#to_io gives Y)"; nil = not IO-like (a path)
+    private def __chk_io(o)
+      return o if IO === o
+      return nil if o.is_a?(String) || !o.respond_to?(:to_io, true)
+      r = o.to_io
+      return nil if r.nil?
+      raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(r)})" unless IO === r
+      r
+    end
+    def empty?(path) = (io = __chk_io(path)) ? io.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
     alias_method :zero?, :empty?      # CRuby: File.zero? IS File.empty?
     def identical?(a, b)
       if a.is_a?(IO) || b.is_a?(IO)         # an open file is fstat'ed: it may have been renamed (Logger's shift)
@@ -2539,14 +2549,14 @@ class File
     rescue Errno::ENOENT, SystemCallError
       false
     end
-    def pipe?(path)      = IO === path ? path.stat.pipe?     : __process_test("p".ord, File.path(path), nil)
-    def socket?(path)    = IO === path ? path.stat.socket?   : __process_test("S".ord, File.path(path), nil)
-    def blockdev?(path)  = IO === path ? path.stat.blockdev? : __process_test("b".ord, File.path(path), nil)
-    def chardev?(path)   = IO === path ? path.stat.chardev?  : __process_test("c".ord, File.path(path), nil)
-    def sticky?(path)    = IO === path ? path.stat.sticky?   : __process_test("k".ord, File.path(path), nil)
-    def setuid?(path)    = IO === path ? path.stat.setuid?   : __process_test("u".ord, File.path(path), nil)
-    def setgid?(path)    = IO === path ? path.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
-    def owned?(path)     = IO === path ? path.stat.owned?    : __process_test("o".ord, File.path(path), nil)
+    def pipe?(path)      = (io = __chk_io(path)) ? io.stat.pipe?     : __process_test("p".ord, File.path(path), nil)
+    def socket?(path)    = (io = __chk_io(path)) ? io.stat.socket?   : __process_test("S".ord, File.path(path), nil)
+    def blockdev?(path)  = (io = __chk_io(path)) ? io.stat.blockdev? : __process_test("b".ord, File.path(path), nil)
+    def chardev?(path)   = (io = __chk_io(path)) ? io.stat.chardev?  : __process_test("c".ord, File.path(path), nil)
+    def sticky?(path)    = (io = __chk_io(path)) ? io.stat.sticky?   : __process_test("k".ord, File.path(path), nil)
+    def setuid?(path)    = (io = __chk_io(path)) ? io.stat.setuid?   : __process_test("u".ord, File.path(path), nil)
+    def setgid?(path)    = (io = __chk_io(path)) ? io.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
+    def owned?(path)     = (io = __chk_io(path)) ? io.stat.owned?    : __process_test("o".ord, File.path(path), nil)
     # any of the process's groups (File::Stat#grpowned? knows the supplementary ones)
     def grpowned?(path)  = ((IO === path ? path.stat : File.stat(File.path(path))).grpowned? rescue false)
     # The _real? family uses real (not effective) ids; with no setuid in play
@@ -2775,7 +2785,7 @@ module Process
     end
     __initgroups(u, group.is_a?(::String) ? __gid_arg(group) : group)
   end
-  def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{title.class} into String"))
+  def self.setproctitle(title) = __setproctitle(title.is_a?(String) ? title : String.try_convert(title) || raise(TypeError, "no implicit conversion of #{Kernel.__cname(title)} into String"))
   def self.getsid(pid = 0); __getsid(pid.nil? ? 0 : pid); end
   def self.warmup; true; end
   # waitall — 全子プロセスを回収して [[pid, status], ...] を返す
@@ -2871,7 +2881,7 @@ class Regexp
     return obj if obj.is_a?(Regexp)
     return nil unless obj.respond_to?(:to_regexp)
     r = obj.to_regexp
-    raise TypeError, "can't convert #{obj.class} into Regexp (#{obj.class}#to_regexp gives #{r.class})" unless r.is_a?(Regexp) || r.nil?
+    raise TypeError, "can't convert #{Kernel.__cname(obj)} into Regexp (#{Kernel.__cname(obj)}#to_regexp gives #{Kernel.__cname(r)})" unless r.is_a?(Regexp) || r.nil?
     r
   end
 end
@@ -3431,7 +3441,7 @@ class << ENV
   # empty nor contain "=" (setenv(3) rejects those).
   private def __env_name(k)
     unless k.is_a?(String)
-      raise TypeError, "no implicit conversion of #{k.nil? ? 'nil' : k.class} into String" unless k.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(k)} into String" unless k.respond_to?(:to_str)
       k = k.to_str
       raise TypeError, "no implicit conversion into String" unless k.is_a?(String)
     end
@@ -3440,7 +3450,7 @@ class << ENV
   end
   private def __env_value(v)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
     raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     s
@@ -3561,6 +3571,9 @@ class << ENV
   end
 end
 ENV.extend(Enumerable)
+class << ENV   # CRuby undefines the copy hooks on ENV's singleton (respond_to? is false, a call is NoMethodError)
+  undef_method :initialize_copy, :initialize_dup, :initialize_clone
+end
 
 # $LOAD_PATH.resolve_feature_path(feature) — what `require feature` would load,
 # as [:rb | :so, absolute path], without loading it.  nil when not found.

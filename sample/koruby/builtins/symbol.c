@@ -311,8 +311,9 @@ static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value *slots, korb_ref self, k
     sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return korb_raise_bad_ivar_name(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), SYM2ID(sym));
-    if (UNLIKELY(!AROH_IS_GC_OBJECT(KORB_REF_GET(self)) || KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self))))
-        return korb_raise_frozen(c, slots, KORB_REF_GET(self));   /* nil, :sym, 1, Rational, Complex: always frozen */
+    if (UNLIKELY(!AROH_IS_GC_OBJECT(KORB_REF_GET(self)) || KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self)) ||
+                 korb_class_of(KORB_REF_GET(self)) == KORB_C_INTEGER || korb_class_of(KORB_REF_GET(self)) == KORB_C_FLOAT))
+        return korb_raise_frozen(c, slots, KORB_REF_GET(self));   /* nil, :sym, 1, 2**70, 1.5e300, Rational, Complex: always frozen */
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     bool found;                                       /* true-remove from the shape / side hash */
     const korb_value old = korb_ivar_remove(c, KORB_REF_GET(self), sym, &found);
@@ -428,7 +429,17 @@ static RESULT korb_obj_rtm(CTX *c, korb_value *slots, const korb_ref self, const
  * that never got a singleton class (CRuby makes one only for singleton methods) names Module. */
 static void korb_meth_err_owner(CTX *c, const korb_value recv, char *const out, const size_t outsz) {
     const korb_value dc = korb_dispatch_class(c, recv);
-    if (!KORB_CLASS_P(recv)) { korb_class_desc_into(c, dc, out, outsz); return; }
+    if (!KORB_CLASS_P(recv)) {
+        if (KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton) {   /* an object with a singleton class: "#<Class:#<Obj:0x…>>" */
+            char *sb = NULL; size_t ssz = 0;
+            FILE *const sms = open_memstream(&sb, &ssz);
+            if (sms) { korb_fprint_class_tostr(c, sms, dc); fclose(sms); snprintf(out, outsz, "%s", sb ? sb : ""); free(sb); return; }
+        }
+        korb_class_desc_into(c, dc, out, outsz); return;
+    }
+    if (UNLIKELY(korb_env_obj_p(c, recv))) {   /* ENV is a module here but an Object in CRuby */
+        snprintf(out, outsz, "#<Class:#<Object:0x%016zx>>", korb_inspect_addr(c, recv)); return;
+    }
     if (VAL2CLASS(recv)->is_module && !(KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton && VAL2CLASS(dc)->method_cnt > 0)) {
         snprintf(out, outsz, "Module"); return;
     }
@@ -1722,6 +1733,14 @@ static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
     }
     return false;
 }
+/* The bind check failed: a singleton owner is "called for a different object", else the owner's NAME
+ * (not "Class"; #<Class:0x…> if anonymous). */
+static RESULT korb_raise_bind_mismatch(CTX *c, korb_value *slots) {
+    if (VAL2CLASS(slots[0])->is_singleton) return korb_raise(c, slots, KORB_E_TYPE, 0, "singleton method called for a different object");
+    char onm[192];
+    if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm);
+}
 /* UnboundMethod#bind(obj) → Method bound to obj (obj must be a kind_of owner). */
 static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
@@ -1730,9 +1749,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[1] = KORB_SLICE_GET(a, 0);                               /* obj */
     const uint32_t mid = m->mid;
     if (UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {
-        char onm[192];                                              /* the owner's NAME, not "Class"; #<Class:0x…> if anonymous */
-        if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm);
+        return korb_raise_bind_mismatch(c, slots);
     }
     struct korb_method *const pinned = VAL2METH(KORB_REF_GET(self))->entry;   /* carry the unbound's definition over */
     RESULT r = korb_method_new(c, slots + 2, slots[1], mid);       /* bound: recv = obj */
@@ -1760,9 +1777,7 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
     slots[1] = KORB_SLICE_GET(a, 0);                      /* bind target */
     if (KORB_CLASS_P(slots[0]) && UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {   /* same test as #bind */
-        char onm[192];
-        if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm);
+        return korb_raise_bind_mismatch(c, slots);
     }
     if (UNLIKELY(VAL2METH(KORB_REF_GET(self))->default_new)) {   /* Class#new rebound: run the allocator */
         slots[0] = KORB_SLICE_GET(a, 0);

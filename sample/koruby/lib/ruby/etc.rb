@@ -48,14 +48,13 @@ module Etc
     def endpwent = (@pw_index = 0; nil)
 
     def getpwnam(name)
-      raise TypeError, "no implicit conversion of #{name.class} into String" unless name.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
       __passwd_all.find { |p| p.name == name } or
         raise ArgumentError, "can't find user for #{name}"
     end
 
     def getpwuid(*args)                 # explicit nil is a TypeError; no argument is not
-      uid = args.empty? ? Process.uid : args[0]
-      raise TypeError, "no implicit conversion of #{uid.class} into Integer" unless uid.is_a?(Integer)
+      uid = args.empty? ? Process.uid : __etc_uid_arg(args[0])
       __passwd_all.find { |p| p.uid == uid } or
         raise ArgumentError, "can't find user for #{uid}"
     end
@@ -82,14 +81,13 @@ module Etc
     def endgrent = (@gr_index = 0; nil)
 
     def getgrnam(name)
-      raise TypeError, "no implicit conversion of #{name.class} into String" unless name.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.is_a?(String)
       __group_all.find { |g| g.name == name } or
         raise ArgumentError, "can't find group for #{name}"
     end
 
     def getgrgid(*args)
-      gid = args.empty? ? Process.gid : args[0]
-      raise TypeError, "no implicit conversion of #{gid.class} into Integer" unless gid.is_a?(Integer)
+      gid = args.empty? ? Process.gid : __etc_uid_arg(args[0])
       __group_all.find { |g| g.gid == gid } or
         raise ArgumentError, "can't find group for #{gid}"
     end

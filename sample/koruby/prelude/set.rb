@@ -46,7 +46,7 @@ class Set
   def reject!; return to_enum(:reject!) { size } unless block_given?; n = size; delete_if { |x| yield(x) }; size == n ? nil : self; end
   def select!; return to_enum(:select!) { size } unless block_given?; n = size; keep_if { |x| yield(x) }; size == n ? nil : self; end
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
-  def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; clear; nw.each { |x| self << x }; self; end
+  def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; raise RuntimeError, "cannot replace set during iteration" if __iterating?; clear; nw.each { |x| self << x }; self; end
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
   def classify; return to_enum(:classify) { size } unless block_given?; h = {}; each { |e| k = yield(e); (h[k] ||= __same_kind) << e }; h; end
   # replace self's contents with the given enumerable's, in place.

@@ -2098,6 +2098,26 @@ static RESULT korb_send_entry_direct(CTX *c, korb_value *slots, const struct kor
         }                                                                             \
     } while (0)
 
+/* Hash.new / Hash#initialize keywords: only capacity:, which CRuby NUM2LONGs and then ignores.
+ * *kwslot holds the keywords Hash (a caller slot, so it survives a #to_int). */
+RESULT
+korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uint32_t line)
+{
+    struct korb_vm *const vm = c->vm;
+    const korb_value cap_sym = ID2SYM(korb_intern_lit(vm, "capacity", 8));
+    for (uint32_t ki = 0; ki < VAL2HASH(*kwslot)->len; ki++) {
+        const korb_value key = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki];
+        if (key != cap_sym)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s%s",
+                              SYMBOL_P(key) ? ":" : "", SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
+        slots[0] = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki + 1];
+        CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
+        if (UNLIKELY(korb_big_over_long(slots[0]))) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");
+        if (UNLIKELY(!FIXNUM_P(slots[0]) && !KORB_FLOAT_P(slots[0]) && korb_class_of(slots[0]) != KORB_C_INTEGER))   /* what #to_int left that is no number */
+            return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Integer", korb_coerce_name(c, slots[0]));
+    }
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
 /* Class#new: korb_send_impl_vis's cascade for builtin-backed and plain classes (every path returns). */
@@ -2184,16 +2204,16 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             if (LIKELY(fr.state == KORB_NORMAL) && argc >= 1) {   /* Fiber.new(storage: h) { … } */
                 const korb_value opts = slots[-(korb_sword_t)argc];
                 if (KORB_HASH_P(opts)) {
+                    CHECK(korb_fiber_check_opts(c, slots + 1, opts));
                     const int32_t bi = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "blocking", 8)));
                     if (bi >= 0 && KORB_TRUTHY(korb_hash_pairs(VAL2HASH(opts))[2 * bi + 1]))
                         VAL2FIBER(fr.value)->rep->blocking = 1;
                     const int32_t si = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "storage", 7)));
                     if (si >= 0) {
                         const korb_value sv = korb_hash_pairs(VAL2HASH(opts))[2 * si + 1];
-                        slots[0] = fr.value;                 /* park across the checks' allocs */
-                        CHECK(korb_fiber_check_storage(c, slots + 1, sv));
-                        if (sv != KORB_NIL) VAL2FIBER(slots[0])->rep->storage = sv;   /* nil → keep the inherited copy */
-                        return RESULT_OK(slots[0]);
+                        slots[0] = fr.value;                 /* park across the dup's allocs */
+                        slots[1] = sv;
+                        return korb_fiber_apply_storage(c, slots + 2, fr.value, sv);
                     }
                 }
             }
@@ -2591,14 +2611,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             uint32_t hargc = argc;
             if (hargc >= 1 && KORB_HASH_P(slots[-1]) &&
                 (((const AroObjectHeader *)(uintptr_t)slots[-1])->flags & KORB_FL_KWARGS)) {
-                const KorbHash *const kw = VAL2HASH(slots[-1]);       /* only capacity: (a sizing hint koruby has no use for) */
-                const korb_value cap_sym = ID2SYM(korb_intern_lit(vm, "capacity", 8));
-                for (uint32_t ki = 0; ki < kw->len; ki++) {
-                    const korb_value key = korb_hash_pairs(kw)[2 * ki];
-                    if (key != cap_sym)
-                        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s%s",
-                                          SYMBOL_P(key) ? ":" : "", SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
-                }
+                CHECK(korb_hash_init_kw_check(c, slots, &slots[-1], line));   /* only capacity: (a sizing hint koruby has no use for) */
                 hargc--;
             }
             if (hargc > 1) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %d, expected 0..1)", (int)hargc);
@@ -2770,12 +2783,12 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 if (base == KORB_C_FIBER && argc >= 1) {       /* Fiber.new(storage: h) { … } */
                     const korb_value opts = slots[-(korb_sword_t)argc];
                     if (KORB_HASH_P(opts)) {
+                        CHECK(korb_fiber_check_opts(c, slots + 2, opts));
                         const int32_t si = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "storage", 7)));
                         if (si >= 0) {
                             const korb_value sv = korb_hash_pairs(VAL2HASH(opts))[2 * si + 1];
-                            if (UNLIKELY(sv != KORB_NIL && !KORB_HASH_P(sv)))
-                                return korb_raise(c, slots + 2, KORB_E_TYPE, line, "storage must be a hash");
-                            VAL2FIBER(slots[1])->rep->storage = sv;
+                            slots[2] = sv;
+                            CHECK(korb_fiber_apply_storage(c, slots + 3, slots[1], sv));
                         }
                     }
                 }
@@ -3047,8 +3060,15 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
         }
         if (argc == 1 && KORB_ARRAY_P(base[0])) {                         /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(base[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
+            for (uint32_t i = 0; i < n && i < VAL2ARY(base[0])->len; i++) {   /* a #to_ary may shrink the array */
+                korb_value pr = korb_ary_ptr(VAL2ARY(base[0]))[i];        /* re-read */
+                if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {      /* rb_check_array_type: a wrong-typed #to_ary answer is its own TypeError */
+                    korb_value ev = pr;
+                    slots[1] = pr;
+                    const RESULT cr = korb_coerce_to_ary_x(c, slots + 1, &ev, true);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                    pr = cr.value == KORB_TRUE ? ev : slots[1];             /* the Array, or the (moved) element when it has no usable #to_ary */
+                }
                 if (UNLIKELY(!KORB_ARRAY_P(pr)))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
                 if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
@@ -3117,8 +3137,15 @@ korb_class_aref(CTX *c, korb_value *slots, const uint32_t argc, const korb_value
             }
         } else if (argc == 1 && KORB_ARRAY_P(abase[0])) {  /* array of [k,v] pairs */
             const uint32_t n = VAL2ARY(abase[0])->len;
-            for (uint32_t i = 0; i < n; i++) {
-                const korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
+            for (uint32_t i = 0; i < n && i < VAL2ARY(abase[0])->len; i++) {   /* a #to_ary may shrink the array */
+                korb_value pr = korb_ary_ptr(VAL2ARY(abase[0]))[i];
+                if (UNLIKELY(!KORB_ARRAY_P(pr) && KORB_OBJECT_P(pr))) {
+                    korb_value ev = pr;
+                    slots[2] = pr;
+                    const RESULT cr = korb_coerce_to_ary_x(c, slots + 2, &ev, true);
+                    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                    pr = cr.value == KORB_TRUE ? ev : slots[2];
+                }
                 if (UNLIKELY(!KORB_ARRAY_P(pr))) return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong element type %s at %u (expected array)", korb_coerce_name(c, pr), i);
                 if (UNLIKELY(VAL2ARY(pr)->len < 1 || VAL2ARY(pr)->len > 2))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "invalid number of elements (%u for 1..2)", VAL2ARY(pr)->len);

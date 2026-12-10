@@ -131,7 +131,7 @@ module OpenSSL
   # The Integer/String coercions the C extension does with StringValue/NUM2INT.
   def self.__str(v)
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{v.class} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
     raise TypeError, "can't convert #{v.class} to String" unless s.is_a?(String)
     s
@@ -139,7 +139,7 @@ module OpenSSL
 
   def self.__int(v)
     return v if v.is_a?(Integer)
-    raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into Integer" unless v.respond_to?(:to_int)
     i = v.to_int
     raise TypeError, "can't convert #{v.class} to Integer" unless i.is_a?(Integer)
     i

@@ -1,8 +1,15 @@
 # Exception message helpers.
+module Kernel
+  # how a TypeError names a value (type_err_cname): nil / true / false by value, else its class
+  def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : v.class
+end
+
 class Exception
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
-                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt].freeze
+                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt
+                             @__errno @__signo @__signm @__result @__source_encoding_name @__destination_encoding_name
+                             @__error_char @__error_bytes @__readagain_bytes @__incomplete_input].freeze
   def instance_variables
     v = super - KORB_INTERNAL_IVARS__
     is_a?(UncaughtThrowError) ? v - [:@tag, :@value] : v   # CRuby keeps these two hidden
@@ -335,7 +342,7 @@ module Warning
   # call `super`.
   # A categorised warning is suppressed when its category flag is off (CRuby).
   def warn(msg, category: nil)
-    raise TypeError, "wrong argument type #{msg.nil? ? 'nil' : msg.class} (expected String)" unless String === msg
+    raise TypeError, "wrong argument type #{Kernel.__cname(msg)} (expected String)" unless String === msg
     raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{msg.encoding}" unless msg.encoding.ascii_compatible?
     return nil if category && HASH_GET__.bind_call(CATEGORIES__, Warning.__category!(category)).equal?(false)   # a non-Symbol / unknown one raises (CRuby)
     # #write, not #print: CRuby's rb_write_error_str writes, and a replacement
@@ -362,7 +369,7 @@ module Kernel
     prefix = nil
     unless uplevel.nil?
       unless uplevel.is_a?(Integer)
-        raise TypeError, "no implicit conversion of #{uplevel.nil? ? 'nil' : uplevel.class} into Integer" unless uplevel.respond_to?(:to_int)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(uplevel)} into Integer" unless uplevel.respond_to?(:to_int)
         uplevel = uplevel.to_int
         raise TypeError, "can't convert to Integer" unless uplevel.is_a?(Integer)
       end
@@ -377,7 +384,7 @@ module Kernel
       prefix = loc ? "#{loc.path}:#{loc.lineno}: warning: " : "warning: "
     end
     unless category.nil?
-      raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.respond_to?(:to_sym)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(category)} into Symbol" unless category.respond_to?(:to_sym)
       category = category.to_sym
       # the category gate lives here (CRuby): a disabled category never reaches
       # Warning.warn at all
@@ -412,7 +419,10 @@ class Object
   # CRuby's copy chain: #dup calls #initialize_dup and #clone calls
   # #initialize_clone, and both default to #initialize_copy.
   private def initialize_dup(orig); initialize_copy(orig); self; end
-  private def initialize_clone(orig, freeze: nil); initialize_copy(orig); self; end
+  private def initialize_clone(orig, freeze: nil)
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless nil.equal?(freeze) || true.equal?(freeze) || false.equal?(freeze)
+    initialize_copy(orig); self
+  end
 
   # Lazy: the underlying `meth` runs only when the returned Enumerator is
   # driven, so `obj.to_enum.lazy...first(n)` never over-iterates and a `meth`
@@ -498,7 +508,7 @@ class SystemCallError < StandardError
       errno.real.to_i
     else
       unless errno.respond_to?(:to_int)
-        raise TypeError, "no implicit conversion of #{errno.class} into Integer"
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(errno)} into Integer"
       end
       errno.to_int
     end
@@ -541,8 +551,8 @@ class SystemCallError < StandardError
       end
       errno = SystemCallError.__scerr_num(errno)
     end
-    @errno = errno || self.class.__errno_num
-    base = @errno ? __strerror(@errno) : nil
+    @__errno = errno || self.class.__errno_num
+    base = @__errno ? __strerror(@__errno) : nil
     base = "unknown error" if base.nil? || base.empty?
     base = "#{base} @ #{loc}" if loc
     super(msg ? "#{base} - #{msg}" : base)
@@ -550,7 +560,7 @@ class SystemCallError < StandardError
   # The C raise path builds the exception without running #initialize, so fall
   # back to the class's own number.
   def errno
-    @errno || self.class.__errno_num
+    @__errno || self.class.__errno_num
   end
   # The errno an Errno::X class (or a user subclass of one) stands for; nil for
   # SystemCallError itself.  Walks up so `Class.new(Errno::ENOENT)` inherits it.
@@ -789,5 +799,5 @@ class UncaughtThrowError < ArgumentError
 end
 
 class StopIteration
-  def result = @result   # what the underlying `each` returned (external enumeration)
+  def result = @__result   # what the underlying `each` returned (external enumeration)
 end

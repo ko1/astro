@@ -846,10 +846,8 @@ static off_t korb_io_seek_rep(KorbIORep *const rep, off_t off, int whence) {
  * BOM at OPEN time, so a plain binary read has to already be past it. */
 static bool korb_modestr_has_bom(const char *m)
 {
-    for (const char *p = m; *p; p++)
-        if ((p[0] == 'b' || p[0] == 'B') && (p[1] == 'o' || p[1] == 'O') &&
-            (p[2] == 'm' || p[2] == 'M') && p[3] == '|') return true;
-    return false;
+    const char *const colon = strchr(m, ':');             /* only the external-encoding field of "r:BOM|enc" counts ("r:xBOM|UTF-8" does not) */
+    return colon != NULL && strncasecmp(colon + 1, "bom|", 4) == 0;
 }
 /* → the errno of a failed close(2) (EBADF: someone else closed the descriptor), else 0 */
 static int korb_io_close_rep_fd(struct korb_vm *const vm, KorbIORep *const rep, const bool keep_fd) {
@@ -1049,14 +1047,9 @@ static RESULT korb_io_emit(CTX *c, korb_value *slots, korb_value v, KorbIORep *r
     return RESULT_OK(KORB_NIL);
 }
 
-/* The receiver's class name for a message ("Wrap", not the generic "Object"
- * korb_type_name gives a user instance). */
+/* The name CRuby gives a value in a conversion message: nil / true / false by value, a user instance by its class. */
 static void korb_io_class_name(CTX *c, korb_value v, char *const buf, size_t sz) {
-    if (KORB_OBJECT_P(v)) {
-        const korb_value cls = korb_obj_real_klass(v);
-        if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym) { korb_class_qname_into(c, cls, buf, sz); return; }
-    }
-    snprintf(buf, sz, "%s", korb_type_name(v));
+    snprintf(buf, sz, "%s", korb_coerce_name(c, v));
 }
 
 /* Integer argument of an IO method: Integer / Float (truncated) as-is, anything
@@ -1791,7 +1784,7 @@ static RESULT
 korb_io_read_sep(CTX *c, korb_value *slots, KorbIORep *rep, korb_ref sepref, struct korb_line_args *la)
 {
     RESULT err = RESULT_OK(KORB_NIL);
-    if (la->limit == 0) return korb_str_new(c, slots, "", 0);   /* even at EOF (CRuby) */
+    if (la->limit == 0) { la->limit_hit = true; return korb_str_new(c, slots, "", 0); }   /* even at EOF (CRuby); no record, no lineno */
     if (la->paragraph) {                               /* skip a leading run of blank lines */
         for (;;) {
             const uint32_t avail = KORB_IO_FILL_TXT(c, slots, rep, &err);
@@ -2066,17 +2059,19 @@ static RESULT korb_m_io_readlines(CTX *c, korb_value *slots, korb_ref self, korb
     const korb_ref sepref = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 16));
     const korb_ref arr = KORB_REF_AT(&slots[1]);
+    bool bumped = false;
     for (;;) {
         rep = korb_io_rep(c, KORB_REF_GET(self));
         slots[2] = UNWRAP(korb_io_read_sep(c, slots + 2, rep, sepref, &la));
         if (slots[2] == KORB_NIL) break;
-        if (!la.limit_hit) korb_io_rep(c, KORB_REF_GET(self))->lineno++;   /* #readlines advances #lineno (CRuby): whole records only */
+        if (!la.limit_hit) { korb_io_rep(c, KORB_REF_GET(self))->lineno++; bumped = true; }   /* #readlines advances #lineno (CRuby): whole records only */
         { const uint32_t re = korb_io_read_enc(c, slots + 3, self, korb_io_rep(c, KORB_REF_GET(self)));
           CHECK(korb_io_apply_read_enc(c, slots + 3, self, &slots[2], re)); }   /* tag + transcode ext→int */
         CHECK(korb_ary_push_val(c, slots + 3, arr, slots[2]));
     }
-    korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
-                      LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
+    if (bumped)                                         /* $. follows a record that moved the count (CRuby) */
+        korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
+                          LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
     return RESULT_OK(KORB_REF_GET(arr));
 }
 static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
@@ -2108,8 +2103,9 @@ static RESULT korb_m_io_each_line(CTX *c, korb_value *slots, korb_ref self, korb
         if (!la.limit_hit) korb_io_rep(c, KORB_REF_GET(self))->lineno++;   /* whole records only */
         { const uint32_t re = korb_io_read_enc(c, slots + 2, self, korb_io_rep(c, KORB_REF_GET(self)));
           CHECK(korb_io_apply_read_enc(c, slots + 2, self, &slots[1], re)); }   /* tag + transcode ext→int */
-        korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),   /* $. follows #each_line too */
-                          LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
+        if (!la.limit_hit)                                      /* $. follows #each_line too, when a record moved the count */
+            korb_const_define(c, korb_intern_lit(c->vm, "$.", 2),
+                              LONG2FIX((korb_sword_t)korb_io_rep(c, KORB_REF_GET(self))->lineno));
         rr = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
         if (rr.state != KORB_NORMAL) break;
     }
@@ -2485,6 +2481,7 @@ static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_sl
 
 /* IO#readline — like gets but raises EOFError at end of file. */
 static RESULT korb_m_io_readline(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    CHECK(korb_io_line_kw_check(c, slots, a));
     RESULT r = korb_m_io_gets(c, slots, self, a);
     if (r.state == KORB_NORMAL && r.value == KORB_NIL) return korb_io_raise_eof(c, slots);
     return r;
@@ -4342,11 +4339,12 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
         }
         if (UNLIKELY(korb_modestr_has_bom(modestr))) {   /* eat the BOM now, not on the first encoding query */
-            const char *bp = modestr;
-            while (*bp && strncasecmp(bp, "bom|", 4) != 0) bp++;
-            if (*bp) CHECK(korb_open_bom_warn(c, slots + 1, bp + 4, a.p + KORB_FLINK_OFF));
-            slots[1] = KORB_REF_GET(io);
-            CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
+            const char *const bp = strchr(modestr, ':') + 1;
+            CHECK(korb_open_bom_warn(c, slots + 1, bp + 4, a.p + KORB_FLINK_OFF));
+            if (strncasecmp(bp + 4, "utf-", 4) == 0) {   /* "BOM|bogus" / "BOM|ASCII-8BIT" / "BOM|": nonsense, no BOM is looked for (parse_mode_enc) */
+                slots[1] = KORB_REF_GET(io);
+                CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__apply_bom_opt", 15), 0, 0));
+            }
         }
     }
     CHECK(korb_io_capture_default_internal(c, slots + 1, io));

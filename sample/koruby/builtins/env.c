@@ -360,7 +360,11 @@ static RESULT korb_m_env_reject_bang(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_env_merge_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {
         slots[0] = KORB_SLICE_GET(a, k);
-        if (UNLIKELY(!KORB_HASH_P(slots[0]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, slots[0]));
+        if (UNLIKELY(!KORB_HASH_P(slots[0]))) {
+            const RESULT cr = korb_coerce_to_hash(c, slots, &slots[0]);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (UNLIKELY(cr.value != KORB_TRUE)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, slots[0]));
+        }
         for (uint32_t i = 0; ; i++) {
             const KorbHash *h = VAL2HASH(slots[0]);
             if (i >= h->len) break;
@@ -516,10 +520,14 @@ static RESULT korb_m_env_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* ENV.replace(hash) → clear ENV, then set every pair from hash; returns ENV. */
 static RESULT korb_m_env_replace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value hv = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(!KORB_HASH_P(hv))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, hv));
-    { RESULT cr = korb_m_env_clear(c, slots, self, KORB_SLICE_MAKE(NULL, 0)); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
-    slots[0] = KORB_SLICE_GET(a, 0);                         /* root the source hash (re-read: the clear allocates) */
+    korb_value hv = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!KORB_HASH_P(hv))) {
+        const RESULT cr = korb_coerce_to_hash(c, slots, &hv);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (UNLIKELY(cr.value != KORB_TRUE)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, hv));
+    }
+    slots[0] = hv;                                           /* root the source hash (the clear allocates) */
+    { RESULT cr = korb_m_env_clear(c, slots + 1, self, KORB_SLICE_MAKE(NULL, 0)); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
     for (uint32_t i = 0; ; i++) {
         const KorbHash *h = VAL2HASH(slots[0]);
         if (i >= h->len) break;

@@ -1161,6 +1161,7 @@ void korb_reg_srcrange(struct korb_vm *vm, struct Node *node, uint32_t start_col
 bool korb_get_srcrange(const struct korb_vm *restrict vm, const struct Node *node,
                        uint32_t *restrict start_col, uint32_t *restrict end_line, uint32_t *restrict end_col);
 RESULT korb_coerce_to_int_pub(CTX *c, korb_value *slots, korb_value *v);
+RESULT korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, uint32_t line);   /* Hash.new / #initialize capacity: */
 RESULT korb_str_dup_pub(CTX *c, korb_value *slots, korb_value *src);
 RESULT korb_str_intern_sym(CTX *c, korb_value *slots, korb_value sv, uint32_t line);   /* builtins/string.c */
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);
@@ -1204,6 +1205,7 @@ void korb_desc_inspect(CTX *c, korb_value v, char *buf, size_t sz);
 RESULT korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v);
 RESULT korb_raise_sym_enc(CTX *c, korb_value *slots, korb_value str);   /* EncodingError: a malformed name String */
 RESULT korb_raise_no_int(CTX *c, korb_value *slots, korb_value v);
+RESULT korb_raise_complex_conv(CTX *c, korb_value *slots, korb_value v, const char *to);
 RESULT korb_struct_kw_rekey(CTX *c, korb_value *s, korb_value *hslot, korb_ref obj, uint32_t line);
 /* Loop preemption: cheap probe + the actual yield (builtins/thread.c). */
 bool   korb_loop_wants_yield(const CTX *c);

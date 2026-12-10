@@ -486,19 +486,29 @@ static RESULT korb_fiber_pack(CTX *c, korb_value *slots, korb_slice a, bool bloc
     return RESULT_OK(slots[0]);
 }
 
+/* The root fiber is below us on the C stack: "resuming" if the chain down to it is all #resume, else it #transfer-ed away. */
+static const char *korb_fiber_root_away_msg(const CTX *c) {
+    const KorbFiberRep *k = c->vm->running_fiber;
+    while (k != NULL && k->resumer != NULL) k = k->resumer;
+    return (k != NULL && k->transferred) ? "attempt to resume a transferring fiber" : "attempt to resume a resuming fiber";
+}
+
 /* Fiber#resume([v]) — switch into the fiber; returns the value it yields (or its
  * block's result when it finishes). */
 static RESULT
 korb_m_fiber_resume(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     if (UNLIKELY(rep->fstate == 3)) return korb_raise_fiber_error(c, slots, "attempt to resume a terminated fiber");
     if (UNLIKELY(rep->fstate == 1))   /* 自分自身か、resume 連鎖の祖先か */
         return korb_raise_fiber_error(c, slots,
             (rep == c->vm->running_fiber || (c->vm->running_fiber == NULL && rep == c->vm->root_fiber))
-            ? "attempt to resume the current fiber" : "attempt to resume a resuming fiber");
+            ? "attempt to resume the current fiber"
+            : rep == c->vm->root_fiber ? korb_fiber_root_away_msg(c)
+            : rep->transferred ? "attempt to resume a resuming fiber" : "attempt to resume a resumed fiber (double resume)");
     if (UNLIKELY(rep->transferred))   /* CRuby: a transferred fiber is not resumable (fiber_resume_kw) */
         return korb_raise_fiber_error(c, slots, "attempt to resume a transferring fiber");
     if (rep->fstate == 0) rep->start_splat = KORB_SLICE_LEN(a) == 0 ? 2 : KORB_SLICE_LEN(a) > 1;   /* the block takes them as its arguments */
@@ -522,6 +532,7 @@ static RESULT
 korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
     KorbFiberRep *const self_rep = c->vm->running_fiber;
@@ -547,7 +558,7 @@ korb_m_fiber_transfer(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
         c->vm->xfer_to = rep;
         return korb_fiber_suspend(c, slots + 1, self_rep);
     }
-    if (UNLIKELY(rep->fstate == 3)) return korb_raise_fiber_error(c, slots, "attempt to resume a terminated fiber");
+    if (UNLIKELY(rep->fstate == 3)) return korb_raise_fiber_error(c, slots, "dead fiber called");
     if (UNLIKELY(rep->fstate == 2 && !rep->transferred))
         return korb_raise_fiber_error(c, slots, "attempt to transfer to a yielding fiber");
     rep->transferred = 1;
@@ -576,6 +587,9 @@ korb_m_fiber_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     (void)a;
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
+    if (rep->killed) return RESULT_OK(KORB_FALSE);   /* CRuby: a second kill is false, whatever state the fiber is in */
+    rep->killed = 1;
     if (rep->fstate == 0 || rep->fstate == 3) { rep->fstate = 3; korb_fiber_release(c->vm, rep); return RESULT_OK(KORB_REF_GET(self)); }   /* never ran: nothing is on its stacks */
     if (UNLIKELY(rep == c->vm->running_fiber))
         return RESULT_RAISE_(korb_fiber_kill_sentinel(c));   /* killing myself: unwind here */
@@ -604,14 +618,15 @@ static RESULT
 korb_m_fiber_raise(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(korb_fiber_foreign(c, rep)))
         return korb_raise_fiber_error(c, slots, "fiber called across threads");
+    const RESULT r = korb_exc_build_with_cause(c, slots, a);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;            /* argument error → caller (before the state checks, as CRuby) */
     if (UNLIKELY(rep->fstate == 0))
         return korb_raise_fiber_error(c, slots, "cannot raise exception on unborn fiber");
     if (UNLIKELY(rep->fstate == 3))
         return korb_raise_fiber_error(c, slots, "attempt to resume a terminated fiber");
-    const RESULT r = korb_exc_build_with_cause(c, slots, a);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;            /* argument error → caller */
     /* fstate 1 is the current fiber or, since koruby keeps resume on the C stack,
      * one of its resume-chain ancestors.  Raising into an ancestor is what
      * Kernel#raise here already does: the exception unwinds out to it. */
@@ -700,23 +715,48 @@ static RESULT korb_fiber_storage_of(CTX *c, korb_value *slots, KorbFiberRep *rep
     }
     return RESULT_OK(rep->storage);
 }
-/* A storage Hash must be a non-frozen Hash with Symbol keys (CRuby). */
+/* A storage Hash must be a non-frozen Hash with Symbol keys (CRuby); `true` (inherit) is accepted here and rejected by Fiber#storage=. */
 RESULT korb_fiber_check_storage(CTX *c, korb_value *slots, korb_value h) {
-    if (h == KORB_NIL) return RESULT_OK(KORB_NIL);
+    if (h == KORB_NIL || h == KORB_TRUE) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(!KORB_HASH_P(h)))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "storage must be a hash");
     if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)h)->flags & KORB_FL_FROZEN))
-        return korb_raise_frozen(c, slots, h);
+        return korb_raise(c, slots, KORB_E_FROZEN, 0, "storage must not be frozen");
     const KorbHash *const hh = VAL2HASH(h);
     for (uint32_t i = 0; i < hh->len; i++)
         if (UNLIKELY(!SYMBOL_P(korb_hash_pairs(hh)[2 * i])))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "storage keys must be symbols");
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Symbol)", korb_coerce_name(c, korb_hash_pairs(hh)[2 * i]));
+    return RESULT_OK(KORB_NIL);
+}
+/* Fiber.new(storage: sv) / Fiber#initialize: nil = empty (no inheritance), true = keep the inherited copy, a Hash = its (shallow) copy. */
+RESULT korb_fiber_apply_storage(CTX *c, korb_value *slots, korb_value fib, korb_value sv) {
+    slots[0] = fib;                                     /* park across the dup */
+    CHECK(korb_fiber_check_storage(c, slots + 1, sv));
+    if (sv == KORB_TRUE) return RESULT_OK(slots[0]);
+    if (sv != KORB_NIL) {
+        slots[1] = sv;                                  /* receiver for #dup (cursor slots+2) */
+        const RESULT dr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "dup", 3), 0, 0);
+        if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+        sv = dr.value;
+    }
+    VAL2FIBER(slots[0])->rep->storage = sv;
+    return RESULT_OK(slots[0]);
+}
+/* Fiber.new(blocking:, storage:) takes no other keyword. */
+RESULT korb_fiber_check_opts(CTX *c, korb_value *slots, korb_value opts) {
+    const KorbHash *const kh = VAL2HASH(opts);
+    for (uint32_t k = 0; k < kh->len; k++) {
+        const korb_value kk = korb_hash_pairs(kh)[2 * k];
+        if (kk != ID2SYM(korb_intern_lit(c->vm, "storage", 7)) && kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
+    }
     return RESULT_OK(KORB_NIL);
 }
 /* Fiber#storage / #storage= */
 static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (UNLIKELY(rep != korb_fiber_cur_rep(c, slots)))      /* only its own fiber may read it (CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                           "Fiber storage can only be accessed from the Fiber it belongs to");
@@ -726,28 +766,33 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
 static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     korb_value sv = KORB_NIL;
+    bool has_sv = false;
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         for (uint32_t k = 0; k < kh->len; k++) {
             const korb_value kk = korb_hash_pairs(kh)[2 * k];
-            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) sv = korb_hash_pairs(kh)[2 * k + 1];
+            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) { sv = korb_hash_pairs(kh)[2 * k + 1]; has_sv = true; }
             else if (kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s%s", SYMBOL_P(kk) ? ":" : "", SYMBOL_P(kk) ? korb_sym_name(c->vm, SYM2ID(kk)) : korb_type_name(kk));
         }
         n--;
     }
     if (UNLIKELY(n > 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
-    if (sv != KORB_NIL) {
-        CHECK(korb_fiber_check_storage(c, slots, sv));
-        VAL2FIBER(KORB_REF_GET(self))->rep->storage = sv;
+    if (has_sv) {
+        slots[1] = sv;
+        CHECK(korb_fiber_apply_storage(c, slots + 1, KORB_REF_GET(self), sv));
     }
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
-    CHECK(korb_fiber_check_storage(c, slots, h));
-    VAL2FIBER(KORB_REF_GET(self))->rep->storage = KORB_SLICE_GET(a, 0);
-    return RESULT_OK(KORB_SLICE_GET(a, 0));
+    if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
+    if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep != korb_fiber_cur_rep(c, slots)))   /* only its own fiber may set it (CRuby) */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "Fiber storage can only be accessed from the Fiber it belongs to");
+    if (UNLIKELY(h == KORB_TRUE)) return korb_raise(c, slots, KORB_E_TYPE, 0, "storage must be a hash");
+    slots[0] = h;
+    CHECK(korb_fiber_apply_storage(c, slots + 1, KORB_REF_GET(self), h));
+    return RESULT_OK(slots[0]);
 }
 /* Fiber[key] / Fiber[key] = value — the RUNNING fiber's storage. */
 static RESULT korb_fiber_storage_key(CTX *c, korb_value *slots, korb_value k, korb_value *out) {
@@ -818,8 +863,9 @@ static RESULT korb_m_fiber_s_blocking_p(CTX *c, korb_value *slots, korb_ref self
     return RESULT_OK((rep == NULL || rep->blocking) ? LONG2FIX(1) : KORB_FALSE);
 }
 static RESULT korb_m_fiber_blocking_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c; (void)slots; (void)a;
+    (void)a;
     const KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     /* the root fiber has no body: it is always blocking */
     return RESULT_OK((rep->body == NULL || rep->blocking) ? KORB_TRUE : KORB_FALSE);
 }
@@ -827,7 +873,8 @@ static RESULT korb_m_fiber_blocking_p(CTX *c, korb_value *slots, korb_ref self, 
 static RESULT
 korb_m_fiber_alive(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
-    (void)c; (void)slots; (void)a;
+    (void)a;
+    if (UNLIKELY(VAL2FIBER(KORB_REF_GET(self))->rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     return RESULT_OK(VAL2FIBER(KORB_REF_GET(self))->rep->fstate != 3 ? KORB_TRUE : KORB_FALSE);
 }
 
@@ -839,6 +886,7 @@ korb_m_fiber_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)a;
     const korb_value fv = KORB_REF_GET(self);
     const KorbFiberRep *const rep = VAL2FIBER(fv)->rep;
+    if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
     static const char *const st[4] = { "created", "resumed", "suspended", "terminated" };
     char loc[256] = "";
     uint32_t fsym = 0, line = 0;
@@ -846,8 +894,9 @@ korb_m_fiber_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     if (fsym != 0 || (rep->body != NULL && korb_get_srcloc(c->vm, rep->body, &fsym, &line)))   /* a root fiber has none: no location */
         snprintf(loc, sizeof loc, " %s:%u", korb_sym_name(c->vm, fsym), line);
     char buf[320];
+    const bool cur = rep == c->vm->running_fiber || (c->vm->running_fiber == NULL && rep == c->vm->root_fiber);
     const int n = snprintf(buf, sizeof buf, "#<Fiber:0x%016zx%s (%s)>",
-                           (size_t)(uintptr_t)rep, loc, st[rep->fstate & 3]);   /* the rep does not move (the object may) */
+                           (size_t)(uintptr_t)rep, loc, (rep->fstate == 1 && !cur) ? "suspended by resuming" : st[rep->fstate & 3]);   /* an ancestor in the resume chain */   /* the rep does not move (the object may) */
     return korb_str_new(c, slots, buf, (uint32_t)(n < 0 ? 0 : (n < (int)sizeof buf ? n : (int)sizeof buf - 1)));
 }
 
@@ -896,6 +945,8 @@ korb_m_fiber_yield(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     (void)self;
     KorbFiberRep *const rep = c->vm->running_fiber;
     if (UNLIKELY(rep == NULL))
+        return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
+    if (UNLIKELY(rep->transferred))                    /* entered by #transfer: no resumer to yield to (CRuby) */
         return korb_raise_fiber_error(c, slots, "attempt to yield on a not resumed fiber");
     rep->transfer = UNWRAP(korb_fiber_pack(c, slots, a, false));   /* several values → an Array */
     return korb_fiber_suspend(c, slots, rep);

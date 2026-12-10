@@ -1122,6 +1122,11 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
         return korb_raise(c, slots, KORB_E_TYPE, 0, "initialize_copy should take same class object");
     return RESULT_OK(sv);
 }
+/* Range#initialize_copy: unlike Kernel's, a frozen receiver raises even for `initialize_copy(self)` (CRuby range_modify). */
+static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    return korb_m_obj_initialize_copy(c, slots, self, a);
+}
 /* Object#define_singleton_method(name, &block|proc) — define_method on self's
  * singleton class. */
 static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1203,14 +1208,14 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
     slots[0] = sv;                                                               /* root self */
-    slots[1] = UNWRAP(korb_obj_singleton(c, slots + 2, sv));                      /* singleton (rooted) */
-    const uint32_t extended = korb_intern_lit(c->vm, "extended", 8);
-    const uint32_t extend_object = korb_intern_lit(c->vm, "extend_object", 13);
-    for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {                           /* all checked before any is mixed in */
+    for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {                           /* all checked before any is mixed in, and before the singleton (1.extend(1) is this TypeError) */
         const korb_value mv = KORB_SLICE_GET(a, i);
         if (UNLIKELY(!KORB_CLASS_P(mv) || !VAL2CLASS(mv)->is_module))
             return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)", korb_coerce_name(c, mv));
     }
+    slots[1] = UNWRAP(korb_obj_singleton(c, slots + 2, sv));                      /* singleton (rooted) */
+    const uint32_t extended = korb_intern_lit(c->vm, "extended", 8);
+    const uint32_t extend_object = korb_intern_lit(c->vm, "extend_object", 13);
     for (uint32_t i = KORB_SLICE_LEN(a); i-- > 0;) {                            /* last first: extend(A, B) puts A nearest (CRuby) */
         slots[2] = KORB_SLICE_GET(a, i);
         if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(korb_refinement_target(c->vm, slots[2])))

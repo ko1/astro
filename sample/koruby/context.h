@@ -645,6 +645,7 @@ typedef struct KorbFiberRep {
     uint8_t transferred;             /* entered via #transfer — #resume is then a FiberError */
     uint8_t start_splat;             /* the first resume passed several values (`transfer` is their Array); 2 = none */
     uint8_t killing;                 /* Fiber#kill: unwind the fiber at its suspension point */
+    uint8_t killed;                  /* Fiber#kill was called once (a second call returns false) */
     uint8_t blocking;                /* Fiber.new(blocking: true) — #blocking? and Fiber.blocking? */
     uint8_t fork_root;               /* a fork's child was made in it: it is that process's root, its end ends the process */
     uint8_t gc_seen;                 /* this GC reached its Fiber object and went through its edges (korb_fiber_ephemerons) */
@@ -1629,6 +1630,7 @@ struct korb_vm {
      * ancestry.  Reassigning an existing constant does not move its index, so it
      * does not need one. */
     uint64_t const_serial;
+    korb_value puts_fwd_out;      /* transient: the $stdout whose own #puts Kernel#puts is running (its `super` must write) */
     korb_value super_new_skip;    /* transient: the singleton whose `def self.new` is
                               * super-ing right now — korb_send_impl skips that
                               * override once so the default allocator runs.
@@ -2589,6 +2591,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->orphans[_oi]->cvar_cref); \
     }                                                                        \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->super_new_skip);         \
+    ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->puts_fwd_out);           \
     ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->kernel_mod);            \
     if ((c)->vm->cfunc_sigs != 0)                                            \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &(c)->vm->cfunc_sigs);         \

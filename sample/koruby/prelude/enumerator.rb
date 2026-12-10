@@ -297,7 +297,9 @@ class Enumerator
   # A copy runs its own external iteration: the Fiber and the value it has
   # buffered belong to the original (CRuby resets them in initialize_copy).
   def initialize_copy(other)
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen? && !other.equal?(self)
+    return self if other.equal?(self)   # rb_obj_init_copy
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise TypeError, "initialize_copy should take same class object" unless other.class == self.class
     raise TypeError, "can't copy execution context" if other.instance_variable_defined?(:@__ext_fiber) && other.instance_variable_get(:@__ext_fiber)&.alive?
     # the C external iteration (eager / cycle): started by next or peek, live until its StopIteration (CRuby's fiber)
     if other.__send__(:__c_ext?) && (other.__send__(:__enum_started?) || other.instance_variable_get(:@__c_peeked)) &&
@@ -382,7 +384,7 @@ class Enumerator
     end
     if @__ext_buf.nil?
       e = StopIteration.new("iteration reached an end")
-      e.instance_variable_set(:@result, @__ext_result)
+      e.instance_variable_set(:@__result, @__ext_result)
       first = @__stop_exc                  # the first one is the cause of the later ones (CRuby's stop_exc)
       raise e, cause: first if first
       @__stop_exc = e
@@ -693,7 +695,7 @@ class Enumerator::Lazy
       cur = nil
       src.each do |*__vs|
         x = __vs.size <= 1 ? __vs[0] : __vs
-        hit = b ? b.call(x) : pat[0] === x
+        hit = b ? b.call(x) : (pat[0].nil? ? nil.call(x) : pat[0] === x)   # CRuby treats a nil pattern as "no pattern" and calls the (absent) block
         if cur.nil? then cur = [x]
         elsif hit then y << cur; cur = [x]
         else cur << x
@@ -843,7 +845,7 @@ class Enumerator::Lazy
     src = self
     sz = lambda do                              # CRuby's enum_cycle_size
       unless n.nil?                             # NUM2LONG(n) comes before the size
-        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless n.respond_to?(:to_int)
         m = n.to_int
       end
       s = src.size
@@ -907,7 +909,7 @@ class Enumerator
     return 0 if off.nil?
     return off if off.is_a?(Integer)
     return off.to_i if off.is_a?(Float)
-    raise TypeError, "no implicit conversion of #{off.class} into Integer" unless off.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(off)} into Integer" unless off.respond_to?(:to_int)
     n = off.to_int
     unless n.is_a?(Integer)
       raise TypeError, "can't convert #{off.class} into Integer (#{off.class}#to_int gives #{n.nil? || n == true || n == false ? n.inspect : n.class})"
@@ -1046,6 +1048,7 @@ class Enumerator::ArithmeticSequence
   def peek = __ext_enum.peek
   def next_values = __ext_enum.next_values
   def peek_values = __ext_enum.peek_values
+  def feed(value) = __ext_enum.feed(value)
   def rewind = (@__ext_enum = nil; self)   # not Enumerator#rewind: that rewinds its source = self
   private def __ext_enum = (@__ext_enum ||= to_enum(:each))
 
@@ -1135,6 +1138,10 @@ class Array
 end
 
 class Enumerator::Chain
+  undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
+end
+
+class Enumerator::Product
   undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
 end
 

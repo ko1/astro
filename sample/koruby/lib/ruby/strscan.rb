@@ -314,7 +314,7 @@ class StringScanner
   def __aref_rb(i)
     return nil unless @md
     unless i.is_a?(Integer) || i.is_a?(String) || i.is_a?(Symbol)
-      raise TypeError, "no implicit conversion of #{i.class} into Integer" unless i.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(i)} into Integer" unless i.respond_to?(:to_int)
       i = i.to_int
     end
     if @md.is_a?(String)
@@ -420,7 +420,7 @@ class StringScanner
 
   # << / concat — append to the scanned string (position untouched).
   def concat(str)
-    raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(str)} into String" unless str.is_a?(String)
     @string << str                                     # the caller's String grows too (FrozenError if frozen)
     self
   end

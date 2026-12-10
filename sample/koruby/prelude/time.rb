@@ -6,7 +6,7 @@ class Time
   private def __time_ndigits(nd)
     nd = 0 if nd.nil?
     unless nd.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{nd.class} into Integer" unless nd.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(nd)} into Integer" unless nd.respond_to?(:to_int)
       nd = nd.to_int
     end
     raise RangeError, "bignum too big to convert into 'long'" if nd.bit_length > 63

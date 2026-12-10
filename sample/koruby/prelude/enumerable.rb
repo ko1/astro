@@ -66,7 +66,7 @@ module Enumerable
   # chain(*others) → an Enumerator over self's elements followed by each other's.
   # (koruby's Enumerator is eager, so this materializes; fine for finite sources.)
   def chain(*others) = Enumerator::Chain.new(self, *others)
-  def flat_map(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); r.concat(v); elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); r.concat(ary); elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{v.class} into Array (#{v.class}#to_ary gives #{ary.class})"; end; else; r << v; end }; r; end
+  def flat_map(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); r.concat(v); elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); r.concat(ary); elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{Kernel.__cname(v)} into Array (#{Kernel.__cname(v)}#to_ary gives #{Kernel.__cname(ary)})"; end; else; r << v; end }; r; end
   def find(ifnone = (no_arg = true; nil), &blk); return (no_arg ? __to_enum_sized(__callee__) : __to_enum_sized(__callee__, ifnone)) unless blk; res = nil; found = false; sp = __fb_spread?(blk); each { |*a| e = a.size <= 1 ? a[0] : a; if (sp ? __fbc(blk, a) : blk.call(e)); res = e; found = true; break; end }; found ? res : (ifnone ? ifnone.call : nil); end
   alias detect find
   def to_a(*args, **kw)
@@ -171,13 +171,26 @@ module Enumerable
   # min/max: (), (n), { cmp }, (n) { cmp }.  n → the n smallest/largest as an Array.
   # Running min/max (not sort-based): honours a degenerate comparator block that
   # keeps the first element (CRuby semantics). The n form returns the n smallest/largest.
-  def min(n = nil, &blk); return __nmin_stream(n, -1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).first(n) if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c < 0; end }; r; end
-  def max(n = nil, &blk); return __nmin_stream(n, 1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).last(n).reverse if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c > 0; end }; r; end
+  def min(n = nil, &blk); n = __nmin_n(n) if n; return __nmin_stream(n, -1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).first(n) if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c < 0; end }; r; end
+  def max(n = nil, &blk); n = __nmin_n(n) if n; return __nmin_stream(n, 1, &blk) if n && blk && is_a?(::Range) && __huge_int_range?; return (blk ? to_a.sort(&blk) : to_a.sort).last(n).reverse if n; r = nil; f = true; __each_el { |x| if f; r = x; f = false; else; c = blk ? blk.call(x, r) : (x <=> r); ::Kernel.__cmperr(x, r) if c.nil?; r = x if c > 0; end }; r; end
   # the 1-element form runs a running min/max so a tie keeps the element that
   # came first out of #each (a sort would hand back the last of the tie group).
   # min(n) / max(n) { cmp } over a huge Integer range: a port of CRuby's enum.c nmin_i / nmin_filter (4n buffer, quickselect), so the
   # comparison order, the survivors among ties and a breaking block all match
   private def __huge_int_range? = self.begin.is_a?(::Integer) && self.end.is_a?(::Integer) && self.end - self.begin > (1 << 20)
+  private def __nmin_n(n)   # rb_nmin_run: NUM2LEN, then the negative check before anything is iterated
+    unless ::Integer === n
+      i = ::Integer.try_convert(n)   # #to_int (a BasicObject has no is_a? / nil?, so no method of n is called here)
+      if i.nil?
+        nm = n.equal?(nil) ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : ::Kernel.instance_method(:class).bind_call(n)
+        raise TypeError, "no implicit conversion of #{nm} into Integer"
+      end
+      n = i
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    n
+  end
   private def __nmin_cmp(blk, a, b)   # rb_cmpint of the block's result
     c = blk.call(a, b)
     ::Kernel.__cmperr(a, b) if c.nil?
@@ -248,8 +261,8 @@ module Enumerable
     buf = buf.sort(&blk)
     rev ? buf.reverse : buf
   end
-  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).first(n)) if n; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
-  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; return (__as_int(n) == 0 ? [] : sort_by(&blk).last(n).reverse) if n; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : sort_by(&blk).first(n); end; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
+  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : sort_by(&blk).last(n).reverse; end; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
   private def __by_extreme_fb(want, blk)
     best = nil; bk = nil; f = true
     each { |*w|
@@ -398,7 +411,7 @@ module Enumerable
     raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     Enumerator.new do |y|
       cur = nil
-      __each_el { |x| t = b ? b.call(x) : (pat[0] === x); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
+      __each_el { |x| t = b ? b.call(x) : (pat[0].nil? ? nil.call(x) : (pat[0] === x)); if t && cur; y << cur; cur = [x]; elsif cur; cur << x; else; cur = [x]; end }
       y << cur if cur
       nil
     end
