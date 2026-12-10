@@ -10,11 +10,11 @@ static RESULT korb_m_flt_uminus(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_flt_rationalize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
-    double f = SELF_FLT;
-    if (UNLIKELY(!isfinite(f)))
-        return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(f) ? "NaN" : (f < 0 ? "-Infinity" : "Infinity"));
+    const double f = SELF_FLT;
     int64_t n, d;
-    if (KORB_SLICE_LEN(a) >= 1) {
+    /* no eps / NaN / Infinity: prelude/numeric.rb follows rational.c exactly (the interval is (2f-1, 2f+1) / 2**(1-n), not a round trip) */
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || !isfinite(f))) goto slow;
+    {
         double eps;
         if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) goto slow;   /* #abs, NaN/Inf eps */
         eps = fabs(eps);
@@ -25,8 +25,6 @@ static RESULT korb_m_flt_rationalize(CTX *c, korb_value *slots, korb_ref self, k
         const double af = neg ? -f : f;
         if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) goto slow;
         if (neg) n = -n;
-    } else {
-        if (!korb_flt_simplest_roundtrip(f, &n, &d)) goto slow;
     }
     return korb_rat_new(c, slots, (korb_sword_t)n, (korb_sword_t)d);
   slow:   /* p/q past int64 (1e-20) or an eps that is no plain real: prelude/numeric.rb follows rational.c */
@@ -42,18 +40,19 @@ static RESULT korb_m_rat_rationalize(CTX *c, korb_value *slots, korb_ref self, k
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(KORB_REF_GET(self));
     double f = 0, eps = 0;
+    int64_t n, d;
+    /* only a Float eps is double arithmetic in CRuby (rat - eps is a Float); Integer / Rational eps is exact: prelude/numeric.rb (rational.c's steps) */
+    if (UNLIKELY(!KORB_FLOAT_P(KORB_SLICE_GET(a, 0)) || !korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) goto slow;
     korb_num_to_d(KORB_REF_GET(self), &f);
-    if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) {   /* nil/#abs/NaN: rational.c's steps in prelude/numeric.rb */
-        slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
-        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1);
-    }
     eps = fabs(eps);
     if (eps == 0.0) return RESULT_OK(KORB_REF_GET(self));
     const bool neg = f < 0.0; const double af = neg ? -f : f;
-    int64_t n, d;
-    if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) return RESULT_OK(KORB_REF_GET(self));
+    if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) goto slow;
     if (neg) n = -n;
     return korb_rat_new(c, slots, (korb_sword_t)n, (korb_sword_t)d);
+  slow:
+    slots[0] = KORB_REF_GET(self); slots[1] = KORB_SLICE_GET(a, 0);
+    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1);
 }
 static RESULT korb_m_flt_numerator(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; if (UNLIKELY(!isfinite(SELF_FLT))) return RESULT_OK(KORB_REF_GET(self));   /* NaN/±Infinity → self (CRuby) */

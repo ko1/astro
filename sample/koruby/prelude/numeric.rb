@@ -244,23 +244,31 @@ class Float
   alias phase arg
   def polar; [abs, arg]; end
   # the C rationalize's slow path (eps not a plain real, NaN/Inf eps, or p/q past int64): CRuby's rational.c steps
+  # float_rationalize: a negative self is rationalized as -self (so -Infinity raises "Infinity") and the numerator negated
   def __rationalize_prec(prec)   # rb_flt_rationalize_with_prec
+    neg = self < 0.0
+    flt = neg ? -self : self
     e = prec.abs
-    a = self - e
-    b = self + e
-    return to_r if a == b
-    __rationalize_internal(a, b)
+    a = flt - e
+    b = flt + e
+    rat = a == b ? flt.to_r : __rationalize_internal(a, b)
+    neg ? -rat : rat
   end
   def __rationalize_noarg        # rb_flt_rationalize
-    fr, n = Math.frexp(self)
+    neg = self < 0.0
+    flt = neg ? -self : self
+    fr, n = Math.frexp(flt)
     f = Math.ldexp(fr, 53).to_i
     n -= 53
-    return Rational(f << n, 1) if f == 0 || n >= 0
-    den = 2**(1 - n)
-    a = 2 * f - 1
-    b = 2 * f + 1
-    return to_r if a == b
-    __rationalize_internal(Rational(a, den), Rational(b, den))
+    if f == 0 || n >= 0
+      rat = Rational(f << n, 1)
+    else
+      den = 2**(1 - n)
+      a = 2 * f - 1
+      b = 2 * f + 1
+      rat = a == b ? flt.to_r : __rationalize_internal(Rational(a, den), Rational(b, den))
+    end
+    neg ? -rat : rat
   end
   private :__rationalize_prec, :__rationalize_noarg
 end
