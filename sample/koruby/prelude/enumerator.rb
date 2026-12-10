@@ -207,9 +207,9 @@ class Enumerator
   # f(nil).  The block may raise StopIteration to terminate.
   def self.produce(*args, **opts, &block)
     raise ArgumentError, "no block given" unless block
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1   # rb_scan_args "01"
     size = opts.key?(:size) ? opts.delete(:size) : Float::INFINITY
     raise ArgumentError, "unknown keyword#{'s' if opts.size > 1}: #{opts.keys.map(&:inspect).join(', ')}" unless opts.empty?
-    raise ArgumentError, "wrong number of arguments" if args.size > 1
     Enumerator.new(size) do |y|
       begin   # CRuby rescues StopIteration around the whole body, including the first block.call
         cur = args.empty? ? block.call(nil) : args[0]
@@ -618,7 +618,8 @@ class Enumerator::Lazy
   end
   def grep(pattern, &blk) = super(pattern, &blk)
   def grep_v(pattern, &blk) = super(pattern, &blk)
-  def force(*args) = __force(*args)
+  def force = __force   # Lazy#to_a / #force take no arguments (CRuby lazy_to_a, arity 0)
+  def to_a = __force
   def lazy = self
 
   # Operations koruby's C op-chain does not model are built as generator-backed

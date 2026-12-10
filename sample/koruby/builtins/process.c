@@ -1607,7 +1607,10 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     uint32_t lo = 0, hi = KORB_SLICE_LEN(a);
     if (hi > 0 && KORB_HASH_P(KORB_SLICE_GET(a, 0))) lo = 1;
     if (hi > lo && KORB_HASH_P(KORB_SLICE_GET(a, hi - 1))) hi--;
-    if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", hi - lo);
+    if (UNLIKELY(hi <= lo || hi - lo > 2)) {             /* rb_io_s_popen: rb_error_arity(argc + ex, 1 + ex, 2 + ex), ex = a trailing options Hash */
+        const uint32_t ex = hi < KORB_SLICE_LEN(a) ? 1u : 0u;
+        return korb_raise_argc(c, slots, hi - lo + ex, 1 + ex, 2 + ex);
+    }
     char mode[16] = "r";
     char modestr[64] = "";                               /* "r:ext:int" in full: the prelude resolves the encodings */
     if (hi - lo >= 2) {
