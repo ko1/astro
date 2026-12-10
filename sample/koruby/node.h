@@ -1480,6 +1480,7 @@ static inline void korb_flink_stage_at(CTX *c, const korb_value *const base, con
  * is 8-aligned).  A method frame's identity is its method entry — the cell the
  * caller already fills to hand the callee over. */
 #define KORB_FID_METHOD 1u   /* korb_method * | 1 */
+#define KORB_FID_UNWOUND 2u  /* a dead frame's: its site's line is on the backtrace already (korb_selfsend_entry_slow) */
 #define KORB_FID_BLOCK  3u   /* node_entry NODE * | 3 */
 #define KORB_FID_MAIN   5u   /* a file's top-level frame: (file sym << 32) | (locals << 4) | (required << 3) | tag */
 #define KORB_FID_CFUNC  7u   /* a C method running a block: korb_method * | 7.  Its "frame" is the argument
@@ -1552,6 +1553,7 @@ RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t 
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
 RESULT korb_dm_entry_slow(CTX *c, NODE *n, korb_value *slots);   /* EXPERIMENT DMSD: node_dm_entry's rare entry (korb_send.c) */
 RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm_saved, RESULT r);   /* ... and its slow exit */
+RESULT korb_selfsend_entry_run(CTX *c, korb_value *slots, uint32_t argc, uint32_t mid);   /* node_selfsend_entry's body (korb_send.c) */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
