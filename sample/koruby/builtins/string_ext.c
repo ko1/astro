@@ -1345,7 +1345,7 @@ static RESULT korb_m_str_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t ncp = korb_str_bchars(c, KORB_REF_GET(self), s->len);
     korb_sword_t pos = idx >= 0 ? idx : (korb_sword_t)ncp + idx + 1;
-    if (UNLIKELY(pos < 0 || pos > (korb_sword_t)ncp)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)idx);
+    if (UNLIKELY(pos < 0 || pos > (korb_sword_t)ncp)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)(idx < 0 ? idx + 1 : idx));   /* CRuby reports the pos++ of a negative index */
     uint32_t boff = korb_str_cbyte(c, KORB_REF_GET(self), pos);
     uint32_t inn = VAL2STR(slots[1])->len, newlen = s->len + inn;
     char *out = malloc(newlen ? newlen : 1);
