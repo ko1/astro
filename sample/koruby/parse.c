@@ -4528,6 +4528,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     /* Every method body is its own AOT entry: call sites reach it through
      * body->head.dispatcher at runtime (specializer can't fold that). */
     code_repo_add(korb_sym_name(tc->c->vm, mid), body, true);
+    korb_prof_def_body(tc->c->vm, body, frame_size);   /* §13.7 */
     /* the simple entry is its own AOT root (call sites dispatch it via
      * ic->dispatch).  The body stays registered too: refinements can demote
      * is_simple at run time, and korb_invoke_method then dispatches the body

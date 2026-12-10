@@ -29770,6 +29770,25 @@ korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb_ivgcache *
 /* the walk behind korb_eq_needs_send (context.h): one out-of-line copy for the binary and every SD */
 __attribute__((noinline)) bool korb_eq_needs_send_slow(korb_value v) { return korb_eq_needs_send_d(v, 0); }
 
+/* profile_spec 13.7, a LEAD site's miss: the body again from its start in the interp, the value leaves as `return v` */
+__attribute__((noinline)) RESULT
+korb_selfck_redo(CTX *c, korb_value *slots, int32_t self_off, const void *home)
+{
+    NODE *root;
+    uint32_t locals_cnt;
+    if (UNLIKELY(!korb_prof_sck_root(c->vm->prof, home, &root, &locals_cnt))) {
+        fprintf(stderr, "koruby: self check: a LEAD site without its body\n");
+        abort();
+    }
+    korb_value *const selfp = &slots[self_off];   /* base[-1] */
+    const korb_value *const outer = c->sck_redo;
+    c->sck_redo = selfp;
+    const RESULT r = (*root->head.kind->default_dispatcher)(c, root, selfp + 1 + locals_cnt);
+    c->sck_redo = outer;
+    if (r.state != KORB_NORMAL) return r;
+    c->return_target = NULL;
+    return RESULT_RETURN_(r.value);
+}
 /* node_ivar_set past its hit and cached transition (sdi22): korb_ivar_set + cache refill, a class's own @ivar, side
  * storage, frozen immediates.  One copy for every site; `selfp` is the site's self slot (rooted). */
 __attribute__((noinline)) RESULT

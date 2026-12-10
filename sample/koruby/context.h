@@ -1983,6 +1983,7 @@ struct korb_vm {
     struct korb_bonsai_site *bonsai_sites;
 #endif
     struct korb_prof *prof;   /* KORUBY_PROFILE (korb_prof.c), NULL = off */
+    struct korb_sck_map *sck_defs;   /* def bodies and their frame sizes (korb_prof.c, profile_spec 13.7) */
     struct korb_lazy_bind *lazy;   /* KORUBY_BIND=lazy (main.c): bodies that bind SD_<H> at their first run, NULL = eager */
     char *prof_app;           /* the app's P (korb_prof_app_dest), fixed before the program runs; NULL = none */
     uint64_t prof_app_key;    /* the main script's real path, hashed at the same time */
@@ -2286,6 +2287,9 @@ struct CTX_struct {
      * It is a transient stack pointer: set the instant a return is raised and
      * cleared when consumed; never read across a GC. */
     korb_value *return_target;
+    /* korb_selfck_redo: the self cell of the frame whose body is being rerun in the interp (its LEAD site takes the
+     * ordinary miss there); written on that miss path only */
+    const korb_value *sck_redo;
     /* The method entry whose define_method body is running, so a `super` inside
      * that body can find the name and owner it was defined under (a block frame
      * carries no method entry).  Saved/restored around the body call. */
