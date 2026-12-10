@@ -13556,6 +13556,7 @@ korb_type_name(korb_value v)
       case KORB_OBJ_REGEXP:    return "Regexp";
       case KORB_OBJ_FIBER:     return "Fiber";
       case KORB_OBJ_THREAD:    return "Thread";
+      case KORB_OBJ_METHOD:    return VAL2METH(v)->unbound ? "UnboundMethod" : "Method";
       case KORB_OBJ_MUTEX:     return "Thread::Mutex";
       case KORB_OBJ_CONDVAR:   return "Thread::ConditionVariable";
     }

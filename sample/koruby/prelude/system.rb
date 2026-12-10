@@ -243,7 +243,7 @@ class SizedQueue < Queue
     raise TypeError, "no implicit conversion of nil into Integer" if v.nil?
     v = v.to_i if v.is_a?(Float)
     unless v.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{v.class} into Integer" unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer" unless v.respond_to?(:to_int)
       c = v
       v = v.to_int
       raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{v.class})" unless v.is_a?(Integer)
@@ -667,7 +667,7 @@ module Process
       raise ArgumentError, "can't find user for #{v}" unless pw
       return pw.uid
     end
-    raise TypeError, "no implicit conversion of #{v.class} into Integer"
+    raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer"
   end
   def self.__gid_arg(v)
     return v if v.is_a?(Integer)
@@ -677,7 +677,7 @@ module Process
       raise ArgumentError, "can't find group for #{v}" unless gr
       return gr.gid
     end
-    raise TypeError, "no implicit conversion of #{v.class} into Integer"
+    raise TypeError, "no implicit conversion of #{v.nil? ? "nil" : v.equal?(true) ? "true" : v.equal?(false) ? "false" : v.class} into Integer"
   end
   def self.uid=(v);  __set_id(0, __uid_arg(v)); end
   def self.euid=(v); __set_id(1, __uid_arg(v)); end
@@ -1418,7 +1418,7 @@ class ARGFClass
   # `$. = n` in a program (parse.c): $. and the global ARGF's count (CRuby's argf_lineno_setter)
   def __dot_set(n)
     i = Integer.try_convert(n)                      # NUM2INT: a Float truncates, else #to_int
-    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer" if i.nil?
+    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" if i.nil?
     raise RangeError, "bignum too big to convert into 'long'" if i >= 2**63 || i < -2**63
     raise RangeError, "integer #{i} too big to convert to 'int'" if i > 2**31 - 1
     raise RangeError, "integer #{i} too small to convert to 'int'" if i < -2**31
@@ -2528,7 +2528,16 @@ class File
       end
     end
 
-    def empty?(path) = IO === path ? path.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
+    # rb_stat's rb_check_io: an object with #to_io must answer an IO, else "can't convert X into IO (X#to_io gives Y)"; nil = not IO-like (a path)
+    private def __chk_io(o)
+      return o if IO === o
+      return nil if o.is_a?(String) || !o.respond_to?(:to_io, true)
+      r = o.to_io
+      return nil if r.nil?
+      raise TypeError, "can't convert #{o.class} into IO (#{o.class}#to_io gives #{r.class})" unless IO === r
+      r
+    end
+    def empty?(path) = (io = __chk_io(path)) ? io.stat.zero? : __process_test("z".ord, File.path(path), nil)   # an IO is fstat'ed (CRuby)
     alias_method :zero?, :empty?      # CRuby: File.zero? IS File.empty?
     def identical?(a, b)
       if a.is_a?(IO) || b.is_a?(IO)         # an open file is fstat'ed: it may have been renamed (Logger's shift)
@@ -2540,14 +2549,14 @@ class File
     rescue Errno::ENOENT, SystemCallError
       false
     end
-    def pipe?(path)      = IO === path ? path.stat.pipe?     : __process_test("p".ord, File.path(path), nil)
-    def socket?(path)    = IO === path ? path.stat.socket?   : __process_test("S".ord, File.path(path), nil)
-    def blockdev?(path)  = IO === path ? path.stat.blockdev? : __process_test("b".ord, File.path(path), nil)
-    def chardev?(path)   = IO === path ? path.stat.chardev?  : __process_test("c".ord, File.path(path), nil)
-    def sticky?(path)    = IO === path ? path.stat.sticky?   : __process_test("k".ord, File.path(path), nil)
-    def setuid?(path)    = IO === path ? path.stat.setuid?   : __process_test("u".ord, File.path(path), nil)
-    def setgid?(path)    = IO === path ? path.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
-    def owned?(path)     = IO === path ? path.stat.owned?    : __process_test("o".ord, File.path(path), nil)
+    def pipe?(path)      = (io = __chk_io(path)) ? io.stat.pipe?     : __process_test("p".ord, File.path(path), nil)
+    def socket?(path)    = (io = __chk_io(path)) ? io.stat.socket?   : __process_test("S".ord, File.path(path), nil)
+    def blockdev?(path)  = (io = __chk_io(path)) ? io.stat.blockdev? : __process_test("b".ord, File.path(path), nil)
+    def chardev?(path)   = (io = __chk_io(path)) ? io.stat.chardev?  : __process_test("c".ord, File.path(path), nil)
+    def sticky?(path)    = (io = __chk_io(path)) ? io.stat.sticky?   : __process_test("k".ord, File.path(path), nil)
+    def setuid?(path)    = (io = __chk_io(path)) ? io.stat.setuid?   : __process_test("u".ord, File.path(path), nil)
+    def setgid?(path)    = (io = __chk_io(path)) ? io.stat.setgid?   : __process_test("g".ord, File.path(path), nil)
+    def owned?(path)     = (io = __chk_io(path)) ? io.stat.owned?    : __process_test("o".ord, File.path(path), nil)
     # any of the process's groups (File::Stat#grpowned? knows the supplementary ones)
     def grpowned?(path)  = ((IO === path ? path.stat : File.stat(File.path(path))).grpowned? rescue false)
     # The _real? family uses real (not effective) ids; with no setuid in play
