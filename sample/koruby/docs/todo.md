@@ -437,6 +437,7 @@
 
 ## 例外・backtrace・警告
 
+- [ ] [P3][S] 受け手なしの `send(1, 1)` / `send(nil)` の TypeError の backtrace の先頭の行が 0（2026-12-10、pgo-strong f2 が見つけた。master の binary でも同じ）。CRuby は呼んだ行（例 34）。korb_runtime.c の名前が Symbol / String でないときの raise が行 0 を渡している。fixture は t/hand/pgo_selfsend_warm_1210.rb（その 2 件は class と文言だけを比べている）。
 - [x] 2026-12-06 [P3][S] `defined?($=)`・`defined?($-d)`・`defined?($>)` が koruby は nil（CRuby は "global-variable"。`$-0` は一致）。t/hand/gvar_special_1122b.rb の最後の p（2026-12-06 fix312 で確認、2cfa4e0b0 でも同じ）。 → fix313: node_defined の gvar は組み込みの名前（global_variables の表、別名の先も）なら "global-variable"（korb_gvar_builtin_p）
 - [ ] [P3][S] 別名を通した `$-W` の読み出しが nil（CRuby は $VERBOSE から 0/1/2）。直接の `$-W` は parse.c の専用ノードで正しい。t/hand/cov_galias164_1130.rb の `[:read0, "$-W"]` ほか（2026-12-06 fix313 で確認、以前から）。
 - [ ] [P3][S] 変換付きの IO（`r:UTF-8:UTF-16LE`）の `getc` が不正なバイトを生の外部エンコーディングで返す（CRuby は InvalidByteSequenceError、`invalid: :replace` なら置換文字）。t/hand/io_readconv_chars_1123i.rb の conv getc bad（以前から）。fix313 で `each_char` は変換付きのとき従来の読み切りの経路に戻した（break 後に残りが読まれない件はその場合だけ未対応）。
