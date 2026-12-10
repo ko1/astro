@@ -3058,12 +3058,13 @@ node_defined_super(CTX *c, NODE *n, korb_value *slots, korb_id mid, int32_t self
 {
     (void)n;
     korb_value entry = slots[dc_off];
-    if (UNLIKELY(mid == c->vm->mid_dm_super)) {       /* define_method body: named at run time */
+    uint32_t m = mid;
+    if (UNLIKELY(m == c->vm->mid_dm_super)) {       /* define_method body: named at run time */
         if (c->dm_entry == NULL) return RESULT_OK(KORB_NIL);
-        mid = c->dm_entry->mid;
+        m = c->dm_entry->mid;
         entry = (korb_value)((uintptr_t)c->dm_entry | 1u);
     }
-    if (korb_super_find(c, mid, entry, slots[self_off], NULL) == NULL) return RESULT_OK(KORB_NIL);
+    if (korb_super_find(c, m, entry, slots[self_off], NULL) == NULL) return RESULT_OK(KORB_NIL);
     return RESULT_OK(korb_defined_str(c, slots, "super"));
 }
 

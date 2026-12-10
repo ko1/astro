@@ -225,11 +225,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
       lazy_ops.each do |op|
         lz = op.typed.lazy
-        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}").sub("\n{\n", "\n{\n#define #{op.name} #{lz[:get]}(#{op.name})\n")
-        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}") && h.include?("#define #{op.name}")
+        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}")
+        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}")
+        # each use of the operand reads the hole; a member of the same name (`e->mid`) is not the operand
+        sig, body = h.split("\n{\n", 2)
+        h = "#{sig}\n{\n#{body.gsub(/(?<!->)(?<![.\w])#{op.name}\b/) { "#{lz[:get]}(#{op.name})" }}"
       end
-      undefs = lazy_ops.map { |op| "#undef #{op.name}" }.join("\n")
-      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#{undefs}\n#endif"
+      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#endif"
     end
 
     # The base suffixes (@ref / @eval_all / @eval_seq / @eval) plus `@count_profile`.
@@ -696,6 +698,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn:      'korb_prof_sym(w, %{f});',
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   'korb_label_sym(fp, vm, %{f});',
           dump:    'fprintf(fp, "%u", %{f});'),
         # %{n} IDs packed as uint32 in a const char * (typedef); allocated with the AST
@@ -731,6 +734,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn:      :none,
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   :none,
           dump:    'fprintf(fp, "%u", %{f});'),
         # the frame link word (context.h, korb_flink_make: line + distance to the enclosing frame); depends on the

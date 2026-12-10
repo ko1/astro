@@ -1336,6 +1336,10 @@ static inline void  korb_ep_set(korb_value *const base, const korb_value v) { ba
 typedef astro_pool_ptr_t korb_flink_ref;
 #define KORB_FLINK_HOLE(k) (P + (k))
 #define KORB_FLINK_GET(r) ((uint64_t)__extension__({ astro_pool_ptr_t const P = (r); HOLE_U64(0); }))
+/* the same for korb_id / korb_line: mostly the miss side's argument (an ivar's name, a raise's line) */
+typedef astro_pool_ptr_t korb_u32_ref;
+#define KORB_U32_HOLE(k) (P + (k))
+#define KORB_U32_GET(r) ((uint32_t)__extension__({ astro_pool_ptr_t const P = (r); HOLE_U32(0); }))
 #endif
 
 /* ---------------------------------------------------------------------------
