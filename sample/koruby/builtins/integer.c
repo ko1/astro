@@ -518,7 +518,7 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
     double s; korb_num_to_d(sv, &s);                      /* self may be a Bignum */
     double o;
     if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
-        if (KORB_OBJECT_P(bv)) {
+        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv)) {
             bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "fdiv", 0, &h);
             if (!h) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
             if (UNLIKELY(cr.state != KORB_NORMAL) || KORB_FLOAT_P(cr.value)) return cr;
@@ -560,7 +560,7 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
         korb_mp_clear(za); korb_mp_clear(zp); korb_mp_clear(zq); korb_mp_clear(prod); korb_mp_clear(res);
         return out;
     }
-    if (KORB_OBJECT_P(bv)) {                           /* CRuby's -div(0 - other): the coerce protocol */
+    if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv)) {                           /* CRuby's -div(0 - other): the coerce protocol */
         slots[0] = LONG2FIX(0); slots[1] = bv;
         slots[1] = UNWRAP(korb_send(c, slots + 2, korb_intern_lit(c->vm, "-", 1), 0, 1));
         slots[0] = KORB_REF_GET(self);
