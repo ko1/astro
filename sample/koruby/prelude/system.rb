@@ -275,7 +275,7 @@ class SizedQueue < Queue
       while @__items.size >= @__max
         raise ThreadError, "queue full" if non_block
         if timeout
-          @__cond_full.wait(@__mutex, timeout)
+          @__cond_full.wait(@__mutex, timeout) if timeout >= 0   # a negative timeout does not wait (CRuby: nil)
           raise ClosedQueueError, "queue closed" if @__closed
           break if @__items.size < @__max
           break :timeout
