@@ -635,6 +635,12 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn: 'korb_prof_ivg(w, &%{f}, %{op:korb_id});',
           holes: %w[shape_id shape_id2 shape_id3 shape_id4], consts: %w[slot slot2 slot3 slot4], unused: 'KORB_SHAPE_NONE',
           fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
+        # opt_holes: a field that is 0 or differs per run (0 is baked, in H by the type's hash)
+        'struct korb_ivcache *' => {
+          on: '(%{f}.flags & KORB_IVC_FROM_P)', hash: 'korb_ivc_hash(&%{f})',
+          hn: 'korb_prof_ivc(w, &%{f}, %{op:korb_id});',
+          holes: %w[shape_id], consts: %w[slot], unused: 'KORB_SHAPE_NONE', opt_holes: %w[from_shape],
+          fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
       }.freeze
       def compiled_const? = @compiled_const
       def compiled = COMPILED_TYPES[@type]
@@ -653,6 +659,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
           id = pool_mode? ? ["HOLE_U32(%u)", "astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1), "] : ["#{f}.#{h}", '']
           lines << "        if (#{f}.#{k} == #{r[:unused]}) fprintf(fp, \".#{h} = 0, .#{k} = #{r[:unused]}, \");"
           lines << "        else fprintf(fp, \".#{h} = #{id[0]}, .#{k} = %d, \", #{id[1]}(int)#{f}.#{k});"
+        end
+        (r[:opt_holes] || []).each do |h|
+          id = pool_mode? ? ["HOLE_U32(%u)", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1)"] : ["#{f}.#{h}", '']
+          lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
+          lines << "        else fprintf(fp, \".#{h} = #{id[0]}, \"#{id[1]});"
         end
         lines << "        fprintf(fp, \"#{r[:fixed].map { |k, v| ".#{k} = #{v}" }.join(', ')}}\");"
         "    if #{compiled_c(:on, f)} {\n#{lines.join("\n")}\n    } else {\n#{other}\n    }"

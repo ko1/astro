@@ -120,7 +120,13 @@ struct korb_ivcache {
     uint32_t shape_id;   /* object shape this entry is valid for (0 = empty/invalid), or KORB_IVC_CLASS */
     int32_t  slot;       /* ivar index in the values array; for a class, the pair index in its class_ivars hash */
     uint32_t from_shape; /* node_ivar_set: the shape that transitions to shape_id by adding this ivar (0 = none) */
+    uint32_t flags;      /* 0, KORB_IVC_MULTI or KORB_IVC_FROM_P */
 };
+#define KORB_IVC_MULTI  1u   /* a refill replaced another shape: the profile leaves the site alone */
+#define KORB_IVC_FROM_P 2u   /* filled from P: never written again, in H and baked as constants (as KORB_IVG_FROM_P) */
+#define KORB_IVC_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVC_FROM_P))
+/* an SD's copy whose site saw no transition: the cached-transition test folds away */
+#define KORB_IVC_NO_TR(ic) (__builtin_constant_p((ic)->from_shape) && (ic)->from_shape == 0)
 /* node_cvar_get's: in one method (key = its frame identity, which fixes the lexical cref) the @@x it read —
  * the defining class and the pair's position in its cvars hash.  Valid while no class variable was
  * defined / removed (cvar_serial), no MRO changed and no GC moved the class (method_serial). */
@@ -284,6 +290,8 @@ void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t name);
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
+void korb_prof_ivc(struct korb_prof_walk *w, struct korb_ivcache *ic, uint32_t name);
+node_hash_t korb_ivc_hash(const struct korb_ivcache *ic);
 uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
@@ -663,6 +671,8 @@ korb_value korb_ivar_get_alt(CTX *c, korb_value self, uint32_t name, struct korb
 korb_value korb_ivar_get_ro(CTX *c, korb_value self, uint32_t name);   /* the miss of a P-filled cache (no write) */
 struct korb_ivcache;
 RESULT korb_ivar_set_alt(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, struct korb_ivcache *ic, uint32_t line);   /* sdi22 */
+RESULT korb_ivar_set_ro(CTX *c, korb_value *slots, korb_value *selfp, uint32_t name, korb_value val, uint32_t line);   /* the miss of a P-filled cache's copy */
+RESULT korb_ivar_arith_ro(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, uint32_t line);
 RESULT korb_send_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc,
                         struct korb_inlcache *ic, korb_value caller_self);   /* caller_self = KORB_UNDEF → no visibility check (shared-cc patch key) or NULL */
 /* `site` is the call node, or NULL when there is none; read ONLY on the

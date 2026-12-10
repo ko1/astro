@@ -5140,7 +5140,7 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 }
 
 NODE_DEF
-node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, korb_value val@eval, struct korb_ivcache *ic@ref, korb_line line)
+node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, korb_value val@eval, COMPILED_CONST struct korb_ivcache *ic@ref, korb_line line)
 {
     (void)n;
     /* an unfrozen instance: the type and FROZEN in one compare of the flags (EXPERIMENT IVFLAGS) */
@@ -5152,16 +5152,18 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
          * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
          * the frozen test gcc split the | back into a jump over the hit test, §20.31) */
         /* no object has shape 0 (an empty from_shape never matches), and a values array exists whenever ivar_capa > 0 */
-        const bool tr = (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
+        const bool tr = KORB_IVC_NO_TR(ic) ? false : (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
         if (LIKELY((sh == ic->shape_id) | tr)) {
-            o->shape_id = ic->shape_id;
+            if (!KORB_IVC_NO_TR(ic)) o->shape_id = ic->shape_id;
             /* an immediate needs no barrier: a literal's test folds away in the SD (EXPERIMENT IVIMM) */
             if (AROH_IS_GC_OBJECT(val)) ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
             else ARO_GC_RAW_STORE(&korb_obj_iv(o)[ic->slot], val);
             return RESULT_OK(val);
         }
     }
-    return korb_ivar_set_alt(c, slots, &slots[self_off], name, val, ic, line);   /* refill, class / other selves: shared (sdi22) */
+    /* refill, class / other selves: shared (sdi22); an SD's copy is read only */
+    if (KORB_IVC_BAKED(ic)) return korb_ivar_set_ro(c, slots, &slots[self_off], name, val, line);
+    return korb_ivar_set_alt(c, slots, &slots[self_off], name, val, ic, line);
 }
 
 /* `@x += v` / `@x -= v`.  The three-node form (ivar_get, plus, ivar_set) pays
@@ -5170,7 +5172,7 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
  * once.  `sub` is 0 for `+`, 1 for `-` (korb_int_arith's numbering), baked as a
  * literal in an SD so the branch folds away. */
 NODE_DEF @kind_profile(ty)
-node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, uint32_t sub, korb_value rhs@eval, struct korb_ivcache *ic@ref, korb_line line)
+node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, uint32_t sub, korb_value rhs@eval, COMPILED_CONST struct korb_ivcache *ic@ref, korb_line line)
 {
     const korb_value self = slots[self_off];
     if (LIKELY(AROH_IS_GC_OBJECT(self) && !c->basic_op_redefined &&
@@ -5197,6 +5199,7 @@ node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id na
             ASTRO_KIND_SEE(ty, KORB_KIND2(cur, rhs));
         }
     }
+    if (KORB_IVC_BAKED(ic)) return korb_ivar_arith_ro(c, slots, self_off, name, sub, rhs, line);
     return korb_ivar_arith_slow(c, slots, self_off, name, sub, rhs, ic, line);
 }
 
