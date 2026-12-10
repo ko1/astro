@@ -3235,7 +3235,8 @@ static RESULT korb_m_str_tr(CTX *c, korb_value *slots, korb_ref self, korb_slice
     { uint32_t ce;   /* a 7-bit receiver takes the replacement's encoding ("a".force_encoding("US-ASCII").tr("a", "é") is UTF-8) */
       if (korb_str_enc_combine(c->vm, KORB_REF_GET(self), tv, &ce) && ce != res_enc) { res_enc = ce; bytes = KORB_ENC_SB(c->vm, ce); } }
     { uint32_t rlo, rhi;
-      if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
+      if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 &&   /* tr_trans returns before it reads the sets of an empty receiver */
+                   (korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes))))
           return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
@@ -3292,7 +3293,8 @@ static RESULT korb_m_str_tr_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const KorbString *fs = VAL2STR(fv), *ts = VAL2STR(tv);
     const bool bytes = KORB_ENC_SB(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));   /* binary / Latin-1: tr works on bytes */
     { uint32_t rlo, rhi;
-      if (UNLIKELY(korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes)))
+      if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 &&   /* tr_trans returns before it reads the sets of an empty receiver */
+                   (korb_charset_bad_range_cp(korb_str_ptr(fs), fs->len, &rlo, &rhi, bytes) || korb_charset_bad_range_cp(korb_str_ptr(ts), ts->len, &rlo, &rhi, bytes))))
           return korb_raise_tr_range(c, slots, rlo, rhi); }
     bool neg = fs->len > 1 && korb_str_ptr(fs)[0] == '^';   /* a lone "^" is the literal char, not a complement */
     uint32_t fromx[1024], tox[1024];
@@ -5432,9 +5434,8 @@ static RESULT korb_line_sep_enc_check(CTX *c, korb_value *slots, korb_ref self, 
         return korb_raise_enc_compat(c, slots, KORB_STR_ENC(KORB_REF_GET(self)), KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
     return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
-    if (KORB_SLICE_LEN(a) < 1) return RESULT_OK(KORB_NIL);
-    if (KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {   /* the keywords: only chomp: */
+static RESULT korb_line_kw_check(CTX *c, korb_value *slots, korb_slice a) {
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {   /* the keywords: only chomp: */
         const KorbHash *const hh = VAL2HASH(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));
         const uint32_t cid = korb_intern_lit(c->vm, "chomp", 5);
         for (uint32_t i = 0; i < hh->len; i++) {
@@ -5442,6 +5443,11 @@ static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
             if (SYMBOL_P(k) && SYM2ID(k) != cid) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
         }
     }
+    return RESULT_OK(KORB_NIL);
+}
+static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
+    if (KORB_SLICE_LEN(a) < 1) return RESULT_OK(KORB_NIL);
+    CHECK(korb_line_kw_check(c, slots, a));
     korb_value s0 = KORB_SLICE_GET(a, 0);
     if (s0 == KORB_NIL || KORB_STRING_P(s0) || KORB_HASH_P(s0)) return RESULT_OK(KORB_NIL);
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -5526,6 +5532,7 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
     CHECK(korb_str_lines_argc(c, slots, a));
     if (SELF_STR->len > 0)
         { RESULT cr = korb_line_coerce_sep(c, slots, a); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+    else { CHECK(korb_line_kw_check(c, slots, a)); }   /* the keywords are read even for an empty receiver */
         CHECK(korb_line_sep_enc_check(c, slots, self, a));
     if (korb_line_sep_is_nil(c, a)) {   /* nil separator (or $/ == nil) → yield the whole string once */
         slots[0] = UNWRAP(korb_str_slice_new(c, slots, self, 0, SELF_STR->len));
@@ -5558,6 +5565,7 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     CHECK(korb_str_lines_argc(c, slots, a));
     if (SELF_STR->len > 0)   /* an empty string short-circuits to [] without validating the separator (CRuby) */
         { RESULT cr = korb_line_coerce_sep(c, slots, a); if (UNLIKELY(cr.state != KORB_NORMAL)) return cr; }
+    else { CHECK(korb_line_kw_check(c, slots, a)); }   /* the keywords are read even for an empty receiver */
         CHECK(korb_line_sep_enc_check(c, slots, self, a));
     if (korb_line_sep_is_nil(c, a)) {   /* nil sep (or $/ == nil) → whole string as one line */
         korb_ref d = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 1)));
