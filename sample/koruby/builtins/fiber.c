@@ -683,7 +683,7 @@ korb_m_fiber_s_blocking_blk(CTX *c, korb_value *slots, korb_ref self, korb_slice
 {
     (void)self; (void)a;
     if (UNLIKELY(block == NULL))
-        return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given (yield)");
+        return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given");
     KorbFiberRep *const rep = korb_fiber_cur_rep(c, slots);   /* libc-stable */
     slots[0] = rep->fibobj;
     const uint8_t was = rep->blocking;
