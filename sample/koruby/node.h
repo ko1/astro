@@ -696,9 +696,9 @@ uint8_t korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc
 uint8_t korb_sdi_kind_blk(const struct korb_vm *vm, uint32_t mid, uint32_t argc, const struct Node *block);   /* parse: node_send_blk → the iterator kinds */
 const char *korb_sdi_eval_name(const struct Node *n, const char *base);          /* SPECIALIZE: the EVAL its SD calls */
 /* an inline block iterator's loop state (KORB_BLKI_DEF): what korb_yseq_init and the C method's frame keep */
-struct korb_blk_inl { const struct korb_method *m; korb_value link, saved; uint32_t blocals, np; };
-bool korb_blk_inl_enter(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, struct Node *block,
-                        korb_value *def_env, struct korb_blk_inl *st);
+struct korb_blk_inl { const struct korb_method *m; korb_value link, saved; };
+bool korb_blk_inl_enter(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, struct Node *block,
+                        korb_value *def_env, uint32_t blocals, struct korb_blk_inl *st);
 RESULT korb_blk_inl_tail(CTX *c, korb_value *slots, struct Node *block, korb_value *bf, uint32_t blocals, RESULT r);
 RESULT korb_blk_inl_leave_cold(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt,
                                const struct korb_blk_inl *st, RESULT r);

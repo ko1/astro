@@ -4838,9 +4838,9 @@ node_binding(CTX *c, NODE *n, korb_value *slots, int32_t def_env_off, int32_t se
 // hands it the block (node_entry) + def_env so it can yield.
 // `self_off` = the caller's self = the block's captured (lexical) self.
 NODE_DEF @framehdr
-node_send_blk(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int32_t self_off, NODE *block, int32_t def_env_off, NODE **argv@eval_all, struct korb_inlcache *ic@ref)
+node_send_blk(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int32_t self_off, NODE *block, int32_t def_env_off, uint32_t blk_np, uint32_t blk_locals, NODE **argv@eval_all, struct korb_inlcache *ic@ref)
 {
-    (void)n; (void)block_dispatcher; (void)mid; (void)flink;
+    (void)n; (void)block_dispatcher; (void)mid; (void)flink; (void)blk_np; (void)blk_locals;   /* the block's counts: the inline iterators' */
     const uint32_t argc = argv_cnt - 1;
     korb_value *const def_env = (korb_value *)((uintptr_t)&slots[def_env_off] | 1u);
     /* a plain instance whose class the cache holds with a yielding method's block entry: as node_send's entry hit */
@@ -4858,14 +4858,14 @@ node_send_blk(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink,
 #define KORB_BLKI_DEF(K, PRE, GUARD, COND, ARG, NEXT) \
 static inline __attribute__((always_inline, no_stack_protector)) RESULT \
 EVAL_node_send_blk_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off, NODE *block, \
-                           ASTRO_LAZY_PARAM(block), int32_t def_env_off, uint32_t argv_cnt, struct korb_inlcache *ic) \
+                           ASTRO_LAZY_PARAM(block), int32_t def_env_off, const uint32_t np, const uint32_t blocals, \
+                           uint32_t argv_cnt, struct korb_inlcache *ic) \
 { \
     (void)n; (void)mid; (void)flink; \
     korb_value *const def_env = (korb_value *)((uintptr_t)&slots[def_env_off] | 1u); \
     struct korb_blk_inl st; \
     PRE \
-    if (LIKELY(GUARD) && LIKELY(korb_blk_inl_enter(c, slots, ic, argv_cnt, KORB_SDI_BLK_##K, block, def_env, &st))) { \
-        const uint32_t blocals = st.blocals, np = st.np; \
+    if (LIKELY(GUARD) && LIKELY(korb_blk_inl_enter(c, slots, ic, argv_cnt, KORB_SDI_BLK_##K, block, def_env, blocals, &st))) { \
         const korb_value link = st.link; \
         korb_value *const site = slots, *const bf = slots + 3; \
         for (; COND; NEXT) { \

@@ -1431,11 +1431,27 @@ korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t
 }
 /* ---- inline block iterators (node.def KORB_BLKI_DEF): korb_send_blk_site's hit, the C method's frame and korb_yseq_init
  * in one call a loop.  false: the plain send (another method, a refined site, a block korb_yseq would not bind, no stack). */
+/* an empty or other class's cache: korb_send_blk_miss's fill without the call (a loop that runs once must hit too) */
+static __attribute__((noinline, cold)) void
+korb_blk_inl_fill(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt)
+{
+    const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
+    const korb_value recv = slots[-(korb_sword_t)argv_cnt];
+    const korb_flink flink = slots[-(korb_sword_t)argv_cnt - 2];
+    if (flink == 0 || korb_site_refined(c) || KORB_CLASS_P(recv)) return;
+    const korb_value klass = korb_value_klass(c->vm, recv);
+    if (!KORB_CLASS_P(klass)) return;
+    korb_value def_class;
+    (void)korb_blk_ic_find(c, slots, s->mid, korb_flink_line(flink), argv_cnt - 1, klass, s->block, KORB_SITE_DEF_ENV(slots, s),
+                           &slots[s->self_off], ic, true, false, &def_class);
+}
 bool
-korb_blk_inl_enter(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, NODE *block,
-                   korb_value *def_env, struct korb_blk_inl *st)
+korb_blk_inl_enter(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, NODE *block,
+                   korb_value *def_env, const uint32_t blocals, struct korb_blk_inl *st)
 {
     struct korb_vm *const vm = c->vm;
+    if (UNLIKELY(ic->cfunc_ok != KORB_IC_BLK_CFUNC) || UNLIKELY(!korb_recv_ic_hit(vm, slots[-(korb_sword_t)argv_cnt], ic)))
+        korb_blk_inl_fill(c, slots, ic, argv_cnt);
     if (UNLIKELY(ic->cfunc_ok != KORB_IC_BLK_CFUNC) || UNLIKELY(!korb_recv_ic_hit(vm, slots[-(korb_sword_t)argv_cnt], ic)) ||
         UNLIKELY(korb_site_refined(c)))
         return false;
@@ -1445,14 +1461,12 @@ korb_blk_inl_enter(CTX *c, korb_value *slots, const struct korb_inlcache *ic, ui
         if (!korb_block_shape_simple(block) || (UNLIKELY(vm->refine_cross_cnt != 0) && korb_refine_cross_p(vm, block))) return false;
         block->head.flags.yield_simple = true;
     }
-    const uint32_t blocals = korb_entry_locals_cnt(block), np = block->u.node_entry.params_cnt;
-    if (UNLIKELY(np > 1)) return false;
     korb_value *const bf = slots + 3;
     char cstack_probe;
     korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
     if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit)) return false;   /* the builtin raises */
     if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
-    st->m = m; st->blocals = blocals; st->np = np;
+    st->m = m;
     st->saved = korb_cframe_enter(c, &slots[-(korb_sword_t)(argv_cnt - 1)], m);
     st->link = korb_block_flink(c, block, (korb_value)(uintptr_t)def_env, bf - 2, c->carry_base);
     return true;
