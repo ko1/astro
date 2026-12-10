@@ -6,7 +6,7 @@ module Comparable
     arg = args[0]
     if arg.is_a?(Range)
       min, max, excl = arg.begin, arg.end, arg.exclude_end?
-    elsif arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)
+    elsif !arg.is_a?(Enumerator::ArithmeticSequence) && arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)   # rb_range_values: an ArithmeticSequence is no Range
       min, max, excl = arg.begin, arg.end, !!arg.exclude_end?
     else
       name = arg.nil? || arg.equal?(true) || arg.equal?(false) ? arg.inspect : arg.class
@@ -504,8 +504,8 @@ class Range
       arg = min
       if arg.is_a?(Range)
         min, max, excl = arg.begin, arg.end, arg.exclude_end?
-      elsif arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)
-        min, max, excl = arg.begin, arg.end, !!arg.exclude_end?   # duck-typed Range
+      elsif !arg.is_a?(Enumerator::ArithmeticSequence) && arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)
+        min, max, excl = arg.begin, arg.end, !!arg.exclude_end?   # duck-typed Range (not an ArithmeticSequence: rb_range_values)
       else
         # rb_builtin_class_name spells the singletons out rather than naming their class
         name = arg.nil? || arg.equal?(true) || arg.equal?(false) ? arg.inspect : arg.class
