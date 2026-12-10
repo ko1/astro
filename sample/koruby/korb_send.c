@@ -1429,6 +1429,53 @@ korb_send_blk_site(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t
     }
     return korb_send_blk_site_slow(c, slots, ic, argv_cnt);
 }
+/* ---- inline block iterators (node.def KORB_BLKI_DEF): korb_send_blk_site's hit, the C method's frame and korb_yseq_init
+ * in one call a loop.  false: the plain send (another method, a refined site, a block korb_yseq would not bind, no stack). */
+bool
+korb_blk_inl_enter(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, NODE *block,
+                   korb_value *def_env, struct korb_blk_inl *st)
+{
+    struct korb_vm *const vm = c->vm;
+    if (UNLIKELY(ic->cfunc_ok != KORB_IC_BLK_CFUNC) || UNLIKELY(!korb_recv_ic_hit(vm, slots[-(korb_sword_t)argv_cnt], ic)) ||
+        UNLIKELY(korb_site_refined(c)))
+        return false;
+    const struct korb_method *const m = ic->m;
+    if (UNLIKELY((korb_method_fn)(uintptr_t)m->rbfn != vm->sdi_fn[k][0])) return false;   /* redefined, aliased, another class's */
+    if (UNLIKELY(!block->head.flags.yield_simple)) {   /* as korb_yseq_init: vetted once */
+        if (!korb_block_shape_simple(block) || (UNLIKELY(vm->refine_cross_cnt != 0) && korb_refine_cross_p(vm, block))) return false;
+        block->head.flags.yield_simple = true;
+    }
+    const uint32_t blocals = korb_entry_locals_cnt(block), np = block->u.node_entry.params_cnt;
+    if (UNLIKELY(np > 1)) return false;
+    korb_value *const bf = slots + 3;
+    char cstack_probe;
+    korb_value *const resv = bf + 1 + blocals + KORB_FRAME_SLACK;
+    if (UNLIKELY(resv > c->slots_limit || &cstack_probe < c->cstack_limit)) return false;   /* the builtin raises */
+    if (UNLIKELY(resv > c->slots_high_water)) c->slots_high_water = resv;
+    st->m = m; st->blocals = blocals; st->np = np;
+    st->saved = korb_cframe_enter(c, &slots[-(korb_sword_t)(argv_cnt - 1)], m);
+    st->link = korb_block_flink(c, block, (korb_value)(uintptr_t)def_env, bf - 2, c->carry_base);
+    return true;
+}
+/* korb_yseq_run's tail for a block that did not just return: redo, next, break / raise, an escaped frame, an interrupt */
+__attribute__((noinline, cold)) RESULT
+korb_blk_inl_tail(CTX *c, korb_value *slots, NODE *block, korb_value *bf, uint32_t blocals, RESULT r)
+{
+    while (UNLIKELY(r.state == KORB_REDO)) r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
+    if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
+    else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, false);
+    if (UNLIKELY(korb_frame_escaped(bf + 1))) r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
+    return korb_block_preempt(c, slots, r);
+}
+/* korb_blk_site_cfunc's tail when the loop ends early */
+__attribute__((noinline, cold)) RESULT
+korb_blk_inl_leave_cold(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt,
+                        const struct korb_blk_inl *st, RESULT r)
+{
+    const struct node_send_blk_struct *const s = KORB_SEND_BLK_OF(ic);
+    korb_cframe_leave(c, st->saved);
+    return korb_blk_cfunc_ret_cold(c, r, slots, argv_cnt - 1, s->mid, st->m, s->block, KORB_SITE_DEF_ENV(slots, s), &slots[s->self_off]);
+}
 
 RESULT
 korb_send_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,

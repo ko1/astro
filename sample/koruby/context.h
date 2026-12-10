@@ -1337,8 +1337,11 @@ enum korb_sdi {
     KORB_SDI_ITSELF, KORB_SDI_ALLOCATE,
     /* Proc#call of a plain block run in place (korb_proc_call_inl), any argc; the builtin itself is never called from it */
     KORB_SDI_PROC_CALL,
+    /* a literal block's builtin iterator, its loop in the site's SD (node_send_blk only; node.def KORB_BLKI_DEF) */
+    KORB_SDI_BLK_TIMES, KORB_SDI_BLK_EACH, KORB_SDI_BLK_UPTO, KORB_SDI_BLK_DOWNTO, KORB_SDI_BLK_STEP,
     KORB_SDI_N
 };
+#define KORB_SDI_BLK_FIRST KORB_SDI_BLK_TIMES
 #define KORB_SDI_FN_MAX 4   /* builtins one name may stand for (empty?: String / Array / Hash ...) */
 
 /* Block-taking built-in (Array#each, Integer#times, ...).  `block` is a
