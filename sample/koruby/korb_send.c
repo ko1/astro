@@ -2329,8 +2329,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             if (is_data && argc > 1 && korb_kwargs_hash_p(slots[-1]))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", argc);
             if (is_data && !(argc == 1 && korb_kwargs_hash_p(slots[-1])) && argc > VAL2ARY(VAL2CLASS(*recv_slot)->members)->len)
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..%u)",
-                                  argc, VAL2ARY(VAL2CLASS(*recv_slot)->members)->len);
+                return korb_raise_argc(c, slots, argc, 0, VAL2ARY(VAL2CLASS(*recv_slot)->members)->len);   /* rb_error_arity: "expected 0" when no members */
             if (is_data) {                                 /* user-overridden Data#initialize (ISEQ) → allocate + dispatch it */
                 korb_value didef = KORB_NIL;
                 struct korb_method *const duinit = korb_find_method_c(vm, *recv_slot, vm->mid_initialize, &didef);
@@ -2465,7 +2464,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                         off += snprintf(buf + off, sizeof buf - off, "%s %s", i > argc ? "," : "", KORB_INSPECT_TMP(c, korb_ary_ptr(mm)[i]));
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", buf);
                 }
-                return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0..%u)", argc, mm->len);
+                return mm->len == 0 ? korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc)
+                                    : korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0..%u)", argc, mm->len);
             }
             if (!is_data) {                                /* too many positional values → ArgumentError */
                 const KorbArray *const mm = VAL2ARY(VAL2CLASS(*recv_slot)->members);

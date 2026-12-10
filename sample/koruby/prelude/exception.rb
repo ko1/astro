@@ -560,7 +560,7 @@ class SystemCallError < StandardError
       cls = num && Errno.send(:const_get, :BY_NUM__)[num]
       if cls   # not cls.new: its Errno arity check below is for a direct call
         o = cls.allocate
-        o.__send__(:initialize, *args)
+        __scerr_fix1?(args) ? o.__send__(:initialize) : o.__send__(:initialize, *args)   # SystemCallError.new(2): the number only picks the class
         return o
       end
     elsif __errno_num && args.size > 2
@@ -570,7 +570,7 @@ class SystemCallError < StandardError
   end
   def initialize(*args)
     msg = errno = loc = nil
-    if SystemCallError.__scerr_fix1?(args)     # SystemCallError.new(errno_number)
+    if !self.class.__errno_num && SystemCallError.__scerr_fix1?(args)     # SystemCallError.new(errno_number); Errno::X.new(5) is a message (TypeError)
       errno = args[0]
     elsif self.class.__errno_num && !(args.size >= 2 && SystemCallError.__scerr_int_p(args[1]))
       msg, loc = args[0], args[1]                   # Errno::X.new(msg[, location])

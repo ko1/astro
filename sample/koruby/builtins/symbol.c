@@ -1772,7 +1772,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                     NODE *block, korb_value *def_env, korb_value *cself) {
     const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, UINT32_MAX);
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
     slots[1] = KORB_SLICE_GET(a, 0);                      /* bind target */

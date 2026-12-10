@@ -6359,7 +6359,7 @@ static RESULT korb_m_data_initialize(CTX *c, korb_value *slots, korb_ref self, k
                 off += snprintf(buf + off, sizeof buf - off, "%s %s", i > argc ? "," : "", KORB_INSPECT_TMP(c, korb_ary_ptr(mm)[i]));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "%s", buf);
         }
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..%u)", argc, mlen);
+        return korb_raise_argc(c, slots, argc, 0, mlen);
     }
     for (uint32_t i = 0; ; i++) {
         const KorbArray *const mem = VAL2ARY(slots[2]);                  /* re-read (ivar_set may GC) */
@@ -8581,8 +8581,7 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     const KorbClass *const dk = VAL2CLASS(KORB_REF_GET(self));
     if (dk->is_data && dk->members != KORB_NIL && n > VAL2ARY(dk->members)->len &&
         !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0))))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..%u)",
-                          n, VAL2ARY(dk->members)->len);
+        return korb_raise_argc(c, slots, n, 0, VAL2ARY(dk->members)->len);
     if (dk->is_data && dk->members != KORB_NIL && n > 0 && !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {
         /* rb_data_s_new: positional values reach #initialize as member keywords */
         for (uint32_t i = 0; i < n; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
@@ -14206,7 +14205,7 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
 static __attribute__((noinline)) RESULT
 korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    bool user = KORB_PROC_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
+    bool user = KORB_PROC_P(pat) || KORB_METHOD_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
     if (!user && UNLIKELY(c->eqq_defined_any) && AROH_IS_GC_OBJECT(pat)) {   /* a class / regexp / ... whose #=== was (re)defined, maybe on its singleton */
         const korb_value dcls = korb_dispatch_class(c, pat);
         korb_value def = KORB_NIL;
@@ -14223,7 +14222,7 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    if (LIKELY(!KORB_PROC_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
+    if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
                !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
         *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
         return RESULT_OK(KORB_NIL);
@@ -21324,7 +21323,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "collect", korb_m_enum_collect, 0);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_index", korb_m_enum_with_index, -1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_with_index", korb_m_enum_with_index, 0);
-    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_object", korb_m_enum_with_object, -1);
+    korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "with_object", korb_m_enum_with_object, 1);
     korb_def_cmethod_blk(c, KORB_C_ENUMERATOR, "each_with_object", korb_m_enum_with_object, 1);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_mode", korb_m_enum_mode, 0);
     korb_def_cmethod(c, KORB_C_ENUMERATOR, "__enum_started?", korb_m_enum_started_p, 0);

@@ -2141,6 +2141,7 @@ static RESULT
 korb_m_mutex_sleep(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     double sec = -1.0;                                 /* -1 = 無期限 (引数なし / nil) */
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
         CHECK(korb_thread_tmo_arg(c, slots, KORB_SLICE_GET(a, 0), &sec));   /* a negative raises there; +Infinity comes back as -1: wait for good */
     }
@@ -2172,8 +2173,7 @@ korb_m_condvar_wait(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     struct korb_vm *const vm = c->vm;
     korb_thread_boot(c);
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
     struct korb_thread *const cur = vm->cur_thread;
     { KorbCondVar *cv = VAL2CONDVAR(KORB_REF_GET(self));
       korb_waitq_push(&cv->wq_head, &cv->wq_tail, cur); }

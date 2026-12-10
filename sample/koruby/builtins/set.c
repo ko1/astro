@@ -1920,15 +1920,21 @@ static void korb_rename_nested(CTX *c, const korb_value mod, const uint32_t dept
 /* Module#set_temporary_name(name|nil) — assign/clear a temporary name on an
  * (anonymous) module; the name may not be a constant path (contain "::"). */
 static RESULT korb_m_module_set_temp_name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value sv = KORB_REF_GET(self);
+    korb_value sv = KORB_REF_GET(self);
     if (!KORB_CLASS_P(sv)) return RESULT_OK(sv);
     if (UNLIKELY(korb_class_permanent_p(sv)))
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "can't change permanent name");
-    const korb_value nm = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+    korb_value nm = KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL;
     /* clear → fully anonymous: CRuby drops the constant-derived name too, so a
      * module that was only reachable through an anonymous namespace has no name */
     if (nm == KORB_NIL) { VAL2CLASS(sv)->temp_name_sym = 0; VAL2CLASS(sv)->name_sym = 0; korb_unname_nested(c->vm, sv, 0); KORB_NAMING_CHANGED(c->vm); return RESULT_OK(sv); }
-    if (UNLIKELY(!KORB_STRING_P(nm))) return korb_raise_not_sym(c, slots, nm);
+    if (UNLIKELY(!KORB_STRING_P(nm))) {                /* StringValue: #to_str, else "no implicit conversion of X into String" */
+        slots[0] = nm;
+        const RESULT cr = korb_coerce_to_str(c, slots, &slots[0]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE) return korb_raise_no_conv(c, slots, slots[0], "String");
+        nm = slots[0]; sv = KORB_REF_GET(self);        /* #to_str ran Ruby */
+    }
     const KorbString *const s = VAL2STR(nm);
     if (UNLIKELY(s->len == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "empty class/module name");
     {   /* reject a valid constant path (each ::-segment is [A-Z][A-Za-z0-9_]*) to avoid confusion */
