@@ -822,10 +822,17 @@ RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
  * the storage is untouched, so a subclass may fill it before calling super. */
 static RESULT korb_m_hash_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    if (UNLIKELY(block != NULL && KORB_SLICE_LEN(a) > 0))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", KORB_SLICE_LEN(a));
-    if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
+    uint32_t n = KORB_SLICE_LEN(a);
+    if (UNLIKELY(n >= 1) && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) &&
+        (((const AroObjectHeader *)(uintptr_t)KORB_SLICE_GET(a, n - 1))->flags & KORB_FL_KWARGS)) {   /* capacity: only (as Hash.new) */
+        slots[0] = KORB_SLICE_GET(a, n - 1);
+        CHECK(korb_hash_init_kw_check(c, slots + 1, &slots[0], 0));
+        n--;
+    }
+    if (UNLIKELY(block != NULL && n > 0))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+    if (UNLIKELY(n > 1))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", n);
     korb_value dv = KORB_NIL, dp = KORB_NIL;
     if (block != NULL) {
         slots[0] = KORB_REF_GET(self);                  /* park across korb_make_proc's alloc */
@@ -837,7 +844,7 @@ static RESULT korb_m_hash_initialize(CTX *c, korb_value *slots, korb_ref self, k
         ARO_STORE(c, h0, (korb_value *)(uintptr_t)&h0->default_proc, dp);
         return RESULT_OK(slots[0]);
     }
-    if (KORB_SLICE_LEN(a) == 1) dv = KORB_SLICE_GET(a, 0);
+    if (n == 1) dv = KORB_SLICE_GET(a, 0);
     KorbHash *const h = VAL2HASH(KORB_REF_GET(self));
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_val, dv);
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_proc, KORB_NIL);
