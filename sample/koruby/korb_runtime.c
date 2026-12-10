@@ -13546,7 +13546,7 @@ korb_type_name(korb_value v)
       case KORB_OBJ_FLOAT:     return "Float";
       case KORB_OBJ_RATIONAL:  return "Rational";
       case KORB_OBJ_COMPLEX:   return "Complex";
-      case KORB_OBJ_ENUMERATOR: return "Enumerator";
+      case KORB_OBJ_ENUMERATOR: return VAL2ENUM(v)->lazy ? "Enumerator::Lazy" : "Enumerator";
       case KORB_OBJ_ARITHSEQ:  return "Enumerator::ArithmeticSequence";
       case KORB_OBJ_BIGNUM:    return "Integer";
       case KORB_OBJ_SET: return "Set";
@@ -13581,7 +13581,7 @@ korb_a_type_name(korb_value v)
       case KORB_OBJ_FLOAT:  return "an instance of Float";
       case KORB_OBJ_RATIONAL: return "an instance of Rational";
       case KORB_OBJ_COMPLEX:  return "an instance of Complex";
-      case KORB_OBJ_ENUMERATOR: return "an instance of Enumerator";
+      case KORB_OBJ_ENUMERATOR: return VAL2ENUM(v)->lazy ? "an instance of Enumerator::Lazy" : "an instance of Enumerator";
       case KORB_OBJ_ARITHSEQ: return "an instance of Enumerator::ArithmeticSequence";
       case KORB_OBJ_BIGNUM: return "an instance of Integer";
       case KORB_OBJ_SET: return "an instance of Set";

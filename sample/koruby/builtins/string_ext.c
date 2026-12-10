@@ -523,7 +523,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             named_arg = KORB_NIL;                           /* none here (a named one broke out above); codeql addr_value_after_gc */
             korb_sword_t w;
             slots[1] = wv;                                  /* a `*` width may be any #to_int object */
-            const bool wask = !korb_to_index(wv, &w) && KORB_OBJECT_P(wv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
+            const bool wask = !korb_to_index(wv, &w) && (KORB_OBJECT_P(wv) || KORB_RATIONAL_P(wv)) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
             wv = slots[1];
             if (UNLIKELY(KORB_COMPLEX_P(wv))) {             /* Numeric#to_int: an exact-0 imaginary is its real part, else RangeError */
                 if (VAL2CPX(wv)->im != LONG2FIX(0)) { coerce_err = korb_raise_complex_conv(c, slots + 2, wv, "Integer"); has_coerce_err = true; err = true; break; }
@@ -589,7 +589,7 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 named_arg = KORB_NIL;                       /* as for the width */
                 korb_sword_t pl;
                 slots[1] = pv;                              /* a `*` precision may be any #to_int object, like the width */
-                const bool pask = !korb_to_index(pv, &pl) && KORB_OBJECT_P(pv) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
+                const bool pask = !korb_to_index(pv, &pl) && (KORB_OBJECT_P(pv) || KORB_RATIONAL_P(pv)) && korb_responds_to_coerce_p(c, slots + 2, &slots[1], fmt_to_int);
                 pv = slots[1];
                 if (UNLIKELY(KORB_COMPLEX_P(pv))) {
                     if (VAL2CPX(pv)->im != LONG2FIX(0)) { coerce_err = korb_raise_complex_conv(c, slots + 2, pv, "Integer"); has_coerce_err = true; err = true; break; }
@@ -1554,13 +1554,16 @@ static RESULT korb_m_str_copy_bytes(CTX *c, korb_value *slots, korb_ref self, ko
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;
-    const KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t i;
-    if (!korb_to_index(KORB_SLICE_GET(a, 0), &i)) {
-        if (KORB_BIGNUM_P(KORB_SLICE_GET(a, 0)) && korb_big_over_long(KORB_SLICE_GET(a, 0))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-        return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
+    korb_value iv = KORB_SLICE_GET(a, 0);
+    if (!korb_to_index(iv, &i)) {
+        if (KORB_BIGNUM_P(iv) && korb_big_over_long(iv)) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        slots[0] = KORB_REF_GET(self);                        /* root self across #to_int (Rational / Complex / user objects: NUM2LONG) */
+        const RESULT cr = korb_coerce_to_int(c, slots + 1, &iv);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE || !korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 0));
     }
+    const KorbString *const s = VAL2STR(KORB_REF_GET(self));   /* read after the coercion (it may move) */
     if (i < 0) i += s->len;
     if (i < 0 || (uintptr_t)i >= (uintptr_t)s->len) return RESULT_OK(KORB_NIL);   /* not (uint32_t)i: 2**32 read as 0, 2**62 went past the buffer */
     return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s)[i]));
