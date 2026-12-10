@@ -179,7 +179,15 @@ module Enumerable
   # comparison order, the survivors among ties and a breaking block all match
   private def __huge_int_range? = self.begin.is_a?(::Integer) && self.end.is_a?(::Integer) && self.end - self.begin > (1 << 20)
   private def __nmin_n(n)   # rb_nmin_run: NUM2LEN, then the negative check before anything is iterated
-    n = __as_int(n)
+    unless ::Integer === n
+      i = ::Integer.try_convert(n)   # #to_int (a BasicObject has no is_a? / nil?, so no method of n is called here)
+      if i.nil?
+        nm = n.equal?(nil) ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : ::Kernel.instance_method(:class).bind_call(n)
+        raise TypeError, "no implicit conversion of #{nm} into Integer"
+      end
+      n = i
+    end
+    raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
     raise ArgumentError, "negative size (#{n})" if n < 0
     n
   end
