@@ -982,6 +982,23 @@ static RESULT korb_m_ary_reverse_bang(CTX *c, korb_value *slots, korb_ref self, 
     korb_ary_rev_range(c, ary, 0, ary->len);
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* d[0, n) rotated left by k (0 < k < n <= 256), through a scratch of the shorter side.  Word loops kept as loops: gcc
+ * expands a bounded memcpy here to `rep movsq`, 66 cycles for 16 cells on Zen 4 (optcarrot's pixel ring, 7.7k a frame). */
+static __attribute__((noinline, optimize("no-tree-loop-distribute-patterns"))) void
+korb_words_rotl(korb_value *const d, const uint32_t n, const uint32_t k)
+{
+    const uint32_t m = n - k;
+    korb_value tmp[128];
+    if (k <= m) {
+        for (uint32_t i = 0; i < k; i++) tmp[i] = d[i];
+        for (uint32_t i = 0; i < m; i++) d[i] = d[i + k];
+        for (uint32_t i = 0; i < k; i++) d[m + i] = tmp[i];
+    } else {
+        for (uint32_t i = 0; i < m; i++) tmp[i] = d[k + i];
+        for (uint32_t i = k; i-- > 0;) d[i + m] = d[i];
+        for (uint32_t i = 0; i < m; i++) d[i] = tmp[i];
+    }
+}
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
@@ -999,14 +1016,12 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
     uint32_t n = ary->len;
     if (n > 1) {
-        const uint32_t k = (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
-        void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
+        const uint32_t k = LIKELY((uint64_t)cnt < n) ? (uint32_t)cnt   /* in range: no division */
+                           : (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
         if (k == 0) return RESULT_OK(KORB_REF_GET(self));
-        if (n <= 256) {                              /* small (optcarrot's 16-cell pixel ring): snapshot + 2 bulk stores */
-            korb_value tmp[256];
-            memcpy(tmp, it_d, n * sizeof(korb_value));
-            ARO_STORE_BULK(c, it, it_d, tmp + k, n - k);
-            ARO_STORE_BULK(c, it, it_d + (n - k), tmp, k);
+        if (n <= 256) {                              /* small (optcarrot's 16-cell pixel ring): a permutation in place, one holder barrier */
+            korb_words_rotl(korb_ary_ptr(ary), n, k);
+            ARO_WB_HOLDER(c, korb_ary_owner(ary));
         } else {                                     /* 3-reverse: no scratch */
             korb_ary_rev_range(c, ary, 0, k);
             korb_ary_rev_range(c, ary, k, n);
