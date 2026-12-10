@@ -567,8 +567,8 @@ static RESULT korb_m_time_now(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 const korb_value key = korb_hash_pairs(h)[2 * i];
                 if ((int32_t)i == ix) continue;
                 if (off < (int)sizeof kn - 1)
-                    off += snprintf(kn + off, sizeof kn - (size_t)off, "%s:%s", un ? ", " : "",
-                                    SYMBOL_P(key) ? korb_sym_name(c->vm, SYM2ID(key)) : korb_coerce_name(c, key));
+                    off += snprintf(kn + off, sizeof kn - (size_t)off, "%s%s", un ? ", " : "",
+                                    SYMBOL_P(key) ? KORB_INSPECT_TMP(c, key) : korb_coerce_name(c, key));
                 un++;
             }
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, un == 1 ? "unknown keyword: %s" : "unknown keywords: %s", kn);

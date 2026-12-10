@@ -2120,7 +2120,7 @@ korb_ary_offset_kw(CTX *c, korb_value *slots, korb_slice *const a, bool *const h
     for (uint32_t i = 0; i < hh->len; i++) {
         const korb_value k = korb_hash_pairs(hh)[2 * i];
         if (!SYMBOL_P(k) || SYM2ID(k) != oid) {
-            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword");
         }
     }

@@ -2108,8 +2108,8 @@ korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uin
     for (uint32_t ki = 0; ki < VAL2HASH(*kwslot)->len; ki++) {
         const korb_value key = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki];
         if (key != cap_sym)
-            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s%s",
-                              SYMBOL_P(key) ? ":" : "", SYMBOL_P(key) ? korb_sym_name(vm, SYM2ID(key)) : korb_type_name(key));
+            return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s",
+                              SYMBOL_P(key) ? KORB_INSPECT_TMP(c, key) : korb_type_name(key));
         slots[0] = korb_hash_pairs(VAL2HASH(*kwslot))[2 * ki + 1];
         CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
         if (UNLIKELY(korb_big_over_long(slots[0]))) return korb_raise(c, slots, KORB_E_RANGE, line, "bignum too big to convert into 'long'");
@@ -2429,7 +2429,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                             for (uint32_t m2 = 0; m2 < mm->len; m2++) if (korb_ary_ptr(mm)[m2] == slots[2]) { member = true; break; }
                             if (!member) {
                                 char kb[512];                      /* CRuby reports the unset members before an unknown key */
-                                if (korb_data_kw_error(vm, mm, VAL2HASH(slots[0]), kb, sizeof kb, true) && strncmp(kb, "missing", 7) == 0)
+                                if (korb_data_kw_error(c, mm, VAL2HASH(slots[0]), kb, sizeof kb, true) && strncmp(kb, "missing", 7) == 0)
                                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", kb);
                                 char ib[256]; korb_desc_inspect(c, k, ib, sizeof ib);
                                 return korb_raise(c, slots, KORB_E_ARGUMENT, line, "unknown keyword: %s", ib);
@@ -2450,7 +2450,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 for (uint32_t j = 0; j < h->len; j++) if (!SYMBOL_P(korb_hash_pairs(h)[2 * j])) { all_sym = false; break; }
                 if (all_sym) {   /* every missing member first, then every unknown key (CRuby) */
                     char kb[512];
-                    if (korb_data_kw_error(vm, VAL2ARY(VAL2CLASS(*recv_slot)->members), h, kb, sizeof kb, true))
+                    if (korb_data_kw_error(c, VAL2ARY(VAL2CLASS(*recv_slot)->members), h, kb, sizeof kb, true))
                         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", kb);
                 }
             }
@@ -2462,7 +2462,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 if (argc < mm->len) {                          /* positional shortfall → the unfilled members are missing keywords */
                     char buf[512]; int off = snprintf(buf, sizeof buf, "missing keyword%s:", (mm->len - argc) > 1 ? "s" : "");
                     for (uint32_t i = argc; i < mm->len && off < (int)sizeof buf; i++)
-                        off += snprintf(buf + off, sizeof buf - off, "%s :%s", i > argc ? "," : "", korb_sym_name(vm, SYM2ID(korb_ary_ptr(mm)[i])));
+                        off += snprintf(buf + off, sizeof buf - off, "%s %s", i > argc ? "," : "", KORB_INSPECT_TMP(c, korb_ary_ptr(mm)[i]));
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", buf);
                 }
                 return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0..%u)", argc, mm->len);
@@ -4531,7 +4531,7 @@ korb_raise_unknown_kw_syms(CTX *c, korb_value *slots, const struct korb_method *
         for (uint32_t j = 0; j < kw->count; j++) if (kw_syms[p] == kw->entries[j].mid) { declared = true; break; }
         if (declared) continue;
         if (uko < (int)sizeof ukb - 1)
-            uko += snprintf(ukb + uko, sizeof ukb - uko, "%s:%s", ukn ? ", " : "", korb_sym_name(c->vm, kw_syms[p]));
+            uko += snprintf(ukb + uko, sizeof ukb - uko, "%s%s", ukn ? ", " : "", KORB_INSPECT_TMP(c, ID2SYM(kw_syms[p])));
         ukn++;
     }
     return korb_raise_arity(c, slots, m, mid, line, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);

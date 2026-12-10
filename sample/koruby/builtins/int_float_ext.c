@@ -15,7 +15,7 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value *slots, korb_ref self, korb_
         const KorbHash *const lh = VAL2HASH(last);
         for (uint32_t i = 0; i < lh->len; i++) {
             const korb_value k = korb_hash_pairs(lh)[2 * i];
-            if (k != freeze_k && SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (k != freeze_k && SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
         }
         const int32_t fi = korb_hash_find(VAL2HASH(last), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
         if (fi >= 0) {
@@ -919,7 +919,7 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
         for (uint32_t i = 0; i < VAL2HASH(h)->len; i++) {
             const korb_value k = korb_hash_pairs(VAL2HASH(h))[2 * i];
-            if (UNLIKELY(k != freeze_k && SYMBOL_P(k))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (UNLIKELY(k != freeze_k && SYMBOL_P(k))) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
         }
         const int32_t fi = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
         if (fi >= 0) {
