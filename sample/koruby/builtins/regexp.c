@@ -36,6 +36,15 @@ static uint32_t korb_re_enc_idx(const struct korb_vm *vm, korb_value re, bool *o
                  (KORB_STRING_P(srcv) && !korb_str_bytes_ascii(srcv));   /* non-ASCII source pins its encoding */
     return senc;
 }
+/* The encoding of a group name String (Regexp#names, MatchData#names / #named_captures keys): the regexp's own,
+ * which is US-ASCII for a 7-bit pattern that is not fixed. */
+static uint32_t korb_re_name_enc(const struct korb_vm *const vm, const korb_value re)
+{
+    bool fixed = false, known = false;
+    const uint32_t e = korb_re_enc_idx(vm, re, &fixed, &known);
+    if (!known) return KORB_ENC_UTF8;
+    return (!fixed && e != KORB_ENC_BINARY) ? KORB_ENC_USASCII : e;
+}
 /* rb_reg_preprocess's checks (re.c) without its rewrite.  Character length of
  * p[0..n) in enc: > 0 found, 0 needs more bytes, -1 invalid. */
 static int korb_re_pp_mbclen(const uint32_t enc, const signed char (*const trans)[256],
@@ -1430,6 +1439,7 @@ static RESULT korb_md_names_into(CTX *c, korb_value *slots, korb_value mdv_or_re
         for (uint32_t j = 0; j < da->len; j++) { const KorbString *e = VAL2STR(korb_ary_ptr(da)[j]); if (e->len == gnl && memcmp(korb_str_ptr(e), gn, gnl) == 0) { dup = true; break; } }
         if (dup) continue;
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, gn, gnl));
+        KORB_STR_ENC_SET(slots[1], korb_re_name_enc(c->vm, slots[0]));
         CHECK(korb_ary_push_val(c, slots + 2, dst_ary, slots[1]));
     }
     return RESULT_OK(KORB_REF_GET(dst_ary));
@@ -1475,7 +1485,7 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
             /* duplicate names → the value of the last group that participated */
             const int best = korb_md_name_idx(c, slots[0], gn, gnl);
             if (symkeys) slots[2] = ID2SYM(korb_intern(c->vm, gn, gnl));
-            else slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl));
+            else { slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl)); KORB_STR_ENC_SET(slots[2], korb_re_name_enc(c->vm, VAL2MD(slots[0])->regexp)); }
             slots[3] = UNWRAP(korb_md_group(c, slots + 3, slots[0], best));
             CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]));
         }
@@ -2042,7 +2052,8 @@ static RESULT korb_m_re_named_captures(CTX *c, korb_value *slots, korb_ref self,
         const uint32_t flags = VAL2RE(slots[0])->flags;
         int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (!gn) break;
-        slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl));   /* name key */
+        slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl));   /* name key (CRuby's Regexp#named_captures keys are BINARY, unlike #names) */
+        KORB_STR_ENC_SET(slots[2], KORB_ENC_BINARY);
         int32_t idx = korb_hash_find(VAL2HASH(slots[1]), slots[2]);
         if (idx >= 0) slots[3] = korb_hash_pairs(VAL2HASH(slots[1]))[2 * idx + 1];     /* existing array */
         else { slots[3] = UNWRAP(korb_ary_new(c, slots + 3, 1)); CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3])); }

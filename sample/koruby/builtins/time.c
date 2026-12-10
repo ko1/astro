@@ -220,6 +220,7 @@ korb_time_zone_arg(CTX *c, korb_value *slots, korb_value zv, korb_value recv, do
             const uint32_t mid = korb_intern(c->vm, conv[ci].nm, conv[ci].len);
             /* CRuby's num_exact: #to_r wins, except on a String-ish object */
             if (conv[ci].len == 4 && korb_responds_to(c, KORB_REF_GET(zr), korb_intern_lit(c->vm, "to_str", 6))) continue;
+            if (conv[ci].len == 4 && !korb_responds_to(c, KORB_REF_GET(zr), korb_intern_lit(c->vm, "to_int", 6))) continue;   /* num_exact: a #to_r without #to_int is no number (String, Time ...) */
             if (!korb_responds_to(c, KORB_REF_GET(zr), mid)) continue;
             slots[3] = KORB_REF_GET(zr);
             const RESULT ir = korb_send(c, slots + 4, mid, 0, 0);

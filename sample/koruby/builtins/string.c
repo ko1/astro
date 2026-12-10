@@ -2925,6 +2925,8 @@ static RESULT korb_m_str_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     } else if (KORB_SLICE_LEN(a) == 2) { lo = KORB_SLICE_GET(a, 0); hi = KORB_SLICE_GET(a, 1); }
     else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", (unsigned)KORB_SLICE_LEN(a));
     korb_value s = KORB_REF_GET(self);
+    if (UNLIKELY(lo != KORB_NIL && hi != KORB_NIL && !(KORB_STRING_P(lo) && KORB_STRING_P(hi))))
+        return korb_m_cmpbl_clamp(c, slots, self, a);   /* min <=> max comes first, and blames the two bounds */
     if (UNLIKELY(KORB_STRING_P(lo) && KORB_STRING_P(hi) && korb_cmp_values(lo, hi) > 0))   /* Comparable#clamp checks the bounds first */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
     if (lo != KORB_NIL) {                              /* nil bound = unbounded that side */

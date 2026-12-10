@@ -21777,10 +21777,10 @@ korb_sym_inspect_bare(const char *nm)
         const char *p = nm;
         if (*p == '$') p++;
         else if (*p == '@') { p++; if (*p == '@') p++; }
-        if (p != nm && (*p == '_' || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z'))) {
+        if (p != nm && korb_id_start((unsigned char)*p)) {      /* non-ASCII names too (`:@é`) */
             const char *q = p + 1;
-            while (*q == '_' || (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9')) q++;
-            if (*q == '\0') return true;
+            while (korb_id_cont((unsigned char)*q)) q++;
+            if (*q == '\0') return korb_utf8_printable_all(nm);
         }
     }
     if (nm[0] == '$' && nm[1] != '\0') {                  /* special global-variable symbols print bare */

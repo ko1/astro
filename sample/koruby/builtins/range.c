@@ -1556,7 +1556,7 @@ static RESULT korb_m_range_minmax(CTX *c, korb_value *slots, korb_ref self, korb
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             const KorbRange *rr = VAL2RANGE(slots[0]);
             const bool empty = rr->exclude_end ? (cmp >= 0) : (cmp > 0);
-            if (empty || !rr->exclude_end) {                 /* inclusive fully resolved; exclusive only when empty */
+            if (!rr->exclude_end || (empty && KORB_INTEGER_P(rr->rend))) {   /* inclusive fully resolved; exclusive only when empty (a non-Integer end is Range#max's TypeError) */
                 slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 2));
                 korb_ref dst = KORB_REF_AT(&slots[1]);
                 rr = VAL2RANGE(slots[0]);
@@ -1568,12 +1568,12 @@ static RESULT korb_m_range_minmax(CTX *c, korb_value *slots, korb_ref self, korb
         }
     }
     /* [min, max] via #min/#max so endless/beginless raise RangeError (not iterate). */
-    RESULT mn = korb_m_range_min(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
-    if (UNLIKELY(mn.state != KORB_NORMAL)) return mn;
-    slots[0] = mn.value;
-    RESULT mx = korb_m_range_max(c, slots + 1, self, KORB_SLICE_MAKE(NULL, 0));
+    RESULT mx = korb_m_range_max(c, slots + 1, self, KORB_SLICE_MAKE(NULL, 0));   /* max first: CRuby's rb_assoc_new(min, max) evaluates its arguments right to left */
     if (UNLIKELY(mx.state != KORB_NORMAL)) return mx;
     slots[1] = mx.value;
+    RESULT mn = korb_m_range_min(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0));
+    if (UNLIKELY(mn.state != KORB_NORMAL)) return mn;
+    slots[0] = mn.value;
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
     korb_ref dst = KORB_REF_AT(&slots[2]);
     CHECK(korb_ary_push_val(c, slots + 3, dst, slots[0]));
