@@ -286,7 +286,7 @@ class Encoding
     find(n)
   end
   def self.default_external=(e)
-    raise ArgumentError, "default external cannot be nil" if e.nil?
+    raise ArgumentError, "default external can not be nil" if e.nil?
     # the C side mirrors it: #inspect escapes a string whose encoding is not this
     __enc_sync__(@@__locale, @@__default_internal, @@__default_external = __to_enc(e, :external))
   end
@@ -320,6 +320,7 @@ class Encoding
       e = const_get(cn)
       return @@__find_memo[key] = e if e.is_a?(Encoding) && (e.name == n || e.name.upcase == n.upcase)
     end
+    raise ArgumentError, "invalid encoding name (NUL byte)" if n.encoding.ascii_compatible? && n.include?("\0")   # only a miss can have one (StringValueCStr in rb_enc_find_index)
     raise ArgumentError, "unknown encoding name - #{n}"
   end
   # Like find, but nil instead of raising (encode turns a miss into
@@ -1078,6 +1079,7 @@ UTF-8>UTF-32 1e
     def self.__encarg(v)
       return [v.name, v] if v.is_a?(Encoding)
       n = __strval(v)
+      raise ArgumentError, "string contains null byte" if n.encoding.ascii_compatible? && n.include?("\0")   # StringValueCStr
       e = Encoding.__find_or_nil(n)
       e ? [e.name, e] : [n, nil]
     end
@@ -1790,10 +1792,13 @@ class String
   def __enc_arg(v)                            # Encoding / String / #to_str → name
     return nil if v.nil?
     return v.name if v.is_a?(Encoding)
-    return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
-    n = v.to_str
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
+    n = v
+    unless v.is_a?(String)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
+      n = v.to_str
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
+    end
+    raise ArgumentError, "string contains null byte" if n.encoding.ascii_compatible? && n.include?("\0")   # StringValueCStr
     n
   end
   private :__enc_arg
