@@ -632,8 +632,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             korb_sword_t cn;
             CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
             if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
-            slots[1] = LONG2FIX(cn);                      /* #to_int is called once */
-            a = KORB_SLICE_MAKE(&slots[1], 1);
+            if (!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)) && FIXABLE(cn)) a = (slots[1] = LONG2FIX(cn), KORB_SLICE_MAKE(&slots[1], 1));   /* #to_int is called once; an Integer n (2**62 is past a Fixnum) is passed as is */
         }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));   /* non-integer (String …) → via to_a */
         return korb_m_ary_max(c, slots + 2, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
@@ -699,8 +698,8 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
           if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
           if (UNLIKELY(cn == 0)) return korb_ary_new(c, slots, 0);
-          slots[1] = LONG2FIX(cn);                        /* the converted n: #to_int is called once */
-          a = KORB_SLICE_MAKE(&slots[1], 1); }
+          if (!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)) && FIXABLE(cn)) a = (slots[1] = LONG2FIX(cn), KORB_SLICE_MAKE(&slots[1], 1));   /* the converted n: #to_int is called once; an Integer n (2**62 is past a Fixnum) is passed as is */
+          }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_take(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }
@@ -1752,8 +1751,8 @@ static RESULT korb_m_range_drop(CTX *c, korb_value *slots, korb_ref self, korb_s
         { korb_sword_t cn;                                /* n is checked before the iteration (Enumerable#drop) */
           CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &cn));
           if (UNLIKELY(cn < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to drop negative size");
-          slots[1] = LONG2FIX(cn);                        /* #to_int is called once */
-          a = KORB_SLICE_MAKE(&slots[1], 1); }
+          if (!KORB_INTEGER_P(KORB_SLICE_GET(a, 0)) && FIXABLE(cn)) a = (slots[1] = LONG2FIX(cn), KORB_SLICE_MAKE(&slots[1], 1));   /* #to_int is called once; an Integer n (2**62 is past a Fixnum) is passed as is */
+          }
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_drop(c, slots + 2, KORB_REF_AT(&slots[0]), a);
     }

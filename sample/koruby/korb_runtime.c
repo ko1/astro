@@ -5896,6 +5896,7 @@ static RESULT korb_m_struct_each_pair(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* array_enum.c */
+static RESULT korb_m_ary_find_all(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* array_enum.c */
 /* rb_struct_select: the member values, not #each */
 static RESULT korb_m_struct_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (block == NULL) REQUIRE_BLOCK("Struct#select");
@@ -20341,7 +20342,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "collect", korb_m_ary_map, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "select", korb_m_ary_select, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "filter", korb_m_ary_select, 0);
-    korb_def_cmethod_blk(c, KORB_C_ARRAY, "find_all", korb_m_ary_select, 0);
+    korb_def_cmethod_blk(c, KORB_C_ARRAY, "find_all", korb_m_ary_find_all, 0);   /* Enumerable#find_all: no re-read after the block */
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "reject", korb_m_ary_reject, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "find", korb_m_ary_find, -1);     /* find([ifnone]) */
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "rfind", korb_m_ary_rfind, -1);

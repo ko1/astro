@@ -1808,7 +1808,7 @@ static RESULT korb_m_ary_concat(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 /* select (keep==true) / reject (keep==false) */
-static RESULT korb_ary_filter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool keep) {
+static RESULT korb_ary_filter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self, bool keep, bool reread) {
     /* No block → an Enumerator tagged with the filter op (e->op), so a later
      * .each / .with_index block filters rather than maps. */
     if (UNLIKELY(block == NULL)) {
@@ -1828,7 +1828,7 @@ static RESULT korb_ary_filter(CTX *c, korb_value *slots, korb_ref self, NODE *bl
         RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (KORB_TRUTHY(r.value) == keep) {
-            if (keep) {                                     /* rb_ary_select pushes rb_ary_elt(ary, i), read again after the block (nil past the end) */
+            if (reread) {                                   /* rb_ary_select pushes rb_ary_elt(ary, i), read again after the block (nil past the end); Enumerable#find_all keeps the yielded value */
                 const KorbArray *const cur = SELF_ARY;
                 slots[0] = i < cur->len ? korb_ary_ptr(cur)[i] : KORB_NIL;
             }
@@ -1837,8 +1837,9 @@ static RESULT korb_ary_filter(CTX *c, korb_value *slots, korb_ref self, NODE *bl
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
-static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_ary_filter(c, slots, self, block, def_env, captured_self, true); }
-static RESULT korb_m_ary_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_ary_filter(c, slots, self, block, def_env, captured_self, false); }
+static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_ary_filter(c, slots, self, block, def_env, captured_self, true, true); }
+static RESULT korb_m_ary_find_all(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_ary_filter(c, slots, self, block, def_env, captured_self, true, false); }
+static RESULT korb_m_ary_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) { (void)a; return korb_ary_filter(c, slots, self, block, def_env, captured_self, false, false); }
 
 /* Enumerable#find / #detect take an optional `ifnone` callable, invoked when no
  * element matched (nil → nil). */
