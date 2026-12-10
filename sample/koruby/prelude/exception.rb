@@ -588,6 +588,7 @@ class SystemCallError < StandardError
       end
       errno = SystemCallError.__scerr_num(errno)
     end
+    errno = Kernel.__num2int(errno) unless errno.nil? || self.class.__errno_num   # SystemCallError.new: NUM2INT (an Errno class has its own number)
     @__errno = errno || self.class.__errno_num
     base = @__errno ? __strerror(@__errno) : nil
     base = "unknown error" if base.nil? || base.empty?

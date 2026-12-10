@@ -26705,12 +26705,10 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
         sv = KORB_SLICE_GET(args, 0);                 /* the dispatch above may have moved the source */
     }
     if (KORB_SLICE_LEN(args) >= 4) {
-        korb_sword_t l = 1;
-        if (KORB_SLICE_GET(args, 3) == KORB_NIL || !korb_to_index(KORB_SLICE_GET(args, 3), &l))
-            return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 3));
-        if (UNLIKELY(l > INT32_MAX || l < INT32_MIN))     /* CRuby: NUM2INT */
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l > 0 ? "big" : "small");
-        eline = (int32_t)l;
+        int el = 1;
+        if (KORB_SLICE_GET(args, 3) == KORB_NIL) return korb_raise_no_int(c, slots, KORB_NIL);
+        CHECK(korb_num2int(c, slots, KORB_SLICE_GET(args, 3), &el));     /* NUM2INT: #to_int too */
+        eline = (int32_t)el;
     }
     const KorbString *s = VAL2STR(sv);
     if (have_bind) {                                    /* eval(str, binding) — seed the eval frame from the binding, run, write back */

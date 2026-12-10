@@ -3554,10 +3554,8 @@ static RESULT korb_m_dir_fchdir(CTX *c, korb_value *slots, korb_ref self, korb_s
                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     (void)self;
-    korb_sword_t fd = -1;
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || !korb_to_index(KORB_SLICE_GET(a, 0), &fd)))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer",
-                          korb_coerce_name(c, KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_NIL));
+    int fd = -1;
+    CHECK(korb_num2int(c, slots, KORB_SLICE_GET(a, 0), &fd));   /* NUM2INT: #to_int, RangeError outside int */
     char old[8192];
     if (block != NULL && !getcwd(old, sizeof old)) old[0] = '\0';
     if (fchdir((int)fd) != 0) return korb_raise_errno(c, slots, errno, "fchdir", NULL);
