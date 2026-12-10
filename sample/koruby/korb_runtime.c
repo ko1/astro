@@ -19399,13 +19399,25 @@ korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
         if ((argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC) && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
     return KORB_SDI_NONE;
 }
-/* node_send_blk: the iterator kinds, for a block of at most one plain parameter (more may spread an element) */
+/* a large block in the site's SD ran slower than its own SD (optcarrot's 148-node blocks: +3% cycles in all) */
+#define KORB_BLK_INL_NODES 32u
+static bool
+korb_blk_inl_count(NODE *n, void *a)
+{
+    (void)n;
+    uint32_t *const cnt = a;
+    return ++*cnt <= KORB_BLK_INL_NODES;
+}
+/* node_send_blk: the iterator kinds, for a small block of at most one plain parameter (more may spread an element) */
 uint8_t
 korb_sdi_kind_blk(const struct korb_vm *vm, uint32_t mid, uint32_t argc, const NODE *block)
 {
     if (block == NULL || block->head.kind != &kind_node_entry || block->u.node_entry.params_cnt > 1 ||
         !korb_block_shape_simple((NODE *)(uintptr_t)block))
         return KORB_SDI_NONE;
+    uint32_t cnt = 0;
+    korb_node_walk((NODE *)(uintptr_t)block, korb_blk_inl_count, &cnt);
+    if (cnt > KORB_BLK_INL_NODES) return KORB_SDI_NONE;
     const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
     for (uint8_t k = KORB_SDI_BLK_FIRST; k < KORB_SDI_N; k++)
         if (argc == korb_sdi_tab[k].argc && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
