@@ -1820,6 +1820,10 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         slots[2] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
         if (KORB_HASH_P(slots[2])) CHECK(korb_send(c, slots + 3, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1));
     }
+    if (reading && KORB_DEFEXT_INCOMPAT(c) && !strchr(mode, 'b')) {   /* default_external is ASCII-incompatible: a text read end needs binmode */
+        slots[1] = KORB_REF_GET(io);
+        CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0));
+    }
     if (strchr(mode, 'b'))
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
     if (modestr[0] != '\0') {

@@ -1187,6 +1187,8 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
  * other option).  An `open_args:` without a mode leaves the default "r" in
  * place — that is exactly why `IO.write(f, s, open_args: [{…}])` is an IOError. */
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
+/* Encoding.default_external is ASCII-incompatible (rare): an unset external encoding then needs binmode when reading (validate_enc_binmode) */
+#define KORB_DEFEXT_INCOMPAT(c) UNLIKELY((c)->vm->enc_external != KORB_ENC_UTF8 && !korb_enc_ascii_compat_idx((c)->vm, (c)->vm->enc_external))
 struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; bool xset; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
@@ -1403,7 +1405,11 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     o->iflags = -1;
     o->mflags = -1; o->mset = false;
     o->xflags = -1; o->xset = false;
-    if (!KORB_HASH_P(opts)) return RESULT_OK(KORB_NIL);
+    if (!KORB_HASH_P(opts)) {
+        if (KORB_DEFEXT_INCOMPAT(c) && defmode[0] == 'r' && strchr(defmode, 'b') == NULL && strchr(defmode, '+') == NULL)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
+        return RESULT_OK(KORB_NIL);
+    }
     const int32_t ox = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(c->vm, "open_args", 9)));
     if (ox >= 0 && KORB_ARRAY_P(korb_hash_pairs(VAL2HASH(opts))[2 * ox + 1])) {
         slots[0] = korb_hash_pairs(VAL2HASH(opts))[2 * ox + 1];   /* park: the Hash walk dispatches */
@@ -1434,8 +1440,9 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     }
     if (o->enc == (int)KORB_ENC_BINARY) o->enc2 = -1;   /* no transcoding from binary (rb_io_ext_int_to_encs) */
     /* CRuby's validate_enc_binmode (a "BOM|" prefix does not exempt it) */
-    if (UNLIKELY(o->enc >= 0 && o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
-                 (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL) && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc)))
+    if (UNLIKELY((o->enc >= 0 ? !korb_enc_ascii_compat_idx(c->vm, (uint32_t)o->enc) : KORB_DEFEXT_INCOMPAT(c)) &&
+                 o->enc2 < 0 && !o->bin && strchr(o->mode, 'b') == NULL &&
+                 (o->mode[0] == 'r' || strchr(o->mode, '+') != NULL)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
     return RESULT_OK(KORB_NIL);
 }
@@ -1488,8 +1495,7 @@ static RESULT korb_read_int_flags_probe(CTX *c, korb_value *slots, const struct 
     if ((fl & O_ACCMODE) == O_WRONLY || (fl & O_ACCMODE) == O_ACCMODE) return korb_raise(c, slots, KORB_E_IOERROR, 0, "not opened for reading");
     return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self;
+static RESULT korb_file_read_impl(CTX *c, korb_value *slots, korb_slice a, const char *defmode) {   /* defmode "rb" for binread: binary needs no binmode check */
     KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 1, 4);
     uint32_t na = KORB_SLICE_LEN(a);
     korb_value opts = KORB_NIL;
@@ -1500,7 +1506,7 @@ static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = pv;                                     /* park: the option walk dispatches */
     struct korb_open_args oa;
     if (opts != KORB_NIL) opts = KORB_SLICE_GET(a, na);   /* the path's #to_path / #to_str may GC */
-    CHECK(korb_io_open_args(c, slots + 1, opts, "r", &oa, a.p + KORB_FLINK_OFF));
+    CHECK(korb_io_open_args(c, slots + 1, opts, defmode, &oa, a.p + KORB_FLINK_OFF));
     if (UNLIKELY(oa.mset || oa.xset)) {
         uint32_t ql; const char *const qp = korb_str_cstr_len(slots[0], &ql);
         CHECK(korb_read_int_flags_probe(c, slots + 1, &oa, qp));
@@ -1845,6 +1851,10 @@ korb_line_next(const char *buf, size_t len, size_t *pos, const char *sep, size_t
 
 
 /* File.readlines(path, sep = $/, limit = nil, chomp: false) → the records. */
+static RESULT korb_m_file_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_file_read_impl(c, slots, a, "r");
+}
 /* File.binread / IO.binread — same read, but the result is ASCII-8BIT. */
 /* two-path calls (rename / link / symlink) name "(src, dst)" in the message */
 static RESULT korb_raise_errno_pair(CTX *const c, korb_value *const slots, const int e, const char *const fn,
@@ -1879,7 +1889,7 @@ static RESULT korb_m_file_binread(CTX *c, korb_value *slots, korb_ref self, korb
         snprintf(pb, sizeof pb, "%.*s", (int)VAL2STR(pv)->len, korb_str_ptr(VAL2STR(pv)));
         return korb_raise_errno(c, slots, EINVAL, "rb_io_seek", pb);
     }
-    RESULT r = korb_m_file_read(c, slots, self, a);
+    RESULT r = korb_file_read_impl(c, slots, a, "rb");
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
     return r;
 }
@@ -1887,11 +1897,13 @@ static RESULT korb_m_file_binread(CTX *c, korb_value *slots, korb_ref self, korb
  * changes what happens: a write-only mode still opens (and creates) the file,
  * then fails as "not opened for reading" — CRuby's order, which programs rely
  * on for the side effect. */
-static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, const char *path) {
+static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, const char *path, const bool opens) {   /* opens: false for foreach without a block (an Enumerator opens later) */
     const uint32_t n = KORB_SLICE_LEN(a);
-    if (n < 2) return RESULT_OK(KORB_NIL);
-    const korb_value last = KORB_SLICE_GET(a, n - 1);
-    if (!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)) return RESULT_OK(KORB_NIL);
+    const korb_value last = n >= 2 ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
+    if (n < 2 || !KORB_HASH_P(last) || !korb_kwargs_hash_p(last)) {   /* no options: a text read in default_external */
+        if (opens && KORB_DEFEXT_INCOMPAT(c)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
+        return RESULT_OK(KORB_NIL);
+    }
     struct korb_open_args oa;
     CHECK(korb_io_open_args(c, slots, last, "r", &oa, a.p + KORB_FLINK_OFF));
     char pb[PATH_MAX];
@@ -1967,7 +1979,7 @@ static RESULT korb_m_file_readlines(CTX *c, korb_value *slots, korb_ref self, ko
     {   const uint32_t pl0 = VAL2STR(slots[0])->len;
         char pb0[PATH_MAX];
         snprintf(pb0, sizeof pb0, "%.*s", (int)pl0, korb_str_ptr(VAL2STR(slots[0])));
-        CHECK(korb_io_lines_mode_check(c, slots + 2, a, pb0)); }
+        CHECK(korb_io_lines_mode_check(c, slots + 2, a, pb0, true)); }
     if (UNLIKELY(la.limit == 0))
         return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "invalid limit: 0 for readlines");
     int lext = -1, lint = -1; bool luniv = false;
@@ -2017,7 +2029,7 @@ static RESULT korb_m_file_foreach(CTX *c, korb_value *slots, korb_ref self, korb
     {   const uint32_t pl0 = VAL2STR(slots[0])->len;
         char pb0[PATH_MAX];
         snprintf(pb0, sizeof pb0, "%.*s", (int)pl0, korb_str_ptr(VAL2STR(slots[0])));
-        CHECK(korb_io_lines_mode_check(c, slots + 2, a, pb0)); }
+        CHECK(korb_io_lines_mode_check(c, slots + 2, a, pb0, block != NULL)); }
     if (UNLIKELY(la.limit == 0))
         return korb_raise(c, slots + 2, KORB_E_ARGUMENT, 0, "invalid limit: 0 for foreach");
     int lext = -1, lint = -1; bool luniv = false;
