@@ -1555,7 +1555,9 @@ RESULT korb_dm_entry_slow(CTX *c, NODE *n, korb_value *slots);   /* EXPERIMENT D
 RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm_saved, RESULT r);   /* ... and its slow exit */
 RESULT korb_selfsend_entry_run(CTX *c, korb_value *slots, uint32_t argc, uint32_t mid);   /* node_selfsend_entry's body (korb_send.c) */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
-RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* sdi28: node_simple_entry's stack overflow */
+RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* a stack overflow with no frame of its own */
+RESULT korb_entry_interrupts(CTX *c, korb_value *slots, uint32_t locals_cnt);   /* node_simple_entry's poll: slots is the body cursor */
+RESULT korb_entry_overflow_at(CTX *c, korb_value *slots, uint32_t params_cnt);   /* sdi28: an entry's, its frame is at slots - params_cnt */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
 void korb_cstack_guard_arm(CTX *c, const char *limit);
@@ -2300,7 +2302,7 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
 #define KORB_SD_COLD(f) extern __typeof__(f) f __attribute__((cold))
 KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold_send); KORB_SD_COLD(korb_blk_entry_ret_cold_call); KORB_SD_COLD(korb_block_yield_tail_e);
 KORB_SD_COLD(korb_dm_entry_slow); KORB_SD_COLD(korb_dm_entry_exit);
-KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
+KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_entry_overflow_at); KORB_SD_COLD(korb_entry_interrupts); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
 KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_COLD(korb_regexp_lit_fill);
 KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);
 KORB_SD_COLD(korb_raise_return_lje_pub); KORB_SD_COLD(korb_capture_backtrace); KORB_SD_COLD(korb_bt_unwind);
