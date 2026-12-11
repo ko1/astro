@@ -1071,10 +1071,20 @@ astro_cs_write_sd_includes(FILE *const fp)
 //     (Horg, file, line) → Hopt mapping is appended to hopt_index.txt so
 //     the next process can find the baked variant.
 
+static void astro_cs_compile_in(NODE *entry, const char *file);
+
 void
 astro_cs_compile(NODE *entry, const char *file)
 {
     if (!entry || !entry->head.kind->specializer) return;
+    astro_hole_eq_begin();   // equal holes: the entry's hash numbers them, its inline children are named by that numbering
+    astro_cs_compile_in(entry, file);
+    astro_hole_eq_end();
+}
+
+static void
+astro_cs_compile_in(NODE *entry, const char *file)
+{
 
     node_hash_t horg = HORG(entry);
     node_hash_t h;
@@ -1171,9 +1181,24 @@ astro_cs_compile(NODE *entry, const char *file)
     astro_spec_dedup_clear();
     astro_spec_budget = ASTRO_SPEC_NODE_BUDGET;
     entry->head.flags.is_specializing = true;
+#ifdef ASTRO_NODEHEAD_POOL
+    // The text goes to memory first: it uses the equal holes' numbers (ASTRO_HOLE_EQ_<c>), known only after it.
+    char *text = NULL;
+    size_t text_len = 0;
+    FILE *const tfp = open_memstream(&text, &text_len);
+    if (!tfp) { fprintf(stderr, "astro_cs_compile: out of memory\n"); exit(1); }
+    (*entry->head.kind->specializer)(tfp, entry, true);
+    fclose(tfp);
+    astro_hole_write_eq_defs(fp);
+    long body_start = ftell(fp);
+    fwrite(text, 1, text_len, fp);
+    free(text);
+    long body_end = ftell(fp);
+#else
     long body_start = ftell(fp);
     (*entry->head.kind->specializer)(fp, entry, true);
     long body_end = ftell(fp);
+#endif
     entry->head.flags.is_specializing = false;
     astro_spec_dedup_add(h, ASTRO_NODE_NHOLES(entry));
 

@@ -112,6 +112,40 @@ hash_node(NODE *n)
 // General node operations
 // ---------------------------------------------------------------------------
 
+// Equal holes (docs/idea_code_store.md §2.4.6).  Some holes matter by which of them hold the same value (two
+// inline caches of one shape): the hash takes, for such a hole, not its value but the ordinal of that value among
+// those met since the root of the hash walk, so a structure with another equality relation is another SD, and the
+// SD's text reads one hole per ordinal.  The numbering lasts for one top-level HASH, or for one astro_cs_compile
+// (astro_hole_eq_begin .. end), whose inline children are then named and written with the entry's ordinals.
+static struct { uint64_t *v; uint32_t n, capa, depth, uses; } astro_hole_eq;
+
+__attribute__((unused)) static void
+astro_hole_eq_begin(void)
+{
+    if (astro_hole_eq.depth++ == 0) astro_hole_eq.n = 0;
+}
+
+__attribute__((unused)) static void
+astro_hole_eq_end(void)
+{
+    astro_hole_eq.depth--;
+}
+
+// The ordinal of `value` in the current numbering: for the hash function and the specializer of an equal hole.
+__attribute__((unused)) static uint32_t
+astro_hole_eq_ord(const uint64_t value)
+{
+    astro_hole_eq.uses++;
+    for (uint32_t i = 0; i < astro_hole_eq.n; i++) if (astro_hole_eq.v[i] == value) return i;
+    if (astro_hole_eq.n == astro_hole_eq.capa) {
+        astro_hole_eq.capa = astro_hole_eq.capa ? astro_hole_eq.capa * 2 : 64;
+        astro_hole_eq.v = (uint64_t *)realloc(astro_hole_eq.v, sizeof(*astro_hole_eq.v) * astro_hole_eq.capa);
+        if (!astro_hole_eq.v) { fprintf(stderr, "astro_hole_eq: out of memory\n"); exit(1); }
+    }
+    astro_hole_eq.v[astro_hole_eq.n] = value;
+    return astro_hole_eq.n++;
+}
+
 // Hash memo for a phase in which no node changes (a code-store load binds many nested bodies: recomputing each
 // subtree made it O(nodes x depth)).  Only the nodes it marked are unmarked at the end.
 static struct { NODE **v; uint32_t n, capa, depth; } astro_hash_memo;
@@ -157,8 +191,12 @@ HASH(NODE *n)
      * reintroduce caching with explicit invalidation hooks plumbed
      * through every kind-mutation site. */
     if (n->head.kind->hash_func) {
+        const uint32_t eq_uses = astro_hole_eq.uses;
+        astro_hole_eq_begin();
         const node_hash_t h = (*n->head.kind->hash_func)(n);
-        if (astro_hash_memo.depth > 0 && !n->head.flags.has_hash_value) {
+        astro_hole_eq_end();
+        // a hash that took an equal hole's ordinal depends on the root it was reached from: not memoized
+        if (astro_hash_memo.depth > 0 && !n->head.flags.has_hash_value && astro_hole_eq.uses == eq_uses) {
             if (astro_hash_memo.n == astro_hash_memo.capa) {
                 astro_hash_memo.capa = astro_hash_memo.capa ? astro_hash_memo.capa * 2 : 4096;
                 NODE **const v = (NODE **)realloc(astro_hash_memo.v, sizeof(*v) * astro_hash_memo.capa);
@@ -344,6 +382,7 @@ enum {
 struct astro_hole_op {
     uint8_t op;
     int32_t idx;           // @eval_all index, or -1
+    uint32_t eq;           // an equal hole: its ordinal + 1 (in memory only; the bytes are a plain EMIT)
     const char *path;      // a string literal of the generated code ("" for ops with no field)
 };
 struct astro_hole_buf { struct astro_hole_op *v; uint32_t n, capa, depth; };
@@ -415,6 +454,17 @@ astro_hole_alloc(struct astro_hole_buf *const d, uint32_t *const h,
     o->path = path ? path : "";
     o->idx = idx;
     return (*h)++;
+}
+
+// An equal hole (§2.4.6): a 4-byte EMIT whose value has ordinal `ord` in the entry's numbering.  The SD reads it as
+// HOLE_EQ_U32(k, ord); every hole of one ordinal reads the first of them (astro_hole_write_eq_defs).
+__attribute__((unused))
+static uint32_t
+astro_hole_alloc_eq(struct astro_hole_buf *const d, uint32_t *const h, const char *const path, const uint32_t ord)
+{
+    const uint32_t k = astro_hole_alloc(d, h, ASTRO_HOLE_EMIT, path, -1);
+    d->v[d->n - 1].eq = ord + 1;
+    return k;
 }
 
 // Splice an inlined child's descriptor, wrapped in the navigation that reaches
@@ -491,8 +541,10 @@ astro_hole_emit_desc(FILE *fp, const char *const name, struct astro_hole_buf *co
 // Write ops as descriptor bytes, expanding each SPLICE into the saved descriptor it
 // names (iteratively: a chain is as deep as the source is long).  Returns the holes written.
 static uint32_t
-astro_hole_write_ops(FILE *const fp, const struct astro_hole_op *const v, const uint32_t n)
+astro_hole_write_ops(FILE *const fp, const struct astro_hole_op *const v, const uint32_t n, const bool eq_defs)
 {
+    uint8_t *eq_seen = NULL;   // eq_defs: not the bytes but `#define ASTRO_HOLE_EQ_<ord> <the first hole of the ordinal>`
+    uint32_t eq_capa = 0;
     struct frame { const struct astro_hole_op *v; uint32_t n, i; } fixed[64], *st = fixed;
     uint32_t sp = 0, capa = 64, holes = 0;
     st[sp++] = (struct frame){ v, n, 0 };
@@ -511,6 +563,21 @@ astro_hole_write_ops(FILE *const fp, const struct astro_hole_op *const v, const 
             st[sp++] = (struct frame){ astro_hole_saved[o->idx].v, astro_hole_saved[o->idx].n, 0 };
             continue;
         }
+        if (eq_defs) {
+            if (o->eq > eq_capa) {
+                const uint32_t nc = o->eq > 32 ? o->eq * 2 : 64;
+                eq_seen = (uint8_t *)realloc(eq_seen, nc);
+                if (!eq_seen) { fprintf(stderr, "astro_hole: out of memory\n"); exit(1); }
+                memset(eq_seen + eq_capa, 0, nc - eq_capa);
+                eq_capa = nc;
+            }
+            if (o->eq && !eq_seen[o->eq - 1]) {
+                eq_seen[o->eq - 1] = 1;
+                fprintf(fp, "#define ASTRO_HOLE_EQ_%u %u\n", o->eq - 1, holes);
+            }
+            holes += o->op == ASTRO_HOLE_EMIT || o->op == ASTRO_HOLE_ADDR || o->op == ASTRO_HOLE_EMIT_AT;
+            continue;
+        }
         fprintf(fp, ",\n  %uU", o->op);
         holes += o->op == ASTRO_HOLE_EMIT || o->op == ASTRO_HOLE_ADDR || o->op == ASTRO_HOLE_EMIT_AT;
         if (o->op != ASTRO_HOLE_UP)
@@ -521,7 +588,18 @@ astro_hole_write_ops(FILE *const fp, const struct astro_hole_op *const v, const 
             fprintf(fp, ",%uU,%uU", (unsigned)o->idx & 0xff, ((unsigned)o->idx >> 8) & 0xff);
     }
     if (st != fixed) free(st);
+    free(eq_seen);
     return holes;
+}
+
+// The public SD's equal holes: which hole each ordinal reads.  It goes before the SD text, which is why
+// astro_cs_compile writes the text to memory first (a hole's number is its place in the descriptor's stream).
+__attribute__((unused))
+static void
+astro_hole_write_eq_defs(FILE *const fp)
+{
+    for (uint32_t j = 0; j < astro_hole_pending_n; j++)
+        (void)astro_hole_write_ops(fp, astro_hole_pending[j].v, astro_hole_pending[j].n, true);
 }
 
 // Write the queued descriptors as data and reset for the next file.  The
@@ -542,7 +620,7 @@ astro_hole_flush_descs(FILE *const fp)
         fprintf(fp, "ASTRO_SD_DESC_ATTR const uint8_t %s_desc[] = {%uU,%uU,%uU,%uU,%uU,%uU",
                 astro_hole_pending[j].name, nh & 0xff, (nh >> 8) & 0xff, (nh >> 16) & 0xff,
                 (nh >> 24) & 0xff, dp & 0xff, (dp >> 8) & 0xff);
-const uint32_t w = astro_hole_write_ops(fp, astro_hole_pending[j].v, astro_hole_pending[j].n);
+const uint32_t w = astro_hole_write_ops(fp, astro_hole_pending[j].v, astro_hole_pending[j].n, false);
 if (w != nh) {   // the loader would overrun the pool: fail the bake instead
     fprintf(stderr, "astro_hole: %s_desc has %u holes, header says %u\n", astro_hole_pending[j].name, w, nh);
     abort();

@@ -628,7 +628,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #   on:     C condition on the field %{f}: the copy is in force (a cache filled from P, never written again)
       #   hash:   H's part, 0 when not on (the body keeps its H)
       #   hn:     the profile walk's statement (%{op:<type>} as OPERAND_TYPES' hn)
-      #   holes:  the copy's fields that differ per run (pool: holes, KORUBY_POOL=0: read from the node), each paired with
+      #   holes:  the copy's fields that differ per run (pool: equal holes, KORUBY_POOL=0: read from the node), each paired with
       #   consts: the fields baked as numbers (in H); a pair whose const is `unused` is not tested (its hole field is 0)
       #   fixed:  the other fields' values
       #   sck:    the copy carries the cache's `sck` as a number, and at a LEAD site `home` (§13.7): the hole that holds the
@@ -659,15 +659,20 @@ class KorubyNodeDef < ASTroGen::NodeDef
         f = "n->u.#{node_name}.#{self.name}"
         st = @type.sub(/\s*\*\s*\z/, '')
         lines = ["        fprintf(fp, \"        &(#{st}){\");"]
+        # a hole of the copy is an equal hole (idea_code_store.md §2.4.6): the type's hash took the same ordinal
+        eq_hole = lambda do |h, more_fmt, more_arg|
+          path = "u.#{node_name}.#{self.name}.#{h}"
+          "{ const uint32_t _e = astro_hole_eq_ord(#{f}.#{h}); const uint32_t _k = astro_hole_alloc_eq(_hf, &_h, \"#{path}\", _e); " \
+            "fprintf(fp, \".#{h} = HOLE_EQ_U32(%u, %u), #{more_fmt}\", _k, _e#{more_arg}); }"
+        end
         r[:holes].zip(r[:consts]).each do |h, k|
-          id = pool_mode? ? ["HOLE_U32(%u)", "astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1), "] : ["#{f}.#{h}", '']
           lines << "        if (#{f}.#{k} == #{r[:unused]}) fprintf(fp, \".#{h} = 0, .#{k} = #{r[:unused]}, \");"
-          lines << "        else fprintf(fp, \".#{h} = #{id[0]}, .#{k} = %d, \", #{id[1]}(int)#{f}.#{k});"
+          lines << (pool_mode? ? "        else #{eq_hole.(h, ".#{k} = %d, ", ", (int)#{f}.#{k}")}"
+                               : "        else fprintf(fp, \".#{h} = #{f}.#{h}, .#{k} = %d, \", (int)#{f}.#{k});")
         end
         (r[:opt_holes] || []).each do |h|
-          id = pool_mode? ? ["HOLE_U32(%u)", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1)"] : ["#{f}.#{h}", '']
           lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
-          lines << "        else fprintf(fp, \".#{h} = #{id[0]}, \"#{id[1]});"
+          lines << (pool_mode? ? "        else #{eq_hole.(h, '', '')}" : "        else fprintf(fp, \".#{h} = #{f}.#{h}, \");")
         end
         if r[:sck]
           home = pool_mode? ? ["P + %u", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1)"] : ["&#{f}", '']

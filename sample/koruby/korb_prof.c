@@ -426,7 +426,10 @@ node_hash_t
 korb_ivc_hash(const struct korb_ivcache *const ic)
 {
     if (!(ic->flags & KORB_IVC_FROM_P)) return 0;
-    const node_hash_t h = hash_merge(hash_merge(hash_uint32(0x73687034u), hash_uint32((uint32_t)ic->slot)), hash_uint32(ic->from_shape != 0));
+    node_hash_t h = hash_merge(hash_merge(hash_uint32(0x73687034u), hash_uint32((uint32_t)ic->slot)), hash_uint32(ic->from_shape != 0));
+    /* the ids are equal holes: which of the body's ids are the same one (the copy's fields in koruby_gen.rb's order) */
+    h = hash_merge(h, hash_uint32(astro_hole_eq_ord(ic->shape_id)));
+    if (ic->from_shape != 0) h = hash_merge(h, hash_uint32(astro_hole_eq_ord(ic->from_shape)));
     return ic->sck ? hash_merge(h, hash_uint32(0x73636b00u + ic->sck)) : h;
 }
 /* H: a P-filled cache's slots (the ids are holes); 0 = not from P, so the body keeps its H */
@@ -435,8 +438,12 @@ korb_ivg_hash(const struct korb_ivgcache *const ic)
 {
     if (!(ic->flags & KORB_IVG_FROM_P)) return 0;
     const int32_t sl[KORB_IVG_ENTRIES] = {ic->slot, ic->slot2, ic->slot3, ic->slot4};
+    const uint32_t id[KORB_IVG_ENTRIES] = {ic->shape_id, ic->shape_id2, ic->shape_id3, ic->shape_id4};
     node_hash_t h = hash_uint32(0x73687033u);
-    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
+    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) {
+        h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
+        if (sl[k] != KORB_SHAPE_NONE) h = hash_merge(h, hash_uint32(astro_hole_eq_ord(id[k])));   /* an equal hole, as korb_ivc_hash */
+    }
     return ic->sck ? hash_merge(h, hash_uint32(0x73636b00u + ic->sck)) : h;
 }
 

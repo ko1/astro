@@ -57,6 +57,9 @@ typedef const char *astro_pool_ptr_t;
 #define HOLE_I32(k) ((int32_t)(uint32_t)ASTRO_HOLE_IMM32(k))
 #define HOLE_U64(k) ((uint64_t)ASTRO_ARCH_HOLE_IMM(k))
 #define HOLE_PTR(k) ((void *)ASTRO_ARCH_HOLE_IMM(k))
+// An equal hole (§2.4.6): hole k, whose value has ordinal c in the public SD.  Every hole of one ordinal reads the
+// same immediate (the SD file's ASTRO_HOLE_EQ_<c>, counted from the root's table), so the C compiler sees one value.
+#define HOLE_EQ_U32(k, c) __extension__({ astro_pool_ptr_t const P = _astro_hole_base; (void)(k); HOLE_U32(ASTRO_HOLE_EQ_##c); })
 #define ASTRO_SD_INLINE_ATTR __attribute__((always_inline))
 // Store a hole whose value is known to fit the backend's immediate-store form
 // straight to memory, with no register and no wide immediate (x86-64: `movq
@@ -78,6 +81,7 @@ typedef astro_hole_t const *restrict astro_pool_ptr_t;
 #define HOLE_I32(k) ((int32_t)(uint32_t)P[k])
 #define HOLE_U64(k) ((uint64_t)P[k])
 #define HOLE_PTR(k) ((void *)(uintptr_t)P[k])
+#define HOLE_EQ_U32(k, c) HOLE_U32(k)   // an inline SD has no root table to read the ordinal's hole from: its own
 #define HOLE_STORE32(k, lv) ((lv) = P[k])
 #ifdef ASTRO_SD_POOL_ALWAYS_INLINE
 // EXPERIMENT: inline like the patch build so a pool-built profile matches its CFG.
