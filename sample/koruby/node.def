@@ -4864,6 +4864,9 @@ node_send_blk(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink,
  * cache holds that builtin (korb_blk_inl_enter), and is node_send_blk otherwise.  The C method's frame, the block's frame
  * and every block outcome are the builtin's own (korb_blk_site_cfunc, korb_yseq_call): only the loop and the call of the
  * block's SD by name are here.  PRE declares the loop's values from the staged operands, GUARD is the builtin's fast case. */
+#ifndef ASTRO_LAZY_PARAM   /* KORUBY_POOL=0: the generated signature has the plain dispatcher */
+#define ASTRO_LAZY_PARAM(x) node_dispatcher_func_t x##_dispatcher
+#endif
 #define KORB_BLKI_DEF(K, PRE, GUARD, COND, ARG, NEXT) \
 static inline __attribute__((always_inline, no_stack_protector)) RESULT \
 EVAL_node_send_blk_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_t flink, int32_t self_off, NODE *block, \
