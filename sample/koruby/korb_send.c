@@ -4655,12 +4655,18 @@ korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, ui
 
 /* 呼び出し側に残る冷たい尾: 例外にこのサイトの行番号を積むだけ。base も
  * locals_cnt も要らないので、dispatch をまたいで生存する値が無くなる。 */
+/* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
+static uint32_t
+korb_flink_site_line(const CTX *const c, const korb_flink flink)
+{
+    return !(flink & 2u) ? korb_flink_line(flink)
+         : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
+}
 RESULT
 korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid)
 {
-    /* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
-    const uint32_t line = !(flink & 2u) ? korb_flink_line(flink)
-                        : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
+    if (fid == KORB_FID_UNWOUND) return r;   /* named already, or never entered */
+    const uint32_t line = korb_flink_site_line(c, flink);
     /* Nothing but line/mid/fid survives the dispatch by design.  `fid` is the
      * callee frame's identity word, which the caller already wrote into base[-4]
      * (or, for a C method, the entry it ran) — without it the label lost its
@@ -4719,6 +4725,28 @@ __attribute__((noinline, cold)) RESULT
 korb_entry_overflow(CTX *c, korb_value *slots)
 {
     return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
+}
+/* a raise with no line before the frame at base ran anything (stack overflow, an interrupt at its entry): CRuby has not
+ * pushed that frame, so the raise is at its call site and the site's cold tail does not name it */
+static RESULT
+korb_entry_raise_at_site(const CTX *const c, const RESULT r, korb_value *const base)
+{
+    if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->line == 0) {
+        VAL2EXC(r.value)->line = korb_flink_site_line(c, base[-3]);
+        korb_id_set(base, KORB_FID_UNWOUND);
+    }
+    return r;
+}
+__attribute__((noinline, cold)) RESULT
+korb_entry_overflow_at(CTX *c, korb_value *slots, const uint32_t params_cnt)
+{
+    return korb_entry_raise_at_site(c, korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep"), slots - params_cnt);
+}
+__attribute__((noinline, cold)) RESULT
+korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t locals_cnt)
+{
+    const RESULT r = korb_interrupts(c, slots);
+    return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - locals_cnt);
 }
 
 /* ====================================================================================================

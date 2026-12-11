@@ -467,6 +467,16 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_value iv = KORB_SLICE_GET(a, 0);
     if (KORB_SLICE_LEN(a) >= 3) {                        /* a[start, len] = val */
         korb_sword_t start, dellen;
+        const korb_value lv = KORB_SLICE_GET(a, 1), rhs = KORB_SLICE_GET(a, 2);
+        if (LIKELY(FIXNUM_P(iv) && FIXNUM_P(lv) && KORB_ARRAY_P(rhs) && rhs != KORB_REF_GET(self))) {   /* a[i, n] = n-element Array, in range: nothing below can run Ruby (optcarrot's tiles) */
+            KorbArray *const d = SELF_ARY;
+            const KorbArray *const s = VAL2ARY(rhs);
+            const korb_sword_t i = FIX2LONG(iv), n = FIX2LONG(lv);
+            if (i >= 0 && n == (korb_sword_t)s->len && i + n <= (korb_sword_t)d->len) {
+                ARO_STORE_BULK(c, korb_ary_owner(d), korb_ary_ptr(d) + i, korb_ary_ptr(s), (size_t)n);
+                return RESULT_OK(rhs);
+            }
+        }
         CHECK(korb_index_coerce(c, slots, iv, &start));
         CHECK(korb_index_coerce(c, slots, KORB_SLICE_GET(a, 1), &dellen));
         if (UNLIKELY(dellen < 0)) return korb_raise(c, slots, KORB_E_INDEX, 0, "negative length (%ld)", (long)dellen);
