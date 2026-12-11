@@ -5224,8 +5224,8 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
     if (KORB_SCK_BAKED(ic, KORB_SCK_TRUST) &&
         (KORB_SCK_BAKED(ic, KORB_SCK_UNFROZEN) || LIKELY(!(((const AroObjectHeader *)(uintptr_t)slots[self_off])->flags & KORB_FL_FROZEN)))) {
         KorbObject *const o = VAL2OBJ(slots[self_off]);
-        if (AROH_IS_GC_OBJECT(val)) ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
-        else ARO_GC_RAW_STORE(&korb_obj_iv(o)[ic->slot], val);
+        if (AROH_IS_GC_OBJECT(val)) KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
+        else korb_obj_iv(o)[ic->slot] = val;
         return RESULT_OK(val);
     }
     /* an unfrozen instance: the type and FROZEN in one compare of the flags (EXPERIMENT IVFLAGS) */
@@ -5241,8 +5241,8 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
         if (LIKELY((sh == ic->shape_id) | tr)) {
             if (!KORB_IVC_NO_TR(ic)) o->shape_id = ic->shape_id;
             /* an immediate needs no barrier: a literal's test folds away in the SD (EXPERIMENT IVIMM) */
-            if (AROH_IS_GC_OBJECT(val)) ARO_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
-            else ARO_GC_RAW_STORE(&korb_obj_iv(o)[ic->slot], val);
+            if (AROH_IS_GC_OBJECT(val)) KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
+            else korb_obj_iv(o)[ic->slot] = val;
             return RESULT_OK(val);
         }
     }
@@ -5267,7 +5267,7 @@ node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id na
                 (((const AroObjectHeader *)(uintptr_t)self)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT))) {   /* IVFLAGS */
         KorbObject *const o = VAL2OBJ(self);
         if (LIKELY(KORB_SCK_BAKED(ic, KORB_SCK_TRUST) || o->shape_id == ic->shape_id)) {
-            korb_value *const p = &korb_obj_iv(o)[ic->slot];
+            korb_field_value *const p = &korb_obj_iv(o)[ic->slot];
             const korb_value cur = *p;
             KORB_KIND_EVERY(c, n, cur, rhs);
             /* a uniform Float site: in place when the result is a flonum (an immediate store needs no barrier) */
