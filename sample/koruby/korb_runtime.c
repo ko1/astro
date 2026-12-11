@@ -18319,19 +18319,6 @@ korb_yseq_call(CTX *c, const struct korb_yseq *ys, korb_value *argv, const uint3
     for (uint32_t k = nb; k < np; k++) bf[1 + k] = KORB_NIL;
     return korb_yseq_run(c, ys, bf);
 }
-static RESULT
-korb_ary_each_yield(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self)
-{
-    struct korb_yseq ys;
-    CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
-    for (uint32_t i = 0; ; i++) {
-        const KorbArray *const ary = VAL2ARY(KORB_REF_GET(self));   /* re-read each element (GC) */
-        if (i >= ary->len) return RESULT_OK(KORB_REF_GET(self));
-        korb_value elem = korb_ary_ptr(ary)[i];
-        const RESULT r = korb_yseq_call(c, &ys, &elem, 1);
-        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    }
-}
 
 /* a block with keyword params (or **nil): its binding reads a trailing keyword-marked Hash (korb_block_yield_full) */
 bool korb_block_takes_kw_p(const struct Node *const block)
@@ -19347,13 +19334,9 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
     KORB_SDI_E(ALLOCATE, "allocate", 0, KORB_C_CLASS),
     KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
-#define KORB_SDI_B(K, NM, AC, CLS) [KORB_SDI_BLK_##K] = { NM, AC, { CLS, -1 }, "EVAL_node_send_blk_inl_" #K }
-    KORB_SDI_B(TIMES, "times", 0, KORB_C_INTEGER),
-    KORB_SDI_B(EACH, "each", 0, KORB_C_ARRAY),
-    KORB_SDI_B(UPTO, "upto", 1, KORB_C_INTEGER),
-    KORB_SDI_B(DOWNTO, "downto", 1, KORB_C_INTEGER),
-    KORB_SDI_B(STEP, "step", 2, KORB_C_INTEGER),
-#undef KORB_SDI_B
+#define KORB_SDI_BX(K, NM, AC, CLS, ...) [KORB_SDI_BLK_##K] = { NM, AC, { CLS, -1 }, "EVAL_node_send_blk_inl_" #K },
+    KORB_ITERS(KORB_SDI_BX)
+#undef KORB_SDI_BX
 };
 #undef KORB_SDI_E
 /* the kinds that also have an implicit-self body (node.def KORB_SDI_CALL_DEF): `itself` with no receiver */
