@@ -3661,7 +3661,7 @@ korb_obj_alloc_plain(CTX *c, korb_value *slots, const korb_value *const kcell)
     o->shape_id = 1; o->ivar_capa = capa;   /* root shape (no ivars) */
     ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->klass, *kcell);
     if (capa) {
-        korb_value *const d = (korb_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
+        korb_field_value *const d = (korb_field_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
         d[0] = KORB_NIL; d[1] = KORB_NIL; d[2] = KORB_NIL; d[3] = KORB_NIL;
         for (uint32_t i = 4; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
         ARO_GC_RAW_STORE(&o->ivars, (KorbArrayItems *)(uintptr_t)o);   /* an edge to itself: no barrier can want it */
@@ -3684,7 +3684,7 @@ korb_obj_new(CTX *c, korb_value *slots, korb_value klass)
     KorbObject *o = korb_alloc_nofill(c, slots, KORB_OBJ_IV_OFF + capa * sizeof(korb_value), KORB_OBJ_OBJECT);
     o->klass = KORB_NIL; o->shape_id = 1; o->ivar_capa = capa; o->ivars = NULL;   /* root shape (no ivars) */
     if (capa) {
-        korb_value *const d = (korb_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
+        korb_field_value *const d = (korb_field_value *)(uintptr_t)((char *)o + KORB_OBJ_IV_OFF);
         for (uint32_t i = 0; i < capa; i++) { d[i] = KORB_NIL; __asm__("" : "+r"(i)); }   /* stores, not gcc's rep stos */
         ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)o);
     }
@@ -4580,7 +4580,7 @@ korb_ivar_get(CTX *c, korb_value self, korb_value name_sym)
 void
 korb_ivar_store_at(CTX *c, KorbObject *o, uint32_t slot, korb_value val)
 {
-    ARO_STORE(c, o, &korb_obj_iv(o)[slot], val);   /* values-only array */
+    KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[slot], val);   /* values-only array */
 }
 
 RESULT
@@ -4607,7 +4607,7 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
     if (UNLIKELY(o->head.flags & KORB_FL_FROZEN)) return korb_raise_frozen(c, slots, KORB_REF_GET(selfref));
     int32_t idx = korb_shape_index_cached(c->vm, o->shape_id, sym);
     if (idx >= 0) {                                   /* existing ivar: in-place (no GC) */
-        ARO_STORE(c, o, &korb_obj_iv(o)[idx], val);
+        KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[idx], val);
         return RESULT_OK(val);
     }
     /* new ivar: transition shape + (maybe) grow the values array. */
@@ -4623,12 +4623,12 @@ korb_ivar_set(CTX *c, korb_value *slots, korb_ref selfref, korb_value name_sym, 
         KorbArrayItems *nit = korb_alloc(c, slots, KORB_OBJ_IV_OFF + (size_t)ncapa * sizeof(korb_value),
                                          KORB_OBJ_VALUE_ARRAY);   /* EXPERIMENT OBJEMBED: padded, values where an embedded object's are */
         o = VAL2OBJ(KORB_REF_GET(selfref));          /* re-read after GC */
-        if (o->ivars) ARO_STORE_BULK(c, o, (korb_value *)(uintptr_t)((char *)nit + KORB_OBJ_IV_OFF), korb_obj_iv(o), (size_t)(ncount - 1));
+        if (o->ivars) ARO_STORE_BULK(c, o, (korb_value *)(uintptr_t)((char *)nit + KORB_OBJ_IV_OFF), (const korb_value *)(uintptr_t)korb_obj_iv(o), (size_t)(ncount - 1));
         ARO_STORE(c, o, (korb_value *)(uintptr_t)&o->ivars, (korb_value)(uintptr_t)nit);
         o->ivar_capa = ncapa;
     }
     o->shape_id = nshape;                             /* commit transition */
-    ARO_STORE(c, o, &korb_obj_iv(o)[ncount - 1], KORB_REF_GET(vref));
+    KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ncount - 1], KORB_REF_GET(vref));
     return RESULT_OK(KORB_REF_GET(vref));
 }
 
@@ -4686,10 +4686,10 @@ korb_ivar_remove(CTX *c, korb_value self, korb_value name_sym, bool *found)
             if (i != (uint32_t)idx) ns = korb_shape_transition(vm, ns, syms[i]);
         free(syms);
         for (uint32_t i = (uint32_t)idx; i + 1 < n; i++)          /* compact values (store-only, no GC) */
-            ARO_STORE(c, o, &korb_obj_iv(o)[i], korb_obj_iv(o)[i + 1]);
+            KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[i], korb_obj_iv(o)[i + 1]);
         /* nil the slot the shift vacated: GC walks ivar_capa (it cannot reach
          * vm->shapes), so a leftover duplicate here would keep a dead ref. */
-        ARO_STORE(c, o, &korb_obj_iv(o)[n - 1], KORB_NIL);
+        KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[n - 1], KORB_NIL);
         o->shape_id = ns;
         return old;
     }
@@ -14975,7 +14975,7 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     if (LIKELY(KORB_OBJECT_P(self)) && LIKELY(!c->basic_op_redefined)) {
         KorbObject *const o = VAL2OBJ(self);
         if (LIKELY(o->shape_id == ic->shape_id && !(o->head.flags & KORB_FL_FROZEN))) {
-            korb_value *const p = &korb_obj_iv(o)[ic->slot];
+            korb_field_value *const p = &korb_obj_iv(o)[ic->slot];
             const korb_value cur = *p;
             korb_value v = 0;
             if (FLONUM_P(cur)) {

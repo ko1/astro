@@ -57,6 +57,10 @@
 typedef int64_t  korb_value;
 typedef korb_value korb_flink;   /* a frame link word (node.h, KORB_FLINK_*): bit 0 set, never a reference (the CodeQL queries skip it) */
 #define ARO_VALUE korb_value
+/* A korb_value stored in an object's ivar area, read and written only as this type: a C type other than korb_value
+ * (int64_t is long on LP64), so gcc's type-based alias analysis knows an ivar store does not touch slots. */
+typedef long long korb_field_value;
+_Static_assert(sizeof(korb_field_value) == sizeof(korb_value), "korb_field_value");
 /* korb_value is a 64-bit word, NOT a pointer: on a 32-bit target (wasm32) a tagged
  * Float still needs all 64 bits.  Tag arithmetic therefore goes through
  * korb_word_t; only the VAL2* casts below may narrow to a real pointer. */
@@ -869,7 +873,9 @@ typedef struct KorbObject {
 /* EXPERIMENT OBJEMBED: the ivar values sit KORB_OBJ_IV_OFF bytes into the object `ivars` points at — the object itself
  * (allocated with them inline, as CRuby's embedded RObject), or a separate payload padded to match: no test to read them */
 #define KORB_OBJ_IV_OFF sizeof(KorbObject)
-static inline korb_value *korb_obj_iv(const KorbObject *o) { return (korb_value *)(uintptr_t)((char *)o->ivars + KORB_OBJ_IV_OFF); }
+static inline korb_field_value *korb_obj_iv(const KorbObject *o) { return (korb_field_value *)(uintptr_t)((char *)o->ivars + KORB_OBJ_IV_OFF); }
+/* an ivar store with the write barrier (ARO_STORE writes as korb_value) */
+#define KORB_FIELD_STORE(c, o, p, v) do { *(p) = (v); ARO_WB_HOLDER((c), (o)); } while (0)
 
 /* Object shape: a node in the ivar-layout transition tree (VM-side, libc-stable;
  * objects hold an integer shape_id so the GC can't invalidate it).  Adding an

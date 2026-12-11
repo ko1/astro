@@ -2202,7 +2202,7 @@ static __attribute__((noinline, cold)) RESULT korb_ss_set_slow(CTX *c, korb_valu
 static inline __attribute__((always_inline)) RESULT korb_ss_set(CTX *c, korb_value *slots, korb_ref ssref, int k, korb_value v, const bool all) {
     KorbObject *const o = VAL2OBJ(KORB_REF_GET(ssref));
     const int32_t i = korb_ss_slot(c, o, k, all);
-    if (LIKELY(i >= 0)) { ARO_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
+    if (LIKELY(i >= 0)) { KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[i], v); return RESULT_OK(v); }
     return korb_ss_set_slow(c, slots, ssref, k, v);
 }
 static RESULT korb_m_re_ss_scan(CTX *c, korb_value *slots, korb_ref pself, korb_slice a) {
@@ -2357,8 +2357,8 @@ static RESULT korb_m_ss_pos_set_cf(CTX *c, korb_value *slots, korb_ref self, kor
             korb_sword_t n = FIX2LONG(nv);
             if (n < 0) n += len;
             if (LIKELY(n >= 0 && n <= len)) {
-                ARO_STORE(c, o, &korb_obj_iv(o)[ic], KORB_NIL);
-                ARO_STORE(c, o, &korb_obj_iv(o)[ip], LONG2FIX(n));
+                KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ic], KORB_NIL);
+                KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ip], LONG2FIX(n));
                 return RESULT_OK(nv);
             }
         }
