@@ -136,7 +136,7 @@ $(PRISM_LIB): $(PRISM_REV_FILE)
 ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
 	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
-KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_prof.c $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
+KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_prof.c $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(wildcard iter/*.h) $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
               $(wildcard $(ASTROGRE)/unicode_*.h) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
               $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \

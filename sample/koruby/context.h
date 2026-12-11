@@ -1326,6 +1326,8 @@ typedef RESULT (*korb_method_fn)(CTX *c, korb_value *slots, korb_ref self, korb_
  * a node_send naming one gets its own SD, which runs the body when the site's cache holds
  * exactly that builtin (vm->sdi_fn) and calls the plain send otherwise.  The interpreter
  * never looks at it. */
+#include "iter/iters.h"
+#define KORB_SDI_BLK_E(K, ...) KORB_SDI_BLK_##K,
 enum korb_sdi {
     KORB_SDI_NONE = 0,
     KORB_SDI_GETBYTE, KORB_SDI_SETBYTE, KORB_SDI_EQUAL_P, KORB_SDI_NIL_P, KORB_SDI_CLASS, KORB_SDI_INSTANCE_OF_P,
@@ -1343,10 +1345,11 @@ enum korb_sdi {
     KORB_SDI_ITSELF, KORB_SDI_ALLOCATE,
     /* Proc#call of a plain block run in place (korb_proc_call_inl), any argc; the builtin itself is never called from it */
     KORB_SDI_PROC_CALL,
-    /* a literal block's builtin iterator, its loop in the site's SD (node_send_blk only; node.def KORB_BLKI_DEF) */
-    KORB_SDI_BLK_TIMES, KORB_SDI_BLK_EACH, KORB_SDI_BLK_UPTO, KORB_SDI_BLK_DOWNTO, KORB_SDI_BLK_STEP,
+    /* a literal block's builtin iterator, its loop in the site's SD (node_send_blk only; iter/iters.h) */
+    KORB_ITERS(KORB_SDI_BLK_E)
     KORB_SDI_N
 };
+#undef KORB_SDI_BLK_E
 #define KORB_SDI_BLK_FIRST KORB_SDI_BLK_TIMES
 #define KORB_SDI_FN_MAX 4   /* builtins one name may stand for (empty?: String / Array / Hash ...) */
 
