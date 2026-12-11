@@ -480,6 +480,7 @@ enum astro_ld_why {
     ASTRO_LD_W_HOLE_GOT,       // 6 hole with GOT-shaped reloc
     ASTRO_LD_W_HOLE_ADDEND,    // 6 hole addend beyond pool
     ASTRO_LD_W_HOLE_RANGE,     // 6 hole value does not fit the immediate
+    ASTRO_LD_W_HOLE_SYM,       // 6 symbolic hole: bad number / value over 32 bits / reloc the backend cannot write
     ASTRO_LD_W_SYM_DLSYM,      // 7 dlsym failed
     ASTRO_LD_W_SYM_SECTION,    // 7 undefined / out-of-range section symbol
     ASTRO_LD_W_SYM_STUB,       // 7 far-call stub could not be made
@@ -492,7 +493,7 @@ static const char *const astro_ld_why_name[ASTRO_LD_W__N] = {
     "success", "not_specialized", "already_woven", "name_not_SD",
     "1_obj_open", "2_values", "3_writable", "3_align", "3_size", "3_rela_form",
     "4_malloc", "4_arena", "4_arena_cold", "5_reloc_type", "6_hole_got",
-    "6_hole_addend", "6_hole_range", "7_dlsym", "7_sym_section", "7_sym_stub",
+    "6_hole_addend", "6_hole_range", "6_hole_sym", "7_dlsym", "7_sym_section", "7_sym_stub",
     "7_got_full", "7_apply_fail", "8_no_entry",
 };
 #define ASTRO_LD_EX 3
@@ -677,6 +678,20 @@ astro_ld_instantiate(NODE *n)
                 ok = astro_arch_reloc_apply(t, where, wherex,
                                             (uintptr_t)hv.v[A], 0, NULL, 0);
                 if (!ok) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_RANGE, t, (uintptr_t)hv.v[A], "_astro_hole_base"); break; }
+                continue;
+            }
+            if (sym->st_shndx == SHN_UNDEF && strncmp(sname, "_astro_hole_eq_", 15) == 0) {
+                // Symbolic hole (ASTRO_ARCH_HOLE_SYM32): the symbol's number is the
+                // index into n's pool, the addend is the compiler's own arithmetic.
+                char *end = NULL;
+                const unsigned long hk = strtoul(sname + 15, &end, 10);
+                ok = end != sname + 15 && *end == '\0' && hk < hv.n && hv.v[hk] <= 0xffffffffu;
+#ifdef ASTRO_ARCH_RELOC_LOW32
+                ok = ok && astro_arch_reloc_apply_low32(t, where, wherex, (uint32_t)hv.v[hk], A);
+#else
+                ok = false;
+#endif
+                if (!ok) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_SYM, t, A, sname); break; }
                 continue;
             }
             uintptr_t S;

@@ -349,20 +349,18 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
   - SD の写しは `shape_id` が穴、`slot` が定数、`from_shape` は遷移を見た地点だけ穴で、見ていない地点は定数 0（遷移の検査と shape の書き戻しが畳まれる。`KORB_IVC_NO_TR`）。H には slot と「遷移あり」を足す（`korb_ivc_hash`）。
   - 写しの外れは `korb_ivar_set_ro` / `korb_ivar_arith_ro`（IC を渡さない。空の IC で今の遅い道を呼ぶ）。
 
-### 13.7 def の本体で self の検査を 1 回にする（LEAD / TRUST、2026-12-10、f1）
+### 13.7 def の本体で self の検査を 1 回にする（LEAD、2026-12-11 に f5 で作り直し）
 
-狙い: `@a += 1; x if @b <= @a` のような本体で、self の型と shape の検査を最初の ivar 地点だけにし、後の地点は検査なしで読み書きする。
+狙い: `@a += 1; x if @b <= @a` のような本体で、self の型と shape の検査を最初の ivar 地点だけにする。後の地点の検査は node.def に普通に書いたままにし、**消すのは C コンパイラ**（評価の順をたどって「ここは検査済み」と決める解析を koruby は持たない）。
 
-- 対象は def の本体（`korb_prof_def_body` で parse が登録する。ブロック・クラス本体は対象外）。P を当てた直後に本体を評価の順にたどり（`korb_sck_walk`）、IC の `sck` に印を付ける。印は H に入る（`korb_ivc_hash` / `korb_ivg_hash`）。
-- 状態は 2 つ。**clean** = やり直すと 2 回起きてしまうこと（書き込み・呼び出し）がまだ無い。**trusted** = ここへ来るどの道でも LEAD が当たっていて、その後 self の型・shape・frozen を変えうるものが走っていない。
-- **LEAD** = clean のときに最初に来る self の ivar 地点（P の shape が 1 つ。ivar_set は遷移なし、ivar_arith は P が複数の kind を見た地点を除く: 値が外れるたびに本体をやり直すことになるので。interp は既定の fixnum の道の外れだけを記録するから、kind の印が無い地点は「fixnum だけ」か「走っていない」）。今までどおり検査し、**外れたら本体を最初から interp でやり直す**（`korb_selfck_redo`）。やり直しの値は `return v` と同じ形（`KORB_RETURN`、`return_target = NULL`）で本体の外へ出すので、本体を呼ぶ側は何も変わらない。ivar_arith の LEAD は値の外れ（fixnum でない・桁あふれ・`+` の再定義）でもやり直す（書き込みの前なので）。
-- **TRUST** = trusted のときに来る、同じ shape の地点。SD の写し（`sck` が定数）でだけ効き、型と shape の検査をしない。LEAD が書き込み（set / arith）なら frozen も確かめ済み（**UNFROZEN**）、読み（get）なら TRUST の書き込みは frozen だけ確かめる。
-- trusted が切れるもの: 呼び出しうるノード（`opt_plus` などの演算は fixnum でなければメソッドを呼ぶ、TRUST の ivar_arith の値の外れ、名前を書いていないノードすべて）、印の無い書き込み（ivar を足しうる）。たどるノードは評価の順をここに書いたものだけ（seq・if・lit・self・lvar_get / set・ivar の 3 種・`opt_plus/minus/lt/le/gt/ge`）。それ以外は中を見ず、clean も trusted も切る。
-- **LEAD は interp でも効く**（外れの道で `ic->sck` を読む 1 分岐）。cold な子や予算切れの子は SD の中でも interp で走るので、LEAD がそこにあって TRUST が SD の中にある場合に必要。やり直しの中ではその frame の LEAD は普通の外れを取る（`c->sck_redo` にやり直し中の frame の self の番地。書くのは外れの道だけ）。
-- TRUST が 1 つも付かない本体には LEAD も付けない（やり直しの損だけになるので）。
-- 写し: `sck` は数字、LEAD の地点だけ `home`（ノードの IC の番地が入る穴。穴の番地で渡し、外れの道でだけ読む。KORUBY_POOL=0 は番地そのもの）。`home` から本体と frame の大きさを引く（`korb_prof_sck_root`）。
-- 切る方法: `KORUBY_PROFILE_SELFCK=0`（bake のときの設定。P と一緒に凍結される rule の 8 の bit）。
-- 効く範囲は狭い: 演算のノードが間にあると切れるので、`@a + @b + @c` の 3 つ目は検査が残る。
+- **LEAD** = def の本体で最初に走る self の ivar 地点で、その前に「やり直すと 2 回起きること」が何も無いもの。parse が木の形から決めて IC の `sck` に印を付ける（`parse.c` の `kp_def_lead`。P は見ない）。見るノードは、最初に評価する operand が決まっているものだけ: seq（先頭、効果が無ければ次）・if（条件）・lvar_set（値）・`opt_plus/minus/lt/le/gt/ge`（左、効果が無ければ右）・ivar_set / ivar_arith（値、効果が無ければ自分）・ivar_get（自分）。lit・self・lvar_get は効果なし。それ以外のノードに当たったら LEAD なし。本体に ivar 地点が 1 つしか無ければ付けない（消せる検査が無いので）。
+- **SD の写しの中でだけ**、LEAD の外れは本体を最初から interp でやり直す（`korb_selfck_redo`）。やり直しの値は `return v` と同じ形（`KORB_RETURN`、`return_target = NULL`）で本体の外へ出すので、本体を呼ぶ側は何も変わらない。interp の LEAD は普通の外れを取る（interp には消す検査が無い）。
+- これで SD の中では「LEAD の後ろに来るのは LEAD が当たった道だけ」になる。`korb_selfck_leave`（node.h）がやり直しの戻り値は KORB_NORMAL でないと C コンパイラに伝える。後の地点が同じ shape なら、その穴は LEAD の穴と同じ値として見える（等値穴、docs/idea_code_store.md §2.4.6）ので、型・shape の比較は「さっきと同じ比較」として消える。後の地点の外れの道も消えるので、その先の地点も続けて消える。
+- 消えるかどうかは C コンパイラが決める。間に self の型・shape を変えうるもの（関数の呼び出し、`o->shape_id` への書き込み）があれば、そこから先の検査は残る。ivar の値への書き込みは型が別（`korb_field_value`）なので切れない。書き込みの地点（set / arith）は検査に FROZEN を含む。その後の読みの地点が型だけの検査を消せるように、当たった道で「型は OBJECT」と書いてある（node.def の `__builtin_unreachable`）。
+- ivar_arith の LEAD は値の外れ（fixnum でない・桁あふれ・`+` の再定義）でもやり直す（書き込みの前なので）。P が複数の kind を見た arith の地点は、MARK が LEAD を外す（値が外れるたびに本体をやり直すことになるので。interp は既定の fixnum の道の外れだけを記録するから、kind の印が無い地点は「fixnum だけ」か「走っていない」）。
+- 写し: `sck` は数字、LEAD の地点だけ `home`（ノードの IC の番地が入る穴。穴の番地で渡し、外れの道でだけ読む。KORUBY_POOL=0 は番地そのもの）。`home` から本体と frame の大きさを引く（parse が登録した表、`korb_sck_root`）。`sck` は H に入る（`korb_ivc_hash` / `korb_ivg_hash`）。
+- 切る方法: `KORUBY_PROFILE_SELFCK=0`（bake のときの設定。P と一緒に凍結される rule の 8 の bit）。MARK が写しの `sck` を 0 にする。
+- 2026-12-10 の形（f1 手 3: P を当てた後に本体を評価の順にたどる `korb_sck_walk` が LEAD / TRUST / UNFROZEN を付け、TRUST の地点は node.def の分岐で検査を飛ばす）は消した。node の意味を koruby の C がもう 1 回書いていたため。経緯と比較は trials/2026-12-11-koruby-ivar-cse/README.md。
 
 ### 13.8 未決
 

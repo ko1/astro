@@ -57,6 +57,17 @@
 // relocation (and the load fails) rather than truncating if one does not.
 #define ASTRO_ARCH_HOLE_STORE32(k, lv) \
     __asm__("movq $%p1, %0" : "=m"(lv) : "i"(P + (k)))
+// A hole the C compiler can see as one value wherever it is read: the low 32
+// bits of the address of the hole's own symbol.  Plain C, so two reads are one
+// link-time constant to the optimiser (an asm's result never is), and a symbol
+// per hole, so no hole is derived from another.  -fpie materialises it
+// pc-relative (`lea sym(%rip)`), and the loader sets the displacement so that
+// the low 32 bits come out as the value (astro_arch_reloc_apply_low32); the
+// upper bits are not the value's, and the cast keeps the compiler from using them.
+#define ASTRO_ARCH_HOLE_SYM32_(k) __extension__({ \
+    extern char _astro_hole_eq_##k[] __attribute__((visibility("hidden"))); \
+    (uint32_t)(uintptr_t)_astro_hole_eq_##k; })
+#define ASTRO_ARCH_HOLE_SYM32(k) ASTRO_ARCH_HOLE_SYM32_(k)
 #endif
 
 // ---- load side: relocation application ---------------------------------------
@@ -135,6 +146,19 @@ astro_arch_reloc_apply(unsigned type, char *where, uintptr_t wherex,
         if (v < INT32_MIN || v > INT32_MAX) return false;
         int32_t w = (int32_t)v; memcpy(where, &w, 4); return true;
     }
+    default: return false;
+    }
+}
+
+// A relocation against an ASTRO_ARCH_HOLE_SYM32 symbol: only the low 32 bits of
+// the address computed there are read, so the value always fits (mod 2^32).
+#define ASTRO_ARCH_RELOC_LOW32 1
+static inline bool
+astro_arch_reloc_apply_low32(const unsigned type, char *const where, const uintptr_t wherex, const uint32_t v, const int64_t A)
+{
+    switch (type) {
+    case R_X86_64_PC32: { const uint32_t w = (uint32_t)((uint64_t)v + (uint64_t)A - wherex); memcpy(where, &w, 4); return true; }
+    case R_X86_64_64:   { const uint64_t w = (uint64_t)v + (uint64_t)A; memcpy(where, &w, 8); return true; }
     default: return false;
     }
 }

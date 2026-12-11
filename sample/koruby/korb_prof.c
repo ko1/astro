@@ -45,7 +45,7 @@ struct korb_prof_rec {
 };
 
 struct korb_prof_set { const NODE **t; uint32_t mask; };
-/* §13.7: key -> (a def's body, its frame size); keys are def bodies (defs) or LEAD sites' caches (redo) */
+/* §13.7: a LEAD site's cache -> (its def's body, the frame size) */
 struct korb_sck_ent { const void *k; NODE *root; uint32_t fs; };
 struct korb_sck_map { struct korb_sck_ent *t; uint32_t mask, n; };
 
@@ -59,8 +59,6 @@ struct korb_prof {
     struct korb_prof_frozen rule;        /* fixed at open: the app's P's own, or a bake's environment */
     struct korb_prof_set bake_entries;   /* the entry set of a bake / consuming run (korb_prof_entries_sync) */
     uint32_t entries_gen;                /* code_repo_gen() when bake_entries was built */
-    struct korb_sck_map redo;            /* §13.7: a LEAD site's home -> its body */
-    struct korb_sck_map poly;            /* §13.7: a kind site -> 1 when P saw several kinds there */
 };
 
 /* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
@@ -86,9 +84,9 @@ struct korb_prof_walk {
     const uint64_t *pslot; uint64_t calls, min, k; uint32_t pnslots, ncold, ncount, nkind;   /* MARK: the P record's, the rule */
     bool kind_on;   /* MARK: apply the kind slots (KORUBY_PROFILE_KIND=0 bakes counts only) */
     bool site_on;   /* MARK: apply the send-site slots too (KORUBY_PROFILE_SITE=0 leaves them out) */
-    struct korb_sck_map *poly;   /* MARK: where to note a site of several kinds (§13.7) */
+    bool sck_on;    /* MARK: a copy keeps the parser's LEAD (KORUBY_PROFILE_SELFCK=0 drops it, §13.7) */
 };
-static void korb_sck_put(struct korb_sck_map *m, const void *k, NODE *root, uint32_t fs);
+extern const struct NodeKind kind_node_ivar_arith;   /* node_alloc.c */
 
 static uint64_t
 korb_prof_fnv(const char *const restrict s, const size_t len)
@@ -203,7 +201,8 @@ korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         const uint32_t v = (uint32_t)(s >> 2);
         n->head.flags.pg_hint = 0;   /* unvisited / poly: the initial value 0 */
-        if (w->poly) korb_sck_put(w->poly, n, NULL, (s & 3) == 3);
+        /* §13.7: several kinds at a LEAD `@x += v` — a value off the SD's path would rerun the body each time */
+        if ((s & 3) == 3 && n->head.kind == &kind_node_ivar_arith) n->u.node_ivar_arith.ic.sck = 0;
         if (w->kind_on && (s & 3) == 1 && (v >> 4) >= 1 && (v >> 4) <= 8 && (v & 15) <= 8) {
             n->head.flags.pg_hint = (uint8_t)v;
             w->nkind++;
@@ -378,6 +377,7 @@ korb_prof_ivg(struct korb_prof_walk *const w, struct korb_ivgcache *const ic, co
                 if (k == 0) { f.slot = KORB_SHAPE_NONE; k = 1; }   /* no shape has it: entry 0 stays empty */
                 for (unsigned i = 0; i < n && k < KORB_IVG_ENTRIES; i++) if (sl[i] < 0) korb_ivg_put(&f, k++, id[i], sl[i]);
                 if (k < 2) f.slot2 = KORB_SHAPE_NONE;
+                f.sck = w->sck_on ? ic->sck : 0;
                 *ic = f;
                 w->nshape++;
             }
@@ -412,7 +412,8 @@ korb_prof_ivc(struct korb_prof_walk *const w, struct korb_ivcache *const ic, con
             if (sl >= 0) {
                 const struct korb_shape *const sh = &w->bind_vm->shapes[id];
                 const bool tr = (ps[0] & 4u) && sh->edge_sym == name && sh->parent != 0;
-                *ic = (struct korb_ivcache){ .shape_id = id, .slot = sl, .from_shape = tr ? sh->parent : 0, .flags = KORB_IVC_FROM_P };
+                *ic = (struct korb_ivcache){ .shape_id = id, .slot = sl, .from_shape = tr ? sh->parent : 0, .flags = KORB_IVC_FROM_P,
+                                             .sck = w->sck_on ? ic->sck : 0 };
                 w->nshape++;
             }
         }
@@ -426,7 +427,10 @@ node_hash_t
 korb_ivc_hash(const struct korb_ivcache *const ic)
 {
     if (!(ic->flags & KORB_IVC_FROM_P)) return 0;
-    const node_hash_t h = hash_merge(hash_merge(hash_uint32(0x73687034u), hash_uint32((uint32_t)ic->slot)), hash_uint32(ic->from_shape != 0));
+    node_hash_t h = hash_merge(hash_merge(hash_uint32(0x73687034u), hash_uint32((uint32_t)ic->slot)), hash_uint32(ic->from_shape != 0));
+    /* the ids are equal holes: which of the body's ids are the same one (the copy's fields in koruby_gen.rb's order) */
+    h = hash_merge(h, hash_uint32(astro_hole_eq_ord(ic->shape_id)));
+    if (ic->from_shape != 0) h = hash_merge(h, hash_uint32(astro_hole_eq_ord(ic->from_shape)));
     return ic->sck ? hash_merge(h, hash_uint32(0x73636b00u + ic->sck)) : h;
 }
 /* H: a P-filled cache's slots (the ids are holes); 0 = not from P, so the body keeps its H */
@@ -435,14 +439,16 @@ korb_ivg_hash(const struct korb_ivgcache *const ic)
 {
     if (!(ic->flags & KORB_IVG_FROM_P)) return 0;
     const int32_t sl[KORB_IVG_ENTRIES] = {ic->slot, ic->slot2, ic->slot3, ic->slot4};
+    const uint32_t id[KORB_IVG_ENTRIES] = {ic->shape_id, ic->shape_id2, ic->shape_id3, ic->shape_id4};
     node_hash_t h = hash_uint32(0x73687033u);
-    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
+    for (unsigned k = 0; k < KORB_IVG_ENTRIES; k++) {
+        h = hash_merge(h, hash_uint32((uint32_t)sl[k] + 2u));
+        if (sl[k] != KORB_SHAPE_NONE) h = hash_merge(h, hash_uint32(astro_hole_eq_ord(id[k])));   /* an equal hole, as korb_ivc_hash */
+    }
     return ic->sck ? hash_merge(h, hash_uint32(0x73636b00u + ic->sck)) : h;
 }
 
-/* ---- §13.7 the self check of a def body.  Walked in evaluation order over the node kinds whose order is written here;
- * any other kind may call, so it ends both states.  clean: nothing ran that a rerun of the body would repeat (a store,
- * a call); trusted: on every path here a LEAD site hit and nothing since could change self's type, shape or FROZEN. ---- */
+/* ---- §13.7 a def body's LEAD site (the parser's mark): where its miss finds the body to rerun ---- */
 static const struct korb_sck_ent *
 korb_sck_get(const struct korb_sck_map *const m, const void *const k)
 {
@@ -467,116 +473,18 @@ korb_sck_put(struct korb_sck_map *const m, const void *const k, NODE *const root
     m->t[i] = (struct korb_sck_ent){ k, root, fs };
 }
 void
-korb_prof_def_body(struct korb_vm *const vm, NODE *const body, const uint32_t locals_cnt)
-{   /* P opens after the main program is parsed, so this is the VM's */
-    if (!vm->sck_defs && !(vm->sck_defs = calloc(1, sizeof(*vm->sck_defs)))) abort();
-    korb_sck_put(vm->sck_defs, body, body, locals_cnt);
+korb_sck_lead_add(struct korb_vm *const vm, const void *const home, NODE *const body, const uint32_t locals_cnt)
+{
+    if (!vm->sck_leads && !(vm->sck_leads = calloc(1, sizeof(*vm->sck_leads)))) abort();
+    korb_sck_put(vm->sck_leads, home, body, locals_cnt);
 }
 bool
-korb_prof_sck_root(const struct korb_prof *const p, const void *const home, NODE **const root, uint32_t *const locals_cnt)
+korb_sck_root(const struct korb_vm *const vm, const void *const home, NODE **const root, uint32_t *const locals_cnt)
 {
-    const struct korb_sck_ent *const e = p ? korb_sck_get(&p->redo, home) : NULL;
+    const struct korb_sck_ent *const e = vm->sck_leads ? korb_sck_get(vm->sck_leads, home) : NULL;
     if (!e) return false;
     *root = e->root; *locals_cnt = e->fs;
     return true;
-}
-extern const struct NodeKind kind_node_seq, kind_node_if, kind_node_lit, kind_node_self, kind_node_lvar_get, kind_node_lvar_set,
-    kind_node_ivar_get, kind_node_ivar_set, kind_node_ivar_arith, kind_node_opt_plus, kind_node_opt_minus, kind_node_opt_lt,
-    kind_node_opt_le, kind_node_opt_gt, kind_node_opt_ge;   /* node_alloc.c */
-struct korb_sck { struct korb_prof *p; NODE *root; uint32_t fs, shape, ntrust, nlead; bool set; };
-struct korb_sck_st { bool clean, trusted, unfrozen; };
-/* one self ivar site: `shape` is the one shape P gave it (0 = none / several / a class), `store` = it writes on a hit,
- * `calls` = its hit path can leave to a method (ivar_arith off the fixnum path), `lead_ok` = it may be a LEAD */
-static void
-korb_sck_site(struct korb_sck *const k, struct korb_sck_st *const st, uint32_t *const sck, const void *const home,
-              const uint32_t shape, const bool store, const bool calls, const bool lead_ok)
-{
-    uint32_t f = 0;
-    if (shape != 0 && st->trusted && shape == k->shape) {
-        f = KORB_SCK_TRUST | (st->unfrozen ? KORB_SCK_UNFROZEN : 0u);
-        k->ntrust++;
-        if (calls) st->trusted = false;       /* the method it may call returns here */
-    }
-    else if (shape != 0 && st->clean && !st->trusted && lead_ok && (k->shape == 0 || k->shape == shape)) {
-        f = KORB_SCK_LEAD;                    /* every miss of it reruns the body: what follows saw it hit */
-        k->shape = shape; k->nlead++;
-        st->trusted = true; st->unfrozen = store;
-        if (k->set) korb_sck_put(&k->p->redo, home, k->root, k->fs);
-    }
-    else if (store) st->trusted = false;      /* an ordinary write may add the ivar (a read's miss changes nothing) */
-    if (store) st->clean = false;
-    *sck = k->set ? f : 0;
-}
-static uint32_t
-korb_sck_ivg_shape(const struct korb_ivgcache *const ic)
-{
-    if (!(ic->flags & KORB_IVG_FROM_P) || ic->slot3 != KORB_SHAPE_NONE || ic->slot4 != KORB_SHAPE_NONE) return 0;
-    const uint32_t s = ic->slot != KORB_SHAPE_NONE ? (ic->slot2 == KORB_SHAPE_NONE ? ic->shape_id : 0)   /* the one shape has it */
-                                                   : (ic->slot2 == -1 ? ic->shape_id2 : 0);            /* the one shape does not */
-    return s == KORB_IVC_CLASS ? 0 : s;
-}
-static uint32_t
-korb_sck_ivc_shape(const struct korb_ivcache *const ic)
-{
-    return (ic->flags & KORB_IVC_FROM_P) && ic->from_shape == 0 && ic->shape_id != KORB_IVC_CLASS ? ic->shape_id : 0;
-}
-static void
-korb_sck_walk(struct korb_sck *const k, NODE *const n, struct korb_sck_st *const st)
-{
-    const struct NodeKind *const kd = n->head.kind;
-    if (kd == &kind_node_seq) {
-        korb_sck_walk(k, n->u.node_seq.head, st);
-        korb_sck_walk(k, n->u.node_seq.tail, st);
-    }
-    else if (kd == &kind_node_if) {
-        korb_sck_walk(k, n->u.node_if.cond, st);
-        struct korb_sck_st a = *st, b = *st;
-        korb_sck_walk(k, n->u.node_if.then_b, &a);
-        korb_sck_walk(k, n->u.node_if.else_b, &b);
-        *st = (struct korb_sck_st){ a.clean && b.clean, a.trusted && b.trusted, a.unfrozen && b.unfrozen };
-    }
-    else if (kd == &kind_node_lit || kd == &kind_node_self || kd == &kind_node_lvar_get) { /* no effect */ }
-    else if (kd == &kind_node_lvar_set) {
-        korb_sck_walk(k, n->u.node_lvar_set.val, st);
-        st->clean = false;
-    }
-    else if (kd == &kind_node_ivar_get) {
-        struct korb_ivgcache *const ic = &n->u.node_ivar_get.ic;
-        korb_sck_site(k, st, &ic->sck, ic, korb_sck_ivg_shape(ic), false, false, true);
-    }
-    else if (kd == &kind_node_ivar_set) {
-        struct korb_ivcache *const ic = &n->u.node_ivar_set.ic;
-        korb_sck_walk(k, n->u.node_ivar_set.val, st);
-        korb_sck_site(k, st, &ic->sck, ic, korb_sck_ivc_shape(ic), true, false, true);
-    }
-    else if (kd == &kind_node_ivar_arith) {   /* a LEAD reruns the body on a value off its path too: not where P saw several kinds */
-        struct korb_ivcache *const ic = &n->u.node_ivar_arith.ic;
-        const struct korb_sck_ent *const poly = korb_sck_get(&k->p->poly, n);
-        korb_sck_walk(k, n->u.node_ivar_arith.rhs, st);
-        korb_sck_site(k, st, &ic->sck, ic, korb_sck_ivc_shape(ic), true, true, !(poly && poly->fs));
-    }
-    else if (kd == &kind_node_opt_plus || kd == &kind_node_opt_minus || kd == &kind_node_opt_lt || kd == &kind_node_opt_le ||
-             kd == &kind_node_opt_gt || kd == &kind_node_opt_ge) {   /* both operands, then maybe a method */
-        korb_sck_walk(k, n->u.node_opt_plus.lhs, st);
-        korb_sck_walk(k, n->u.node_opt_plus.rhs, st);
-        st->clean = st->trusted = false;
-    }
-    else st->clean = st->trusted = false;
-}
-/* b's sites: cleared, then set when b is a def body, `on`, and some site would trust */
-static uint32_t
-korb_sck_scan(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, const bool on)
-{
-    const struct korb_sck_ent *const e = vm->sck_defs ? korb_sck_get(vm->sck_defs, b) : NULL;
-    if (!e) return 0;
-    struct korb_sck k = { .p = p, .root = b, .fs = e->fs };
-    struct korb_sck_st st = { true, false, false };
-    korb_sck_walk(&k, b, &st);
-    if (!on || k.ntrust == 0) return 0;
-    k.shape = k.ntrust = k.nlead = 0; k.set = true;
-    st = (struct korb_sck_st){ true, false, false };
-    korb_sck_walk(&k, b, &st);
-    return k.ntrust;
 }
 
 /* §5: calls >= min and count * k < calls; k = 0 means "never dispatched" */
@@ -942,13 +850,12 @@ korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE 
     m.site_on = m.kind_on && (p->rule.flags & 2u);
     m.shape_on = r && (p->rule.flags & 4u);
     m.pmap = p->map;
-    m.poly = &p->poly;
+    m.sck_on = (p->rule.flags & 8u) != 0;
     m.bind_vm = (struct korb_vm *)(uintptr_t)vm;   /* binding D's shapes may create them (libc, no GC) */
     korb_prof_visit(&m, b);
-    const uint32_t nsck = korb_sck_scan(vm, p, b, m.shape_on && (p->rule.flags & 8u));   /* §13.7 */
     if (ncount) *ncount += m.ncount;
-    if (nkind) *nkind += m.nkind + m.nshape + nsck;
-    return (int)(m.ncold + m.nkind + m.nshape + nsck);
+    if (nkind) *nkind += m.nkind + m.nshape;
+    return (int)(m.ncold + m.nkind + m.nshape);
 }
 
 static uint32_t korb_prof_rec_size(const struct korb_prof_record *const r) { return (uint32_t)(sizeof(*r) + 8u * r->nslots); }

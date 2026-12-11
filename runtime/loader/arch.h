@@ -19,6 +19,11 @@
 //                              Not defined: such holes use ASTRO_ARCH_HOLE_IMM
 //     ASTRO_ARCH_HOLE_STORE32(k, lv)  optional: store a hole that fits the
 //                              backend's immediate-store form straight to lv
+//     ASTRO_ARCH_HOLE_SYM32(k) optional: hole k (a literal number, 32 bits) as a
+//                              link-time constant of the symbol _astro_hole_eq_<k>,
+//                              so that the compiler sees every read as one value;
+//                              the load side then has ASTRO_ARCH_RELOC_LOW32 and
+//                              astro_arch_reloc_apply_low32(t, where, wherex, v, A)
 //     ASTRO_ARCH_CFLAGS        flags the store must use for op/*.o so the
 //                              holes survive as relocations (no jump tables, ...)
 //
