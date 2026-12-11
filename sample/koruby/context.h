@@ -2194,6 +2194,7 @@ struct korb_vm {
         struct korb_method *m; korb_value def_class; struct Node *body;
         uint32_t mid, argc;   /* a splat / empty-** site calls with several argc: the entry is this one's */
     } *ptab;
+    struct Node *send_entries[2][8]; /* node_selfsend_entry for a bare `send` / `__send__` of argc arguments, made at the first fill */
     struct Node *new_entries[8];     /* EXPERIMENT NEWFAST: node_new_entry for `Klass.new` of argc arguments, made at the first fill */
 };
 #define KORB_PTAB_N 4096u

@@ -429,15 +429,12 @@ not_both_strings: ;
         slots[2] = VAL2RANGE(KORB_REF_GET(self))->rend;                                  /* end (may be nil) */
         const bool excl = VAL2RANGE(KORB_REF_GET(self))->exclude_end;
         const uint32_t mid_eq = korb_intern_lit(c->vm, "==", 2);
-        const uint32_t mid_cmp = korb_intern_lit(c->vm, "<=>", 3);
         const uint32_t mid_succ = korb_intern_lit(c->vm, "succ", 4);
         for (int guard = 0; guard < 10000000; guard++) {
             if (slots[2] != KORB_NIL) {                      /* current <=> end → stop once past the end */
-                slots[3] = slots[0]; slots[4] = slots[2];
-                RESULT cmp = korb_send_impl(c, slots + 5, mid_cmp, 0, 1, NULL, NULL, NULL);
-                if (UNLIKELY(cmp.state != KORB_NORMAL)) return cmp;
-                if (!FIXNUM_P(cmp.value)) return RESULT_OK(KORB_FALSE);
-                const korb_sword_t cv = FIX2LONG(cmp.value);
+                int cv;                                      /* r_less: rb_cmpint (a Float or any #> / #< result too) */
+                CHECK(korb_comparable_cmp(c, slots + 5, slots[0], slots[2], &cv));
+                if (cv == 2) return RESULT_OK(KORB_FALSE);   /* nil ends the walk */
                 if (excl ? (cv >= 0) : (cv > 0)) return RESULT_OK(KORB_FALSE);
             }
             slots[3] = slots[0]; slots[4] = slots[1];        /* current == x */
@@ -914,18 +911,15 @@ static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const c
  * CRuby range_each_func); without one they are collected (#to_a).  Everything
  * lives in scanned slots so the #succ / #<=> dispatches are GC-safe. */
 static RESULT korb_range_succ_iter(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *captured_self) {
-    const uint32_t mid_succ = korb_intern_lit(c->vm, "succ", 4), mid_cmp = korb_intern_lit(c->vm, "<=>", 3);
+    const uint32_t mid_succ = korb_intern_lit(c->vm, "succ", 4);
     const bool excl = SELF_RANGE->exclude_end;
     slots[0] = block ? KORB_NIL : UNWRAP(korb_ary_new(c, slots + 1, 8));   /* out (to_a) */
     slots[1] = SELF_RANGE->rbegin;                       /* cur */
     slots[2] = SELF_RANGE->rend;                         /* end */
     for (;;) {
-        slots[3] = slots[1]; slots[4] = slots[2];        /* cur <=> end (recv slots[3], arg slots[4]) */
-        RESULT cr = korb_send_impl(c, slots + 5, mid_cmp, 0, 1, NULL, NULL, NULL);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (cr.value == KORB_NIL) break;                 /* CRuby's r_less: incomparable ends the walk */
-        if (!FIXNUM_P(cr.value)) return korb_range_cant_iterate(c, slots, slots[1]);
-        const korb_sword_t cmp = FIX2LONG(cr.value);
+        int cmp;                                         /* r_less: rb_cmpint of cur <=> end (a Float or any #> / #< result too) */
+        CHECK(korb_comparable_cmp(c, slots + 5, slots[1], slots[2], &cmp));
+        if (cmp == 2) break;                             /* nil: incomparable ends the walk */
         if (cmp > 0 || (excl && cmp == 0)) break;
         if (block) {
             slots[3] = slots[1];

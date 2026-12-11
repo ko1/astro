@@ -443,7 +443,7 @@ pool はノードごとに配列を足すだけなので素直に伸びる。
 
 | | 中身 |
 |---|---|
-| コンパイル側 | `ASTRO_ARCH_HOLE_IMM(k)` — 穴 k を他の穴から導出されない即値にする。`ASTRO_ARCH_CFLAGS` |
+| コンパイル側 | `ASTRO_ARCH_HOLE_IMM(k)` — 穴 k を他の穴から導出されない即値にする。`ASTRO_ARCH_CFLAGS`。任意: `ASTRO_ARCH_HOLE_IMM32(k)` — 値が符号なし 32 ビットに収まる穴 (`HOLE_U32` / `HOLE_I32`) の短い形 (x86-64: `movl $imm32, %r32`、5 バイト、R_X86_64_32。収まらない値はロード側が拒む)、`ASTRO_ARCH_HOLE_STORE32(k, lv)` — 即値のままメモリへ書く形。定義しない backend では `ASTRO_ARCH_HOLE_IMM` に落ちる |
 | ロード側 | `ASTRO_ARCH_ELF_MACHINE`、`astro_arch_reloc_width/needs_got/apply`、`ASTRO_ARCH_STUB_SIZE` (届かない呼び出しのスタブ)、`astro_arch_sync_icache` |
 
 `ASTRO_ARCH_SUPPORTED 0` の backend (`arch_none.h`、`arch_aarch64.h`) では `op/` を作らず、
