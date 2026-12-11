@@ -2173,6 +2173,76 @@ static bool kp_pure_rhs_p(struct kp_ctx *const tc, const pm_node_t *const v, con
     }
 }
 
+/* ---- docs/profile_spec.md §13.7: a def body's LEAD, its first self ivar site when nothing runs before it that a rerun
+ * of the body would repeat.  Read off the tree's form: the kinds whose first-evaluated operands are written here, any
+ * other kind ends the search.  NONE = the node has no effect, look at what runs next. ---- */
+extern const struct NodeKind kind_node_seq, kind_node_if, kind_node_lit, kind_node_self, kind_node_lvar_get, kind_node_lvar_set,
+    kind_node_ivar_get, kind_node_ivar_set, kind_node_opt_minus, kind_node_opt_lt, kind_node_opt_le, kind_node_opt_gt, kind_node_opt_ge;
+enum kp_lead { KP_LEAD_NONE, KP_LEAD_STOP, KP_LEAD_SITE };
+struct kp_lead_site { uint32_t *sck; const void *home; };
+static enum kp_lead
+kp_lead_find(NODE *const n, struct kp_lead_site *const s)
+{
+    if (n == NULL) return KP_LEAD_STOP;
+    const struct NodeKind *const kd = n->head.kind;
+    enum kp_lead r;
+    if (kd == &kind_node_lit || kd == &kind_node_self || kd == &kind_node_lvar_get) return KP_LEAD_NONE;
+    if (kd == &kind_node_seq) {
+        r = kp_lead_find(n->u.node_seq.head, s);
+        return r != KP_LEAD_NONE ? r : kp_lead_find(n->u.node_seq.tail, s);
+    }
+#define KP_LEAD_BINOP(k) \
+    if (kd == &kind_##k) {   /* both operands, then maybe a method */ \
+        r = kp_lead_find(n->u.k.lhs, s); \
+        if (r == KP_LEAD_NONE) r = kp_lead_find(n->u.k.rhs, s); \
+        return r != KP_LEAD_NONE ? r : KP_LEAD_STOP; \
+    }
+    KP_LEAD_BINOP(node_opt_plus) KP_LEAD_BINOP(node_opt_minus) KP_LEAD_BINOP(node_opt_lt) KP_LEAD_BINOP(node_opt_le)
+    KP_LEAD_BINOP(node_opt_gt) KP_LEAD_BINOP(node_opt_ge)
+#undef KP_LEAD_BINOP
+    if (kd == &kind_node_if) r = kp_lead_find(n->u.node_if.cond, s);
+    else if (kd == &kind_node_lvar_set) r = kp_lead_find(n->u.node_lvar_set.val, s);
+    else if (kd == &kind_node_ivar_get) {
+        *s = (struct kp_lead_site){ &n->u.node_ivar_get.ic.sck, &n->u.node_ivar_get.ic };
+        return KP_LEAD_SITE;
+    }
+    else if (kd == &kind_node_ivar_set) {   /* the value, then the site */
+        r = kp_lead_find(n->u.node_ivar_set.val, s);
+        if (r != KP_LEAD_NONE) return r;
+        *s = (struct kp_lead_site){ &n->u.node_ivar_set.ic.sck, &n->u.node_ivar_set.ic };
+        return KP_LEAD_SITE;
+    }
+    else if (kd == &kind_node_ivar_arith) {
+        r = kp_lead_find(n->u.node_ivar_arith.rhs, s);
+        if (r != KP_LEAD_NONE) return r;
+        *s = (struct kp_lead_site){ &n->u.node_ivar_arith.ic.sck, &n->u.node_ivar_arith.ic };
+        return KP_LEAD_SITE;
+    }
+    else return KP_LEAD_STOP;
+    return r != KP_LEAD_NONE ? r : KP_LEAD_STOP;   /* a branch / a local's store: not looked past */
+}
+struct kp_lead_cnt { uint32_t sites, nodes; };
+static bool
+kp_lead_count(NODE *const n, void *const a)
+{
+    struct kp_lead_cnt *const k = a;
+    const struct NodeKind *const kd = n->head.kind;
+    if (kd == &kind_node_ivar_get || kd == &kind_node_ivar_set || kd == &kind_node_ivar_arith) k->sites++;
+    return k->sites < 2 && ++k->nodes <= 2000;   /* bounded: the walk recurses as deep as a body's statement chain */
+}
+/* mark it and note where its miss finds the body; a body with one ivar site has no later test to save */
+static void
+kp_def_lead(struct korb_vm *const vm, NODE *const body, const uint32_t frame_size)
+{
+    struct kp_lead_site s;
+    struct kp_lead_cnt k = { 0, 0 };
+    if (kp_lead_find(body, &s) != KP_LEAD_SITE) return;
+    korb_node_walk(body, kp_lead_count, &k);
+    if (k.sites < 2) return;
+    *s.sck = KORB_SCK_LEAD;
+    korb_sck_lead_add(vm, s.home, body, frame_size);
+}
+
 /* Every binop node stages the same way (lhs by reference, rhs by value = one
  * slot) and reserves no header cells, so they all take the same baked link; the
  * node hands it to whatever dispatch its deopt reaches (node.def KP_DEOPT). */
@@ -4531,7 +4601,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     /* Every method body is its own AOT entry: call sites reach it through
      * body->head.dispatcher at runtime (specializer can't fold that). */
     code_repo_add(korb_sym_name(tc->c->vm, mid), body, true);
-    korb_prof_def_body(tc->c->vm, body, frame_size);   /* §13.7 */
+    kp_def_lead(tc->c->vm, body, frame_size);   /* §13.7 */
     /* the simple entry is its own AOT root (call sites dispatch it via
      * ic->dispatch).  The body stays registered too: refinements can demote
      * is_simple at run time, and korb_invoke_method then dispatches the body

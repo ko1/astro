@@ -121,15 +121,13 @@ struct korb_ivcache {
     int32_t  slot;       /* ivar index in the values array; for a class, the pair index in its class_ivars hash */
     uint32_t from_shape; /* node_ivar_set: the shape that transitions to shape_id by adding this ivar (0 = none) */
     uint32_t flags;      /* 0, KORB_IVC_MULTI or KORB_IVC_FROM_P */
-    uint32_t sck;        /* KORB_SCK_*: the def body's self check (docs/profile_spec.md §13.7), only with FROM_P */
+    uint32_t sck;        /* KORB_SCK_LEAD or 0, put on by the parser (docs/profile_spec.md §13.7); in H with FROM_P */
     const void *home;    /* an SD's copy of a LEAD site only: where the node's cache is (KORB_SCK_HOME) */
 };
-/* §13.7.  LEAD: the body's first self ivar site, nothing a rerun would repeat before it; its miss reruns the body in the
- * interp (korb_selfck_redo), also when the site itself runs in the interp.  TRUST: only in an SD's copy, a LEAD before
- * it tested self's type and shape and nothing since could change them; UNFROZEN: nor is self frozen. */
+/* §13.7.  LEAD: a def body's first self ivar site, with nothing before it that a rerun would repeat (the parser marks it
+ * by the tree's form, kp_def_lead).  In an SD's copy its miss reruns the body in the interp (korb_selfck_redo), so no
+ * path from a miss comes back into the SD: the C compiler sees that the sites after it repeat tests that held. */
 #define KORB_SCK_LEAD     1u
-#define KORB_SCK_TRUST    2u
-#define KORB_SCK_UNFROZEN 4u
 #define KORB_SCK_BAKED(ic, b) (__builtin_constant_p((ic)->sck) && ((ic)->sck & (b)))
 #define KORB_IVC_MULTI  1u   /* a refill replaced another shape: the profile leaves the site alone */
 #define KORB_IVC_FROM_P 2u   /* filled from P: never written again, in H and baked as constants (as KORB_IVG_FROM_P) */
@@ -303,8 +301,8 @@ void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t 
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
 void korb_prof_ivc(struct korb_prof_walk *w, struct korb_ivcache *ic, uint32_t name);
 node_hash_t korb_ivc_hash(const struct korb_ivcache *ic);
-void korb_prof_def_body(struct korb_vm *vm, struct Node *body, uint32_t locals_cnt);   /* §13.7: a def's body and its frame size */
-bool korb_prof_sck_root(const struct korb_prof *p, const void *home, struct Node **root, uint32_t *locals_cnt);
+void korb_sck_lead_add(struct korb_vm *vm, const void *home, struct Node *body, uint32_t locals_cnt);   /* §13.7: a LEAD site's cache, its def's body and frame size */
+bool korb_sck_root(const struct korb_vm *vm, const void *home, struct Node **root, uint32_t *locals_cnt);
 uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
@@ -615,7 +613,15 @@ RESULT korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, u
 RESULT korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);
 RESULT korb_sub_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);
 RESULT korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);   /* `-` cold ladder (complex/float/rat/array/user/raise) */
-RESULT korb_selfck_redo(CTX *c, korb_value *slots, int32_t self_off, const void *home);   /* §13.7: a LEAD site's miss */
+__attribute__((cold)) RESULT korb_selfck_redo(CTX *c, korb_value *slots, int32_t self_off, const void *home);   /* §13.7: a LEAD site's miss in an SD */
+/* its state is never KORB_NORMAL: said here so the compiler sees that a LEAD's miss does not come back to the sites after it */
+static inline RESULT
+korb_selfck_leave(CTX *c, korb_value *slots, int32_t self_off, const void *home)
+{
+    const RESULT r = korb_selfck_redo(c, slots, self_off, home);
+    if (r.state == KORB_NORMAL) __builtin_unreachable();
+    return r;
+}
 RESULT korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line);   /* `@x +=`/`-=` off the fixnum fast path */
 RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled);
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line);

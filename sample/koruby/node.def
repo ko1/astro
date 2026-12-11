@@ -5197,8 +5197,6 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 {
     (void)n;
     korb_value self = slots[self_off];
-    /* §13.7: a LEAD site before this one tested self (entry 0 empty = the shape has no such ivar) */
-    if (KORB_SCK_BAKED(ic, KORB_SCK_TRUST)) return RESULT_OK(ic->slot != KORB_SHAPE_NONE ? korb_obj_iv(VAL2OBJ(self))[ic->slot] : KORB_NIL);
     if (LIKELY(KORB_OBJECT_P(self))) {
         const KorbObject *const o = VAL2OBJ(self);
         const uint32_t sh = o->shape_id;
@@ -5210,7 +5208,8 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
             if (ic->slot4 != KORB_SHAPE_NONE && sh == ic->shape_id4) return RESULT_OK(ic->slot4 >= 0 ? korb_obj_iv(o)[ic->slot4] : KORB_NIL);
         }
     }
-    if (UNLIKELY(ic->sck & KORB_SCK_LEAD) && c->sck_redo != &slots[self_off]) return korb_selfck_redo(c, slots, self_off, KORB_SCK_HOME(ic));
+    /* §13.7: the body's first site, in an SD — a miss reruns the body, so the sites after this one start from a hit */
+    if (KORB_SCK_BAKED(ic, KORB_SCK_LEAD)) return korb_selfck_leave(c, slots, self_off, KORB_SCK_HOME(ic));
     /* misses and non-instance selves: shared, out of line (sdi20); an SD's copy is read only */
     if (KORB_IVG_BAKED(ic)) return RESULT_OK(korb_ivar_get_ro(c, self, name));
     return RESULT_OK(korb_ivar_get_alt(c, self, name, ic));
@@ -5220,18 +5219,11 @@ NODE_DEF
 node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, korb_value val@eval, COMPILED_CONST struct korb_ivcache *ic@ref, korb_line line)
 {
     (void)n;
-    /* §13.7: a LEAD site before this one tested self's type and shape (and FROZEN, when it was a write) */
-    if (KORB_SCK_BAKED(ic, KORB_SCK_TRUST) &&
-        (KORB_SCK_BAKED(ic, KORB_SCK_UNFROZEN) || LIKELY(!(((const AroObjectHeader *)(uintptr_t)slots[self_off])->flags & KORB_FL_FROZEN)))) {
-        KorbObject *const o = VAL2OBJ(slots[self_off]);
-        if (AROH_IS_GC_OBJECT(val)) KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
-        else korb_obj_iv(o)[ic->slot] = val;
-        return RESULT_OK(val);
-    }
     /* an unfrozen instance: the type and FROZEN in one compare of the flags (EXPERIMENT IVFLAGS) */
     if (LIKELY(AROH_IS_GC_OBJECT(slots[self_off]) &&
                (((const AroObjectHeader *)(uintptr_t)slots[self_off])->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT)) {
         KorbObject *const o = VAL2OBJ(slots[self_off]);
+        if (KORB_OBJ_TYPE(slots[self_off]) != KORB_OBJ_OBJECT) __builtin_unreachable();   /* as node_ivar_arith */
         const uint32_t sh = o->shape_id;
         /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
          * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
@@ -5246,7 +5238,7 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
             return RESULT_OK(val);
         }
     }
-    if (UNLIKELY(ic->sck & KORB_SCK_LEAD) && c->sck_redo != &slots[self_off]) return korb_selfck_redo(c, slots, self_off, KORB_SCK_HOME(ic));
+    if (KORB_SCK_BAKED(ic, KORB_SCK_LEAD)) return korb_selfck_leave(c, slots, self_off, KORB_SCK_HOME(ic));   /* §13.7, as node_ivar_get */
     /* refill, class / other selves: shared (sdi22); an SD's copy is read only */
     if (KORB_IVC_BAKED(ic)) return korb_ivar_set_ro(c, slots, &slots[self_off], name, val, line);
     return korb_ivar_set_alt(c, slots, &slots[self_off], name, val, ic, line);
@@ -5261,12 +5253,11 @@ NODE_DEF @kind_profile(ty)
 node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name, uint32_t sub, korb_value rhs@eval, COMPILED_CONST struct korb_ivcache *ic@ref, korb_line line)
 {
     const korb_value self = slots[self_off];
-    /* §13.7: at a TRUST site a LEAD before it tested self's type and shape (and FROZEN, when it was a write) */
-    if (LIKELY((KORB_SCK_BAKED(ic, KORB_SCK_TRUST) || AROH_IS_GC_OBJECT(self)) && !c->basic_op_redefined &&
-               ((KORB_SCK_BAKED(ic, KORB_SCK_TRUST) && KORB_SCK_BAKED(ic, KORB_SCK_UNFROZEN)) ||
-                (((const AroObjectHeader *)(uintptr_t)self)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT))) {   /* IVFLAGS */
+    if (LIKELY(AROH_IS_GC_OBJECT(self) && !c->basic_op_redefined &&
+               (((const AroObjectHeader *)(uintptr_t)self)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_FROZEN)) == KORB_OBJ_OBJECT)) {   /* IVFLAGS */
         KorbObject *const o = VAL2OBJ(self);
-        if (LIKELY(KORB_SCK_BAKED(ic, KORB_SCK_TRUST) || o->shape_id == ic->shape_id)) {
+        if (KORB_OBJ_TYPE(self) != KORB_OBJ_OBJECT) __builtin_unreachable();   /* in IVFLAGS; gcc does not derive it for a later site's test */
+        if (LIKELY(o->shape_id == ic->shape_id)) {
             korb_field_value *const p = &korb_obj_iv(o)[ic->slot];
             const korb_value cur = *p;
             KORB_KIND_EVERY(c, n, cur, rhs);
@@ -5287,7 +5278,8 @@ node_ivar_arith(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id na
             ASTRO_KIND_SEE(ty, KORB_KIND2(cur, rhs));
         }
     }
-    if (UNLIKELY(ic->sck & KORB_SCK_LEAD) && c->sck_redo != &slots[self_off]) return korb_selfck_redo(c, slots, self_off, KORB_SCK_HOME(ic));
+    /* §13.7, as node_ivar_get; a value off the path reruns too (nothing is written yet) */
+    if (KORB_SCK_BAKED(ic, KORB_SCK_LEAD)) return korb_selfck_leave(c, slots, self_off, KORB_SCK_HOME(ic));
     if (KORB_IVC_BAKED(ic)) return korb_ivar_arith_ro(c, slots, self_off, name, sub, rhs, line);
     return korb_ivar_arith_slow(c, slots, self_off, name, sub, rhs, ic, line);
 }
