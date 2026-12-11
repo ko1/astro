@@ -852,8 +852,8 @@ korb_new_struct_fill(CTX *c, korb_value *slots, const uint32_t argc, const uint3
     korb_value *const base = slots - argc;
     const korb_value ov = korb_obj_alloc_plain(c, slots, &base[-1]);
     KorbObject *const o = VAL2OBJ(ov);
-    korb_value *const d = korb_obj_iv(o);
-    for (uint32_t i = 0; i < argc; i++) ARO_STORE(c, o, &d[i], base[i]);   /* the rest stay nil */
+    korb_field_value *const d = korb_obj_iv(o);
+    for (uint32_t i = 0; i < argc; i++) KORB_FIELD_STORE(c, o, &d[i], base[i]);   /* the rest stay nil */
     o->shape_id = shape;
     return RESULT_OK(ov);
 }
