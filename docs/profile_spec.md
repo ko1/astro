@@ -349,7 +349,22 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
   - SD の写しは `shape_id` が穴、`slot` が定数、`from_shape` は遷移を見た地点だけ穴で、見ていない地点は定数 0（遷移の検査と shape の書き戻しが畳まれる。`KORB_IVC_NO_TR`）。H には slot と「遷移あり」を足す（`korb_ivc_hash`）。
   - 写しの外れは `korb_ivar_set_ro` / `korb_ivar_arith_ro`（IC を渡さない。空の IC で今の遅い道を呼ぶ）。
 
-### 13.7 未決
+### 13.7 def の本体で self の検査を 1 回にする（LEAD / TRUST、2026-12-10、f1）
+
+狙い: `@a += 1; x if @b <= @a` のような本体で、self の型と shape の検査を最初の ivar 地点だけにし、後の地点は検査なしで読み書きする。
+
+- 対象は def の本体（`korb_prof_def_body` で parse が登録する。ブロック・クラス本体は対象外）。P を当てた直後に本体を評価の順にたどり（`korb_sck_walk`）、IC の `sck` に印を付ける。印は H に入る（`korb_ivc_hash` / `korb_ivg_hash`）。
+- 状態は 2 つ。**clean** = やり直すと 2 回起きてしまうこと（書き込み・呼び出し）がまだ無い。**trusted** = ここへ来るどの道でも LEAD が当たっていて、その後 self の型・shape・frozen を変えうるものが走っていない。
+- **LEAD** = clean のときに最初に来る self の ivar 地点（P の shape が 1 つ。ivar_set は遷移なし、ivar_arith は P が複数の kind を見た地点を除く: 値が外れるたびに本体をやり直すことになるので。interp は既定の fixnum の道の外れだけを記録するから、kind の印が無い地点は「fixnum だけ」か「走っていない」）。今までどおり検査し、**外れたら本体を最初から interp でやり直す**（`korb_selfck_redo`）。やり直しの値は `return v` と同じ形（`KORB_RETURN`、`return_target = NULL`）で本体の外へ出すので、本体を呼ぶ側は何も変わらない。ivar_arith の LEAD は値の外れ（fixnum でない・桁あふれ・`+` の再定義）でもやり直す（書き込みの前なので）。
+- **TRUST** = trusted のときに来る、同じ shape の地点。SD の写し（`sck` が定数）でだけ効き、型と shape の検査をしない。LEAD が書き込み（set / arith）なら frozen も確かめ済み（**UNFROZEN**）、読み（get）なら TRUST の書き込みは frozen だけ確かめる。
+- trusted が切れるもの: 呼び出しうるノード（`opt_plus` などの演算は fixnum でなければメソッドを呼ぶ、TRUST の ivar_arith の値の外れ、名前を書いていないノードすべて）、印の無い書き込み（ivar を足しうる）。たどるノードは評価の順をここに書いたものだけ（seq・if・lit・self・lvar_get / set・ivar の 3 種・`opt_plus/minus/lt/le/gt/ge`）。それ以外は中を見ず、clean も trusted も切る。
+- **LEAD は interp でも効く**（外れの道で `ic->sck` を読む 1 分岐）。cold な子や予算切れの子は SD の中でも interp で走るので、LEAD がそこにあって TRUST が SD の中にある場合に必要。やり直しの中ではその frame の LEAD は普通の外れを取る（`c->sck_redo` にやり直し中の frame の self の番地。書くのは外れの道だけ）。
+- TRUST が 1 つも付かない本体には LEAD も付けない（やり直しの損だけになるので）。
+- 写し: `sck` は数字、LEAD の地点だけ `home`（ノードの IC の番地が入る穴。穴の番地で渡し、外れの道でだけ読む。KORUBY_POOL=0 は番地そのもの）。`home` から本体と frame の大きさを引く（`korb_prof_sck_root`）。
+- 切る方法: `KORUBY_PROFILE_SELFCK=0`（bake のときの設定。P と一緒に凍結される rule の 8 の bit）。
+- 効く範囲は狭い: 演算のノードが間にあると切れるので、`@a + @b + @c` の 3 つ目は検査が残る。
+
+### 13.8 未決
 
 - 査読 2（クラスの受け手がインスタンスより後から来ると entry 0 を取れず、その地点で 1 回 +15 命令）: user 2026-12-10「あとで考える」。案（クラス用の欄を IC に別に持つ）は記録の README「査読 2 の扱い」。
 - 生成器の型の規則（`COMPILED_TYPES`）は koruby の生成器（koruby_gen.rb）に置いた。ASTro 共通（`lib/astrogen.rb`）に上げるかは send の IC を焼くときに決める。

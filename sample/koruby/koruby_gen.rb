@@ -631,18 +631,20 @@ class KorubyNodeDef < ASTroGen::NodeDef
       #   holes:  the copy's fields that differ per run (pool: holes, KORUBY_POOL=0: read from the node), each paired with
       #   consts: the fields baked as numbers (in H); a pair whose const is `unused` is not tested (its hole field is 0)
       #   fixed:  the other fields' values
+      #   sck:    the copy carries the cache's `sck` as a number, and at a LEAD site `home` (§13.7): the hole that holds the
+      #           node's cache address, passed as that hole's address so only the miss reads it (KORUBY_POOL=0: the address)
       COMPILED_TYPES = {
         'struct korb_ivgcache *' => {
           on: '(%{f}.flags & KORB_IVG_FROM_P)', hash: 'korb_ivg_hash(&%{f})',
           hn: 'korb_prof_ivg(w, &%{f}, %{op:korb_id});',
           holes: %w[shape_id shape_id2 shape_id3 shape_id4], consts: %w[slot slot2 slot3 slot4], unused: 'KORB_SHAPE_NONE',
-          fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
+          sck: true, fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
         # opt_holes: a field that is 0 or differs per run (0 is baked, in H by the type's hash)
         'struct korb_ivcache *' => {
           on: '(%{f}.flags & KORB_IVC_FROM_P)', hash: 'korb_ivc_hash(&%{f})',
           hn: 'korb_prof_ivc(w, &%{f}, %{op:korb_id});',
           holes: %w[shape_id], consts: %w[slot], unused: 'KORB_SHAPE_NONE', opt_holes: %w[from_shape],
-          fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
+          sck: true, fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
       }.freeze
       def compiled_const? = @compiled_const
       def compiled = COMPILED_TYPES[@type]
@@ -666,6 +668,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
           id = pool_mode? ? ["HOLE_U32(%u)", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_EMIT, \"u.#{node_name}.#{self.name}.#{h}\", -1)"] : ["#{f}.#{h}", '']
           lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
           lines << "        else fprintf(fp, \".#{h} = #{id[0]}, \"#{id[1]});"
+        end
+        if r[:sck]
+          home = pool_mode? ? ["P + %u", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1)"] : ["&#{f}", '']
+          lines << "        if (#{f}.sck & KORB_SCK_LEAD) fprintf(fp, \".home = #{home[0]}, \"#{home[1]});"
+          lines << "        fprintf(fp, \".sck = %uu, \", (unsigned)#{f}.sck);"
         end
         lines << "        fprintf(fp, \"#{r[:fixed].map { |k, v| ".#{k} = #{v}" }.join(', ')}}\");"
         "    if #{compiled_c(:on, f)} {\n#{lines.join("\n")}\n    } else {\n#{other}\n    }"

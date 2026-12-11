@@ -121,7 +121,16 @@ struct korb_ivcache {
     int32_t  slot;       /* ivar index in the values array; for a class, the pair index in its class_ivars hash */
     uint32_t from_shape; /* node_ivar_set: the shape that transitions to shape_id by adding this ivar (0 = none) */
     uint32_t flags;      /* 0, KORB_IVC_MULTI or KORB_IVC_FROM_P */
+    uint32_t sck;        /* KORB_SCK_*: the def body's self check (docs/profile_spec.md §13.7), only with FROM_P */
+    const void *home;    /* an SD's copy of a LEAD site only: where the node's cache is (KORB_SCK_HOME) */
 };
+/* §13.7.  LEAD: the body's first self ivar site, nothing a rerun would repeat before it; its miss reruns the body in the
+ * interp (korb_selfck_redo), also when the site itself runs in the interp.  TRUST: only in an SD's copy, a LEAD before
+ * it tested self's type and shape and nothing since could change them; UNFROZEN: nor is self frozen. */
+#define KORB_SCK_LEAD     1u
+#define KORB_SCK_TRUST    2u
+#define KORB_SCK_UNFROZEN 4u
+#define KORB_SCK_BAKED(ic, b) (__builtin_constant_p((ic)->sck) && ((ic)->sck & (b)))
 #define KORB_IVC_MULTI  1u   /* a refill replaced another shape: the profile leaves the site alone */
 #define KORB_IVC_FROM_P 2u   /* filled from P: never written again, in H and baked as constants (as KORB_IVG_FROM_P) */
 #define KORB_IVC_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVC_FROM_P))
@@ -151,6 +160,8 @@ struct korb_ivgcache {
     uint32_t shape_id3, shape_id4;
     int32_t  slot3, slot4;
     uint32_t flags;      /* 0, KORB_IVG_MEGA or KORB_IVG_FROM_P (one of them: P fills only a site it saw with at most 4 shapes) */
+    uint32_t sck;        /* as korb_ivcache */
+    const void *home;
 };
 #define KORB_IVG_ENTRIES 4
 #define KORB_IVG_MEGA   1u   /* a fifth shape came (walked each time): the profile's megamorphic mark */
@@ -292,6 +303,8 @@ void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t 
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
 void korb_prof_ivc(struct korb_prof_walk *w, struct korb_ivcache *ic, uint32_t name);
 node_hash_t korb_ivc_hash(const struct korb_ivcache *ic);
+void korb_prof_def_body(struct korb_vm *vm, struct Node *body, uint32_t locals_cnt);   /* §13.7: a def's body and its frame size */
+bool korb_prof_sck_root(const struct korb_prof *p, const void *home, struct Node **root, uint32_t *locals_cnt);
 uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */
 void korb_prof_child(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_count_child(struct korb_prof_walk *w, struct Node *n);
@@ -602,6 +615,7 @@ RESULT korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, u
 RESULT korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);
 RESULT korb_sub_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);
 RESULT korb_minus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line);   /* `-` cold ladder (complex/float/rat/array/user/raise) */
+RESULT korb_selfck_redo(CTX *c, korb_value *slots, int32_t self_off, const void *home);   /* §13.7: a LEAD site's miss */
 RESULT korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line);   /* `@x +=`/`-=` off the fixnum fast path */
 RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled);
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line);
@@ -1340,7 +1354,12 @@ typedef astro_pool_ptr_t korb_flink_ref;
 typedef astro_pool_ptr_t korb_u32_ref;
 #define KORB_U32_HOLE(k) (P + (k))
 #define KORB_U32_GET(r) ((uint32_t)__extension__({ astro_pool_ptr_t const P = (r); HOLE_U32(0); }))
+/* §13.7: a LEAD site's own cache, for its miss only (an SD's copy holds the hole's address, the interp the cache) */
+#define KORB_SCK_HOME_GET(r) (__extension__({ astro_pool_ptr_t const P = (astro_pool_ptr_t)(r); (const void *)HOLE_PTR(0); }))
+#else
+#define KORB_SCK_HOME_GET(r) ((const void *)(r))   /* KORUBY_POOL=0: the copy holds the cache's address */
 #endif
+#define KORB_SCK_HOME(ic) (__builtin_constant_p((ic)->sck) ? KORB_SCK_HOME_GET((ic)->home) : (const void *)(ic))
 
 /* ---------------------------------------------------------------------------
  * Frame link (backtrace): the caller chain, recorded by no one.
