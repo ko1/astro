@@ -2370,6 +2370,7 @@ static RESULT korb_int_step_wide(CTX *c, korb_value *slots, korb_ref self, korb_
     return korb_int_step_wide_x(c, slots, self, limv, stepv, block, def_env, cself, collect, false, false);
 }
 static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (KORB_SLICE_LEN(a) == 2) { KORB_ITER_STEP(KORB_ITER_YSEQ) }
     /* keyword form `step(to:, by:)`: a trailing Hash with :to / :by maps to the
      * limit / step (limit nil ⇒ endless). */
     uint32_t na = KORB_SLICE_LEN(a);

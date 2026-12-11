@@ -1,6 +1,9 @@
 /* koruby — array.c: builtin methods, #included into korb_runtime.c's TU
  * (inherits its includes + korb_runtime.h macros).  Split from korb_runtime.c. */
 /* ---- Array methods ------------------------------------------------------- */
+/* iter/iters.h in a builtin: self is a korb_ref, the arguments the korb_slice `a` (also array_enum.c) */
+#define KORB_ITER_RECV KORB_REF_GET(self)
+#define KORB_ITER_ARG(k) KORB_SLICE_GET(a, (k))
 static RESULT korb_lazy_new(CTX *c, korb_value *slots, korb_value source, uint8_t mode);   /* enumerator.c */
 
 /* Array#initialize — callable via send/super; Array.new uses its own fast path.
@@ -824,14 +827,12 @@ static RESULT korb_m_str_plus(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_enum_new(CTX *c, korb_value *slots, korb_value vals, korb_value desc);
 static RESULT korb_enum_desc(CTX *c, korb_value *slots, korb_value recv, const char *meth);
 static RESULT korb_enum_desc_args(CTX *c, korb_value *slots, korb_value recv, const char *meth, korb_slice args);
-static RESULT korb_m_ary_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+static RESULT korb_m_ary_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
-    if (block == NULL) {                              /* → Enumerator over the elements */
-        slots[0] = UNWRAP(korb_enum_desc(c, slots, KORB_REF_GET(self), "each"));
-        const RESULT er = korb_enum_new(c, slots + 1, KORB_REF_GET(self), slots[0]);
-        return korb_enum_each_like(c, er, KORB_REF_GET(self));
-    }
-    return korb_ary_each_yield(c, slots, self, block, def_env, captured_self);
+    KORB_ITER_EACH(KORB_ITER_YSEQ)
+    slots[0] = UNWRAP(korb_enum_desc(c, slots, KORB_REF_GET(self), "each"));   /* no block → Enumerator over the elements */
+    const RESULT er = korb_enum_new(c, slots + 1, KORB_REF_GET(self), slots[0]);
+    return korb_enum_each_like(c, er, KORB_REF_GET(self));
 }
 
 /* each_entry / each_with_index / Hash#reverse_each take *args for #each: no block → an Enumerator holding them, a block → #each's arity error */
@@ -971,8 +972,9 @@ static RESULT korb_m_ary_map(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return RESULT_OK(KORB_REF_GET(dst));
 }
 
-static RESULT korb_m_int_times(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
+static RESULT korb_m_int_times(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
+    KORB_ITER_TIMES(KORB_ITER_YSEQ)
     const bool big = KORB_BIGNUM_P(KORB_REF_GET(self));
     const bool neg = big ? korb_mp_sgn(VAL2BIG(KORB_REF_GET(self))->z) < 0 : FIX2LONG(KORB_REF_GET(self)) < 0;
     if (block == NULL && !big && FIX2LONG(KORB_REF_GET(self)) <= (1 << 20)) {   /* small: an Enumerator over a 0...n array (4x faster to drive than to_enum) */
@@ -994,7 +996,7 @@ static RESULT korb_m_int_times(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (neg) return RESULT_OK(KORB_REF_GET(self));
     const korb_sword_t n = big ? FIXNUM_MAX : FIX2LONG(KORB_REF_GET(self));   /* a positive Bignum count never ends: run the Fixnums */
     struct korb_yseq ys;
-    CHECK(korb_yseq_init(c, slots, &ys, block, def_env, captured_self));
+    CHECK(korb_yseq_init(c, slots, &ys, block, def_env, cself));
     for (korb_sword_t i = 0; i < n; i++) {
         korb_value iv = LONG2FIX(i);
         RESULT r = korb_yseq_call(c, &ys, &iv, 1);
@@ -1033,6 +1035,7 @@ static RESULT korb_int_iter_wide(CTX *c, korb_value *slots, korb_ref self, korb_
 
 /* up==true: self upto to (ascending); else downto (descending). */
 static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool up, const char *meth) {
+    if (up) { KORB_ITER_UPTO(KORB_ITER_YSEQ) } else { KORB_ITER_DOWNTO(KORB_ITER_YSEQ) }
     korb_value lv = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(c->basic_op_redefined) && block != NULL) {   /* a user's Integer#> / #<: numeric.rb's loop (until from > to) */
         slots[0] = KORB_REF_GET(self); slots[1] = lv; slots[2] = up ? KORB_TRUE : KORB_FALSE;
