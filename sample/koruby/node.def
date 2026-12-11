@@ -2079,6 +2079,15 @@ node_new_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
     return korb_new_entry_run(c, slots, params_cnt);
 }
 
+// a bare `send(:name, ...)` / `__send__` site's entry (korb_selfsend_install): the site's instance hit on self's class drops
+// the name and enters the method it names.  Synthesized at runtime and never baked.
+NODE_DEF
+node_selfsend_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt, korb_id mid)
+{
+    (void)n;
+    return korb_selfsend_entry_run(c, slots, params_cnt, mid);
+}
+
 // body is its own AOT entry (call sites dispatch via body->head.dispatcher
 // at runtime, which the specializer cannot constant-fold) — @noinline.
 // `self_off` reads the default definee: inside a `class` body self is the

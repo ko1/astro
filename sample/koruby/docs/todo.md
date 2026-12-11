@@ -439,7 +439,7 @@
 
 ## 例外・backtrace・警告
 
-- [ ] [P3][S] 受け手なしの send で深い再帰をしたときの SystemStackError の backtrace の先頭の行が 0（CRuby は呼んだ行）。`def b.inf(n) = send(n, n); b.inf(:inf)`、t/hand/pgo_selfsend_warm_1210.rb の :stack。master 3c84b868b（pgo-strong f2 手 A）から、fullgate19 で検出。f2 の手 C（未 merge、54d7e13ff）でこの fixture は一致と報告あり、手 C の merge で確かめて閉じる。
+- [ ] [P3][S] 受け手なしの send を splat で書いた地点（`send(*a)`）で深い再帰をしたときの SystemStackError の backtrace の先頭の行が 0（CRuby は呼んだ行）。`def b.one(n) = send(*[n, n]); b.one(:one)` で koruby `[[0, "one"], [2, "one"], …]`、CRuby `[[2, "one"], …]`（2026-12-11、8e2d6d661 の --plain）。master 3c84b868b（pgo-strong f2 手 A の korb_call_nomethod）から。korb_entry_overflow は行 0 で raise する。引数の数が固定の地点（`def b.inf(n) = send(n, n)`、t/hand/pgo_selfsend_warm_1210.rb の :stack、fullgate19 で検出）は f2 の手 C（54d7e13ff、IC の入口ノード node_selfsend_entry）で korb_call_nomethod を通らなくなり、plain / AOT / PGO / GC STRESS とも CRuby と一致（先頭は [159, "inf"]）。残りは splat の地点だけ。
 - [ ] [P3][S] 受け手なしの `send(1, 1)` / `send(nil)` の TypeError の backtrace の先頭の行が 0（2026-12-10、pgo-strong f2 が見つけた。master の binary でも同じ）。CRuby は呼んだ行（例 34）。korb_runtime.c の名前が Symbol / String でないときの raise が行 0 を渡している。fixture は t/hand/pgo_selfsend_warm_1210.rb（その 2 件は class と文言だけを比べている）。
 - [x] 2026-12-06 [P3][S] `defined?($=)`・`defined?($-d)`・`defined?($>)` が koruby は nil（CRuby は "global-variable"。`$-0` は一致）。t/hand/gvar_special_1122b.rb の最後の p（2026-12-06 fix312 で確認、2cfa4e0b0 でも同じ）。 → fix313: node_defined の gvar は組み込みの名前（global_variables の表、別名の先も）なら "global-variable"（korb_gvar_builtin_p）
 - [ ] [P3][S] 別名を通した `$-W` の読み出しが nil（CRuby は $VERBOSE から 0/1/2）。直接の `$-W` は parse.c の専用ノードで正しい。t/hand/cov_galias164_1130.rb の `[:read0, "$-W"]` ほか（2026-12-06 fix313 で確認、以前から）。
