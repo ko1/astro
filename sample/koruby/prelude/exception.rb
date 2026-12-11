@@ -549,9 +549,6 @@ class SystemCallError < StandardError
     end
   end
   def self.__scerr_fix1?(args) = args.size == 1 && args[0].is_a?(Integer) && args[0].bit_length < 63   # a Bignum is a message (CRuby FIXNUM_P)
-  def self.__scerr_int_p(v)
-    v.is_a?(Integer) || v.is_a?(Float) || v.is_a?(Complex) || v.respond_to?(:to_int)
-  end
   # SystemCallError.new は errno に対応する Errno::* クラスを返す (CRuby)。
   def self.new(*args)
     if self == SystemCallError
@@ -560,7 +557,13 @@ class SystemCallError < StandardError
       cls = num && Errno.send(:const_get, :BY_NUM__)[num]
       if cls   # not cls.new: its Errno arity check below is for a direct call
         o = cls.allocate
-        __scerr_fix1?(args) ? o.__send__(:initialize) : o.__send__(:initialize, *args)   # SystemCallError.new(2): the number only picks the class
+        # SystemCallError.new(2): the number only picks the class; an Errno::X takes (msg, func) -- the errno is dropped
+        if __scerr_fix1?(args)
+          o.__send__(:initialize)
+        else
+          o.__send__(:initialize, *(args.size > 2 ? [args[0], args[2]] : [args[0]]))
+          o.instance_variable_set(:@__errno, args[1])   # CRuby keeps the argument as given (an object with #to_int, a Float) for #errno
+        end
         return o
       end
     elsif __errno_num && args.size > 2
@@ -572,25 +575,27 @@ class SystemCallError < StandardError
     msg = errno = loc = nil
     if !self.class.__errno_num && SystemCallError.__scerr_fix1?(args)     # SystemCallError.new(errno_number); Errno::X.new(5) is a message (TypeError)
       errno = args[0]
-    elsif self.class.__errno_num && !(args.size >= 2 && SystemCallError.__scerr_int_p(args[1]))
-      msg, loc = args[0], args[1]                   # Errno::X.new(msg[, location])
+    elsif self.class.__errno_num
+      msg, loc = args[0], args[1]                   # Errno::X.new(msg[, func]): func is any object (CRuby), not an errno
       unless msg.nil?
         msg = msg.to_str if !msg.is_a?(String) && msg.respond_to?(:to_str)
         raise TypeError, "no implicit conversion of #{args[0].class} into String" unless msg.is_a?(String)
+        raise ArgumentError, "string contains null byte" if msg.encoding.ascii_compatible? && msg.include?("\0")   # StringValueCStr
       end
     else
       msg, errno, loc = args[0], args[1], args[2]
       unless msg.nil?
         msg = msg.to_str if !msg.is_a?(String) && msg.respond_to?(:to_str)
         raise TypeError, "no implicit conversion of #{args[0].class} into String" unless msg.is_a?(String)
+        raise ArgumentError, "string contains null byte" if msg.encoding.ascii_compatible? && msg.include?("\0")   # StringValueCStr
       end
       errno = SystemCallError.__scerr_num(errno)
     end
+    errno = Kernel.__num2int(errno) unless errno.nil? || self.class.__errno_num   # SystemCallError.new: NUM2INT (an Errno class has its own number)
     @__errno = errno || self.class.__errno_num
     base = @__errno ? __strerror(@__errno) : nil
     base = "unknown error" if base.nil? || base.empty?
-    base = "#{base} @ #{loc}" if loc
-    super(msg ? "#{base} - #{msg}" : base)
+    super(msg ? "#{loc.nil? ? base : "#{base} @ #{loc}"} - #{msg}" : base)   # func only goes with a message (syserr_initialize)
   end
   # The C raise path builds the exception without running #initialize, so fall
   # back to the class's own number.
@@ -778,6 +783,7 @@ class Binding
     format("#<Binding:0x%016x>", object_id << 1)
   end
   alias_method :to_s, :inspect
+  def clone = super()   # no arguments, not even freeze: (CRuby)
 end
 
 class SystemExit

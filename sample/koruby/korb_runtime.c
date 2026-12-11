@@ -1941,6 +1941,8 @@ korb_num2uint(CTX *c, korb_value *slots, const korb_value v, unsigned int *restr
             const unsigned long u = (unsigned long)korb_mp_get_ui(VAL2BIG(cv)->z);
             return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %lu too big to convert to 'unsigned int'", u);
         }
+        if (korb_mp_sgn(VAL2BIG(cv)->z) < 0 && korb_mp_sizeinbase(VAL2BIG(cv)->z, 2) <= 64)   /* rb_big2ulong: one word, negative, below LONG_MIN */
+            return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum out of range of unsigned long");
         return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'unsigned long'");
     }
     korb_sword_t l;
@@ -26715,12 +26717,10 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
         sv = KORB_SLICE_GET(args, 0);                 /* the dispatch above may have moved the source */
     }
     if (KORB_SLICE_LEN(args) >= 4) {
-        korb_sword_t l = 1;
-        if (KORB_SLICE_GET(args, 3) == KORB_NIL || !korb_to_index(KORB_SLICE_GET(args, 3), &l))
-            return korb_raise_no_int(c, slots, KORB_SLICE_GET(args, 3));
-        if (UNLIKELY(l > INT32_MAX || l < INT32_MIN))     /* CRuby: NUM2INT */
-            return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", (long)l, l > 0 ? "big" : "small");
-        eline = (int32_t)l;
+        int el = 1;
+        if (KORB_SLICE_GET(args, 3) == KORB_NIL) return korb_raise_no_int(c, slots, KORB_NIL);
+        CHECK(korb_num2int(c, slots, KORB_SLICE_GET(args, 3), &el));     /* NUM2INT: #to_int too */
+        eline = (int32_t)el;
     }
     const KorbString *s = VAL2STR(sv);
     if (have_bind) {                                    /* eval(str, binding) — seed the eval frame from the binding, run, write back */

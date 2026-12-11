@@ -1253,12 +1253,11 @@ static RESULT korb_m_enum_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * subclass's generic .new.  (The size argument is accepted but not stored.) */
 static RESULT korb_m_enum_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const korb_value ev = KORB_REF_GET(self);
-    /* blockless first: `Enumerator.new(1, :upto, 3)` is an ArgumentError, and it
-     * never reaches allocate's enumerator, so the type test would mask it. */
+    /* blockless first (rb_block_proc, before the arity check): `Enumerator.new(1, :upto, 3)` never reaches
+     * allocate's enumerator, so the type test would mask it. */
     if (UNLIKELY(block == NULL))
-        return KORB_SLICE_LEN(a) > 0
-             ? korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", KORB_SLICE_LEN(a))
-             : korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Enumerator object without a block");
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (UNLIKELY(!KORB_ENUM_P(ev))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not an enumerator");
     KORB_CHECK_FROZEN(c, slots, ev);
     slots[0] = ev;                                          /* root across make_proc alloc */

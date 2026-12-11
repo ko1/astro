@@ -448,7 +448,10 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
     if (p->nredir >= sizeof p->redir / sizeof p->redir[0]) return false;
     struct korb_redir *r = &p->redir[p->nredir];
     r->from = from; r->to = -1; r->path[0] = '\0'; r->oflags = 0; r->child = false; r->shared = false; r->perm = 0644;
-    if (FIXNUM_P(v)) { r->to = (int)FIX2LONG(v); p->nredir++; return true; }
+    if (FIXNUM_P(v)) {
+        if (UNLIKELY(FIX2LONG(v) > INT_MAX || FIX2LONG(v) < INT_MIN)) return false;   /* korb_redir_fail raises the RangeError */
+        r->to = (int)FIX2LONG(v); p->nredir++; return true;
+    }
     if (SYMBOL_P(v)) {
         const uint32_t id = (uint32_t)SYM2ID(v);
         if (id == korb_intern_lit(c->vm, "close", 5)) { r->to = -2; p->nredir++; return true; }
@@ -472,7 +475,10 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
         if (SYMBOL_P(first) && (uint32_t)SYM2ID(first) == korb_intern_lit(c->vm, "child", 5)) {
             if (ar->len < 2) return false;
             const korb_value tv = korb_ary_ptr(ar)[1];
-            if (FIXNUM_P(tv)) r->to = (int)FIX2LONG(tv);
+            if (FIXNUM_P(tv)) {
+                if (UNLIKELY(FIX2LONG(tv) < 0 || FIX2LONG(tv) > INT_MAX)) return false;   /* korb_redir_fail: negative / RangeError */
+                r->to = (int)FIX2LONG(tv);
+            }
             else if (SYMBOL_P(tv)) {                 /* [:child, :out] — the standard streams by name */
                 const uint32_t tid = (uint32_t)SYM2ID(tv);
                 if      (tid == korb_intern_lit(c->vm, "in", 2))  r->to = 0;
@@ -512,6 +518,55 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
         if (korb_io_open_p(rep)) { r->to = rep->fd; p->nredir++; return true; }
     }
     return false;
+}
+
+/* an Integer fd that does not fit an int (FIX2INT's RangeError) or is negative */
+static RESULT korb_redir_fd_range_fail(CTX *c, korb_value *slots, const long kk) {
+    if (kk > INT_MAX) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", kk);
+    if (kk < INT_MIN) return korb_raise(c, slots, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", kk);
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative file descriptor");
+}
+
+/* CRuby's check_exec_redirect picks the error by the value's kind: a Symbol names itself, a closed IO is an IOError,
+ * an Array's path goes through FilePathValue, [:child, x] checks x as an fd.  slots[0..1] are live; slots + 2 is scratch. */
+static RESULT korb_redir_fail(CTX *c, korb_value *slots, const korb_value v) {
+    if (SYMBOL_P(v)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect symbol: %s", korb_sym_name(c->vm, SYM2ID(v)));
+    if (FIXNUM_P(v)) return korb_redir_fd_range_fail(c, slots, FIX2LONG(v));
+    if (KORB_OBJECT_P(v) && !KORB_STRING_P(v) && !KORB_ARRAY_P(v)) {
+        const KorbIORep *const rep = korb_io_rep(c, v);
+        if (rep != NULL && !korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    } else if (KORB_ARRAY_P(v)) {
+        const KorbArray *const ar = VAL2ARY(v);
+        const korb_value first = ar->len > 0 ? korb_ary_ptr(ar)[0] : KORB_NIL;
+        if (ar->len == 2 && SYMBOL_P(first) && (uint32_t)SYM2ID(first) == korb_intern_lit(c->vm, "child", 5)) {
+            const korb_value tv = korb_ary_ptr(ar)[1];
+            if (FIXNUM_P(tv)) return korb_redir_fd_range_fail(c, slots, FIX2LONG(tv));
+            if (KORB_OBJECT_P(tv) && !KORB_STRING_P(tv) && !KORB_ARRAY_P(tv)) {
+                const KorbIORep *const rep = korb_io_rep(c, tv);
+                if (rep != NULL && !korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+            }
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect");
+        }
+        if (!KORB_STRING_P(first)) {
+            korb_value pv = first;
+            const RESULT pr = korb_file_path_arg(c, slots + 2, &pv);
+            if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+        }
+    }
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect action");
+}
+
+/* a descriptor key that is not usable: CRuby's FIX2INT / check_exec_redirect_fd errors, else the generic "wrong exec option" */
+static RESULT korb_redir_key_fail(CTX *c, korb_value *slots, const korb_value k) {
+    if (FIXNUM_P(k)) {
+        return korb_redir_fd_range_fail(c, slots, FIX2LONG(k));
+    }
+    if (KORB_OBJECT_P(k) && !KORB_STRING_P(k) && !KORB_ARRAY_P(k)) {
+        const KorbIORep *const rep = korb_io_rep(c, k);
+        if (rep != NULL && !korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+    }
+    if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s", korb_sym_name(c->vm, SYM2ID(k)));
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option: %s", korb_coerce_name(c, k));
 }
 
 /* Convert one command argument to a String with #to_str, in place at s[0].
@@ -786,19 +841,14 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 }
                 continue;
             }
-            int from = korb_redir_key_fd(c, k);
+            int from = FIXNUM_P(k) && (FIX2LONG(k) > INT_MAX || FIX2LONG(k) < INT_MIN) ? -1 : korb_redir_key_fd(c, k);
             if (from < 0 && KORB_OBJECT_P(k)) {          /* an IO as the key: its own descriptor */
                 const KorbIORep *const kr = korb_io_rep(c, k);
                 if (korb_io_open_p(kr)) from = kr->fd;
             }
-            if (UNLIKELY(from < 0)) {                    /* CRuby refuses to guess */
-                if (SYMBOL_P(k))
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s",
-                                      korb_sym_name(c->vm, SYM2ID(k)));
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option: %s", korb_coerce_name(c, k));
-            }
+            if (UNLIKELY(from < 0)) return korb_redir_key_fail(c, slots, k);   /* CRuby refuses to guess */
             if (UNLIKELY(!korb_redir_value(c, p, from, v)))
-                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec redirect action");
+                return korb_redir_fail(c, slots, v);
         }
         hi--;
     }
@@ -1540,7 +1590,7 @@ static RESULT korb_m_process_kill(CTX *c, korb_value *slots, korb_ref self, korb
     bool group = false;
     const korb_value sv = KORB_SLICE_GET(a, 0);
     if (FIXNUM_P(sv)) {
-        sig = (int)FIX2LONG(sv);
+        CHECK(korb_num2int(c, slots, sv, &sig));          /* FIX2INT: RangeError outside int */
         if (sig < 0) { sig = -sig; group = true; }
     } else {
         char nm[32];
@@ -1769,6 +1819,10 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         slots[1] = KORB_REF_GET(io);
         slots[2] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
         if (KORB_HASH_P(slots[2])) CHECK(korb_send(c, slots + 3, korb_intern_lit(c->vm, "__apply_open_opts", 17), 0, 1));
+    }
+    if (reading && KORB_DEFEXT_INCOMPAT(c) && !strchr(mode, 'b')) {   /* default_external is ASCII-incompatible: a text read end needs binmode */
+        slots[1] = KORB_REF_GET(io);
+        CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0));
     }
     if (strchr(mode, 'b'))
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));

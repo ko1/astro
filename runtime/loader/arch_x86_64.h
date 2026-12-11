@@ -46,6 +46,11 @@
 // inline SDs are always_inline in this mode.
 #define ASTRO_ARCH_HOLE_IMM(k) __extension__({ \
     uintptr_t _hv; __asm__("movabsq $%p1, %0" : "=r"(_hv) : "i"(P + (k))); _hv; })
+// A hole whose value fits 32 unsigned bits: `movl $imm32, %r32` (5 bytes against
+// movabs's 10) with an R_X86_64_32 relocation, which astro_arch_reloc_apply
+// range-checks.  Still one opaque instruction per hole.
+#define ASTRO_ARCH_HOLE_IMM32(k) __extension__({ \
+    uint32_t _hv; __asm__("movl $%p1, %k0" : "=r"(_hv) : "i"(P + (k))); _hv; })
 // Immediate store: `movq $imm32, m64` (8 bytes, no register) carries the hole as
 // an R_X86_64_32S relocation, which astro_arch_reloc_apply range-checks.  Only
 // for hole values that fit a SIGNED 32-bit immediate; the loader refuses the

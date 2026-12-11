@@ -1463,9 +1463,13 @@ korb_send_blk_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * 3. 受け手なしの呼び出し（node_call とその仲間、self は別渡し）
  * ==================================================================================================== */
 
+static RESULT korb_call_nomethod(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, korb_value self,
+                                 korb_value key, const NODE *site);   /* fwd */
+static void korb_selfsend_install(struct korb_vm *vm, struct korb_inlcache *ic, uint32_t mid, uint32_t argc, korb_value self, korb_value key);   /* fwd */
+/* fixed: the site's argc never changes (node_call), so its cache may hold an entry made for that argc */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
-                    uint32_t argc, korb_value self, const NODE *site)
+                    uint32_t argc, korb_value self, const NODE *site, const bool fixed)
 {
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(korb_site_refined(c))) {   /* refined implicit-self call (only under `using`) */
@@ -1521,11 +1525,12 @@ korb_call_cached_in(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, s
                 ic->pmulti = 1;
             }
             ic = korb_ic_fill_site(c, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, argc, mid, 0);   /* a miss is cached too */
+            if (fixed && m == NULL) korb_selfsend_install(vm, ic, mid, argc, self, key);
             korb_ic_kwsite(ic, slots, argc);
         }
     }
-    if (UNLIKELY(m == NULL))   /* method_missing / NoMethodError, include on main */
-        return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
+    if (UNLIKELY(m == NULL))   /* `send(:name, ...)` on self, then method_missing / NoMethodError, include on main */
+        return korb_call_nomethod(c, slots, mid, flink, argc, self, key, site);
     /* korb_invoke_simple keeps the caller's refinement set: only when it has none (an is_simple callee has none) */
     if (LIKELY(m->kind == KORB_METHOD_ISEQ && m->is_simple) && LIKELY(c->refinements == KORB_NIL))
         return korb_invoke_simple(c, slots, m, argc, korb_flink_line(flink), mid, self, def_class);
@@ -1554,7 +1559,7 @@ __attribute__((no_stack_protector)) RESULT
 korb_call_cached(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct korb_inlcache *ic,
                  uint32_t argc, korb_value self, const NODE *site)
 {
-    return korb_call_cached_in(c, slots, mid, flink, ic, argc, self, site);
+    return korb_call_cached_in(c, slots, mid, flink, ic, argc, self, site, false);
 }
 
 /* node_call's miss — for a C method its every call: the cache is the node's own field, so the node and the rest of its
@@ -1564,7 +1569,7 @@ korb_call_site_miss(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_
 {
     const NODE *const n = (const NODE *)(const void *)((const char *)ic - offsetof(NODE, u.node_call.ic));
     return korb_call_cached_in(c, slots, n->u.node_call.mid, slots[-(korb_sword_t)argv_cnt - 2], ic, argv_cnt - 1,
-                               slots[-(korb_sword_t)argv_cnt], n);
+                               slots[-(korb_sword_t)argv_cnt], n, true);
 }
 
 __attribute__((no_stack_protector)) RESULT
@@ -1929,6 +1934,88 @@ korb_call_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
     return korb_send_impl(c, slots + 1 + argc, mid, line, argc, block, def_env, captured_self);
 }
 
+/* A bare call whose name the class does not define.  `send(:name, args...)` / `__send__` on self is one (the universal
+ * forms are in no method table): korb_call_send's fast path without korb_call_impl in front, into the method's entry as
+ * korb_send_sym_hit (optcarrot: 20k a frame, 300 instructions each through korb_call_impl + korb_call_send). */
+static __attribute__((noinline, no_stack_protector)) RESULT
+korb_call_nomethod(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, korb_value self,
+                   korb_value key, const NODE *site)
+{
+    struct korb_vm *const vm = c->vm;
+    if ((mid == vm->mid_send || mid == vm->mid___send__) && argc != 0 && KORB_OBJECT_P(self) && !KORB_OBJ_MAIN_P(self)) {
+        const korb_value name = slots[-(korb_sword_t)argc];
+        if (LIKELY(SYMBOL_P(name)) && LIKELY(!korb_send_user_p(vm, key, mid)) &&
+            !(UNLIKELY(vm->send_undef_cnt != 0) && korb_method_undefed_p(vm, key, mid))) {
+            const uint32_t rmid = (uint32_t)SYM2ID(name), n = argc - 1;
+            korb_value def_class = KORB_NIL;
+            struct korb_method *const m = korb_mcache_find(vm, key, rmid, &def_class);
+            if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->simple_entry != NULL && n == (uint32_t)m->params_cnt)) {
+                korb_value *const a = slots - argc;   /* drop the name: the args slide down one cell */
+                switch (argc) {   /* not a memmove call for the usual few */
+                  case 1: break;
+                  case 2: a[0] = a[1]; break;
+                  case 3: a[0] = a[1]; a[1] = a[2]; break;
+                  default: for (uint32_t j = 0; j < n; j++) a[j] = a[j + 1]; break;
+                }
+                korb_value *const ns = slots - 1;
+                if (n != 0) korb_kwargs_unmark_pos(c, ns, &ns[-1]);
+                korb_id_set(a, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
+                NODE *const e = m->simple_entry;
+                const RESULT r = (*e->head.dispatcher)(c, e, ns);
+                if (LIKELY(r.state == KORB_NORMAL)) return r;
+                return korb_call_ret_cold_s(c, r, ns, n, rmid);
+            }
+        }
+    }
+    return korb_call_impl(c, slots, mid, korb_flink_line(flink), argc, self, NULL, NULL, NULL, site);
+}
+
+/* node_selfsend_entry: the site's cache matched self's class word (no `send` of its own up the chain, or the fill would
+ * not have installed this), so what is left of korb_call_nomethod is the name's lookup.  The callee's base is the send's. */
+static __attribute__((noinline, cold)) RESULT
+korb_selfsend_entry_slow(CTX *c, korb_value *slots, const uint32_t argc, const uint32_t mid)
+{
+    korb_value *const base = slots - argc;
+    korb_id_set(base, 0);   /* the header as the site staged it */
+    const RESULT r = korb_call_impl(c, slots, mid, korb_flink_line(base[-3]), argc, base[-1], NULL, NULL, NULL, NULL);
+    if (r.state != KORB_NORMAL) korb_id_set(base, KORB_FID_UNWOUND);   /* korb_call_impl named this site: its cold tail must not again */
+    return r;
+}
+__attribute__((no_stack_protector)) RESULT
+korb_selfsend_entry_run(CTX *c, korb_value *slots, const uint32_t argc, const uint32_t mid)
+{
+    struct korb_vm *const vm = c->vm;
+    korb_value *const a = slots - argc;
+    const korb_value name = a[0];
+    if (LIKELY(SYMBOL_P(name)) && LIKELY(vm->send_undef_cnt == 0)) {
+        korb_value def_class = KORB_NIL;
+        const struct korb_method *const m = korb_mcache_find(vm, korb_hdr_klass(a[-1]), (uint32_t)SYM2ID(name), &def_class);
+        if (LIKELY(m != NULL && m->kind == KORB_METHOD_ISEQ && m->simple_entry != NULL && argc - 1 == (uint32_t)m->params_cnt)) {
+            switch (argc) {   /* drop the name; not a memmove call for the usual few */
+              case 1: break;
+              case 2: a[0] = a[1]; break;
+              case 3: a[0] = a[1]; a[1] = a[2]; break;
+              default: for (uint32_t j = 0; j + 1 < argc; j++) a[j] = a[j + 1]; break;
+            }
+            korb_id_set(a, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
+            NODE *const e = m->simple_entry;
+            return (*e->head.dispatcher)(c, e, slots - 1);   /* the site's cold tail reads this frame's identity and link */
+        }
+    }
+    return korb_selfsend_entry_slow(c, slots, argc, mid);
+}
+static void
+korb_selfsend_install(struct korb_vm *const vm, struct korb_inlcache *const ic, const uint32_t mid, const uint32_t argc,
+                      const korb_value self, const korb_value key)
+{
+    if (!(mid == vm->mid_send || mid == vm->mid___send__) || argc == 0 || argc >= sizeof vm->send_entries[0] / sizeof vm->send_entries[0][0] ||
+        ic->klass != key || !KORB_OBJECT_P(self) || KORB_OBJ_MAIN_P(self) || korb_hdr_klass(self) != key ||
+        korb_send_user_p(vm, key, mid) || (vm->send_undef_cnt != 0 && korb_method_undefed_p(vm, key, mid))) return;
+    NODE **const e = &vm->send_entries[mid == vm->mid___send__][argc];
+    if (*e == NULL) *e = ALLOC_node_selfsend_entry(vm->node_arena, argc, mid);
+    ic->body = *e; ic->ekey = key;
+}
+
 /* Invoke a resolved user-instance method with EXPLICIT self (implicit-call
  * layout: args at slots[-argc..], self separate — NOT staged below).  Handles
  * the less-common ATTR + non-simple ISEQ kinds; the hot ISEQ-simple case is
@@ -2236,6 +2323,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             const bool recv_is_subclass = (self != korb_builtin_class_obj(vm, KORB_C_CLASS) &&
                                            self != c_module);
 
+            if (UNLIKELY(!recv_is_subclass && argc > (is_mod ? 0 : 1)))   /* Class#initialize 0..1, Module#initialize 0 */
+                return korb_raise_argc(c, slots, (uint32_t)argc, 0, is_mod ? 0 : 1);
             slots[0] = (!is_mod && argc >= 1) ? slots[-(korb_sword_t)argc] : korb_builtin_class_obj(vm, KORB_C_OBJECT);   /* super (rooted) */
             if (UNLIKELY(!is_mod && (!KORB_CLASS_P(slots[0]) || VAL2CLASS(slots[0])->is_module || VAL2CLASS(slots[0])->is_singleton)))
                 { char rdb[224];   /* a Module or a metaclass is not a valid superclass */
@@ -2595,6 +2684,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             return pr;
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_ENUMERATOR) && block != NULL) {   /* Enumerator.new([size]) { |y| ... } — deferred generator */
+            if (UNLIKELY(argc > 1)) return korb_raise_argc(c, slots, argc, 0, 1);
             if (argc >= 1) CHECK(korb_enum_size_arg(c, slots, &slots[-(korb_sword_t)argc]));
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, captured_self));
             const korb_value gsize = (argc >= 1) ? slots[-(korb_sword_t)argc] : KORB_NIL;   /* optional leading size arg — re-read after proc alloc (may be a heap callable) */
@@ -4565,12 +4655,18 @@ korb_invoke_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT r, ui
 
 /* 呼び出し側に残る冷たい尾: 例外にこのサイトの行番号を積むだけ。base も
  * locals_cnt も要らないので、dispatch をまたいで生存する値が無くなる。 */
+/* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
+static uint32_t
+korb_flink_site_line(const CTX *const c, const korb_flink flink)
+{
+    return !(flink & 2u) ? korb_flink_line(flink)
+         : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
+}
 RESULT
 korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid)
 {
-    /* a callee's link cell can hold a pointer form (C called back into Ruby): its bits are an address, not a line */
-    const uint32_t line = !(flink & 2u) ? korb_flink_line(flink)
-                        : (flink & 4u) ? 0u : korb_flink_line_at(korb_flink_ptr(flink), c->slots, c->slots_limit);
+    if (fid == KORB_FID_UNWOUND) return r;   /* named already, or never entered */
+    const uint32_t line = korb_flink_site_line(c, flink);
     /* Nothing but line/mid/fid survives the dispatch by design.  `fid` is the
      * callee frame's identity word, which the caller already wrote into base[-4]
      * (or, for a C method, the entry it ran) — without it the label lost its
@@ -4593,6 +4689,7 @@ __attribute__((noinline, cold)) RESULT
 korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc)
 {
     const korb_value fid = korb_id_get(slots - argc);
+    if (fid == KORB_FID_UNWOUND) return r;
     const uint32_t mid = (fid & 7u) == KORB_FID_METHOD ? ((const struct korb_method *)(uintptr_t)(fid & ~(korb_value)7u))->mid : 0;
     return korb_call_ret_cold(c, r, slots[-(korb_sword_t)argc - 3], mid, fid);
 }
@@ -4628,6 +4725,28 @@ __attribute__((noinline, cold)) RESULT
 korb_entry_overflow(CTX *c, korb_value *slots)
 {
     return korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep");
+}
+/* a raise with no line before the frame at base ran anything (stack overflow, an interrupt at its entry): CRuby has not
+ * pushed that frame, so the raise is at its call site and the site's cold tail does not name it */
+static RESULT
+korb_entry_raise_at_site(const CTX *const c, const RESULT r, korb_value *const base)
+{
+    if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->line == 0) {
+        VAL2EXC(r.value)->line = korb_flink_site_line(c, base[-3]);
+        korb_id_set(base, KORB_FID_UNWOUND);
+    }
+    return r;
+}
+__attribute__((noinline, cold)) RESULT
+korb_entry_overflow_at(CTX *c, korb_value *slots, const uint32_t params_cnt)
+{
+    return korb_entry_raise_at_site(c, korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep"), slots - params_cnt);
+}
+__attribute__((noinline, cold)) RESULT
+korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t locals_cnt)
+{
+    const RESULT r = korb_interrupts(c, slots);
+    return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - locals_cnt);
 }
 
 /* ====================================================================================================

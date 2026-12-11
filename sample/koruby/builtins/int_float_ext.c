@@ -9,8 +9,9 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value *slots, korb_ref self, korb_
     const uint32_t n = KORB_SLICE_LEN(a);
     if (n >= 1) {
         const korb_value last = KORB_SLICE_GET(a, n - 1);
-        if (UNLIKELY(!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)))   /* a braced Hash is a positional argument */
-            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+        const bool kw = KORB_HASH_P(last) && korb_kwargs_hash_p(last);   /* a braced Hash is a positional argument */
+        if (UNLIKELY(!kw || n > 1))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", kw ? n - 1 : n);
         const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
         const KorbHash *const lh = VAL2HASH(last);
         for (uint32_t i = 0; i < lh->len; i++) {
@@ -982,6 +983,18 @@ static RESULT korb_m_ary_reverse_bang(CTX *c, korb_value *slots, korb_ref self, 
     korb_ary_rev_range(c, ary, 0, ary->len);
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* d[0, k) <-> d[k, 2k) in fixed 4-word copies (vector moves; the two blocks are disjoint). */
+static inline void
+korb_words_swap_halves(korb_value *const d, const uint32_t k)
+{
+    uint32_t i = 0;
+    for (; i + 4 <= k; i += 4) {
+        korb_value lo[4], hi[4];
+        memcpy(lo, d + i, sizeof lo); memcpy(hi, d + k + i, sizeof hi);
+        memcpy(d + i, hi, sizeof hi); memcpy(d + k + i, lo, sizeof lo);
+    }
+    for (; i < k; i++) { const korb_value t = d[i]; d[i] = d[k + i]; d[k + i] = t; }
+}
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
@@ -999,10 +1012,14 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
     uint32_t n = ary->len;
     if (n > 1) {
-        const uint32_t k = (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
-        void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
+        const uint32_t k = LIKELY((uint64_t)cnt < n) ? (uint32_t)cnt   /* in range: no division */
+                           : (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
         if (k == 0) return RESULT_OK(KORB_REF_GET(self));
-        if (n <= 256) {                              /* small (optcarrot's 16-cell pixel ring): snapshot + 2 bulk stores */
+        void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
+        if (k == n - k) {                            /* rotate!(n / 2), optcarrot's 16-cell pixel ring by 8: a permutation in place */
+            korb_words_swap_halves(it_d, k);
+            ARO_WB_HOLDER(c, it);
+        } else if (n <= 256) {                       /* small: snapshot + 2 bulk stores */
             korb_value tmp[256];
             memcpy(tmp, it_d, n * sizeof(korb_value));
             ARO_STORE_BULK(c, it, it_d, tmp + k, n - k);

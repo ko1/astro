@@ -105,8 +105,11 @@ static RESULT korb_m_env_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const char *const v = korb_env_check_at(c, slots, 1, &err);   /* the value's contents before setenv's EINVAL for the name */
     if (!v) return err;
     const char *const name = korb_str_cstr_len(slots[0], &(uint32_t){0});
-    if (UNLIKELY(name[0] == '\0' || strchr(name, '=') != NULL))
-        return korb_raise_errno(c, slots + 2, EINVAL, "setenv", name);   /* CRuby: Errno::EINVAL */
+    if (UNLIKELY(name[0] == '\0' || strchr(name, '=') != NULL)) {
+        char fn[3900];
+        snprintf(fn, sizeof fn, "setenv(%s)", name);   /* CRuby: rb_sys_fail_sprintf, "<strerror> - setenv(NAME)" */
+        return korb_raise_errno(c, slots + 2, EINVAL, fn, NULL);
+    }
     setenv(name, v, 1);
     return RESULT_OK(slots[1]);
 }

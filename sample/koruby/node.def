@@ -1997,12 +1997,12 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
     /* every high_water written passed the limit (or korb_alloc's slots <= limit), so under it the limit holds too */
     if (UNLIKELY(resv > c->slots_high_water)) {
-        if (resv > c->slots_limit) return korb_entry_overflow(c, slots);   /* shared (sdi28) */
+        if (resv > c->slots_limit) return korb_entry_overflow_at(c, slots, params_cnt);   /* shared (sdi28) */
         c->slots_high_water = resv;
     }
     /* rsp itself: a probe local's address made every SD keep a stack frame, its leaf path too */
 #ifdef __wasi__
-    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow(c, slots);   /* no signals: compare */
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow_at(c, slots, params_cnt);   /* no signals: compare */
 #endif
     /* elsewhere the C stack's soft guard faults instead (korb_cstack_guard_hit), and the interrupt check below raises */
     /* bit 2: a block call's entry, the caller laid the block trio in the top 3 cells (korb_invoke_blk_entry_ic) */
@@ -2011,7 +2011,7 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
         for (uint32_t i = params_cnt; i < zero_end; i++) base[i] = 0;   /* body locals start nil */
     slots = base + locals_cnt;                  /* the body runs above the frame */
     /* preemption point (CRuby checks interrupts at every leave): a call-only computation (fib) has no loop or block to yield at */
-    if (UNLIKELY(c->interrupt_flag)) CHECK(korb_interrupts(c, slots));
+    if (UNLIKELY(c->interrupt_flag)) CHECK(korb_entry_interrupts(c, slots, locals_cnt));
     const bool bref_scope = UNLIKELY((uses_backref & 3u) != 0);   /* $~ is per method frame */
     if (bref_scope) korb_bref_enter(c, base, (uses_backref & 2u) != 0);   /* out of line: a copy per $~ method was ~160 B (SDSLIM) */
     RESULT r = EVAL_ARG(c, body);
@@ -2049,11 +2049,11 @@ node_dm_entry(CTX *c, NODE *n, korb_value *slots, NODE *block, uint32_t params_c
     korb_value *const base = slots - params_cnt;
     korb_value *const resv = base + locals_cnt + KORB_FRAME_SLACK;
     if (UNLIKELY(resv > c->slots_high_water)) {   /* as node_simple_entry */
-        if (resv > c->slots_limit) return korb_entry_overflow(c, slots);
+        if (resv > c->slots_limit) return korb_entry_overflow_at(c, slots, params_cnt);
         c->slots_high_water = resv;
     }
 #ifdef __wasi__
-    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow(c, slots);
+    if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_entry_overflow_at(c, slots, params_cnt);
 #endif
     /* an interrupt to take, a `def` / class variable cref to park: all of it in C, so no call here keeps a register */
     if (UNLIKELY(c->interrupt_flag) || UNLIKELY(c->def_definee != KORB_NIL) || UNLIKELY(c->cvar_cref != KORB_NIL))
@@ -2077,6 +2077,15 @@ node_new_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt)
 {
     (void)n;
     return korb_new_entry_run(c, slots, params_cnt);
+}
+
+// a bare `send(:name, ...)` / `__send__` site's entry (korb_selfsend_install): the site's instance hit on self's class drops
+// the name and enters the method it names.  Synthesized at runtime and never baked.
+NODE_DEF
+node_selfsend_entry(CTX *c, NODE *n, korb_value *slots, uint32_t params_cnt, korb_id mid)
+{
+    (void)n;
+    return korb_selfsend_entry_run(c, slots, params_cnt, mid);
 }
 
 // body is its own AOT entry (call sites dispatch via body->head.dispatcher
