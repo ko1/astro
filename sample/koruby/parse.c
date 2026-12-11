@@ -3880,9 +3880,12 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         for (size_t i = 0; i < argc; i++)
             argv[1 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
         tc->chain = saved;
-        NODE *call = KP_LINK(tc, node_send_blk, mid, kp_flink(tc, line), self_off, entry, -(tc->chain + (int32_t)sc + KORB_FRAME_HDR), argv, sc);
+        const bool blk_entry = entry != NULL && entry->head.kind == &kind_node_entry;
+        NODE *call = KP_LINK(tc, node_send_blk, mid, kp_flink(tc, line), self_off, entry, -(tc->chain + (int32_t)sc + KORB_FRAME_HDR),
+                             blk_entry ? entry->u.node_entry.params_cnt : 0, blk_entry ? entry->u.node_entry.locals_cnt : 0, argv, sc);
         bake_add(tc, &call->u.node_send_blk.def_env_off);
         bake_add(tc, &call->u.node_send_blk.self_off);    /* captured self at base[-1] (bottom header) */
+        call->head.flags.sd_inl = korb_sdi_kind_blk(tc->c->vm, mid, (uint32_t)argc, entry);   /* AOT-only inline loop, if any */
         return SAFE_WRAP(call);
     }
     #undef RECV_NODE

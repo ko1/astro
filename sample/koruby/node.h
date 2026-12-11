@@ -707,7 +707,15 @@ RESULT korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
  * `captured_self` is the caller's self (the block's lexical self). */
 uint8_t korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc);   /* parse: node_send → enum korb_sdi */
 uint8_t korb_sdi_kind_call(const struct korb_vm *vm, uint32_t mid, uint32_t argc);   /* parse: node_call → the kinds with an implicit-self body */
+uint8_t korb_sdi_kind_blk(const struct korb_vm *vm, uint32_t mid, uint32_t argc, const struct Node *block);   /* parse: node_send_blk → the iterator kinds */
 const char *korb_sdi_eval_name(const struct Node *n, const char *base);          /* SPECIALIZE: the EVAL its SD calls */
+/* an inline block iterator's loop state (KORB_BLKI_DEF): what korb_yseq_init and the C method's frame keep */
+struct korb_blk_inl { const struct korb_method *m; korb_value link, saved; };
+bool korb_blk_inl_enter(CTX *c, korb_value *slots, struct korb_inlcache *ic, uint32_t argv_cnt, unsigned k, struct Node *block,
+                        korb_value *def_env, uint32_t blocals, struct korb_blk_inl *st);
+RESULT korb_blk_inl_tail(CTX *c, korb_value *slots, struct Node *block, korb_value *bf, uint32_t blocals, RESULT r);
+RESULT korb_blk_inl_leave_cold(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt,
+                               const struct korb_blk_inl *st, RESULT r);
 void korb_sdi_init(CTX *c);                                                      /* after boot: fill vm->sdi_fn */
 bool korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                        struct korb_inlcache *ic, RESULT *out);   /* the same for any other non-class receiver / public method */

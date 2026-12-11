@@ -19347,6 +19347,13 @@ static const struct { const char *name; uint32_t argc; int cls[KORB_SDI_FN_MAX +
     KORB_SDI_E(ITSELF, "itself", 0, KORB_C_OBJECT),
     KORB_SDI_E(ALLOCATE, "allocate", 0, KORB_C_CLASS),
     KORB_SDI_E(PROC_CALL, "call", KORB_SDI_ANY_ARGC, KORB_C_PROC),   /* one method entry, so one kind (its mark) */
+#define KORB_SDI_B(K, NM, AC, CLS) [KORB_SDI_BLK_##K] = { NM, AC, { CLS, -1 }, "EVAL_node_send_blk_inl_" #K }
+    KORB_SDI_B(TIMES, "times", 0, KORB_C_INTEGER),
+    KORB_SDI_B(EACH, "each", 0, KORB_C_ARRAY),
+    KORB_SDI_B(UPTO, "upto", 1, KORB_C_INTEGER),
+    KORB_SDI_B(DOWNTO, "downto", 1, KORB_C_INTEGER),
+    KORB_SDI_B(STEP, "step", 2, KORB_C_INTEGER),
+#undef KORB_SDI_B
 };
 #undef KORB_SDI_E
 /* the kinds that also have an implicit-self body (node.def KORB_SDI_CALL_DEF): `itself` with no receiver */
@@ -19382,14 +19389,38 @@ korb_sdi_kind(const struct korb_vm *vm, uint32_t mid, uint32_t argc)
     const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
     uint8_t k = 1;
     if (!(*memo & KORB_SYMM_SDI_KNOWN)) {
-        while (k < KORB_SDI_N && strcmp(nm, korb_sdi_tab[k].name) != 0) k++;
-        *memo |= (uint16_t)(KORB_SYMM_SDI_KNOWN | (k < KORB_SDI_N ? KORB_SYMM_SDI_NAME | (k << KORB_SYMM_SDI_SHIFT) : 0));
-        if (k == KORB_SDI_N) return KORB_SDI_NONE;
+        while (k < KORB_SDI_BLK_FIRST && strcmp(nm, korb_sdi_tab[k].name) != 0) k++;
+        *memo |= (uint16_t)(KORB_SYMM_SDI_KNOWN | (k < KORB_SDI_BLK_FIRST ? KORB_SYMM_SDI_NAME | (k << KORB_SYMM_SDI_SHIFT) : 0));
+        if (k == KORB_SDI_BLK_FIRST) return KORB_SDI_NONE;
     } else {
         k = (uint8_t)(*memo >> KORB_SYMM_SDI_SHIFT);
     }
-    for (; k < KORB_SDI_N; k++)
+    for (; k < KORB_SDI_BLK_FIRST; k++)
         if ((argc == korb_sdi_tab[k].argc || korb_sdi_tab[k].argc == KORB_SDI_ANY_ARGC) && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
+    return KORB_SDI_NONE;
+}
+/* a large block in the site's SD ran slower than its own SD (optcarrot's 148-node blocks: +3% cycles in all) */
+#define KORB_BLK_INL_NODES 32u
+static bool
+korb_blk_inl_count(NODE *n, void *a)
+{
+    (void)n;
+    uint32_t *const cnt = a;
+    return ++*cnt <= KORB_BLK_INL_NODES;
+}
+/* node_send_blk: the iterator kinds, for a small block of at most one plain parameter (more may spread an element) */
+uint8_t
+korb_sdi_kind_blk(const struct korb_vm *vm, uint32_t mid, uint32_t argc, const NODE *block)
+{
+    if (block == NULL || block->head.kind != &kind_node_entry || block->u.node_entry.params_cnt > 1 ||
+        !korb_block_shape_simple((NODE *)(uintptr_t)block))
+        return KORB_SDI_NONE;
+    uint32_t cnt = 0;
+    korb_node_walk((NODE *)(uintptr_t)block, korb_blk_inl_count, &cnt);
+    if (cnt > KORB_BLK_INL_NODES) return KORB_SDI_NONE;
+    const char *const nm = korb_sym_name((struct korb_vm *)(uintptr_t)vm, mid);
+    for (uint8_t k = KORB_SDI_BLK_FIRST; k < KORB_SDI_N; k++)
+        if (argc == korb_sdi_tab[k].argc && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
     return KORB_SDI_NONE;
 }
 const char *
@@ -19494,12 +19525,12 @@ korb_sdi_init(CTX *c)
             korb_value def = KORB_NIL;
             const struct korb_method *const m = korb_class_find_method(korb_builtin_class_obj(vm, (enum korb_class)korb_sdi_tab[k].cls[j]), mid, &def);
             /* Proc#call takes a block; its kinds never call the builtin, so its block-taking fn only marks the entry */
-            const bool blk_ok = k == KORB_SDI_PROC_CALL;
+            const bool blk_ok = k == KORB_SDI_PROC_CALL || k >= KORB_SDI_BLK_FIRST;
             vm->sdi_fn[k][j] = (m == NULL || m->kind != KORB_METHOD_CFUNC) ? NULL
                              : !m->uses_block ? m->rfn
                              : blk_ok ? (korb_method_fn)(uintptr_t)m->rbfn : NULL;
             /* KORB_SDI_HIT's one compare.  The first kind of an entry stays (korb_sdi_kind_at picks the arity's one) */
-            if (vm->sdi_fn[k][j] != NULL && m->sdi_k == 0) ((struct korb_method *)(uintptr_t)m)->sdi_k = k;
+            if (vm->sdi_fn[k][j] != NULL && m->sdi_k == 0 && k < KORB_SDI_BLK_FIRST) ((struct korb_method *)(uintptr_t)m)->sdi_k = k;
         }
         /* an unused cell repeats a real one: a NULL there would match a Ruby method's
          * (NULL) rfn in KORB_SDI_HIT and call it.  All NULL = never matched (korb_sdi_never). */
