@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #define KORB_PROF_FMT    2u   /* 2: the shapes' ivar names (shapes_off) */
-#define KORB_PROF_SCHEMA 2u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes) */
+#define KORB_PROF_SCHEMA 3u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions) */
 #define KORB_PROF_RULE   1u   /* decide / plan */
 
 static const char korb_prof_magic[8] = {'K', 'O', 'R', 'B', 'P', 'R', 'O', 'F'};
@@ -235,6 +235,83 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
         break;
       }
     }
+}
+/* ---- a send site's C function (spec §14): 1 kind slot = digest | blk << 2 | 1, the digest naming "i<class path>" /
+ * "s<class path>" among the shape names; the function is found again by that name and the site's method name ---- */
+static const char *
+korb_prof_name_find(const struct korb_prof_walk *const w, const uint64_t dig)
+{
+    const struct korb_prof_header *const h = (const struct korb_prof_header *)(const void *)w->pmap;
+    const uint64_t end = h->shapes_off + h->shapes_len;
+    for (uint64_t off = h->shapes_off; off + 16u <= end; ) {
+        const uint8_t *const e = w->pmap + off;
+        uint64_t dg; uint32_t nn, bl;
+        memcpy(&dg, e, 8); memcpy(&nn, e + 8, 4); memcpy(&bl, e + 12, 4);
+        if (bl > end - off - 16u) return NULL;
+        if (dg == dig) return nn == 1 && bl > 1 && e[16 + bl - 1] == '\0' ? (const char *)(e + 16) : NULL;
+        off += 16u + ((bl + 7u) & ~7u);
+    }
+    return NULL;
+}
+static void korb_prof_shnames_add(struct korb_prof_shnames *o, uint64_t dig, uint32_t nn, const char *b, uint32_t blen);
+void
+korb_prof_ic(struct korb_prof_walk *const w, const NODE *const n, struct korb_inlcache *const ic, const uint32_t mid)
+{
+    w->shape = hash_merge(w->shape, hash_uint32(0x63666e31u));
+    switch (w->mode) {
+      case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots++; break;
+      case KORB_PROF_RECORD: {
+        uint64_t s = 0;
+        char nm[512];
+        bool blk;
+        /* only a site that showed nothing but C-method class hits; its last entry, though a flush may have emptied the cache */
+        if (n->head.flags.ty_observed && (n->head.flags.ty_l & 0x7fu) == 1u << (KORB_SH_CFUNC - 1) &&
+            korb_cfn_entry_name((struct korb_vm *)(uintptr_t)w->vm, ic->m, mid, nm, sizeof nm, &blk)) {
+            const uint32_t l = (uint32_t)strlen(nm) + 1u;
+            uint64_t d = hash_merge(korb_prof_fnv(nm, l), hash_uint32(0x63666e31u)) & ~(uint64_t)7;
+            if (d == 0) d = 8;
+            if (w->shout) korb_prof_shnames_add(w->shout, d, 1, nm, l);
+            s = d | (blk ? 4u : 0u) | 1u;
+        }
+        if (n->head.flags.ty_observed && (n->head.flags.ty_l & 0x7fu) == 1u << (KORB_SH_CFUNC - 1)) {
+            const char *const tr = getenv("KORUBY_CFN_TRACE");   /* "rec <method> <cache filled> <named>" per C-only site */
+            FILE *const f = tr && *tr ? fopen(tr, "a") : NULL;
+            if (f) {
+                fprintf(f, "rec %s %d %d\n", korb_sym_name(w->vm, mid), (int)(ic->klass != KORB_IC_NONE), (int)(s != 0));
+                fclose(f);
+            }
+        }
+        korb_prof_slot_push(w, s, 1);
+        break;
+      }
+      case KORB_PROF_MARK: {
+        const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
+        /* once: an SD bound to the node holds the function as a hole's value */
+        const char *const nm = w->site_on && (s & 3) == 1 && ic->cfn == NULL ? korb_prof_name_find(w, s & ~(uint64_t)7) : NULL;
+        if (nm) {
+            void (*const fn)(void) = korb_cfn_site_fn(w->bind_vm, nm, mid, (s & 4) != 0);
+            /* a filled cache keys on its function being cfn (korb_ic_fill_raw) */
+            if (ic->ckey != KORB_IC_NONE && (ic->m == NULL || korb_method_cfn(ic->m) != fn)) ic->ckey = KORB_IC_NONE;
+            ic->cfn = fn; ic->cblk = (s & 4) != 0;
+            w->nkind++;
+            const char *const tr = getenv("KORUBY_CFN_TRACE");   /* "<name> <method> <bound>" per site */
+            FILE *const f = tr && *tr ? fopen(tr, "a") : NULL;
+            if (f) {
+                fprintf(f, "%s %s %d\n", nm, korb_sym_name(w->bind_vm, mid), (int)(fn != (void (*)(void))korb_cfn_unbound));
+                fclose(f);
+            }
+        }
+        w->nslots++;
+        break;
+      }
+    }
+}
+/* H: that the SD takes a copy, and its constants (cfn is a hole of its own: the ordinal of the cache's address) */
+node_hash_t
+korb_ic_hash(const NODE *const n, const struct korb_inlcache *const ic)
+{
+    if (!korb_ic_bake_p(n, ic)) return 0;
+    return hash_merge(hash_merge(hash_uint32(0x63666e31u), hash_uint32(ic->cblk)), hash_uint32(astro_hole_fn_ord(&ic->cfn)));
 }
 /* ---- an ivar site's shapes (spec §13): 5 slots = [visited | mega << 1, digest × 4], read from the site's inline cache ---- */
 static void

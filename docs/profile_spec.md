@@ -371,6 +371,57 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 
 ---
 
+## 14. send 地点の C メソッド: 関数を SD から直接呼ぶ（2026-12-12、branch f6-cfunc-s2、master には未 merge）
+
+対象は `node_send` の地点のうち、収集の走行で「C メソッドへのクラス一致」だけが観測されたもの（地点のヒント `KORB_SH_CFUNC`）。
+記録と計測は `~/ruby/src/trials/2026-12-12-koruby-pgo-cfunc-bake/README.md` §9・§13。
+
+### 14.1 node.def の書き方
+
+`COMPILED_CONST struct korb_inlcache *ic@ref`。腕は 1 つで、`KORB_IC_LIVE(ic)`（ノードの IC）の `ckey` を受け手のクラスと比べ、
+当たれば `korb_cfunc_call_fn` を呼ぶ。関数とブロックを取るかどうかは、SD の写し（`KORB_IC_BAKED(ic)`）なら写しの定数
+`cfn` / `cblk`、それ以外（interp・写しの無い SD・`KORUBY_POOL=0`）は生きた `ic->m` から読む。
+
+### 14.2 IC の 2 語
+
+- `cfn`: P がその地点に名指した C 関数の番地。MARK（P をノードに載せるとき）に 1 回だけ書き、以後書かない。NULL = 無し。
+- `ckey`: 「この地点が C メソッドを自分で呼んでよい」クラス。`klass` と同じ場所（init・fill・flush）で書く。fill は
+  今までの `cfunc_ok && ekey == NONE` の条件に加えて、`cfn` があるなら **メソッドの関数が `cfn` と同じとき**だけ立てる。
+  fill の後で入口（`ekey`）を足す 2 か所（`Klass.new` の入口、`send` の入口）は `ckey` を消す。
+
+したがって「`ckey` が当たる」⇒「最後の fill 以降 flush されておらず、その fill のときメソッドの関数は `cfn`」。
+メソッドの entry をその場で書き換える道（`korb_class_method_slot` が既存の entry を返すとき）は、返す前にその名前の IC を
+flush する。これで「IC が埋まっている間に `ic->m` の関数が変わらない」が構造で成り立つ。
+
+### 14.3 P と名前
+
+スロットは `korb_prof_ic` の 1 個（種類の join）: `名前の digest | ブロックを取る << 2 | 1`。名前は shape の名前と同じ表に
+`"i<クラスのパス>"`（そのクラス / モジュール）か `"s<クラスのパス>"`（その特異クラス）で入る。関数は「その名前のクラス自身の、
+地点のメソッド名の entry」。記録するのは、収集の走行の終わりに、IC が最後に持っていた entry（`ic->m`。flush は消さない）を
+自分の表に持つクラスが定数から見つかり、その名前から引き直して同じ関数に戻れるときだけ（無名クラス・定数から届かない
+クラスは記録しない）。**IC が埋まっていることは条件にしない**: major GC は全 IC を flush するので、走行の終わりに埋まっている
+地点はごく一部（railsbench で約 1,000 地点中 77）。`ic->m` は番地の比較にだけ使い、読むのは生きているクラスの表の entry。
+
+MARK は名前からクラスを引き（autoload は起こさない）、entry が C メソッドでブロックの有無が P と同じならその関数、
+そうでなければ「どのメソッドでもない番地」（`korb_cfn_unbound`）を `cfn` に入れる。**写しにするかどうか（H）は P だけで決まり、
+引けたかどうかでは変わらない**: 焼く走行は終わりに、使う走行はファイルのロード時に MARK するので、引ける名前が違いうる。
+引けなかった地点は `ckey` が立たず、ヒントの無い地点と同じ道（`korb_send_alt`）を通る。主スクリプトは prelude の実行より前に
+束縛されるので、そのときだけ Kernel / BasicObject へ移す前の Object の表も見る。
+
+### 14.4 SD
+
+写しは `&(struct korb_inlcache){ .cfn = HOLE_EQ_FN(k, c), .cblk = 0/1, .home = HOLE_PTR(k2), .baked = 1 }`。`cfn` は関数の穴
+（`docs/idea_code_store.md` §2.4.7）で、呼び出しは `call rel32` になる。`cblk` は数として焼く（H に入る）。`home` はノードの IC。
+写しにするのは `korb_ic_bake_p`: `cfn` があり、地点のヒントが `KORB_SH_CFUNC` で、inline send（`sd_inl`）でない地点。
+それ以外の地点の H は変わらない。
+
+### 14.5 検査用ビルド
+
+`make optflags='-O2 -DKORUBY_CFN_CHECK'`（SD にも同じ定義が渡る）。腕が当たるたびに、生きたメソッドの関数と `cfn`、
+ブロックの有無を照合し、違えば abort。`KORUBY_CFN_CHECK_REPORT=1` なら終了時に照合した回数を stderr に出す。`KORUBY_CFN_TRACE=<file>` は MARK のたびに
+「名前 メソッド名 引けたか」を 1 行足す（どのビルドでも）。収集の走行に付けると、RECORD が C だけを見た地点ごとに
+「rec メソッド名 IC が埋まっていたか 名前が付いたか」を足す。
+
 ## 付録 A: Codex の指摘の解説
 
 第 1 版への指摘 11 件を、例を付けて説明する。「確認」は、lead が指摘の根拠のコードを読んだかどうか。

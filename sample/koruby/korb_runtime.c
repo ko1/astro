@@ -8289,7 +8289,7 @@ static void korb_ic_flush_list(struct korb_inlcache **const head, struct korb_in
     if (ic == NULL) return;
     while (ic != KORB_IC_REG_END) {
         struct korb_inlcache *const next = ic->reg_next;
-        ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->cfunc_ok = 0; ic->reg_next = NULL;
+        ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->ckey = KORB_IC_NONE; ic->cfunc_ok = 0; ic->reg_next = NULL;
         if (UNLIKELY(ic->more != NULL)) { free(ic->more); ic->more = NULL; }   /* a dead node's cache passes here before it goes */
         ic = next;
     }
@@ -8484,6 +8484,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
         m = nm;
         korb_caches_flush(vm);
     }
+    else if (m != NULL) korb_ic_flush_mid(vm, mid);   /* rewritten in place: no cache keeps the entry across that (ic->ckey stands for its function) */
     if (!m) {
         if (k->method_cnt == k->method_capa) {
             uint32_t nc = k->method_capa ? k->method_capa * 2 : 8;
@@ -10355,6 +10356,82 @@ korb_class_own_method(const korb_value cls, const uint32_t mid)
     const KorbClass *const k = VAL2CLASS(cls);
     const int32_t s = korb_mtab_slot(k, mid);
     return s >= 0 ? k->methods[s] : NULL;
+}
+/* ---- a send site's C function by name (the profile, korb_prof_ic): "i<path>" = the class / module at that constant
+ * path, "s<path>" = its singleton class; the function is that class's own entry for the site's name ---- */
+/* stands for a name that does not resolve: no method has it, so no cache keys on it */
+RESULT korb_cfn_unbound(CTX *c, korb_value *slots, korb_ref self, korb_slice args) { (void)c; (void)slots; (void)self; (void)args; abort(); }
+/* a KORUBY_CFN_CHECK build, at each hit of the C-method hint: the key stands for the function (the SD calls ic->cfn unread) */
+void
+korb_cfn_check(CTX *c, const struct korb_inlcache *const ic, const struct korb_method *const m)
+{
+    if (ic->cfn == NULL) return;
+    c->vm->cfn_checked++;
+    if (m != NULL && m->kind == KORB_METHOD_CFUNC && korb_method_cfn(m) == ic->cfn && (m->uses_block != 0) == (ic->cblk != 0)) return;
+    fprintf(stderr, "koruby: cfn check: a site's ckey holds for another function (%s)\n", m ? korb_sym_name(c->vm, m->mid) : "?");
+    abort();
+}
+static korb_value
+korb_cfn_name_class(struct korb_vm *const vm, const char *const name)
+{
+    korb_value cur = KORB_NIL;
+    for (const char *p = name + 1; p != NULL; ) {
+        const char *const sep = strstr(p, "::");
+        const uint32_t id = korb_intern(vm, p, sep ? (size_t)(sep - p) : strlen(p));
+        uint32_t idx = korb_const_index_owned(vm, id, cur);
+        if (idx == UINT32_MAX && cur == KORB_NIL) idx = korb_const_index(vm, id);   /* a builtin: the flat name */
+        if (idx == UINT32_MAX || !KORB_CLASS_P(vm->const_vals[idx])) return KORB_NIL;
+        cur = vm->const_vals[idx];
+        p = sep ? sep + 2 : NULL;
+    }
+    if (name[0] == 's' && cur != KORB_NIL) cur = korb_own_singleton_class(vm, cur);
+    return cur;
+}
+void (*korb_cfn_site_fn(struct korb_vm *const vm, const char *const name, const uint32_t mid, const bool blk))(void)
+{
+    const struct korb_method *m = korb_class_own_method(korb_cfn_name_class(vm, name), mid);
+    /* the main script binds before the prelude runs: Kernel's methods are still in Object's table (korb_relocate_object_methods) */
+    if (m == NULL && !vm->boot_done && name[0] == 'i') m = korb_class_own_method(korb_builtin_class_obj(vm, KORB_C_OBJECT), mid);
+    if (m == NULL || m->kind != KORB_METHOD_CFUNC || (m->uses_block != 0) != blk || korb_method_cfn(m) == NULL) return (void (*)(void))korb_cfn_unbound;
+    return korb_method_cfn(m);
+}
+/* the name of the class whose own entry for mid is `m` (compared, never read: a flushed cache's may be gone), when the
+ * entry is a C method and the name leads back to its function */
+bool
+korb_cfn_entry_name(struct korb_vm *const vm, const struct korb_method *const m, const uint32_t mid, char *const out, const size_t outsz, bool *const blk)
+{
+    if (m == NULL) return false;
+    for (uint32_t ci = 0; ci < vm->const_cnt; ci++) {
+        const korb_value top = vm->const_vals[ci];
+        if (!KORB_CLASS_P(top)) continue;
+        for (uint32_t sing = 0; sing < 2; sing++) {
+            const struct korb_method *const lm = korb_class_own_method(sing ? korb_own_singleton_class(vm, top) : top, mid);
+            if (lm != m) continue;
+            if (lm->kind != KORB_METHOD_CFUNC) return false;
+            korb_value chain[32];
+            uint32_t n = 0;
+            bool named = true;
+            for (korb_value k = top; named && k != KORB_NIL && k != 0; k = VAL2CLASS(k)->enclosing) {
+                if (!KORB_CLASS_P(k) || VAL2CLASS(k)->name_sym == 0 || n == 32) named = false;
+                else chain[n++] = k;
+            }
+            if (!named || n == 0) continue;
+            size_t o = 0;
+            out[o++] = sing ? 's' : 'i';
+            for (uint32_t i = n; named && i-- > 0; ) {
+                const char *const s = korb_sym_name(vm, VAL2CLASS(chain[i])->name_sym);
+                const size_t l = strlen(s);
+                if (o + l + 3 > outsz) { named = false; break; }
+                memcpy(out + o, s, l); o += l;
+                if (i > 0) { out[o++] = ':'; out[o++] = ':'; }
+            }
+            if (!named) continue;
+            out[o] = '\0';
+            *blk = lm->uses_block != 0;
+            if (korb_cfn_site_fn(vm, out, mid, *blk) == korb_method_cfn(lm)) return true;
+        }
+    }
+    return false;
 }
 static struct korb_method *korb_mro_seg_find(korb_value klass, uint32_t mid, korb_value *out_def, int depth) {
     if (!KORB_CLASS_P(klass) || depth > 64) return NULL;

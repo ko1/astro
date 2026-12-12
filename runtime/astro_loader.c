@@ -695,7 +695,13 @@ astro_ld_instantiate(NODE *n)
                 continue;
             }
             uintptr_t S;
-            if (sym->st_shndx == SHN_UNDEF) {
+            if (sym->st_shndx == SHN_UNDEF && strncmp(sname, "_astro_hole_fn_", 15) == 0) {
+                // Function hole (ASTRO_ARCH_HOLE_FN): the symbol's value is the hole's, then as any symbol.
+                char *end = NULL;
+                const unsigned long hk = strtoul(sname + 15, &end, 10);
+                if (end == sname + 15 || *end != '\0' || hk >= hv.n || hv.v[hk] == 0) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_SYM, t, A, sname); ok = false; break; }
+                S = (uintptr_t)hv.v[hk];
+            } else if (sym->st_shndx == SHN_UNDEF) {
                 void *const p = dlsym(RTLD_DEFAULT, sname);
                 if (!p) { ASTRO_LD_FAILR(ASTRO_LD_W_SYM_DLSYM, t, 0, sname); ok = false; break; }
                 S = (uintptr_t)p;

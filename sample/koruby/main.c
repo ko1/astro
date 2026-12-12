@@ -584,6 +584,9 @@ koruby_extra_cflags(char *buf, size_t n)
              " -I" KORUBY_SRC_DIR
              " -I" ASTRO_RUNTIME_DIR
              " -I" ASTRO_PRISM_INC_DIR
+#ifdef KORUBY_CFN_CHECK
+             " -DKORUBY_CFN_CHECK"
+#endif
              " -DKORB_BIGNUM=%d"   /* SD は本体と同じ多倍長 backend で焼く */
              " -DBARUBY_GC=%d"
 #ifdef ARO_GC_YOUNG_MB
@@ -1788,6 +1791,9 @@ korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots)
 static bool
 korb_lazy_strict_failed(const struct korb_vm *vm)
 {
+#ifdef KORUBY_CFN_CHECK
+    if (getenv("KORUBY_CFN_CHECK_REPORT")) fprintf(stderr, "koruby: cfn check: %llu hits compared, no mismatch\n", (unsigned long long)vm->cfn_checked);
+#endif
     const struct korb_lazy_bind *const lb = vm->lazy;
     if (!lb || OPTION.baking) return false;
     if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))

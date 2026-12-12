@@ -146,6 +146,14 @@ astro_hole_eq_ord(const uint64_t value)
     return astro_hole_eq.n++;
 }
 
+// A function hole (§2.4.7) has an ordinal of its own: `field` is the node's field that holds the function.  The top bit
+// keeps the key apart from every equal hole's value.
+__attribute__((unused)) static uint32_t
+astro_hole_fn_ord(const void *const field)
+{
+    return astro_hole_eq_ord((uint64_t)(uintptr_t)field | ((uint64_t)1 << 63));
+}
+
 // Hash memo for a phase in which no node changes (a code-store load binds many nested bodies: recomputing each
 // subtree made it O(nodes x depth)).  Only the nodes it marked are unmarked at the end.
 static struct { NODE **v; uint32_t n, capa, depth; } astro_hash_memo;

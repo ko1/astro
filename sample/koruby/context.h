@@ -2206,6 +2206,7 @@ struct korb_vm {
     } *ptab;
     struct Node *send_entries[2][8]; /* node_selfsend_entry for a bare `send` / `__send__` of argc arguments, made at the first fill */
     struct Node *new_entries[8];     /* EXPERIMENT NEWFAST: node_new_entry for `Klass.new` of argc arguments, made at the first fill */
+    uint64_t cfn_checked;   /* a KORUBY_CFN_CHECK build: ckey hits whose function was compared with the site's cfn */
 };
 #define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */

@@ -68,6 +68,12 @@
     extern char _astro_hole_eq_##k[] __attribute__((visibility("hidden"))); \
     (uint32_t)(uintptr_t)_astro_hole_eq_##k; })
 #define ASTRO_ARCH_HOLE_SYM32(k) ASTRO_ARCH_HOLE_SYM32_(k)
+// A hole that is a function: its own symbol again, called as any extern function (`call rel32`).  The loader
+// gives the symbol the hole's value, through a stub when rel32 does not reach.
+#define ASTRO_ARCH_HOLE_FN_(k) __extension__({ \
+    extern void _astro_hole_fn_##k(void) __attribute__((visibility("hidden"))); \
+    &_astro_hole_fn_##k; })
+#define ASTRO_ARCH_HOLE_FN(k) ASTRO_ARCH_HOLE_FN_(k)
 #endif
 
 // ---- load side: relocation application ---------------------------------------
