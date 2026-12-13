@@ -34,7 +34,20 @@ uint32_t astro_hole_walk(const struct Node *n, const uint8_t *desc, astro_hole_t
 // Pools are immortal: an activation of an older SD generation may still hold P.
 void astro_cs_pool_attach(struct Node *n, const uint8_t *desc);
 
-#if defined(ASTRO_SD_PATCH)
+#if defined(ASTRO_SD_PATCH) && defined(ASTRO_SD_PATCH_POOLREAD)
+// EXPERIMENT (docs/morevms): a loader-path instance (same flags, inlining, direct calls and per-entry copy as the
+// patch build) that reads its slots from the entry's pool instead of immediates: isolates the immediates' effect.
+typedef astro_hole_t const *restrict astro_pool_ptr_t;
+#define ASTRO_POOL_PARAM astro_pool_ptr_t const P
+#define ASTRO_POOL_ROOT  astro_pool_ptr_t const P = n->head.pool
+#define HOLE_U32(k) ((uint32_t)P[k])
+#define HOLE_I32(k) ((int32_t)(uint32_t)P[k])
+#define HOLE_U64(k) ((uint64_t)P[k])
+#define HOLE_PTR(k) ((void *)(uintptr_t)P[k])
+#define HOLE_EQ_U32(k, c) HOLE_U32(k)
+#define HOLE_STORE32(k, lv) ((lv) = P[k])
+#define ASTRO_SD_INLINE_ATTR __attribute__((always_inline))
+#elif defined(ASTRO_SD_PATCH)
 // Loader path: the same SD source compiled a second time with the flags the
 // architecture backend asks for, so each hole survives as a relocation the
 // loader can write per instance.  `P` is a symbolic base — an extern array of
