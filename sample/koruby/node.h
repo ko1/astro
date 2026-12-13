@@ -9,7 +9,11 @@
 #include "astro_buf.h"
 
 #ifndef ASTRO_SD_INLINE_ATTR   /* KORUBY_POOL=0: astro_hole.h defines it only for the hole builds */
+#ifdef ASTRO_SD_POOL_ALWAYS_INLINE   /* EXPERIMENT (docs/morevms): the same inlining as the hole builds */
+#define ASTRO_SD_INLINE_ATTR __attribute__((always_inline))
+#else
 #define ASTRO_SD_INLINE_ATTR
+#endif
 #endif
 
 typedef struct Node NODE;
