@@ -471,6 +471,7 @@ astro_cs_stats_on(void)
     return astro_cs_st.on == 1;
 }
 
+__attribute__((unused))   // no pool, no loader: no caller
 static uint64_t
 astro_cs_now_ns(void)
 {
