@@ -3,7 +3,7 @@
 // A normal loader resolves an object's relocations from a symbol table, once,
 // when a module is mapped.  This one instantiates the SAME object once per AST
 // node and resolves its relocations from that node's run-time state — the hole
-// values the pool already collected: interned IDs, inline-cache addresses, the
+// values its descriptor yields: interned IDs, inline-cache addresses, the
 // child NODE pointers.  The node is the symbol table, and the values are woven
 // into a private copy of the shared template.
 //
@@ -12,7 +12,8 @@
 // instruction-set specific — which relocations exist, how a hole becomes an
 // immediate, where the code may live, what flags op/*.o needs, i-cache
 // coherency — lives in loader/arch_<isa>.h behind the contract in loader/arch.h.
-// Anything unsupported returns false and the body keeps its pool-mode SD.
+// Anything unsupported returns false and the body keeps the dispatcher it had
+// (its pool-mode SD; the interpreter's in a loader-only store).
 
 #define ASTRO_LOADER_IMPL 1
 #include <elf.h>
@@ -44,9 +45,9 @@ astro_ld_memfd(const char *name, unsigned flags)
 // ---- code arena ------------------------------------------------------------
 //
 // One reservation, two views of the same pages (memfd): a writable one the
-// loader patches through, and an executable one in the low 2 GB (the medium
-// code model addresses .rodata with 32-bit absolutes, so the address the code
-// runs at must fit there).  Aliasing keeps W^X without a single per-chunk
+// loader patches through, and an executable one within rel32 reach of the
+// host's text when such a place exists (direct calls; anywhere otherwise, and a
+// call that does not reach goes through a stub).  Aliasing keeps W^X without a single per-chunk
 // mprotect, which is what let chunks be page-granular before: instances now
 // pack at their own alignment (16 B floor, raised to the object's strictest
 // section alignment — 32 B for the .rodata.cst32 the AVX constants land in).
@@ -508,9 +509,8 @@ static struct { enum astro_ld_why why; unsigned rtype; long long val; const char
 #define ASTRO_LD_FAILR(w, t, v, s) (astro_ld_cur.why = (w), astro_ld_cur.rtype = (t), astro_ld_cur.val = (long long)(v), astro_ld_cur.sym = (s))
 
 // Values for the holes.  Normally the pool path already built them on this node;
-// if it did not (a policy that weaves at bind time need not keep a pool at all),
-// run the same generated filler into a scratch buffer — same traversal, same
-// order, same numbers.
+// if it did not (a loader-only store keeps no pool at all), replay the same
+// descriptor into a scratch buffer — same traversal, same order, same numbers.
 struct astro_ld_values { const astro_hole_t *v; uint32_t n; astro_hole_t *owned; };
 
 static bool

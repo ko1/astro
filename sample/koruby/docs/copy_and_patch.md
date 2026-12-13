@@ -1,6 +1,10 @@
 # 即値埋め込み (パッチ束縛) の検討 — 2026-09-06
 
 > **歴史的な検討記録（2026-09）。** 本文の `KORUBY_BAKE_SYMS`・`korb_ctx_new_seeded` などは今のコードに無い。
+> 経路 L の節の `op/` のフラグ（`-fno-pic -mcmodel=medium`）・「既定 off」・「低位 2GB の RX ビュー」も当時のもので、
+> 今は `-fpie -fno-jump-tables -fno-asynchronous-unwind-tables`（`runtime/loader/arch_x86_64.h`）、ローダのある環境では
+> patch ストア + 初回ディスパッチの織り込みが既定、arena はホストの text の近く（無ければどこでも）に置く。
+> 現在の形は `docs/idea_code_store.md` 第 2 章。
 
 > **用語**: この文書が扱うのは **ロード時ノード束縛 (load-time node binding)** の
 > うち、束縛先がコードである **パッチ束縛** である。もう一方の **間接束縛** (共有コード +

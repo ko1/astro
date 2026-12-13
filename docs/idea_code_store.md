@@ -506,7 +506,8 @@ i-cache が非コヒーレントなので `astro_arch_sync_icache` が必須) �
 ## 2.7 織り込む時期: 初回ディスパッチ
 
 いつ `astro_cs_instantiate` を呼ぶかは言語が決める (§1.4) が、どの時期が正しいかは言語に関係しない。
-koruby では `KORUBY_INSTANTIATE` で `first` (既定) / `all` / `second` / `hot[:N]` を選べる。
+koruby では `KORUBY_INSTANTIATE` で `first` / `all` / `second` / `hot[:N]` を選べる。指定が無いときは、
+patch ストア (loader-only) なら `first`、pool ストアなら織り込まない (`main.c` `korb_inst_mode`)。
 
 | (sp4、optcarrot 180f、5 ラウンド交互、2026-09-07) | fps max / median | 織り込み | 起動 (`-e 'p 1'`) |
 |---|---|---|---|

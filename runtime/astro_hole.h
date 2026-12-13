@@ -4,8 +4,8 @@
 // Holes (docs/idea_code_store.md §2.4): site-specific values an SD template
 // used to read from the NODE tree (symbol IDs, line numbers, cache addresses,
 // child NODE pointers ...).  In pool mode each SD *instance* owns a table of
-// hole values (`n->head.pool`), filled once at load by the generated
-// SD_<h>_fill and read by the SD as P[k].
+// hole values (`n->head.pool`), filled once at load by astro_hole_walk from
+// the shape's descriptor (`SD_<h>_desc`) and read by the SD as P[k].
 //
 // The element type is deliberately NOT uintptr_t / VALUE: on LP64 `unsigned
 // long long` is a distinct TBAA class from VALUE (long), so stores into the slot
