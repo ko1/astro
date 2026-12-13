@@ -807,7 +807,9 @@ astro_cs_instantiate(NODE *n)
         if (on) atexit(astro_ld_stats_report);
     }
     astro_ld_cur.why = ASTRO_LD_OK; astro_ld_cur.rtype = 0; astro_ld_cur.val = 0; astro_ld_cur.sym = "";
+    const uint64_t t0 = astro_cs_stats_on() ? astro_cs_now_ns() : 0;
     const bool ok = astro_ld_instantiate(n);
+    if (t0) astro_cs_st.weave_ns += astro_cs_now_ns() - t0;
     if (!on) return ok;
     astro_ld_st.attempts++;
     if (ok) { astro_ld_st.success++; return true; }

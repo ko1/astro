@@ -450,14 +450,54 @@ astro_cs_dlsym(const char *sym)
 
 static uint64_t astro_cs_ld_calls, astro_cs_ld_unbaked;   // astro_cs_load outcomes, reported by ASTRO_LD_STATS (loader.c)
 
+// ASTRO_CS_STATS=/abs/path (else stderr): at exit, what binding cost — entries bound, pool tables, woven copies,
+// and one "sd <name>" line per bound entry (how many entries share an SD).  Bind time only; no run-time path.
+#include <time.h>
+static struct {
+    int on;
+    uint64_t bound, pool_n, pool_slots, pool_ns, weave_ns;
+    char *names; size_t names_len, names_capa;
+} astro_cs_st = { -1, 0, 0, 0, 0, 0, NULL, 0, 0 };
+static void astro_cs_stats_report(void);
+
+static bool
+astro_cs_stats_on(void)
+{
+    if (astro_cs_st.on < 0) {
+        const char *const e = getenv("ASTRO_CS_STATS");
+        astro_cs_st.on = (e && *e && strcmp(e, "0")) ? 1 : 0;
+        if (astro_cs_st.on) atexit(astro_cs_stats_report);
+    }
+    return astro_cs_st.on == 1;
+}
+
+static uint64_t
+astro_cs_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static void
+astro_cs_stat_bind(const char *const name)
+{
+    if (!astro_cs_stats_on()) return;
+    astro_cs_st.bound++;
+    const size_t len = strlen(name) + 1;
+    if (astro_cs_st.names_len + len > astro_cs_st.names_capa) {
+        const size_t capa = (astro_cs_st.names_capa ? astro_cs_st.names_capa * 2 : 1 << 16) + len;
+        char *const p = realloc(astro_cs_st.names, capa);
+        if (!p) { fprintf(stderr, "astro_cs_stat_bind: out of memory\n"); exit(1); }
+        astro_cs_st.names = p; astro_cs_st.names_capa = capa;
+    }
+    memcpy(astro_cs_st.names + astro_cs_st.names_len, name, len);
+    astro_cs_st.names_len += len;
+}
+
 #if ASTRO_LOADER_SUPPORTED
-// Arena placement.  Below 4 GB (default) the host is out of rel32 range, so
-// host calls go through a per-instance GOT slot; ASTRO_LD_NEAR=1 puts the arena
-// beside the host instead and keeps the calls direct.  Measured on optcarrot
-// (sp4): no speed difference (229.7 vs 228.2 fps median, cycles the other way),
-// so the default is the one that does not depend on landing next to the host.
-// Near is 9% smaller in instance bytes, which is why it stays available.
-// The choice has to agree between the bake (which picks the flags) and the load.
+// Arena placement: beside the host's text (default), so host calls are direct rel32; ASTRO_LD_NEAR=0 does not
+// look for such a place, and every host call then goes through an arena stub (the stub path's test).
 // Try to place the arena next to the host so its calls are direct; ASTRO_LD_NEAR=0
 // skips that and takes any page, which the stub path makes correct (and is how
 // the fallback gets tested).
@@ -623,6 +663,7 @@ astro_hole_walk(const NODE *n, const uint8_t *d, astro_hole_t *pool)
 void
 astro_cs_pool_attach(NODE *n, const uint8_t *desc)
 {
+    const uint64_t t0 = astro_cs_stats_on() ? astro_cs_now_ns() : 0;
     const uint32_t cnt = astro_hole_walk(n, desc, NULL);
     n->head.nholes = cnt;          // consuming runs never ran SPECIALIZE; the
                                    // loader bounds-checks hole indices with this
@@ -633,6 +674,7 @@ astro_cs_pool_attach(NODE *n, const uint8_t *desc)
     }
     astro_hole_walk(n, desc, pool);
     n->head.pool = pool;
+    if (t0) { astro_cs_st.pool_n++; astro_cs_st.pool_slots += cnt; astro_cs_st.pool_ns += astro_cs_now_ns() - t0; }
 }
 
 // Bind the SD found as `sd_sym` to n together with its pool.  An SD without
@@ -992,6 +1034,7 @@ astro_cs_load(NODE *n, const char *file)
                 astro_cs_bind_pool(n, sym_name);
                 n->head.dispatcher = func;
                 n->head.flags.is_specialized = true;
+                astro_cs_stat_bind(n->head.dispatcher_name);
                 return true;
             }
 #if ASTRO_LOADER_SUPPORTED
@@ -1005,6 +1048,7 @@ astro_cs_load(NODE *n, const char *file)
                 if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher)
                     n->head.dispatcher = n->head.kind->default_dispatcher;
                 n->head.flags.is_specialized = true;
+                astro_cs_stat_bind(n->head.dispatcher_name);
                 return true;
             }
 #endif
@@ -1021,6 +1065,7 @@ astro_cs_load(NODE *n, const char *file)
         astro_cs_bind_pool(n, sym_name);
         n->head.dispatcher = func;
         n->head.flags.is_specialized = true;
+        astro_cs_stat_bind(n->head.dispatcher_name);
         return true;
     }
 #if ASTRO_LOADER_SUPPORTED
@@ -1035,6 +1080,7 @@ astro_cs_load(NODE *n, const char *file)
         if (n->head.dispatcher == NULL && n->head.kind->default_dispatcher)
             n->head.dispatcher = n->head.kind->default_dispatcher;
         n->head.flags.is_specialized = true;
+        astro_cs_stat_bind(n->head.dispatcher_name);
         return true;
     }
 #endif
@@ -1645,3 +1691,24 @@ astro_cs_instantiate_stats(uint32_t *n, uint32_t *failed, size_t *bytes)
     if (bytes) *bytes = 0;
 }
 #endif
+
+static void
+astro_cs_stats_report(void)
+{
+    const char *const dst = getenv("ASTRO_CS_STATS");
+    FILE *out = dst && dst[0] == '/' ? fopen(dst, "a") : NULL;
+    if (!out) out = stderr;
+    uint32_t wn = 0, wf = 0; size_t wb = 0;
+#if ASTRO_LOADER_SUPPORTED
+    astro_cs_instantiate_stats(&wn, &wf, &wb);
+#endif
+    fprintf(out, "astro_cs: pid=%d offered=%llu bound=%llu\n", (int)getpid(),
+            (unsigned long long)astro_cs_ld_calls, (unsigned long long)astro_cs_st.bound);
+    fprintf(out, "astro_cs: pool entries=%llu slots=%llu bytes=%llu ns=%llu\n",
+            (unsigned long long)astro_cs_st.pool_n, (unsigned long long)astro_cs_st.pool_slots,
+            (unsigned long long)(astro_cs_st.pool_slots * 8), (unsigned long long)astro_cs_st.pool_ns);
+    fprintf(out, "astro_cs: weave copies=%u failed=%u bytes=%zu ns=%llu\n", wn, wf, wb, (unsigned long long)astro_cs_st.weave_ns);
+    for (size_t i = 0; i < astro_cs_st.names_len; i += strlen(astro_cs_st.names + i) + 1)
+        fprintf(out, "astro_cs: sd %s\n", astro_cs_st.names + i);
+    if (out != stderr) fclose(out);
+}
