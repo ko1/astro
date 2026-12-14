@@ -516,6 +516,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
       '          ' + link_emit
     end
 
+    def sd_prelude_emitter = @operands.filter_map { _1.site_fn_def(@name) }.join("\n")
+
     # ---- SD emission: same shape, children direct-called by SD name ----
     def build_specializer
       return super if seq_op || children_op
@@ -586,6 +588,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       #{ decls.join("\n") }
 
+          #{sd_prelude_emitter}
           if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
           fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
       #{sd_signature_emitter}
@@ -648,13 +651,30 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # fn_holes: a field that is a function, called directly (a function hole, idea_code_store.md §2.4.7; in H only as
         #           the hole's ordinal); nums: fields baked as numbers (in H by the type's hash); live: the copy's field for
         #           the node's cache, which everything else is read from; pool_only: KORUBY_POOL=0 passes the cache itself
+        # site_fn:  a fn hole the copy does not hold itself: `def` (a C macro, given the SD's name, the hole's ordinal and
+        #           `nums`) defines a function of the site before the node's SD function, `ref` is the copy's field
         'struct korb_inlcache *' => {
           on: '(korb_ic_bake_p(n, &%{f}))', hash: 'korb_ic_hash(n, &%{f})',
           hn: 'korb_prof_ic(w, n, &%{f}, %{op:korb_id});',
           holes: [], consts: [], fn_holes: %w[cfn], nums: %w[cblk], live: 'home', pool_only: true, fixed: { 'baked' => '1' },
-          off_ref: true },
+          off_ref: true, site_fn: { 'cfn' => { def: 'KORB_CFN_SITE_DEF', ref: 'KORB_CFN_SITE_REF', nums: %w[cblk] } } },
       }.freeze
       def compiled_const? = @compiled_const
+      # the statement that prints the copy's field for fn hole `h` (ordinal _e, hole _k)
+      def site_fn_ref(h)
+        sf = (compiled[:site_fn] || {})[h]
+        sf ? "fprintf(fp, \".#{h} = #{sf[:ref]}(%s, %u, %u), \", dispatcher_name, _k, _e);"
+           : "fprintf(fp, \".#{h} = HOLE_EQ_FN(%u, %u), \", _k, _e);"
+      end
+      # site_fn: prints `<def>(<SD name>, <the fn hole's ordinal>, <nums...>)` before the node's SD function
+      def site_fn_def(node_name)
+        return nil unless compiled_const? && compiled[:site_fn] && !(compiled[:pool_only] && !pool_mode?)
+        f = "n->u.#{node_name}.#{name}"
+        compiled[:site_fn].map do |h, r|
+          nums = r[:nums].map { ", (unsigned)#{f}.#{_1}" }.join
+          "if #{compiled_c(:on, f)} fprintf(fp, \"#{r[:def]}(%s, %u#{', %u' * r[:nums].size})\\n\", dispatcher_name, astro_hole_fn_ord(&#{f}.#{h})#{nums});"
+        end.join("\n")
+      end
       def compiled = COMPILED_TYPES[@type]
       def compiled_c(key, f) = compiled[key].gsub('%{f}', f)
 
@@ -686,7 +706,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         (r[:fn_holes] || []).each do |h|   # its own ordinal: the field's address (the type's hash took the same)
           lines << "        { const uint32_t _e = astro_hole_fn_ord(&#{f}.#{h}); " \
                    "const uint32_t _k = astro_hole_alloc_eq(_hf, &_h, \"u.#{node_name}.#{self.name}.#{h}\", _e); " \
-                   "fprintf(fp, \".#{h} = HOLE_EQ_FN(%u, %u), \", _k, _e); }"
+                   "#{site_fn_ref(h)} }"
         end
         (r[:nums] || []).each { |h| lines << "        fprintf(fp, \".#{h} = %u, \", (unsigned)#{f}.#{h});" }
         if r[:live]

@@ -1624,24 +1624,22 @@ korb_cfunc_call_fn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, ui
     if (LIKELY(r.state == KORB_NORMAL)) return r;
     return korb_call_ret_cold(c, r, flink, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC));
 }
-/* node_send's hinted call, in its SD.  What outlives the call waits in memory: in registers, the whole SD saves them at
- * entry, call or no call (optcarrot PGO +0.77% instructions). */
-static inline __attribute__((always_inline)) RESULT
-korb_cfunc_call_site(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m,
-                     const bool blk, void (*const fn)(void))
-{
-    korb_value *const cbase = &slots[-(korb_sword_t)argc];
-    volatile korb_flink_t saved = LIKELY(KORB_FLINK_FRAMED(flink)) ? korb_cframe_enter(c, cbase, m) : c->cfunc_link;
-    volatile korb_flink vflink = flink;
-    const struct korb_method *volatile vm = m;
-    volatile uint32_t vmid = mid;   /* an SD's constant is a relocation: gcc would keep it in a register, too */
-    const RESULT r = blk
-        ? ((korb_method_blk_fn)fn)(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
-        : ((korb_method_fn)fn)(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-    korb_cframe_leave(c, saved);
-    if (LIKELY(r.state == KORB_NORMAL)) return r;
-    return korb_call_ret_cold(c, r, vflink, vmid, (korb_value)((uintptr_t)vm | KORB_FID_CFUNC));
-}
+/* A hinted site's C call (node_send) is a function of its own in a patch SD (koruby_gen.rb site_fn): inlined, what the
+ * call keeps across is saved at the entry of the whole SD; in one helper shared by the SD's sites, gcc calls through a
+ * register when they name different functions. */
+typedef RESULT (*korb_cfn_out_t)(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
+#ifdef ASTRO_SD_PATCH
+#define KORB_CFN_SITE_DEF(sd, e, blk) \
+    static __attribute__((noinline)) RESULT \
+    sd##_cfn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m) \
+    { return korb_cfunc_call_fn(c, slots, mid, flink, argc, m, blk, HOLE_EQ_FN(0, e)); }
+#define KORB_CFN_SITE_REF(sd, k, e) ((void)(k), (void (*)(void))sd##_cfn)
+#define KORB_CFN_SITE_CALL(ic, c, slots, mid, flink, argc, m) (((korb_cfn_out_t)(ic)->cfn)(c, slots, mid, flink, argc, m))
+#else   /* the hole needs the SD's pool: called in place */
+#define KORB_CFN_SITE_DEF(sd, e, blk)
+#define KORB_CFN_SITE_REF(sd, k, e) HOLE_EQ_FN(k, e)
+#define KORB_CFN_SITE_CALL(ic, c, slots, mid, flink, argc, m) korb_cfunc_call_fn(c, slots, mid, flink, argc, m, (ic)->cblk, (ic)->cfn)
+#endif
 static inline __attribute__((always_inline)) RESULT
 korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m)
 {

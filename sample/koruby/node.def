@@ -3513,8 +3513,9 @@ node_send(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int
             const struct korb_method *const m = lic->m;
             KORB_CFN_CHECK(c, lic, m);
             /* an SD's copy: ckey says m's function is P's, called without reading m's */
-            return korb_cfunc_call_site(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, m,
-                                        KORB_IC_BAKED(ic) ? ic->cblk : m->uses_block, KORB_IC_BAKED(ic) ? ic->cfn : korb_method_cfn(m));
+            const korb_flink link = slots[-(korb_sword_t)argv_cnt - 2];
+            if (KORB_IC_BAKED(ic)) return KORB_CFN_SITE_CALL(ic, c, slots, mid, link, argc, m);
+            return korb_cfunc_call(c, slots, mid, link, argc, m);
         }
     } else if (LIKELY(AROH_IS_GC_OBJECT(recv) && lic->ekey == korb_hdr_klass(recv)))
         return korb_invoke_entry_ic(c, slots, lic, argc);
