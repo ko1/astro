@@ -379,7 +379,7 @@ node_ivar_get(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
 ### 14.1 node.def の書き方
 
 `COMPILED_CONST struct korb_inlcache *ic@ref`。腕は 1 つで、`KORB_IC_LIVE(ic)`（ノードの IC）の `ckey` を受け手のクラスと比べ、
-当たれば `korb_cfunc_call_fn` を呼ぶ。関数とブロックを取るかどうかは、SD の写し（`KORB_IC_BAKED(ic)`）なら写しの定数
+当たれば `korb_cfunc_call_site` を呼ぶ（その場に展開される。呼び出しをまたぐ値 4 つは volatile で C スタックに置く: レジスタに残すと SD 全体が入口で退避を増やし、呼び出しを通らない経路も払う。外出しの noinline 関数にすると、関数の違う地点が 1 つの SD に並んだとき間接呼び出しになる）。関数とブロックを取るかどうかは、SD の写し（`KORB_IC_BAKED(ic)`）なら写しの定数
 `cfn` / `cblk`、それ以外（interp・写しの無い SD・`KORUBY_POOL=0`）は生きた `ic->m` から読む。
 
 ### 14.2 IC の 2 語
