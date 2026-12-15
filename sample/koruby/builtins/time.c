@@ -1717,8 +1717,16 @@ static size_t korb_strftime_y(char *out, size_t sz, const char *fmt, const struc
     return strftime(out, sz, f2, tm);
 }
 static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0))))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+    if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0)))) {        /* StringValue: #to_str, else TypeError */
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+        slots[0] = KORB_SLICE_GET(a, 0);
+        if (!(KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_str)))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        const RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+        KORB_SLICE_SET(a, 0, sr.value);
+    }
     if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "format should have ASCII compatible encoding");
     struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
