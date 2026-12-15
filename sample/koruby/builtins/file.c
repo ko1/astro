@@ -1313,7 +1313,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
             else mode_has_enc = strchr(o->mode, ':') != NULL;
         }
     }
-    CHECK(korb_io_check_bt_opts(c, slots + 1, o->mode, h));
+    CHECK(korb_io_check_bt_opts(c, slots + 1, o->mode, slots[0]));   /* h is stale once #to_str / #to_int ran */
     {
         const int32_t fx = korb_hash_find(hh, ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
         if (fx >= 0 && (FIXNUM_P(korb_hash_pairs(hh)[2 * fx + 1]) || KORB_BIGNUM_P(korb_hash_pairs(hh)[2 * fx + 1]))) {
