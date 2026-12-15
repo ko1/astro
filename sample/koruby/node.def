@@ -2557,6 +2557,10 @@ korb_gvar_read_slow(CTX *c, NODE *n, korb_value *slots)
           case '@': return korb_errinfo_bt_read(c, slots);
           default: break;
         }
+        else if (strcmp(rn, "$-W") == 0) {   /* alias to $-W: 0 / 1 / 2 from $VERBOSE, as the direct read (parse.c) */
+            const korb_value vb = korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8));
+            return RESULT_OK(LONG2FIX(vb == KORB_NIL ? 0 : KORB_TRUTHY(vb) ? 2 : 1));
+        }
     }
     const uint32_t idx = korb_const_index_owned(vm, name, KORB_NIL);
     if (idx == UINT32_MAX) {
