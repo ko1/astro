@@ -302,8 +302,6 @@ static korb_sword_t korb_int_gcd(korb_sword_t a, korb_sword_t b) {
     return a;
 }
 
-static double korb_cospi(double x);
-static double korb_sinpi(double x);
 static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value selfv = KORB_REF_GET(self);
     korb_value ev = KORB_SLICE_GET(a, 0);
@@ -313,9 +311,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         double e = korb_float_val(ev);
         if (base < 0 && e != floor(e)) {
             double mag = pow(-base, e);
-            slots[0] = UNWRAP(korb_float_new(c, slots, mag * korb_cospi(e)));
-            slots[1] = UNWRAP(korb_float_new(c, slots + 1, mag * korb_sinpi(e)));
-            return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+            return korb_cpx_polar_pi(c, slots, mag, e);
         }
         return korb_float_new(c, slots, pow(base, e));
     }
@@ -336,9 +332,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         double e; (void)korb_num_to_d(ev, &e);
         if (base < 0) {
             double mag = pow(-base, e);
-            slots[0] = UNWRAP(korb_float_new(c, slots, mag * korb_cospi(e)));
-            slots[1] = UNWRAP(korb_float_new(c, slots + 1, mag * korb_sinpi(e)));
-            return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+            return korb_cpx_polar_pi(c, slots, mag, e);
         }
         return korb_float_new(c, slots, pow(base, e));
     }

@@ -605,11 +605,11 @@ class Complex
     if o.is_a?(Complex)
       a, b, c, d = real, imaginary, o.real, o.imaginary
       if c.abs > d.abs
-        r = d.fdiv(c); n = c * (1 + r * r)
-        Complex.rect((a + b * r).fdiv(n), (b - a * r).fdiv(n))
+        r = d.fdiv(c); n = __cf_mul(c, __cf_add(1, __cf_mul(r, r)))
+        Complex.rect(__cf_add(a, __cf_mul(b, r)).fdiv(n), __cf_sub(b, __cf_mul(a, r)).fdiv(n))
       else
-        r = c.fdiv(d); n = d * (1 + r * r)
-        Complex.rect((a * r + b).fdiv(n), (b * r - a).fdiv(n))
+        r = c.fdiv(d); n = __cf_mul(d, __cf_add(1, __cf_mul(r, r)))
+        Complex.rect(__cf_add(__cf_mul(a, r), b).fdiv(n), __cf_sub(__cf_mul(b, r), a).fdiv(n))
       end
     elsif o.is_a?(Numeric) && o.real?
       Complex.rect(real.fdiv(o), imaginary.fdiv(o))
@@ -618,6 +618,67 @@ class Complex
       a, b = o.coerce(self)
       a.fdiv(b)
     end
+  end
+
+  # CRuby complex.c f_add / f_mul / f_sub: the exact-zero / one shortcuts skip the operation (they keep signed zeros)
+  private def __cf_add(x, y)
+    return y if x.equal?(0)
+    return x if y.equal?(0) && (Integer === x || Float === x || Rational === x)
+    x + y
+  end
+  private def __cf_mul(x, y)
+    if Integer === x
+      return 0 if y.equal?(0) || (x.equal?(0) && Integer === y)
+      return y if x.equal?(1)
+      return x if y.equal?(1)
+    elsif y.equal?(1)
+      return x
+    end
+    x * y
+  end
+  private def __cf_sub(x, y)
+    y.equal?(0) ? x : x - y
+  end
+  # comp_mul (with safe_mul: a Float factor against an exact-zero one counts as +-1.0, so inf * 0 is not NaN)
+  private def __cf_comp_mul(ar, ai, br, bi)
+    az = ar == 0; aiz = ai == 0; bz = br == 0; biz = bi == 0
+    sgn = ->(v) { (v < 0 || (v == 0 && 1.0 / v < 0)) ? -1.0 : 1.0 }
+    sm = ->(a, b, azero, bzero) {
+      a = sgn.(a) if !azero && bzero && Float === a && !a.nan?
+      b = sgn.(b) if !bzero && azero && Float === b && !b.nan?
+      __cf_mul(a, b)
+    }
+    [__cf_sub(sm.(ar, br, az, bz), sm.(ai, bi, aiz, biz)), __cf_add(sm.(ar, bi, az, biz), sm.(ai, br, aiz, bz))]
+  end
+
+  # rb_complex_pow's Integer exponent (n != 0): the reciprocal for a negative n, then CRuby's square-and-multiply order
+  # (the Float components' last digits depend on it)
+  private def __pow_fix(n)
+    z = self
+    if n < 0
+      z = Complex.rect(1, 0) / self
+      n = -n
+    end
+    xr, xi = z.real, z.imaginary
+    zr, zi = xr, xi
+    if xi == 0
+      zr = zr ** n
+    elsif xr == 0
+      zi = zi ** n
+      zi = -zi if n & 2 != 0
+      zr, zi = zi, zr if n & 1 == 0
+    else
+      while (n -= 1) != 0
+        while n.even?
+          tmp = __cf_sub(__cf_mul(xr, xr), __cf_mul(xi, xi))
+          xi = __cf_mul(__cf_mul(2, xr), xi)
+          xr = tmp
+          n /= 2
+        end
+        zr, zi = __cf_comp_mul(zr, zi, xr, xi)
+      end
+    end
+    Complex.rect(zr, zi)
   end
 
   # CRuby complex_pow_for_special_angle (the C Complex#** calls this when the base
