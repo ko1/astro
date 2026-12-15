@@ -1127,8 +1127,7 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return korb_rat_new_v(c, slots + 2, slots[0], LONG2FIX(1));
     }
     {   /* fractional / float exponent → Float (negative base + frac exp = NaN here; Complex out of scope) */
-        korb_mp_t zn, zd; korb_to_mpz(slots[0], zn); korb_to_mpz(slots[1], zd);
-        const double base = korb_mp_get_d(zn) / korb_mp_get_d(zd); korb_mp_clear(zn); korb_mp_clear(zd);
+        const double base = korb_cr_int_fdiv(slots[0], slots[1]);   /* nurat_to_double, as Rational#to_f */
         double ex;
         if (KORB_FLOAT_P(e)) ex = korb_float_val(e);
         else if (KORB_RATIONAL_P(e)) { korb_mp_t a2, b2; korb_to_mpz(VAL2RAT(e)->num, a2); korb_to_mpz(VAL2RAT(e)->den, b2); ex = korb_mp_get_d(a2) / korb_mp_get_d(b2); korb_mp_clear(a2); korb_mp_clear(b2); }
@@ -1840,7 +1839,7 @@ korb_num_to_d(korb_value v, double *out)
     if (FIXNUM_P(v))     { *out = (double)FIX2LONG(v); return true; }
     if (KORB_FLOAT_P(v)) { *out = korb_float_val(v);     return true; }
     if (KORB_RATIONAL_P(v)) {
-        if (UNLIKELY(!FIXNUM_P(VAL2RAT(v)->num) || !FIXNUM_P(VAL2RAT(v)->den))) { *out = korb_int_ratio_to_d(VAL2RAT(v)->num, VAL2RAT(v)->den); return true; }
+        if (UNLIKELY(!FIXNUM_P(VAL2RAT(v)->num) || !FIXNUM_P(VAL2RAT(v)->den))) { *out = korb_cr_int_fdiv(VAL2RAT(v)->num, VAL2RAT(v)->den); return true; }   /* nurat_to_double: what Rational#to_f gives, so Rational op Float and == agree with it */
         *out = (double)FIX2LONG(VAL2RAT(v)->num) / (double)FIX2LONG(VAL2RAT(v)->den);   /* CRuby's fix_fdiv_double */
         return true;
     }
