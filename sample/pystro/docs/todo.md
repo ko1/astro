@@ -49,6 +49,12 @@ dunder の slot 化)、 dict_bench の str-key 専用パス、 仕様準拠の
 
 ### 優先度 高
 
+#### gcc 15.2 で build が通らない (2026-12-15)
+
+`make` が `context.h:391:12: error: 'return' with a value, in function returning void [-Wreturn-mismatch]` で止まる
+(`runtime.c:1750` の `PYS_RAISE_EXC` を void の関数で使っている)。 master ba14ceb4e を git archive で書き出した木で確認
+(koruby の s2p の merge 前に全サンプルを作って見つけた。 直していない)。
+
 #### parse error 残り 22 件
 
 CPython テスト sweep でまだパースできない構文。 ファイル別:
