@@ -238,7 +238,7 @@ test-build: koruby root
 
 # a PGO SD that calls a baked C method: the call is direct and does not add pushes to the SD's entry
 # (tools/sd_entry/check.sh; it rebuilds the SD with the call expanded in place as the negative control)
-test-sd-entry: koruby
+test-sd-entry: koruby prelude_ast.so
 	bash tools/sd_entry/check.sh
 .PHONY: test-sd-entry
 
