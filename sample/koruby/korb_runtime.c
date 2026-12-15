@@ -20246,6 +20246,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_STRING, "bit_set", korb_m_str_bit_set, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bit_clear", korb_m_str_bit_clear, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bit_flip", korb_m_str_bit_flip, -1);
+    korb_def_cmethod(c, KORB_C_STRING, "bit_put", korb_m_str_bit_put, -1);
+    korb_def_cmethod(c, KORB_C_STRING, "bit_index", korb_m_str_bit_index, -1);
     korb_def_cmethod(c, KORB_C_STRING, "bitwise_and", korb_m_str_bitwise_and, 1);
     korb_def_cmethod(c, KORB_C_STRING, "bitwise_or", korb_m_str_bitwise_or, 1);
     korb_def_cmethod(c, KORB_C_STRING, "bitwise_xor", korb_m_str_bitwise_xor, 1);

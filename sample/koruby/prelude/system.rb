@@ -770,7 +770,7 @@ __rlimit_table.each do |name, num|
 end
 
 class Encoding
-  UNICODE_VERSION = "17.0.0".freeze   # the tables in builtins/unicode_case.h (RbConfig UNICODE_VERSION)
+  UNICODE_VERSION = "18.0.0".freeze   # the tables in builtins/unicode_case.h (RbConfig UNICODE_VERSION)
 end
 
 module GC
@@ -1806,8 +1806,8 @@ module RbConfig
   CONFIG["PATCHLEVEL"] = RUBY_PATCHLEVEL.to_s
   CONFIG["configure_args"] = ""   # not configured: test_rbconfig shellsplits it
   CONFIG["modular_gc_dir"] = ""             # no loadable GC (CRuby's configure without --with-modular-gc)
-  CONFIG["UNICODE_VERSION"] = "17.0.0"      # the tables in builtins/unicode_case.h
-  CONFIG["UNICODE_EMOJI_VERSION"] = "17.0"
+  CONFIG["UNICODE_VERSION"] = "18.0.0"      # the tables in builtins/unicode_case.h
+  CONFIG["UNICODE_EMOJI_VERSION"] = "18.0"
   CONFIG["DLEXT"] = "kompat.so"          # CRuby extensions rebuilt for koruby's compatibility layer (builtins/cext.c)
   CONFIG["EXTSTATIC"] = "static"         # the standard extensions (etc, zlib, ...) are built in: none loads from a .so
   CONFIG["target_os"] = CONFIG["host_os"]
