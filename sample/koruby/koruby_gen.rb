@@ -516,6 +516,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
       '          ' + link_emit
     end
 
+    def sd_prelude_emitter
+      s = @operands.filter_map { _1.site_fn_def(@name) }
+      s.empty? ? '' : "{ #{s.join(' ')} }\n            "
+    end
+
     # ---- SD emission: same shape, children direct-called by SD name ----
     def build_specializer
       return super if seq_op || children_op
@@ -586,7 +591,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       #{ decls.join("\n") }
 
-          if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+          #{sd_prelude_emitter}if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
           fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
@@ -626,7 +631,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       # ---- `COMPILED_CONST T *x@ref` (docs/profile_spec.md §13, user 2026-12-10): the interp reads and writes the node's
       # cache; an SD bound while `on` holds gets a constant copy of it, otherwise the cache as any @ref.  By type:
       #   on:     C condition on the field %{f}: the copy is in force (a cache filled from P, never written again)
-      #   hash:   H's part, 0 when not on (the body keeps its H)
+      #   hash:   H's part, 0 when not on (the body keeps its H; off_ref: it keeps a plain @ref operand's, which merges 0)
       #   hn:     the profile walk's statement (%{op:<type>} as OPERAND_TYPES' hn)
       #   holes:  the copy's fields that differ per run (pool: equal holes, KORUBY_POOL=0: read from the node), each paired with
       #   consts: the fields baked as numbers (in H); a pair whose const is `unused` is not tested (its hole field is 0)
@@ -645,8 +650,33 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn: 'korb_prof_ivc(w, &%{f}, %{op:korb_id});',
           holes: %w[shape_id], consts: %w[slot], unused: 'KORB_SHAPE_NONE', opt_holes: %w[from_shape],
           sck: true, fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
+        # fn_holes: a field that is a function, called directly (a function hole, idea_code_store.md §2.4.7; in H only as
+        #           the hole's ordinal); nums: fields baked as numbers (in H by the type's hash); live: the copy's field for
+        #           the node's cache, which everything else is read from; pool_only: KORUBY_POOL=0 passes the cache itself
+        # site_fn:  a fn hole the copy does not hold itself: `def` (a C macro, given the SD's name, the hole's ordinal and
+        #           `nums`) defines a function of the site before the node's SD function, `ref` is the copy's field
+        'struct korb_inlcache *' => {
+          on: '(korb_ic_bake_p(n, &%{f}))', hash: 'korb_ic_hash(n, &%{f})',
+          hn: 'korb_prof_ic(w, n, &%{f}, %{op:korb_id});',
+          holes: [], consts: [], fn_holes: %w[cfn], nums: %w[cblk], live: 'home', pool_only: true, fixed: { 'baked' => '1' },
+          off_ref: true, site_fn: { 'cfn' => { def: 'KORB_CFN_SITE_DEF', ref: 'KORB_CFN_SITE_REF', nums: %w[cblk] } } },
       }.freeze
       def compiled_const? = @compiled_const
+      # the statement that prints the copy's field for fn hole `h` (ordinal _e, hole _k)
+      def site_fn_ref(h)
+        sf = (compiled[:site_fn] || {})[h]
+        sf ? "fprintf(fp, \".#{h} = #{sf[:ref]}(%s, %u, %u), \", dispatcher_name, _k, _e);"
+           : "fprintf(fp, \".#{h} = HOLE_EQ_FN(%u, %u), \", _k, _e);"
+      end
+      # site_fn: prints `<def>(<SD name>, <the fn hole's ordinal>, <nums...>)` before the node's SD function
+      def site_fn_def(node_name)
+        return nil unless compiled_const? && compiled[:site_fn] && !(compiled[:pool_only] && !pool_mode?)
+        f = "n->u.#{node_name}.#{name}"
+        compiled[:site_fn].map do |h, r|
+          nums = r[:nums].map { ", (unsigned)#{f}.#{_1}" }.join
+          "if #{compiled_c(:on, f)} fprintf(fp, \"#{r[:def]}(%s, %u#{', %u' * r[:nums].size})\\n\", dispatcher_name, astro_hole_fn_ord(&#{f}.#{h})#{nums});"
+        end.join(" ")
+      end
       def compiled = COMPILED_TYPES[@type]
       def compiled_c(key, f) = compiled[key].gsub('%{f}', f)
 
@@ -656,6 +686,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         _, other = build_specializer(node_name)
         @compiled_inner = false
         r = compiled
+        return other if r[:pool_only] && !pool_mode?
         f = "n->u.#{node_name}.#{self.name}"
         st = @type.sub(/\s*\*\s*\z/, '')
         lines = ["        fprintf(fp, \"        &(#{st}){\");"]
@@ -673,6 +704,15 @@ class KorubyNodeDef < ASTroGen::NodeDef
         (r[:opt_holes] || []).each do |h|
           lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
           lines << (pool_mode? ? "        else #{eq_hole.(h, '', '')}" : "        else fprintf(fp, \".#{h} = #{f}.#{h}, \");")
+        end
+        (r[:fn_holes] || []).each do |h|   # its own ordinal: the field's address (the type's hash took the same)
+          lines << "        { const uint32_t _e = astro_hole_fn_ord(&#{f}.#{h}); " \
+                   "const uint32_t _k = astro_hole_alloc_eq(_hf, &_h, \"u.#{node_name}.#{self.name}.#{h}\", _e); " \
+                   "#{site_fn_ref(h)} }"
+        end
+        (r[:nums] || []).each { |h| lines << "        fprintf(fp, \".#{h} = %u, \", (unsigned)#{f}.#{h});" }
+        if r[:live]
+          lines << "        fprintf(fp, \".#{r[:live]} = (#{@type})HOLE_PTR(%u), \", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1));"
         end
         if r[:sck]
           home = pool_mode? ? ["P + %u", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1)"] : ["&#{f}", '']
@@ -846,6 +886,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def hash_stmt(node_name, kind)
         return super unless compiled_const?
+        return "    h = hash_merge(h, #{compiled_c(:hash, "n->u.#{node_name}.#{@name}")});" if compiled[:off_ref]
         "    { const node_hash_t _x = #{compiled_c(:hash, "n->u.#{node_name}.#{@name}")}; if (_x) h = hash_merge(h, _x); }"
       end
 

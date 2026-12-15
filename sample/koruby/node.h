@@ -253,7 +253,10 @@ struct korb_ic_ent { korb_value klass; uint64_t key; struct korb_method *m; korb
 #define KORB_IC_MORE 3u
 #define KORB_IC_ENT_KEY(mid, argc) ((uint64_t)(mid) | ((uint64_t)(argc) << 32))
 struct korb_inlcache {
-    struct korb_inlcache *reg_next;  /* the link in vm->icreg[mid] (NULL: not registered) */
+    union {
+        struct korb_inlcache *reg_next;  /* the link in vm->icreg[mid] (NULL: not registered) */
+        struct korb_inlcache *home;      /* an SD's constant copy (KORB_IC_BAKED): the node's cache */
+    };
     korb_value    klass;
     struct korb_method *m;
     korb_value    def_class;
@@ -264,15 +267,23 @@ struct korb_inlcache {
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
              pmulti : 1,             /* the site's class changed once to another method: further classes go to `more`, then vm->ptab */
              selfrecv : 1,           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
-             nonself : 1;            /* the receiver is written, and not as `self` (`recv = self; recv.m`): private is a violation even when it
+             nonself : 1,            /* the receiver is written, and not as `self` (`recv = self; recv.m`): private is a violation even when it
                                       * is self at run time (CRuby's rule is the syntax) */
+             cblk : 1,               /* cfn is a block-taking C method's (rbfn) */
+             baked : 1;              /* only in an SD's constant copy */
     uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 1 = m is a C method callable with this site's argc, or a Ruby method with an
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
     korb_value fid;                  /* m | KORB_FID_METHOD: the callee frame's identity, stored with one load */
     struct korb_ic_ent *more;        /* KORB_IC_MORE entries of a pmulti site (malloc'd at the first; the flush frees them) */
+    korb_value ckey;                 /* = klass while m is a C method the site may call itself (cfunc_ok, no entry) and, when cfn
+                                      * is set, its function is cfn; else KORB_IC_NONE.  Written where klass is. */
+    void (*cfn)(void);               /* P's C function for the site (korb_prof_ic), never written after; NULL: none */
 };
+/* an SD's copy of a cache P named a C function for: cfn / cblk are constants, the rest is read from the node's cache */
+#define KORB_IC_BAKED(ic) (__builtin_constant_p((ic)->baked) && (ic)->baked)
+#define KORB_IC_LIVE(ic) (KORB_IC_BAKED(ic) ? (ic)->home : (ic))
 
 enum korb_opic { KORB_OPIC_PLUS, KORB_OPIC_MINUS, KORB_OPIC_MUL, KORB_OPIC_LT, KORB_OPIC_LE, KORB_OPIC_GT, KORB_OPIC_GE, KORB_OPIC_NEQ, KORB_OPIC_N };   /* EXPERIMENT OPALL: vm->op_ic */
 
@@ -297,6 +308,17 @@ const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, stru
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
+void korb_prof_ic(struct korb_prof_walk *w, const struct Node *n, struct korb_inlcache *ic, uint32_t mid);
+node_hash_t korb_ic_hash(const struct Node *n, const struct korb_inlcache *ic);
+RESULT korb_cfn_unbound(CTX *c, korb_value *slots, korb_ref self, korb_slice args);   /* korb_runtime.c: a name that did not resolve */
+void korb_cfn_check(CTX *c, const struct korb_inlcache *ic, const struct korb_method *m);
+#ifdef KORUBY_CFN_CHECK
+#define KORB_CFN_CHECK(c, ic, m) korb_cfn_check((c), (ic), (m))
+#else
+#define KORB_CFN_CHECK(c, ic, m) ((void)0)
+#endif
+void (*korb_cfn_site_fn(struct korb_vm *vm, const char *name, uint32_t mid, bool blk))(void);   /* korb_runtime.c */
+bool korb_cfn_entry_name(struct korb_vm *vm, const struct korb_method *m, uint32_t mid, char *out, size_t outsz, bool *blk);
 void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t name);
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
 void korb_prof_ivc(struct korb_prof_walk *w, struct korb_ivcache *ic, uint32_t name);
@@ -1581,6 +1603,48 @@ RESULT korb_entry_ret_cold(CTX *c, korb_value *base, uint32_t locals_cnt, RESULT
 /* 呼び出し側に残る冷たい尾: RAISE のバックトレースだけ。base も locals_cnt も
  * 要らないので、dispatch をまたいで生存させる値が無くなる。 */
 RESULT korb_call_ret_cold(CTX *c, RESULT r, korb_flink flink, uint32_t mid, korb_value fid);
+/* a C method's function, whichever of the two signatures it has */
+static inline void (*korb_method_cfn(const struct korb_method *const m))(void)
+{
+    return m->uses_block ? (void (*)(void))m->rbfn : (void (*)(void))m->rfn;
+}
+/* a cached C method's call: under its C frame when the site is framed; a block-taking one is called without a block.
+ * fn / blk are m's (korb_method_cfn, uses_block), or an SD's constants for them. */
+static inline __attribute__((always_inline)) RESULT
+korb_cfunc_call_fn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m,
+                   const bool blk, void (*const fn)(void))
+{
+    korb_value *const cbase = &slots[-(korb_sword_t)argc];
+    const bool framed = KORB_FLINK_FRAMED(flink);
+    const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
+    const RESULT r = blk
+        ? ((korb_method_blk_fn)fn)(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
+        : ((korb_method_fn)fn)(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
+    if (LIKELY(framed)) korb_cframe_leave(c, saved);
+    if (LIKELY(r.state == KORB_NORMAL)) return r;
+    return korb_call_ret_cold(c, r, flink, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC));
+}
+/* A hinted site's C call (node_send) is a function of its own in a patch SD (koruby_gen.rb site_fn): inlined, what the
+ * call keeps across is saved at the entry of the whole SD; in one helper shared by the SD's sites, gcc calls through a
+ * register when they name different functions. */
+typedef RESULT (*korb_cfn_out_t)(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
+#if defined(ASTRO_SD_PATCH) && !defined(KORB_CFN_SITE_INLINE)   /* KORB_CFN_SITE_INLINE: make test-sd-entry's negative control */
+#define KORB_CFN_SITE_DEF(sd, e, blk) \
+    static __attribute__((noinline)) RESULT \
+    sd##_cfn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m) \
+    { return korb_cfunc_call_fn(c, slots, mid, flink, argc, m, blk, HOLE_EQ_FN(0, e)); }
+#define KORB_CFN_SITE_REF(sd, k, e) ((void)(k), (void (*)(void))sd##_cfn)
+#define KORB_CFN_SITE_CALL(ic, c, slots, mid, flink, argc, m) (((korb_cfn_out_t)(ic)->cfn)(c, slots, mid, flink, argc, m))
+#else   /* the hole needs the SD's pool: called in place */
+#define KORB_CFN_SITE_DEF(sd, e, blk)
+#define KORB_CFN_SITE_REF(sd, k, e) HOLE_EQ_FN(k, e)
+#define KORB_CFN_SITE_CALL(ic, c, slots, mid, flink, argc, m) korb_cfunc_call_fn(c, slots, mid, flink, argc, m, (ic)->cblk, (ic)->cfn)
+#endif
+static inline __attribute__((always_inline)) RESULT
+korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m)
+{
+    return korb_cfunc_call_fn(c, slots, mid, flink, argc, m, m->uses_block, korb_method_cfn(m));
+}
 RESULT korb_call_ret_cold_s(CTX *c, RESULT r, const korb_value *slots, uint32_t argc, uint32_t mid);   /* sdi28 */
 RESULT korb_call_ret_cold_e(CTX *c, RESULT r, const korb_value *slots, uint32_t argc);   /* the name from the callee's identity */
 RESULT korb_entry_exit(CTX *c, korb_value *top, uint32_t locals_cnt, RESULT r);   /* sdi28: node_simple_entry's slow exit (base = top - locals_cnt) */
@@ -2113,6 +2177,11 @@ extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
+/* the SD of this site takes a constant copy of its cache (koruby_gen.rb COMPILED_TYPES): the plain node_send's C-method hint */
+static inline bool korb_ic_bake_p(const struct Node *const n, const struct korb_inlcache *const ic)
+{
+    return ic->cfn != NULL && korb_sitehint_of(n) == KORB_SH_CFUNC && (n->head.flags.sd_inl == KORB_SDI_NONE || n->head.flags.sd_inl >= KORB_SDI_N);
+}
 void korb_ty_observe(CTX *c, struct Node *n, unsigned lk, unsigned rk);   /* node.c */
 /* EXPERIMENT PGSITE: what a send / call site's cache did with this receiver (the producing run, interpreter only) */
 void korb_site_observe(CTX *c, struct Node *n, const struct korb_inlcache *ic, korb_value recv);   /* node.c */
@@ -2242,7 +2311,7 @@ void korb_ic_register(struct korb_vm *vm, struct korb_inlcache *ic, uint32_t mid
 static inline void korb_ic_init(struct korb_inlcache *ic, size_t n)
 {
     memset(ic, 0, n);
-    ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE;
+    ic->klass = KORB_IC_NONE; ic->ekey = KORB_IC_NONE; ic->ckey = KORB_IC_NONE;
 }
 static inline void korb_ref_zero(void *p, size_t n) { memset(p, 0, n); }
 /* a node's @ref field as allocated: an inline cache empty (no key matches it), anything else zero */
@@ -2275,7 +2344,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && m != NULL && KORB_TRACE_C_KIND_P(m)) valid = 0;   /* a C method traced: never hit */
     ic->klass = LIKELY(valid != 0) ? klass : KORB_IC_NONE; ic->m = m; ic->def_class = def_class; ic->kind = kind;
     ic->fid = (korb_value)((uintptr_t)m | KORB_FID_METHOD);
-    ic->body = NULL; ic->ekey = KORB_IC_NONE;
+    ic->body = NULL; ic->ekey = KORB_IC_NONE; ic->ckey = KORB_IC_NONE;
     if (UNLIKELY(valid == 0)) { ic->cfunc_ok = 0; ic->smid = 0; return; }
     if (UNLIKELY(ic->reg_next == NULL)) korb_ic_register(vm, ic, mid);
     ic->cfunc_ok = 0;   /* EXPERIMENT acct46: what korb_send_alt may call itself once the receiver's class is the cache's */
@@ -2283,7 +2352,11 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     ic->smid = (kind == KORB_IC_INSTANCE && sk && !korb_sdi_singleton_off(klass, sk))
                    ? (KORB_SDI_MARK | sk) : 0;   /* the AOT inline send's one-word hit test (KORB_SDI_HIT) */
     if (m != NULL && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc)) {
-        if (kind == KORB_IC_INSTANCE) ic->cfunc_ok = 1;
+        if (kind == KORB_IC_INSTANCE) {
+            ic->cfunc_ok = 1;
+            /* a site with P's function keys only on that function: its SD calls it without reading m's */
+            if (ic->cfn == NULL || korb_method_cfn(m) == ic->cfn) ic->ckey = klass;
+        }
     }
     if (m == NULL || kind != KORB_IC_INSTANCE) return;
     if (UNLIKELY(vm->refinements_active) && m->refine_set != KORB_NIL) return;   /* the entry cannot install its refinements */
@@ -2303,7 +2376,7 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
     }
     /* a Ruby method with an entry: an immediate receiver (Integer#minutes) reaches it in korb_send_alt (a heap one hits the
      * site's own klass-word test) */
-    if (ic->ekey != KORB_IC_NONE) ic->cfunc_ok = 1;
+    if (ic->ekey != KORB_IC_NONE) { ic->cfunc_ok = 1; ic->ckey = KORB_IC_NONE; }
 }
 
 static inline void

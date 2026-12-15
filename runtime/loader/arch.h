@@ -24,6 +24,10 @@
 //                              so that the compiler sees every read as one value;
 //                              the load side then has ASTRO_ARCH_RELOC_LOW32 and
 //                              astro_arch_reloc_apply_low32(t, where, wherex, v, A)
+//     ASTRO_ARCH_HOLE_FN(k)    optional: hole k (a literal number, a function's
+//                              address) as the extern function _astro_hole_fn_<k>,
+//                              so that the SD's call is direct; the loader resolves
+//                              the symbol to the hole's value like any other
 //     ASTRO_ARCH_CFLAGS        flags the store must use for op/*.o so the
 //                              holes survive as relocations (no jump tables, ...)
 //

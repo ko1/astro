@@ -185,21 +185,6 @@ korb_send_entry_hit(CTX *c, korb_value *slots, const struct korb_inlcache *ic, u
     return korb_invoke_entry_ic_c(c, slots, ic, argc);
 }
 
-/* a cached C method's call: under its C frame when the site is framed; a block-taking one is called without one */
-static inline __attribute__((always_inline)) RESULT
-korb_cfunc_call(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m)
-{
-    korb_value *const cbase = &slots[-(korb_sword_t)argc];
-    const bool framed = KORB_FLINK_FRAMED(flink);
-    const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;
-    const RESULT r = m->uses_block
-        ? m->rbfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc), NULL, NULL, NULL)
-        : m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, argc));
-    if (LIKELY(framed)) korb_cframe_leave(c, saved);
-    if (LIKELY(r.state == KORB_NORMAL)) return r;
-    return korb_call_ret_cold(c, r, flink, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC));
-}
-
 /* the C-method hit of korb_send_alt's class test (node_send's miss side): its own frame holds framed / saved /
  * flink / mid across the method.  6 arguments: no stack slot. */
 __attribute__((noinline, no_stack_protector)) RESULT
@@ -904,7 +889,7 @@ korb_new_entry_install(struct korb_vm *const vm, struct korb_inlcache *const ic,
         if (k->ivar_hint < mem->len) k->ivar_hint = (uint8_t)mem->len;
     }
     if (vm->new_entries[argc] == NULL) vm->new_entries[argc] = ALLOC_node_new_entry(vm->node_arena, argc);
-    ic->body = vm->new_entries[argc]; ic->ekey = klass;
+    ic->body = vm->new_entries[argc]; ic->ekey = klass; ic->ckey = KORB_IC_NONE;   /* an entry now: not the C method's own call */
 }
 
 /* `obj.x = v` of attr_writer :x, as korb_dispatch_method's ATTR_W arm (three calls nearer) */
@@ -2074,7 +2059,7 @@ korb_selfsend_install(struct korb_vm *const vm, struct korb_inlcache *const ic, 
         korb_send_user_p(vm, key, mid) || (vm->send_undef_cnt != 0 && korb_method_undefed_p(vm, key, mid))) return;
     NODE **const e = &vm->send_entries[mid == vm->mid___send__][argc];
     if (*e == NULL) *e = ALLOC_node_selfsend_entry(vm->node_arena, argc, mid);
-    ic->body = *e; ic->ekey = key;
+    ic->body = *e; ic->ekey = key; ic->ckey = KORB_IC_NONE;
 }
 
 /* Invoke a resolved user-instance method with EXPLICIT self (implicit-call
