@@ -456,7 +456,8 @@ module ASTroGen
 
       # C fragment (inside SPECIALIZE_) printing the SD's name + parameter
       # list: public SDs keep the dispatcher signature, inline ones append P.
-      # C statements that print file-scope text a node's SD function needs before it (nothing by default)
+      # C statements that print file-scope text a node's SD function needs before it, ending in a newline + the
+      # template's indent (nothing by default: the generated file stays byte-identical)
       def sd_prelude_emitter = ''
 
       def sd_signature_emitter
@@ -1143,8 +1144,7 @@ module ASTroGen
                 if (!#{f}[_i]->head.flags.no_inline)
                     fprintf(fp, "static inline #{result_type} %s(#{sd_inline_decl_params});\\n", #{f}[_i]->head.dispatcher_name);
 
-            #{sd_prelude_emitter}
-            if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+            #{sd_prelude_emitter}if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
             fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
         #{sd_signature_emitter}
             fprintf(fp, "{\\n");
@@ -1366,8 +1366,7 @@ module ASTroGen
             //                 regressions on pi / sha256 / fannkuch), so we
             //                 ship gcc's heuristic by default and opt the
             //                 specific nodes that need it via @always_inline.
-            #{sd_prelude_emitter}
-            if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+            #{sd_prelude_emitter}if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
             fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
         #{sd_signature_emitter}
             fprintf(fp, "{\\n");

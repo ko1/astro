@@ -236,6 +236,12 @@ test-build: koruby root
 	bash tools/build_test/run.sh
 .PHONY: test-build
 
+# a PGO SD that calls a baked C method: the call is direct and does not add pushes to the SD's entry
+# (tools/sd_entry/check.sh; it rebuilds the SD with the call expanded in place as the negative control)
+test-sd-entry: koruby
+	bash tools/sd_entry/check.sh
+.PHONY: test-sd-entry
+
 # rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
 RUBYHARNESS ?= $(HOME)/ruby/rubyharness
 INTERP ?= ./koruby

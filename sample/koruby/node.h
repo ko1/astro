@@ -1628,7 +1628,7 @@ korb_cfunc_call_fn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, ui
  * call keeps across is saved at the entry of the whole SD; in one helper shared by the SD's sites, gcc calls through a
  * register when they name different functions. */
 typedef RESULT (*korb_cfn_out_t)(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
-#ifdef ASTRO_SD_PATCH
+#if defined(ASTRO_SD_PATCH) && !defined(KORB_CFN_SITE_INLINE)   /* KORB_CFN_SITE_INLINE: make test-sd-entry's negative control */
 #define KORB_CFN_SITE_DEF(sd, e, blk) \
     static __attribute__((noinline)) RESULT \
     sd##_cfn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m) \

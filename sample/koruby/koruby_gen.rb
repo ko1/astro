@@ -516,7 +516,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
       '          ' + link_emit
     end
 
-    def sd_prelude_emitter = @operands.filter_map { _1.site_fn_def(@name) }.join("\n")
+    def sd_prelude_emitter
+      s = @operands.filter_map { _1.site_fn_def(@name) }
+      s.empty? ? '' : "{ #{s.join(' ')} }\n            "
+    end
 
     # ---- SD emission: same shape, children direct-called by SD name ----
     def build_specializer
@@ -588,8 +591,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       #{ decls.join("\n") }
 
-          #{sd_prelude_emitter}
-          if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+          #{sd_prelude_emitter}if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
           fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
@@ -673,7 +675,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         compiled[:site_fn].map do |h, r|
           nums = r[:nums].map { ", (unsigned)#{f}.#{_1}" }.join
           "if #{compiled_c(:on, f)} fprintf(fp, \"#{r[:def]}(%s, %u#{', %u' * r[:nums].size})\\n\", dispatcher_name, astro_hole_fn_ord(&#{f}.#{h})#{nums});"
-        end.join("\n")
+        end.join(" ")
       end
       def compiled = COMPILED_TYPES[@type]
       def compiled_c(key, f) = compiled[key].gsub('%{f}', f)
