@@ -391,6 +391,12 @@ enum pys_state {
     return 0;                                                   \
 } while (0)
 
+// PYS_RAISE_EXC の void 関数版 (gcc 15 の -Wreturn-mismatch)。
+#define PYS_RAISE_EXC_VOID(c, cls, ...) do {                    \
+    pys_raise_exc((c), (cls), __VA_ARGS__);                     \
+    return;                                                     \
+} while (0)
+
 // return value 設定。 pys_apply 出口で state == RETURN を見て unwrap。
 #define PYS_RETURN(c, val) do {                                 \
     (c)->state = PYS_STATE_RETURN;                              \
@@ -849,6 +855,7 @@ bool  pys_eq_bool(CTX *c, VALUE a, VALUE b);
 VALUE pys_list_get   (CTX *c, VALUE list, VALUE idx);    // also tuple/str
 VALUE pys_list_set   (CTX *c, VALUE list, VALUE idx, VALUE val);
 VALUE pys_list_slice (CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step);
+void  pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE val);
 void  pys_list_append(CTX *c, VALUE list, VALUE v);
 size_t pys_seq_len   (CTX *c, VALUE v);
 VALUE pys_dict_get   (CTX *c, VALUE d, VALUE key);

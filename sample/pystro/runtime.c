@@ -5,6 +5,7 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -1747,7 +1748,7 @@ pys_to_mpz(CTX *c, VALUE v, mpz_t out)
     if (pys_is_bignum(v)) { mpz_init_set(out, PYS_PTR(v)->mpz); return; }
     if (v == PYS_TRUE)    { mpz_init_set_si(out, 1); return; }
     if (v == PYS_FALSE)   { mpz_init_set_si(out, 0); return; }
-    PYS_RAISE_EXC(c, c->EXC_TypeError, "expected an integer");
+    PYS_RAISE_EXC_VOID(c, c->EXC_TypeError, "expected an integer");
 }
 
 static bool
@@ -3438,7 +3439,7 @@ pys_list_append(CTX *c, VALUE lv, VALUE v)
         // (~2 GiB of VALUEs on 64-bit) — well past any reasonable test
         // case but stops runaway doubling on huge generators.
         if (cap > ((size_t)1 << 28))
-            PYS_RAISE_EXC(c, c->EXC_MemoryError, "list size too large");
+            PYS_RAISE_EXC_VOID(c, c->EXC_MemoryError, "list size too large");
         VALUE *items = (VALUE *)GC_malloc(sizeof(VALUE) * cap);
         if (o->list.len) memcpy(items, o->list.items, sizeof(VALUE) * o->list.len);
         o->list.items = items;
@@ -3911,7 +3912,7 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
         // bytearray slice assignment.  Source must be iterable of ints
         // 0..255 (or another bytes/bytearray).
         int64_t st = (step == PYS_NONE) ? 1 : pys_int_to_long(c, step);
-        if (st == 0) PYS_RAISE_EXC(c, c->EXC_ValueError, "slice step cannot be zero");
+        if (st == 0) PYS_RAISE_EXC_VOID(c, c->EXC_ValueError, "slice step cannot be zero");
         int64_t len = (int64_t)PYS_PTR(seq)->str.len;
         int64_t a = (start == PYS_NONE) ? (st > 0 ? 0 : len - 1) : pys_int_to_long(c, start);
         int64_t b = (stop  == PYS_NONE) ? (st > 0 ? len : -1)    : pys_int_to_long(c, stop);
@@ -3933,7 +3934,7 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
             while (pys_iter_next(c, &it, &x)) {
                 int64_t bv = pys_int_to_long(c, x);
                 if (bv < 0 || bv > 255)
-                    PYS_RAISE_EXC(c, c->EXC_ValueError, "byte must be in range(0, 256)");
+                    PYS_RAISE_EXC_VOID(c, c->EXC_ValueError, "byte must be in range(0, 256)");
                 if (nval == cap) { cap *= 2; buf = (unsigned char *)GC_realloc(buf, cap); }
                 buf[nval++] = (unsigned char)bv;
             }
@@ -3962,7 +3963,7 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
         if (st > 0 && a < b) target_n = (size_t)((b - a + st - 1) / st);
         else if (st < 0 && a > b) target_n = (size_t)((a - b - st - 1) / -st);
         if (target_n != nval)
-            PYS_RAISE_EXC(c, c->EXC_ValueError,
+            PYS_RAISE_EXC_VOID(c, c->EXC_ValueError,
                          "attempt to assign bytes of size %zu to extended slice of size %zu",
                          nval, target_n);
         for (size_t i = 0; i < nval; i++)
@@ -3970,9 +3971,9 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
         return;
     }
     if (!pys_is_list(seq))
-        PYS_RAISE_EXC(c, c->EXC_TypeError, "slice assignment requires a list");
+        PYS_RAISE_EXC_VOID(c, c->EXC_TypeError, "slice assignment requires a list");
     int64_t st = (step == PYS_NONE) ? 1 : pys_int_to_long(c, step);
-    if (st == 0) PYS_RAISE_EXC(c, c->EXC_ValueError, "slice step cannot be zero");
+    if (st == 0) PYS_RAISE_EXC_VOID(c, c->EXC_ValueError, "slice step cannot be zero");
     int64_t len = (int64_t)PYS_PTR(seq)->list.len;
     int64_t a = (start == PYS_NONE) ? (st > 0 ? 0 : len - 1) : pys_int_to_long(c, start);
     int64_t b = (stop  == PYS_NONE) ? (st > 0 ? len : -1)    : pys_int_to_long(c, stop);
@@ -4012,7 +4013,7 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
               (PYS_IS_PTR(val) && (PYS_PTR(val)->type == PYS_T_ITER ||
                                    PYS_PTR(val)->type == PYS_T_GEN ||
                                    PYS_PTR(val)->type == PYS_T_INSTANCE)))) {
-            PYS_RAISE_EXC(c, c->EXC_TypeError,
+            PYS_RAISE_EXC_VOID(c, c->EXC_TypeError,
                 "can only assign an iterable");
         }
         size_t cap = 16; nval = 0;
@@ -4065,7 +4066,7 @@ pys_list_slice_set(CTX *c, VALUE seq, VALUE start, VALUE stop, VALUE step, VALUE
         return;
     }
     if (target_n != nval)
-        PYS_RAISE_EXC(c, c->EXC_ValueError,
+        PYS_RAISE_EXC_VOID(c, c->EXC_ValueError,
                      "slice assignment length mismatch (%zu vs %zu)", target_n, nval);
     for (size_t i = 0; i < nval; i++)
         PYS_PTR(seq)->list.items[a + (int64_t)i * st] = items[i];
@@ -4399,7 +4400,7 @@ pys_iter_init(CTX *c, struct pys_iter *it, VALUE iterable)
         // otherwise serve as sequence-protocol fallback).
         if (pys_class_has_method(cls, "__iter__") && im == PYS_NONE) {
             const char *cn = PYS_PTR(cls)->cls.name;
-            PYS_RAISE_EXC(c, c->EXC_TypeError,
+            PYS_RAISE_EXC_VOID(c, c->EXC_TypeError,
                          "'%s' object is not iterable", cn);
             return;
         }
@@ -4480,7 +4481,7 @@ pys_iter_init(CTX *c, struct pys_iter *it, VALUE iterable)
         VALUE av_t[1] = { iterable };
         VALUE tt = bi_type(c, 1, av_t);
         const char *tn = (pys_is_class(tt)) ? PYS_PTR(tt)->cls.name : "?";
-        PYS_RAISE_EXC(c, c->EXC_TypeError, "'%s' object is not iterable", tn);
+        PYS_RAISE_EXC_VOID(c, c->EXC_TypeError, "'%s' object is not iterable", tn);
     }
 }
 
@@ -6417,7 +6418,7 @@ pys_setattr(CTX *c, VALUE v, const char *name, VALUE val)
             if (t == PYS_T_PROPERTY) {
                 VALUE setter = PYS_PTR(m)->wrap.setter;
                 if (setter == PYS_NONE)
-                    PYS_RAISE_EXC(c, c->EXC_AttributeError,
+                    PYS_RAISE_EXC_VOID(c, c->EXC_AttributeError,
                                  "property '%s' has no setter", name);
                 VALUE av[2] = { v, val };
                 pys_apply(c, setter, 2, av);
@@ -6435,7 +6436,7 @@ pys_setattr(CTX *c, VALUE v, const char *name, VALUE val)
         // __slots__ enforcement.
         if (pys_class_has_slots_anywhere(PYS_OBJ_VAL(o->inst.cls))
             && !pys_class_slot_allowed(PYS_OBJ_VAL(o->inst.cls), name)) {
-            PYS_RAISE_EXC(c, c->EXC_AttributeError,
+            PYS_RAISE_EXC_VOID(c, c->EXC_AttributeError,
                          "'%s' object has no attribute '%s'",
                          o->inst.cls->cls.name, name);
         }
@@ -6487,7 +6488,7 @@ pys_setattr(CTX *c, VALUE v, const char *name, VALUE val)
     // CPython: immutable / non-instance types raise TypeError on
     // attribute assignment (e.g. `(1).__class__ = MyInt`).  Match the
     // class so `assertRaises(TypeError)` in cpython tests pass.
-    PYS_RAISE_EXC(c, c->EXC_TypeError, "object does not support attribute assignment");
+    PYS_RAISE_EXC_VOID(c, c->EXC_TypeError, "object does not support attribute assignment");
 }
 
 // ---------------------------------------------------------------------------
@@ -8851,7 +8852,7 @@ pys_unpack_assign(CTX *c, struct pyunpack_target *targets, uint32_t n, VALUE rhs
     for (uint32_t i = 0; i < n; i++) if (targets[i].is_starred) { star_idx = (int)i; break; }
     if (star_idx < 0) {
         if (nitems != n)
-            PYS_RAISE_EXC(c, c->EXC_ValueError,
+            PYS_RAISE_EXC_VOID(c, c->EXC_ValueError,
                          "expected %u values, got %zu", n, nitems);
         for (uint32_t i = 0; i < n; i++) {
             VALUE v = items[i];
@@ -8865,7 +8866,7 @@ pys_unpack_assign(CTX *c, struct pyunpack_target *targets, uint32_t n, VALUE rhs
     int n_pre = star_idx;
     int n_suf = (int)n - star_idx - 1;
     if ((int)nitems < n_pre + n_suf)
-        PYS_RAISE_EXC(c, c->EXC_ValueError,
+        PYS_RAISE_EXC_VOID(c, c->EXC_ValueError,
                      "not enough values to unpack (expected at least %d)", n_pre + n_suf);
     // Pre.
     for (int i = 0; i < n_pre; i++) {
