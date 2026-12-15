@@ -3808,7 +3808,7 @@ KORB_SDI_DEF(RESPOND_TO_P, 1, {
     KORB_SDI_DIRECT(1)
 })
 KORB_SDI_DEF(TO_S, 0, {
-    if (KORB_STRING_P(r)) return RESULT_OK(r);   /* kl is String itself (no subclass / singleton): rb_str_to_s returns self */
+    if (KORB_STRING_P(r) && KORB_PLAIN_BUILTIN(r)) return RESULT_OK(r);   /* a subclass instance converts to a plain String */
     KORB_SDI_DIRECT(0)
 })
 KORB_SDI_DEF(HASH, 0, KORB_SDI_DIRECT(0))
