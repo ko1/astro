@@ -17,7 +17,7 @@
 - D18（CRuby 自身がぶれる出力）: user「eql? が true の時、hash 値は同じである、という前提を破っているので、これ以上は実装依存だね」→ koruby は直さない。テスト（cov_fn137_1130.rb 185 行の h3[EAry.new([2])]）はぶれる結果を出力しない形に直す（D19 の agent で、KNOWN_FAIL の書き直しと一緒に）
 - D19（散らばった小さな差の族）「直していいんじゃない？ 無理のない範囲で（無理そうなら TODO へ）」→ redef の後
 - [P2][S] 2026-12-15 s2p の merge の関門（sp3、CRuby 6491c59f0e、記録 ~/ruby/src/trials/2026-12-12-koruby-pgo-cfunc-bake/README.md §17）で見つけた、merge 前（ba14ceb4e）からある 4 件。どれも s2p とは無関係で、直していない。
-  - `BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1` の make test（JOBS=12）で cov_fn195_1130.rb が WHOLE_CRASH（ba14ceb4e と s2p の両方で 1 回ずつ）。同じ環境変数で 1 本だけ 3 回流すと 3 回とも rc=0・4950 行。落ちたときの出力は残していない。
+  - 【12/15 直した、merge 待ち（branch worktree-agent-af8f34c676725e19b の 8360c2fd0。12/12 の cov_fn82_1129 の WHOLE_CRASH は別の原因で 0fa6ac621。記録 ~/ruby/src/trials/2026-12-15-koruby-gc-wholecrash/README.md）。between? が coerce をまたいで境界を C のローカルに持っていた】`BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1` の make test（JOBS=12）で cov_fn195_1130.rb が WHOLE_CRASH（ba14ceb4e と s2p の両方で 1 回ずつ）。同じ環境変数で 1 本だけ 3 回流すと 3 回とも rc=0・4950 行。落ちたときの出力は残していない。
   - rubyspec が baseline.tsv に対して REGRESSIONS 7（spec が新しくなった分）: core/io/buffer/map_spec（E=5）、core/proc/source_location_spec（F=1）、core/range/minmax_spec（E=1）、library/rbconfig/unicode_emoji_version_spec・unicode_version_spec（各 F=1）、新規の core/string/bit_index_spec（E=14）・bit_put_spec（E=19）。
   - git の外に書き出した木（git archive）では `prism/build/.koruby_rev` が作られず、make が `No rule to make target 'prism/build/.koruby_rev'` で止まる（Makefile の $(shell …) は rev が空のとき書かない）。
   - koruby だけに依存する make の的（test-build など）で koruby が作り直されると、prelude_ast.so が古いまま残り、起動が 82.6 M → 185.4 M 命令になる（`--plain -e 0`、手元）。test-sd-entry は prelude_ast.so にも依存させた。
