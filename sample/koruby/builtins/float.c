@@ -373,15 +373,17 @@ static RESULT korb_num_between(CTX *c, korb_value *slots, korb_value self, korb_
     int c1 = korb_cmp_full(c, self, lo);
     if (UNLIKELY(c1 == 2)) {                           /* a user object bound: Integer#<=> coerces it (NaN <=> x is nil, no coerce) */
         if (KORB_FLOAT_P(self) && isnan(korb_float_val(self))) return korb_raise_cmperr(c, slots, 0, self, lo, false);
-        slots[0] = self; slots[1] = hi;
-        CHECK(korb_comparable_cmp(c, slots + 2, self, lo, &c1));
-        self = slots[0]; hi = slots[1];
+        slots[0] = self; slots[1] = lo; slots[2] = hi;  /* rooted across the user <=> / coerce */
+        CHECK(korb_comparable_cmp(c, slots + 3, self, lo, &c1));
+        self = slots[0]; lo = slots[1]; hi = slots[2];
         if (c1 == 2) return korb_raise_cmperr(c, slots, 0, self, lo, false);
     }
     if (c1 < 0) return RESULT_OK(KORB_FALSE);
     int c2 = korb_cmp_full(c, self, hi);
     if (UNLIKELY(c2 == 2)) {
-        CHECK(korb_comparable_cmp(c, slots, self, hi, &c2));
+        slots[0] = self; slots[1] = hi;
+        CHECK(korb_comparable_cmp(c, slots + 2, self, hi, &c2));
+        self = slots[0]; hi = slots[1];
         if (c2 == 2) return korb_raise_cmperr(c, slots, 0, self, hi, false);
     }
     return RESULT_OK(c2 <= 0 ? KORB_TRUE : KORB_FALSE);
