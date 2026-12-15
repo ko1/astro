@@ -3358,7 +3358,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);
                 if (UNLIKELY(!(KORB_OBJECT_P(name) && korb_responds_to_coerce_p(c, slots, &name, to_str))))
                     return mid == vm->mid_public_send ? korb_public_send_arg_raise(c, slots, argc, line)
-                                                      : korb_raise_not_sym(c, slots, slots[-(korb_sword_t)argc]);
+                                                      : korb_raise_line_fill(c, korb_raise_not_sym(c, slots, slots[-(korb_sword_t)argc]), line);
                 slots[0] = name;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, line, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
