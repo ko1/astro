@@ -49,7 +49,9 @@ dunder の slot 化)、 dict_bench の str-key 専用パス、 仕様準拠の
 
 ### 優先度 高
 
-#### gcc 15.2 で build が通らない (2026-12-15)
+#### [x] gcc 15.2 で build が通らない (2026-12-15、2026-12-15 修正)
+
+修正: void 関数用の `PYS_RAISE_EXC_VOID` を足して使い、`pys_list_slice_set` の前方宣言、`runtime.c` に `<fcntl.h>`、`node.def` の `LIKELY(ptr)` を `!= NULL` に。gcc 15 で make が通る。make test は 208/213 で、同じ 5 本（200・211・212・33・91）が gcc 13 でも落ちる（この修正の前からの失敗。todo 冒頭の 213/213 の記録とは食い違う、別途調べる）。
 
 `make` が `context.h:391:12: error: 'return' with a value, in function returning void [-Wreturn-mismatch]` で止まる
 (`runtime.c:1750` の `PYS_RAISE_EXC` を void の関数で使っている)。 master ba14ceb4e を git archive で書き出した木で確認

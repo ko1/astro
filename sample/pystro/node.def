@@ -1185,7 +1185,7 @@ node_attr_get(CTX * restrict c, NODE * restrict n, NODE *obj, const char *name, 
     // cache miss (slow path).
     if (LIKELY(PYS_IS_PTR(ov) && PYS_PTR(ov)->type == PYS_T_INSTANCE)) {
         struct pysobj *o = PYS_PTR(ov);
-        if (LIKELY(o->inst.attrs)) {
+        if (LIKELY(o->inst.attrs != NULL)) {
             void *cls = (void *)o->inst.cls;
             uint32_t sv = o->inst.cls->cls.shape_version;
             // 4-way polymorphic scan; on hit verify eidx is in range

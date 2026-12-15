@@ -3787,7 +3787,7 @@ static RESULT korb_m_io_pread(CTX *c, korb_value *slots, korb_ref self, korb_sli
     { KorbString *const s = VAL2STR(slots[0]);
       korb_str_set_len(s, (uint32_t)r);
       korb_str_ptr_w(s)[r] = '\0'; }
-    if (bufv2 == KORB_NIL) return RESULT_OK(slots[0]);
+    if (bufv2 == KORB_NIL) { KORB_STR_ENC_SET(slots[0], KORB_ENC_BINARY); return RESULT_OK(slots[0]); }   /* bytes, not text (CRuby) */
     slots[1] = bufv2;                                             /* replace into the caller's buffer, keeping its encoding */
     return korb_io_into_buf(c, slots);
 }

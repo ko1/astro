@@ -573,6 +573,8 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) {   /* max → the end */
             if (!r->exclude_end) return RESULT_OK(r->rend);
             if (FIXNUM_P(r->rend)) return RESULT_OK(LONG2FIX(FIX2LONG(r->rend) - 1));
+            if (!korb_range_num_p(c, r->rend))   /* a non-numeric end goes to Enumerable#max, which cannot count down from it */
+                return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of beginless range with custom comparison method");
             return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
         }
         if (FIXNUM_P(r->rend)) {                          /* max(n) → [end, end-1, ...] */
