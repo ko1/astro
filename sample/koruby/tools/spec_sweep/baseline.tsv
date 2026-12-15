@@ -141,7 +141,7 @@ core/array/replace_spec.rb	7	0	0	7
 core/array/reverse_each_spec.rb	8	0	0	8
 core/array/reverse_spec.rb	6	0	0	6
 core/array/rfind_spec.rb	16	0	0	16
-core/array/rindex_spec.rb	18	3	0	15
+core/array/rindex_spec.rb	18	0	0	18
 core/array/rotate_spec.rb	14	0	0	14
 core/array/sample_spec.rb	24	0	0	24
 core/array/select_spec.rb	20	0	0	20
@@ -1463,7 +1463,7 @@ core/proc/new_spec.rb	18	0	0	18
 core/proc/parameters_spec.rb	30	0	0	30
 core/proc/refined_spec.rb	27	0	0	27
 core/proc/ruby2_keywords_spec.rb	7	0	0	7
-core/proc/source_location_spec.rb	9	0	0	9
+core/proc/source_location_spec.rb	10	0	0	10
 core/proc/source_range_spec.rb	18	0	0	18
 core/proc/syntax_tree_spec.rb	7	0	0	7
 core/proc/to_proc_spec.rb	1	0	0	1
@@ -1771,6 +1771,8 @@ core/string/bit_clear_spec.rb	9	0	0	9
 core/string/bit_count_spec.rb	8	0	0	8
 core/string/bit_flip_spec.rb	9	0	0	9
 core/string/bit_get_spec.rb	18	0	0	18
+core/string/bit_index_spec.rb	14	0	0	14
+core/string/bit_put_spec.rb	19	0	0	19
 core/string/bit_set_p_spec.rb	6	0	0	6
 core/string/bit_set_spec.rb	9	0	0	9
 core/string/bitwise_and_spec.rb	6	0	0	6
