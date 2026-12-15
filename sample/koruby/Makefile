@@ -128,8 +128,9 @@ BUILTINS_INCLUDED = $(wildcard builtins/*.c) $(wildcard builtins/*.h)
 PRISM_LIB := ./prism/build/libprism.a
 # the submodule's commit: bumping it must regenerate (a tree kept serialize.rb of the old commit, 10/22)
 PRISM_REV_FILE := ./prism/build/.koruby_rev
-PRISM_REV := $(shell git -C prism rev-parse HEAD 2>/dev/null)
-$(shell mkdir -p prism/build; [ "$$(cat $(PRISM_REV_FILE) 2>/dev/null)" = "$(PRISM_REV)" ] || echo "$(PRISM_REV)" > $(PRISM_REV_FILE))
+# outside git (git archive) the rev is empty: keep an existing file, else write "unknown" so the rule has a prerequisite
+PRISM_REV := $(or $(shell git -C prism rev-parse HEAD 2>/dev/null),unknown)
+$(shell mkdir -p prism/build; if [ "$(PRISM_REV)" = unknown ]; then [ -e $(PRISM_REV_FILE) ] || echo unknown > $(PRISM_REV_FILE); else [ "$$(cat $(PRISM_REV_FILE) 2>/dev/null)" = "$(PRISM_REV)" ] || echo "$(PRISM_REV)" > $(PRISM_REV_FILE); fi)
 $(PRISM_LIB): $(PRISM_REV_FILE)
 	cd prism && ruby templates/template.rb && $(MAKE) static
 # Ruby::Prism (CRuby's lib/ruby/prism*): prism/lib under the Ruby::Prism namespace
@@ -172,6 +173,8 @@ endef
 
 koruby: $(KORUBY_DEPS)
 	$(call KORUBY_LINK)
+	@# a new binary invalidates prelude_ast.so (it matches one binary); targets that need only koruby would leave it stale
+	@[ ! -e prelude_ast.so ] || $(MAKE) --no-print-directory prelude_ast.so
 
 # The prelude's parse, prebuilt (main.c koruby_pa_load): used only while it matches the prelude text and this binary.
 prelude_ast.so: koruby $(wildcard prelude/*.rb)
