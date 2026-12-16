@@ -1332,18 +1332,62 @@ static bool korb_reflect_owner_class_p(CTX *c, const korb_value klass) {
             return korb_const_get(c->vm, korb_intern(c->vm, kn, strlen(kn))) == klass;
     return false;
 }
+/* CRuby 4.1 defines `new` as a singleton method on Class, String, Array, Hash, IO, Proc and
+ * Struct (koruby serves them all through the default allocator, which has no table entry).
+ * Reflection only: owner / inspect / bind check / listings report that singleton. */
+static bool korb_core_new_exact_p(struct korb_vm *const vm, const korb_value k) {
+    static const char *const names[] = { "Class", "String", "Array", "Hash", "IO", "Proc", "Struct" };
+    if (!KORB_CLASS_P(k) || VAL2CLASS(k)->name_sym == 0 || VAL2CLASS(k)->is_singleton) return false;
+    const char *const kn = korb_sym_name(vm, VAL2CLASS(k)->name_sym);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strcmp(kn, names[i]) == 0) return korb_const_get(vm, korb_intern(vm, kn, strlen(kn))) == k;
+    return false;
+}
+/* the singleton class that owns `recv.new` in CRuby (#<Class:Array> for a subclass of Array too), else nil */
+static korb_value korb_core_new_owner(struct korb_vm *const vm, const korb_value recv) {
+    if (!KORB_CLASS_P(recv) || VAL2CLASS(recv)->is_singleton || VAL2CLASS(recv)->is_module) return KORB_NIL;
+    for (korb_value k = recv; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
+        if (korb_class_has_ancestor(k, korb_const_get(vm, korb_intern_lit(vm, "Struct", 6))) && k != korb_const_get(vm, korb_intern_lit(vm, "Struct", 6)) &&
+            korb_class_own_method(KORB_CLASS_P(korb_own_singleton_class(vm, k)) ? korb_own_singleton_class(vm, k) : k, korb_intern_lit(vm, "members", 7)) != NULL)   /* Struct.new(...) makes a class with its own `new` */
+            return korb_own_singleton_class(vm, k);
+        if (!korb_core_new_exact_p(vm, k)) continue;
+        return korb_own_singleton_class(vm, k);
+    }
+    return KORB_NIL;
+}
+/* the owner of a default_new Method / UnboundMethod: that singleton, else Class (Class#new) */
+static korb_value korb_default_new_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    korb_value so = KORB_NIL;
+    if (!m->unbound) so = korb_core_new_owner(vm, m->recv);
+    else if (KORB_CLASS_P(m->recv) && VAL2CLASS(m->recv)->is_singleton) so = korb_core_new_owner(vm, korb_singleton_attached_vm(vm, m->recv));
+    return KORB_CLASS_P(so) ? so : korb_builtin_class_obj(vm, KORB_C_CLASS);
+}
+/* CRuby's owner when it defines `mid` on a class between `start` and koruby's own owner
+ * `raw` (Array#freeze while koruby resolves Kernel#freeze), else nil (korb_reflect_own_tab). */
+static korb_value korb_reflect_own_owner(struct korb_vm *const vm, const korb_value start, const korb_value raw, const uint32_t mid) {
+    if (!KORB_CLASS_P(start) || !KORB_CLASS_P(raw)) return KORB_NIL;
+    const char *const mn = korb_sym_name(vm, mid);
+    for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++) {
+        if (strcmp(korb_reflect_own_tab[i].mid, mn) != 0) continue;
+        const korb_value k = korb_const_get(vm, korb_intern(vm, korb_reflect_own_tab[i].klass, strlen(korb_reflect_own_tab[i].klass)));
+        if (KORB_CLASS_P(k) && k != raw && korb_class_has_ancestor(start, k) && korb_class_has_ancestor(k, raw)) return k;
+    }
+    return KORB_NIL;
+}
 static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m);
-/* Method#owner — CRuby's owner for a method koruby keeps on the core class (Integer#clamp is Comparable's) */
+/* Method#owner —CRuby's owner for a method koruby keeps on the core class (Integer#clamp is Comparable's) */
 static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     const korb_value o = korb_meth_owner_raw(c, m);
     const korb_value ro = korb_reflect_owner(c, o, m->mid);
-    return RESULT_OK(ro != KORB_NIL ? ro : o);
+    if (ro != KORB_NIL) return RESULT_OK(ro);
+    const korb_value uo = korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), o, m->mid);
+    return RESULT_OK(uo != KORB_NIL ? uo : o);
 }
 static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
-    if (m->default_new)                                             /* the default allocator is Class#new, */
-        return korb_builtin_class_obj(c->vm, KORB_C_CLASS);   /* never the singleton it was read from */
+    if (m->default_new)                                             /* the default allocator: Class#new, or the core class's singleton `new` */
+        return korb_default_new_owner(c->vm, m);
     if (m->owner != KORB_NIL) return m->owner;           /* fixed owner (e.g. from super_method) */
     if (m->missing) return m->unbound ? m->recv : korb_dispatch_class(c, m->recv);   /* CRuby: the receiver's class */
     /* the class whose table actually holds the entry: `public :m` on an
@@ -1693,8 +1737,12 @@ static RESULT korb_m_meth_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     if (m->unbound) return RESULT_OK(KORB_REF_GET(self));
-    if (m->default_new)                                  /* Class#new, so it rebinds to any class (rspec-mocks) */
-        return korb_unbound_new(c, slots, korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->mid);
+    if (m->default_new) {                                /* Class#new rebinds to any class (rspec-mocks); a core class's singleton `new` only to its subclasses */
+        const korb_value so = korb_core_new_owner(c->vm, m->recv);
+        const RESULT ur = korb_unbound_new(c, slots, KORB_CLASS_P(so) ? so : korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->mid);
+        if (LIKELY(ur.state == KORB_NORMAL) && KORB_CLASS_P(so)) VAL2METH(ur.value)->default_new = 1;
+        return ur;
+    }
     const RESULT r = korb_unbound_new(c, slots, korb_dispatch_class(c, m->recv), m->mid);
     /* keep the definition this Method captured: re-resolving by name would pick
      * up a later redefinition (rspec-mocks unbinds the stashed original) */

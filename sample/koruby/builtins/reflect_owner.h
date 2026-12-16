@@ -265,3 +265,20 @@ static const struct { const char *klass, *mid, *owner; } korb_reflect_owner_tab[
     { "Random", "random_number", "Random::Formatter" },
     { "Random", "seed", "Random::Base" },
 };
+/* {class, method}: public methods CRuby defines on the class itself that koruby inherits from an ancestor. */
+static const struct { const char *klass, *mid; } korb_reflect_own_tab[] = {
+    { "Float", "eql?" },
+    { "Numeric", "<=>" },
+    { "Array", "freeze" },
+    { "Hash", "freeze" },
+    { "Proc", "dup" },
+    { "Method", "dup" },
+    { "UnboundMethod", "dup" },
+    { "MatchData", "inspect" },
+    { "Exception", "respond_to?" },
+    { "Rational", "hash" },
+    { "Complex", "hash" },
+    { "Set", "hash" },
+    { "Module", "==" },
+    { "Module", "freeze" },
+};
