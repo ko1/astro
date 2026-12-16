@@ -1403,13 +1403,15 @@ korb_thread_hkey_p(CTX *c, korb_value *slots, korb_value *hp, korb_value key)
 
 /* Thread#[] は CRuby では FIBER-local: 走っている fiber がある間はその fiber の
  * 表を使う (root fiber の分は thread rep の tls)。receiver が他 thread のときは
- * その thread の root 表 — 他 thread の fiber を覗く手段は無い。表の置き場は
+ * その thread が止まった fiber の表 (saved_fiber)、無ければ root 表。表の置き場は
  * どちらも libc-stable な rep 内なので、ポインタとして持ち回してよい。 */
 static korb_value *korb_thread_tls_slot(CTX *c, korb_value thv)
 {
     struct korb_thread *const t = VAL2THREAD(thv)->rep;
     if (t == c->vm->cur_thread && c->vm->running_fiber != NULL)
         return &c->vm->running_fiber->tls;
+    if (t != c->vm->cur_thread && !t->ended && t->saved_fiber != NULL)   /* a suspended thread: the fiber it stopped in (CRuby) */
+        return &t->saved_fiber->tls;
     return &t->tls;
 }
 

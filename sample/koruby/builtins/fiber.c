@@ -610,8 +610,10 @@ korb_m_fiber_kill(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
     if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");   /* a dup / clone of a Fiber */
     if (rep->killed) return RESULT_OK(KORB_FALSE);   /* CRuby: a second kill is false, whatever state the fiber is in */
+    if (rep->fstate == 0 || rep->fstate == 3) { rep->killed = 1; rep->fstate = 3; korb_fiber_release(c->vm, rep); return RESULT_OK(KORB_REF_GET(self)); }   /* never ran: nothing is on its stacks */
+    if (UNLIKELY(korb_fiber_foreign(c, rep)))        /* it would be raised into, as #raise does */
+        return korb_raise_fiber_error(c, slots, "fiber called across threads");
     rep->killed = 1;
-    if (rep->fstate == 0 || rep->fstate == 3) { rep->fstate = 3; korb_fiber_release(c->vm, rep); return RESULT_OK(KORB_REF_GET(self)); }   /* never ran: nothing is on its stacks */
     if (UNLIKELY(rep == c->vm->running_fiber))
         return RESULT_RAISE_(korb_fiber_kill_sentinel(c));   /* killing myself: unwind here */
     if (rep->fstate == 1) {
@@ -781,7 +783,10 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(rep != korb_fiber_cur_rep(c, slots)))      /* only its own fiber may read it (CRuby) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                           "Fiber storage can only be accessed from the Fiber it belongs to");
-    return korb_fiber_storage_of(c, slots, rep, false);
+    const RESULT sr = korb_fiber_storage_of(c, slots, rep, false);
+    if (UNLIKELY(sr.state != KORB_NORMAL) || sr.value == KORB_NIL) return sr;
+    slots[0] = sr.value;                                /* a copy, so writes to it leave the fiber's own table alone (CRuby) */
+    return korb_send(c, slots + 1, korb_intern_lit(c->vm, "dup", 3), 0, 0);
 }
 /* Fiber#initialize(blocking:, storage:) { }: on a Fiber.allocate'd (rep NULL) fiber it builds the fiber; a subclass's `super(**k, &b)` reaches
  * it after Fiber.new built the fiber (the first call then only applies the keywords); any later call is "cannot initialize twice" (CRuby's order:

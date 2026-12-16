@@ -2925,13 +2925,27 @@ class Fiber
   # the current fiber's stack (with this frame, as a cfunc's); another fiber's is not observable here, so [] (CRuby: [] too for an unstarted or finished one)
   def backtrace(start = nil, len = nil)
     alive?   # FiberError "uninitialized fiber" for a dup / clone / allocate
-    return [] unless equal?(Fiber.current)
+    unless equal?(Fiber.current)
+      __bt_check(start, len)
+      return []
+    end
     start ? (len ? caller(start, len) : caller(start)) : caller(0)
   end
   def backtrace_locations(start = nil, len = nil)
     alive?
-    return [] unless equal?(Fiber.current)
+    unless equal?(Fiber.current)
+      __bt_check(start, len)
+      return []
+    end
     start ? (len ? caller_locations(start, len) : caller_locations(start)) : caller_locations(0)
+  end
+  # the argument errors CRuby gives even where the frames cannot be read
+  private def __bt_check(start, len)
+    return if start.is_a?(Range) && len.nil?
+    s = Kernel.__num2long(start) unless start.nil?
+    raise ArgumentError, "negative level (#{s})" if s && s < 0
+    l = Kernel.__num2long(len) unless len.nil?
+    raise ArgumentError, "negative size (#{l})" if l && l < 0
   end
   # The Fiber scheduler is per thread (CRuby).  Kernel#sleep and the backtick's pipe
   # read in a non-blocking fiber go through it; Mutex / Queue / IO in general do not yet.

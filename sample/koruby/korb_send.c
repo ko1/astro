@@ -2894,11 +2894,19 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 CHECK(korb_send_impl(c, st + 1 + argc, vm->mid_initialize, line, argc, block, def_env, captured_self));
                 return RESULT_OK(slots[1]);
             }
-            if (base == KORB_C_PROC || base == KORB_C_FIBER) {
+            if (base == KORB_C_FIBER) {   /* allocate (rep NULL) + #initialize(args) { }, as CRuby: a subclass's initialize may call super with its own block, or not at all */
+                slots[0] = *recv_slot;
+                slots[1] = UNWRAP(korb_m_class_allocate(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(slots, 0)));
+                korb_value *const st = slots + 2;                   /* [inst, args...] staged for the send */
+                st[0] = slots[1];
+                for (uint32_t i = 0; i < argc; i++) st[1 + i] = slots[-(korb_sword_t)argc + (korb_sword_t)i];
+                CHECK(korb_send_impl(c, st + 1 + argc, vm->mid_initialize, line, argc, block, def_env, captured_self));
+                return RESULT_OK(slots[1]);
+            }
+            if (base == KORB_C_PROC) {
                 if (UNLIKELY(block == NULL))
                     return korb_raise(c, slots, KORB_E_ARGUMENT, line,
-                                      base == KORB_C_FIBER ? "tried to create Proc object without a block"
-                                                           : "tried to create Proc object without a block");
+                                      "tried to create Proc object without a block");
                 slots[0] = *recv_slot;                         /* root the subclass (recv) */
                 if (base == KORB_C_PROC && def_env == KORB_BLK_FWD) {
                     /* `Sub.new(&p)`: CRuby hands back p itself when its class already
@@ -2911,23 +2919,9 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                         korb_klass_override_set(c, slots[1], slots[0]);
                     }
                 } else {
-                    const korb_value inst = (base == KORB_C_FIBER)
-                        ? UNWRAP(korb_fiber_new(c, slots + 1, block, def_env, captured_self))
-                        : UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
+                    const korb_value inst = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
                     slots[1] = inst;                           /* root instance across the override set */
                     korb_klass_override_set(c, slots[1], slots[0]);   /* override class = the subclass */
-                }
-                if (base == KORB_C_FIBER && argc >= 1) {       /* Fiber.new(storage: h) { … } */
-                    const korb_value opts = slots[-(korb_sword_t)argc];
-                    if (KORB_HASH_P(opts)) {
-                        CHECK(korb_fiber_check_opts(c, slots + 2, opts));
-                        const int32_t si = korb_hash_find(VAL2HASH(opts), ID2SYM(korb_intern_lit(vm, "storage", 7)));
-                        if (si >= 0) {
-                            const korb_value sv = korb_hash_pairs(VAL2HASH(opts))[2 * si + 1];
-                            slots[2] = sv;
-                            CHECK(korb_fiber_apply_storage(c, slots + 3, slots[1], sv));
-                        }
-                    }
                 }
                 {   /* a user `initialize` on the subclass still runs (CRuby): the
                      * object already exists, so this is a plain dispatch. */
