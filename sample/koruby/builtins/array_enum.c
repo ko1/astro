@@ -2487,6 +2487,12 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
             const RESULT cr = korb_send(c, slots + 2, korb_intern_lit(c->vm, FIXNUM_P(stepv) && FIX2LONG(stepv) < 0 ? "<" : ">", 1), 0, 1);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         }
+        if (UNLIKELY(KORB_RATIONAL_P(limv) || KORB_RATIONAL_P(stepv))) {   /* Integer ± Rational: the operands' own arithmetic (num_step's generic loop) */
+            slots[0] = selfv;
+            slots[1] = limv;
+            slots[2] = stepv;
+            return korb_send_blk(c, slots + 3, korb_intern_lit(c->vm, "__step_generic", 14), 0, 2, block, def_env, cself, 0, KORB_UNDEF);
+        }
         if (!endless && !FIXNUM_P(limv) && !KORB_BIGNUM_P(limv))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                               "comparison of %s with %s failed: coercion was not possible",
