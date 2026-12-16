@@ -579,9 +579,7 @@ static RESULT korb_spawn_to_str(CTX *c, korb_value *s) {
     s[1] = s[0];
     const RESULT r = korb_send(c, s + 2, to_str, 0, 0);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, s + 2, (s + 2)[-1], r.value, "String", "to_str");
-    if (UNLIKELY(!KORB_STRING_P(r.value)))
-        return korb_raise(c, s, KORB_E_TYPE, 0, "can't convert %s into String", korb_coerce_name(c, s[1]));
+    if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, s + 2, (s + 2)[-1], r.value, "String", "to_str");   /* StringValue: nil too */
     s[0] = r.value;
     return RESULT_OK(s[0]);
 }
@@ -657,9 +655,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 slots[3] = slots[w];                            /* receiver sits just below the cursor */
                 const RESULT sr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 4, (slots + 4)[-1], sr.value, "String", "to_str");
-                if (UNLIKELY(!KORB_STRING_P(sr.value)))
-                    return korb_raise(c, slots + 3, KORB_E_TYPE, 0, "no implicit conversion into String");
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 4, (slots + 4)[-1], sr.value, "String", "to_str");   /* nil too */
                 slots[w] = sr.value;
             }
             uint32_t kn; const char *ks = korb_str_cstr_len(slots[1], &kn);

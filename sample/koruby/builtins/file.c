@@ -849,7 +849,7 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
                     RESULT sr = korb_send_impl(c, slots + 1, korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                     if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_REF(a, i), sr.value); break; }
-                    if (sr.value != KORB_NIL) {
+                    if (sr.value != KORB_NIL || m == 1) {   /* #to_str's nil is "gives nil" too (StringValue) */
                         const char *const tn = korb_coerce_name(c, slots[0]);
                         return m == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tn, tn, mids[m], korb_coerce_name(c, sr.value))
                                       : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sr.value));

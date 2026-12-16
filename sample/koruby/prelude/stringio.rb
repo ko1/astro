@@ -21,10 +21,7 @@ class StringIO
     string = +"" if null_dev
     @__null = null_dev
     unless string.is_a?(String)
-      unless string.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{Kernel.__cname(string)} into String"
-      end
-      string = string.to_str
+      string = Kernel.__string_value(string)
     end
     @__buf = string
     mode = opts[:mode] if mode.nil? && opts.key?(:mode)   # StringIO.new(str, mode: "r")
