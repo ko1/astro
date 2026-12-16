@@ -19535,6 +19535,8 @@ korb_sdi_eval_name(const struct Node *n, const char *base)
 {
     const uint8_t k = n->head.flags.sd_inl;
     if (k == KORB_SDI_NONE || k >= KORB_SDI_N || korb_pg_base(n->head.kind) != NULL) return base;   /* a @pg_variant has its own EVAL */
+    /* P saw only a Ruby method's entry / an attr_reader here: node_send's own arms, no test for the name's builtins */
+    if (n->head.kind == &kind_node_send && (korb_sitehint_of(n) == KORB_SH_ENTRY || korb_sitehint_of(n) == KORB_SH_ATTR_R)) return base;
     return n->head.kind == &kind_node_call ? korb_sdi_call_eval[k] : korb_sdi_tab[k].eval;
 }
 /* stands in a korb_sdi_tab row whose builtins were not found: no method has this rfn */

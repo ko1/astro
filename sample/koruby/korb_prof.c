@@ -228,7 +228,9 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         const uint32_t v = (uint32_t)(s >> 2);
         /* only the categories an SD specialises on; node_call's self calls stay as they are */
-        const bool on = w->site_on && (s & 3) == 1 && (v == KORB_SH_ATTR_R || (v == KORB_SH_CFUNC && (n->head.kind == &kind_node_send || korb_pg_base(n->head.kind) == &kind_node_send)));
+        const bool on = w->site_on && (s & 3) == 1 && (v == KORB_SH_ATTR_R || (v == KORB_SH_CFUNC && (n->head.kind == &kind_node_send || korb_pg_base(n->head.kind) == &kind_node_send)) ||
+                         /* only a Ruby method's entry at a name the AOT inline sends take (korb_sdi_tab): the plain node_send's SD */
+                         (v == KORB_SH_ENTRY && n->head.kind == &kind_node_send && n->head.flags.sd_inl != KORB_SDI_NONE && n->head.flags.sd_inl < KORB_SDI_N));
         n->head.flags.pg_hint = on ? (uint8_t)v : 0;
         if (on) w->nkind++;
         w->nslots++;

@@ -2182,7 +2182,7 @@ typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
-enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
+enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
 /* the SD of this site takes a constant copy of its cache (koruby_gen.rb COMPILED_TYPES): the plain node_send's C-method hint */
 static inline bool korb_ic_bake_p(const struct Node *const n, const struct korb_inlcache *const ic)
