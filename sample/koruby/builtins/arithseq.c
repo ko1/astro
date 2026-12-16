@@ -35,6 +35,12 @@ static bool korb_aseq_generic_p(const korb_value v) {
 }
 /* a user-defined Numeric (a plain object) among the operands: CRuby's arith_seq_each runs its own operators (prelude __u_each / __u_first) */
 static inline bool korb_aseq_user_p(const korb_value v) { return KORB_OBJECT_P(v); }
+/* cold: a Float sequence whose operand is not a number; a user-defined object is rb_num2dbl's "can't convert X into Float" */
+static RESULT korb_aseq_notfloat(CTX *c, korb_value *slots, const korb_value b, const korb_value l, const korb_value s) {
+    const korb_value bad = korb_aseq_user_p(b) ? b : korb_aseq_user_p(l) ? l : korb_aseq_user_p(s) ? s : KORB_UNDEF;
+    if (bad != KORB_UNDEF) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, bad));
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
+}
 static RESULT korb_aseq_generic(CTX *c, korb_value *slots, korb_ref self, const char *const meth, const uint32_t argc, const korb_value arg) {
     slots[0] = KORB_REF_GET(self);
     if (argc) slots[1] = arg;
@@ -73,7 +79,7 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0;
     if (use_float) {
         if (!korb_num_to_d(beginv, &s) || !korb_num_to_d(limv, &lim) || !korb_num_to_d(stepv, &st))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
+            return korb_aseq_notfloat(c, slots, beginv, limv, stepv);
         if (st == 0.0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
     } else {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(limv) || !FIXNUM_P(stepv) ||
@@ -236,7 +242,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0; bool endless = (limv == KORB_NIL);
     if (use_float) {
         if (!korb_num_to_d(beginv, &s) || !korb_num_to_d(stepv, &st) || (!endless && !korb_num_to_d(limv, &lim)))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
+            return korb_aseq_notfloat(c, slots, beginv, limv, stepv);
     } else {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(stepv) || (!endless && !FIXNUM_P(limv)))) {
             if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv)
