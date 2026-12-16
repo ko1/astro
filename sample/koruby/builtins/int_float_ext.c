@@ -80,20 +80,6 @@ static RESULT korb_m_int_gcdlcm(CTX *c, korb_value *slots, korb_ref self, korb_s
     CHECK(korb_ary_push_val(c, slots + 3, dst, slots[1]));
     return RESULT_OK(KORB_REF_GET(dst));
 }
-/* cos(pi*x) / sin(pi*x) — exact 0/±1 at half-integers (matches CRuby's accurate
- * polar form so `(-1.0)**0.5` yields a clean (0.0+1.0i)). */
-static double korb_cospi(double x) {
-    double r = fmod(fabs(x), 2.0);
-    if (r == 0.5 || r == 1.5) return 0.0;
-    return cos(M_PI * x);
-}
-static double korb_sinpi(double x) {
-    double sgn = x < 0 ? -1.0 : 1.0, r = fmod(fabs(x), 2.0);
-    if (r == 0.0 || r == 1.0) return 0.0;
-    if (r == 0.5) return sgn;
-    if (r == 1.5) return -sgn;
-    return sin(M_PI * x);
-}
 static RESULT korb_m_flt_pow(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     double e;
     if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &e))) {
@@ -104,9 +90,7 @@ static RESULT korb_m_flt_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     double base = korb_float_val(KORB_REF_GET(self));
     if (base < 0 && e != floor(e)) {                  /* negative base ^ non-integer → Complex */
         double mag = pow(-base, e);
-        slots[0] = UNWRAP(korb_float_new(c, slots, mag * korb_cospi(e)));
-        slots[1] = UNWRAP(korb_float_new(c, slots + 1, mag * korb_sinpi(e)));
-        return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+        return korb_cpx_polar_pi(c, slots, mag, e);
     }
     return korb_float_new(c, slots, pow(base, e));
 }

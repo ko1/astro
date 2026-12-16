@@ -984,6 +984,7 @@ static RESULT korb_round_kw_unknown(CTX *c, korb_value *slots, const korb_value 
 }
 /* "invalid rounding mode: xxx" (CRuby's PRIsVALUE: a String/Symbol without the quotes, anything else as its to_s) */
 static unsigned long korb_inspect_addr(CTX *c, const korb_value v);   /* fwd (defined below) */
+static void korb_fprint_quote_unprintable(const struct korb_vm *vm, FILE *fp, const char *bytes, uint32_t len, uint32_t enc);   /* fwd */
 static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad) {
     if (KORB_STRING_P(bad) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(bad))) {   /* rb_must_asciicompat */
         char m[96]; snprintf(m, sizeof m, "ASCII incompatible encoding: %s", korb_enc_name_of(c->vm, KORB_STR_ENC(bad)));
@@ -1000,12 +1001,11 @@ static RESULT korb_raise_bad_rounding(CTX *c, korb_value *slots, korb_value bad)
     char *buf = NULL; size_t sz = 0;
     FILE *const ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby: open_memstream failed\n"); abort(); }
-    if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), (uint32_t)strlen(korb_sym_name(c->vm, SYM2ID(bad)))));
-    const bool is_str = KORB_STRING_P(bad);           /* before the print (a may-GC call to the analysis) */
-    korb_fprint_inspect(c, ms, bad);
+    if (SYMBOL_P(bad)) bad = UNWRAP(korb_str_new(c, slots, korb_sym_name(c->vm, SYM2ID(bad)), c->vm->sym_lens[SYM2ID(bad)]));
+    if (KORB_STRING_P(bad)) korb_fprint_quote_unprintable(c->vm, ms, korb_str_ptr(VAL2STR(bad)), VAL2STR(bad)->len, KORB_STR_ENC(bad));
+    else korb_fprint_inspect(c, ms, bad);
     fclose(ms);
-    const bool q = is_str && sz >= 2 && buf[0] == '"' && buf[sz - 1] == '"';
-    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)(q ? sz - 2 : sz), q ? buf + 1 : buf);
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid rounding mode: %.*s", (int)sz, buf);
     free(buf);
     return r;
 }
@@ -1031,7 +1031,7 @@ static RESULT korb_round_half_mode(CTX *c, korb_value *slots, korb_value hv, int
     }
     if (KORB_STRING_P(sv) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv))) return korb_raise_bad_rounding(c, slots, sv);
     const char *nm; size_t len;
-    if (SYMBOL_P(sv)) { nm = korb_sym_name(c->vm, SYM2ID(sv)); len = strlen(nm); }
+    if (SYMBOL_P(sv)) { nm = korb_sym_name(c->vm, SYM2ID(sv)); len = c->vm->sym_lens[SYM2ID(sv)]; }
     else { nm = korb_str_ptr(VAL2STR(sv)); len = VAL2STR(sv)->len; }
     if (len == 4 && !strncasecmp(nm, "even", 4)) *half = 1;
     else if (len == 4 && !strncasecmp(nm, "down", 4)) *half = 2;
@@ -1067,9 +1067,23 @@ static RESULT korb_m_rat_round(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_rat_truncate(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     return korb_rat_dig(c, slots, self, a, 2);
 }
-static double korb_cospi(double x);   /* fwd (builtins/int_float_ext.c) */
-static double korb_sinpi(double x);
 RESULT korb_cpx_new(CTX *c, korb_value *slots, korb_value re, korb_value im);   /* fwd (defined below) */
+/* CRuby rb_dbl_complex_new_polar_pi for a negative base's fractional power: abs * (cos(pi*ang) + i sin(pi*ang)),
+ * a half-integer ang is exactly (0.0 +- abs i) (abs may be Infinity, where abs * cos would be NaN) */
+static RESULT korb_cpx_polar_pi(CTX *const c, korb_value *const slots, double abs, const double ang) {
+    double fi;
+    const double fr = modf(ang, &fi);
+    const bool pos = fr == 0.5;
+    double re, im;
+    if (pos || fr == -0.5) {
+        if ((modf(fi / 2.0, &fi) != fr) ^ pos) abs = -abs;
+        re = 0.0; im = abs;
+    }
+    else { re = abs * cos(ang * M_PI); im = abs * sin(ang * M_PI); }
+    slots[0] = UNWRAP(korb_float_new(c, slots, re));
+    slots[1] = UNWRAP(korb_float_new(c, slots + 1, im));
+    return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+}
 static bool korb_obj_is_numeric(CTX *c, korb_value v);   /* fwd (builtins/time.c) */
 /* Rational ** exp: Integer exp -> exact Rational; Float/Rational exp -> Float
  * (negative base + fractional exp -> Complex, as for Integer and Float power). */
@@ -1137,10 +1151,7 @@ static RESULT korb_m_rat_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
          * a Float exponent stays in the float domain → pow(0.0, neg) = Infinity. */
         if (base == 0.0 && ex < 0 && KORB_RATIONAL_P(e)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
         if (base < 0 && ex != floor(ex)) {                 /* negative base, fractional exp → Complex */
-            const double mag = pow(-base, ex);
-            slots[2] = UNWRAP(korb_float_new(c, slots + 2, mag * korb_cospi(ex)));
-            slots[3] = UNWRAP(korb_float_new(c, slots + 3, mag * korb_sinpi(ex)));
-            return korb_cpx_new(c, slots + 4, slots[2], slots[3]);
+            return korb_cpx_polar_pi(c, slots + 2, pow(-base, ex), ex);
         }
         return korb_flo(c, slots, pow(base, ex));
     }
@@ -1675,18 +1686,9 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__pow_real", 10), 0, 1);
     }
     if (FIXNUM_P(ev)) {
-        korb_sword_t n = FIX2LONG(ev);
-        const bool neg = n < 0; uintptr_t k = neg ? (uintptr_t)(-n) : (uintptr_t)n;
-        slots[0] = UNWRAP(korb_cpx_new(c, slots, LONG2FIX(1), LONG2FIX(0)));   /* result = 1+0i */
-        slots[1] = KORB_REF_GET(self);                                        /* base */
-        while (k) {
-            if (k & 1u) { RESULT r = korb_cpx_arith(c, slots + 2, slots[0], slots[1], 2); if (UNLIKELY(r.state != KORB_NORMAL)) return r; slots[0] = r.value; }
-            k >>= 1;
-            if (k)      { RESULT r = korb_cpx_arith(c, slots + 2, slots[1], slots[1], 2); if (UNLIKELY(r.state != KORB_NORMAL)) return r; slots[1] = r.value; }
-        }
-        if (!neg) return RESULT_OK(slots[0]);
-        slots[1] = UNWRAP(korb_cpx_new(c, slots + 1, LONG2FIX(1), LONG2FIX(0)));   /* 1 / result */
-        return korb_cpx_arith(c, slots + 2, slots[1], slots[0], 3);
+        if (ev == LONG2FIX(0)) return korb_cpx_new(c, slots, LONG2FIX(1), LONG2FIX(0));
+        slots[0] = KORB_REF_GET(self); slots[1] = ev;      /* CRuby's reciprocal-then-power order (prelude) */
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__pow_fix", 9), 0, 1);
     }
     /* float / complex exponent → polar */
     double zre, zim, wre = 0, wim = 0;
@@ -21753,6 +21755,24 @@ korb_fprint_str_escape(const struct korb_vm *const vm, FILE *const fp,
         else fprintf(fp, "\\x{%X}", cp);
         i += n;
     }
+}
+
+/* CRuby's QUOTE (rb_str_quote_unprintable) of a `% PRIsVALUE`: the String as is when every character prints, else rb_str_escape */
+static void
+korb_fprint_quote_unprintable(const struct korb_vm *const vm, FILE *const fp,
+                              const char *const bytes, const uint32_t len, const uint32_t enc)
+{
+    const unsigned char *const p = (const unsigned char *)bytes;
+    const bool unicode = korb_enc_unicode_p(vm, enc);
+    bool all_print = korb_enc_ascii_compat_idx(vm, enc);
+    for (uint32_t i = 0; all_print && i < len; ) {
+        uint32_t cp = 0;
+        const uint32_t n = korb_enc_inspect_char(vm, enc, unicode, p + i, len - i, &cp);
+        if (n == 0 || cp < 0x20 || cp == 0x7f || (cp >= 0x80 && !unicode)) all_print = false;
+        i += n;
+    }
+    if (all_print) fwrite(bytes, 1, len, fp);
+    else korb_fprint_str_escape(vm, fp, bytes, len, enc);
 }
 
 /* An element's #inspect result as rb_inspect hands it on: verbatim when the output
