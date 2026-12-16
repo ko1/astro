@@ -130,13 +130,18 @@ static korb_value korb_gen_thread_id(const struct korb_vm *const vm) {   /* the 
 static korb_value korb_gen_fiber_id(const struct korb_vm *const vm) {   /* the fiber a drive runs in (0 = the thread's own stack) */
     return LONG2FIX((korb_sword_t)((uintptr_t)vm->running_fiber >> 3));
 }
+static bool korb_gen_ops_have(CTX *c, korb_value ops, const char *name);
+static const char *korb_lazy_canon(const char *const op);
 static RESULT korb_gen_bound_raise_n(CTX *c, korb_value *slots, const bool past) {
     /* the value came from another thread (`Thread.new { yield v }` under first): CRuby's break across threads */
     const KorbArray *const tup = VAL2ARY(slots[1]);
     if (tup->len > 5 && korb_ary_ptr(tup)[5] != korb_gen_thread_id(c->vm))
         return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* CRuby's rb_iter_break from another thread */
-    if (tup->len > 8 && korb_ary_ptr(tup)[6] == KORB_TRUE && korb_ary_ptr(tup)[8] != korb_gen_fiber_id(c->vm))
-        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* the drive waits in another fiber */
+    if (tup->len > 8 && korb_ary_ptr(tup)[6] == LONG2FIX(1)) return RESULT_OK(KORB_NIL);   /* stopped once from another fiber: CRuby's counter is past its count, the drive goes on */
+    if (tup->len > 8 && korb_ary_ptr(tup)[6] == KORB_TRUE && korb_ary_ptr(tup)[8] != korb_gen_fiber_id(c->vm)) {   /* the drive waits in another fiber */
+        ARO_STORE(c, korb_ary_owner(VAL2ARY(slots[1])), &korb_ary_ptr(VAL2ARY(slots[1]))[6], LONG2FIX(1));   /* [6]: running, already stopped */
+        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");
+    }
     if (tup->len > 7 && korb_ary_ptr(tup)[6] == KORB_FALSE) {   /* the drive has returned: nobody would catch the throw */
         if (past && korb_ary_ptr(tup)[7] == KORB_FALSE) return RESULT_OK(KORB_NIL);   /* CRuby's take_i past its count: no break */
         return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");
@@ -232,7 +237,12 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     if (keep) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[2]));
     /* bounded: stop on a take/take_while bound, or once `limit` values collected
      * (a throw that korb_enum_gen_run catches). */
-    if (term) return korb_gen_bound_raise(c, slots);
+    if (term) {   /* a lazy take is LAZY_MEMO_SET_BREAK in CRuby: a Yielder kept past the drive returns itself, no LocalJumpError (take_while's block breaks) */
+        const KorbArray *const tup = VAL2ARY(slots[1]);
+        const bool done = tup->len > 7 && korb_ary_ptr(tup)[6] == KORB_FALSE;   /* only a finished drive looks at the ops */
+        const RESULT br = korb_gen_bound_raise_n(c, slots, done && !korb_gen_ops_have(c, ops, "take_while"));
+        if (br.state != KORB_NORMAL) return br;
+    }
     if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv)) {
         const RESULT br = korb_gen_bound_raise_n(c, slots, VAL2ARY(slots[0])->len > (uint32_t)FIX2LONG(limv));
         if (br.state != KORB_NORMAL) return br;
@@ -291,6 +301,14 @@ static RESULT korb_enum_gen_new(CTX *c, korb_value *slots, korb_value proc, korb
 /* Run the generator proc, collecting up to `limit` values (limit < 0 = unbounded,
  * finite only).  Returns the collector Array. */
 /* the op a chained alias runs as (the alias itself is kept for #inspect) */
+static bool korb_gen_ops_have(CTX *const c, const korb_value ops, const char *const name) {   /* a lazy chain has the op (late, cold) */
+    if (!KORB_ARRAY_P(ops)) return false;
+    for (uint32_t i = 0; i < VAL2ARY(ops)->len; i++) {
+        const KorbArray *const pair = VAL2ARY(korb_ary_ptr(VAL2ARY(ops))[i]);
+        if (!strcmp(korb_lazy_canon(korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pair)[0]))), name)) return true;
+    }
+    return false;
+}
 static const char *korb_lazy_canon(const char *const op) {
     if (!strcmp(op, "collect")) return "map";
     if (!strcmp(op, "filter") || !strcmp(op, "find_all")) return "select";
