@@ -4157,7 +4157,12 @@ static RESULT korb_m_exc_message(CTX *c, korb_value *slots, korb_ref self, korb_
     const KorbException *e = VAL2EXC(KORB_REF_GET(self));
     if (e->msg != KORB_NIL) {
         if (KORB_STRING_P(e->msg)) return RESULT_OK(e->msg);
-        slots[0] = e->msg;                                /* non-String message → #to_s it */
+        slots[0] = e->msg;                                /* non-String message → rb_String: #to_str, else #to_s */
+        if (KORB_OBJECT_P(slots[0]) && korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
+            RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL) || KORB_STRING_P(r.value)) return r;
+            if (r.value != KORB_NIL) return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "String", "to_str");
+        }
         return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
     }
     /* no explicit message → the class name (exc_class for an abstract/user class,
