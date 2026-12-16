@@ -74,6 +74,8 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
         return korb_aseq_generic(c, slots, self, "__generic_to_a", 0, KORB_NIL);   /* begin + i*step, in Ruby */
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
+    if (UNLIKELY(!use_float && (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))))
+        return korb_aseq_generic(c, slots, self, "__u_to_a", 0, KORB_NIL);   /* Enumerable#to_a over each: the operands' own operators */
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0;
@@ -121,6 +123,10 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     double bd, ld, sd;
     if (!korb_num_to_d(beginv, &bd) || !korb_num_to_d(stepv, &sd) || (limv != KORB_NIL && !korb_num_to_d(limv, &ld))) {
+        if (UNLIKELY(korb_aseq_user_p(beginv) || korb_aseq_user_p(stepv) || korb_aseq_user_p(limv))) {   /* arith_seq_size: NUM2DBL for a Float sequence, else rb_int_* with coerce */
+            if (KORB_FLOAT_P(beginv) || KORB_FLOAT_P(stepv) || KORB_FLOAT_P(limv)) return korb_aseq_notfloat(c, slots, beginv, limv, stepv);
+            return korb_aseq_generic(c, slots, self, "__u_size", 0, KORB_NIL);
+        }
         if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv))
             return korb_aseq_generic(c, slots, self, "__generic_size", 0, KORB_NIL);
         return RESULT_OK(KORB_NIL);                                            /* non-numeric (e.g. String range) */

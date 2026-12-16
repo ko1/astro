@@ -1137,6 +1137,29 @@ class Enumerator::ArithmeticSequence
     __u_each { |v| out << v; break if out.size >= n }
     out
   end
+  def __u_to_a
+    out = []
+    __u_each { |v| out << v }
+    out
+  end
+  # rb_int_plus / rb_int_minus / rb_int_mul / rb_int_idiv: an Integer left side computes, any other goes through y.coerce(x)
+  private def __u_int_op(x, y, op)
+    return x.__send__(op, y) if Integer === x
+    ary = y.coerce(x)
+    raise TypeError, "coerce must return [x, y]" unless Array === ary && ary.size == 2
+    ary[0].__send__(op, ary[1])
+  end
+  # arith_seq_size for a user-defined Numeric operand (no Float)
+  def __u_size
+    b, e, s = self.begin, self.end, step
+    return Float::INFINITY if e.nil?
+    s = Kernel.__to_int(s) unless Numeric === s
+    return Float::INFINITY if s == 0
+    len_1 = __u_int_op(__u_int_op(e, b, :-), s, :div)
+    return 0 if len_1 < 0
+    last = __u_int_op(b, __u_int_op(s, len_1, :*), :+)
+    (exclude_end? && last == e) ? len_1 : __u_int_op(len_1, 1, :+)
+  end
   def __generic_first(n = nil)
     b, e, s = __generic_parts
     out = []
