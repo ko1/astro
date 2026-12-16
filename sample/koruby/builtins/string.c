@@ -5663,16 +5663,11 @@ static RESULT korb_m_str_upto(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const bool excl = KORB_SLICE_LEN(a) >= 2 && KORB_TRUTHY(KORB_SLICE_GET(a, 1));
     slots[0] = KORB_REF_GET(self);          /* cur (rooted) */
     slots[1] = KORB_SLICE_GET(a, 0);        /* end (rooted) */
-    if (!KORB_STRING_P(slots[1])) {          /* coerce end via #to_str */
-        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (KORB_OBJECT_P(slots[1]) && korb_responds_to_coerce(c, slots + 2, slots[1], to_str)) {
-            RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
-            slots[1] = sr.value;
-            slots[0] = KORB_REF_GET(self);  /* re-read after dispatch */
-        }
-        if (!KORB_STRING_P(slots[1]))
+    if (!KORB_STRING_P(slots[1])) {          /* StringValue(end): #to_str; a nil or other non-String answer is korb_raise_conv_mismatch */
+        const RESULT cr = korb_coerce_to_str(c, slots + 2, &slots[1]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        slots[0] = KORB_REF_GET(self);  /* re-read after dispatch */
+        if (cr.value != KORB_TRUE)
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }
     uint32_t ce;

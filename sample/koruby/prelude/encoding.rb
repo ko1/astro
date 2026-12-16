@@ -303,7 +303,12 @@ class Encoding
     # a TypeError, not a name.
     n = if name.is_a?(Encoding) then name.name
         elsif name.is_a?(String) then name
-        elsif name.respond_to?(:to_str) then String.try_convert(name) || name.to_str
+        elsif name.respond_to?(:to_str)
+          String.try_convert(name) || begin
+            r = name.to_str
+            raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
+            r
+          end
         else raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"
         end
     raise ArgumentError, "invalid encoding name (non ASCII)" unless n.encoding.ascii_compatible?

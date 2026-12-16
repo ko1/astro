@@ -2,6 +2,14 @@
 module Kernel
   # how a TypeError names a value (type_err_cname): nil / true / false by value, else its class
   def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : v.class
+  # StringValue: #to_str once; none is "no implicit conversion", a non-String answer (nil too) "can't convert X into String (X#to_str gives Y)"
+  def self.__string_value(v)
+    return v if String === v
+    raise TypeError, "no implicit conversion of #{__cname(v)} into String" unless v.respond_to?(:to_str)
+    r = v.to_str
+    raise TypeError, "can't convert #{__cname(v)} into String (#{__cname(v)}#to_str gives #{__cname(r)})" unless String === r
+    r
+  end
   # rb_to_int / NUM2LONG: #to_int once; no #to_int is a TypeError (not a NoMethodError), a non-Integer result a TypeError
   def self.__to_int(v)
     return v if Integer === v
