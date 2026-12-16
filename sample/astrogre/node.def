@@ -1212,7 +1212,9 @@ NODE_DEF
 node_re_grapheme(CTX * restrict c, NODE * restrict n, NODE *next)
 {
     if (c->pos >= c->str_len) return MR_FAIL;
-    const size_t end = agre_grapheme_end(c->str, c->str_len, c->pos);
+    /* a non-Unicode subject (binary / US-ASCII): CRLF or one byte, as Onigmo's \X there */
+    const size_t end = c->encoding == AGRE_ENC_UTF8 ? agre_grapheme_end(c->str, c->str_len, c->pos)
+        : (c->str[c->pos] == '\r' && c->pos + 1 < c->str_len && c->str[c->pos + 1] == '\n') ? c->pos + 2 : c->pos + 1;
     const size_t adv = end - c->pos;
     c->pos = end;
     const VALUE r = EVAL_ARG(c, next);

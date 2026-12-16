@@ -1217,6 +1217,21 @@ static int korb_casecmp_fold_mode(CTX *c, korb_value a, korb_value b) {
     uint32_t out;
     return (korb_str_enc_combine(c->vm, a, b, &out) && out == KORB_ENC_UTF8) ? 2 : 1;
 }
+/* Latin-1 & co. and UTF-16/32 fold in their own repertoire (CRuby: downcase(:fold) of both, then eql?),
+ * which korb_case_transform_buf (UTF-8 or ASCII only) cannot read. */
+static bool korb_casecmp_xform_p(CTX *c, korb_value v) {
+    const uint32_t e = KORB_STR_ENC(v);
+    if (e == KORB_ENC_UTF8 || e == KORB_ENC_BINARY || e == KORB_ENC_USASCII) return false;
+    if (!korb_enc_ascii_compat_idx(c->vm, e)) return true;       /* UTF-16/32: ASCII text is not ASCII bytes */
+    return KORB_ENC_SB(c->vm, e) && !korb_str_bytes_ascii(v);
+}
+static RESULT korb_casecmp_fold_eq(CTX *c, korb_value *slots, korb_value a, korb_value b) {
+    slots[0] = a; slots[1] = b;
+    slots[2] = UNWRAP(korb_str_transform(c, slots + 4, KORB_REF_AT(&slots[0]), 1, 2));
+    slots[3] = UNWRAP(korb_str_transform(c, slots + 4, KORB_REF_AT(&slots[1]), 1, 2));
+    const KorbString *const fa = VAL2STR(slots[2]), *const fb = VAL2STR(slots[3]);
+    return RESULT_OK(fa->len == fb->len && memcmp(korb_str_ptr(fa), korb_str_ptr(fb), fa->len) == 0 ? KORB_TRUE : KORB_FALSE);
+}
 static RESULT korb_m_str_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     RESULT err = RESULT_OK(KORB_NIL);
@@ -1242,18 +1257,8 @@ static RESULT korb_m_str_casecmp_p(CTX *c, korb_value *slots, korb_ref self, kor
     const int mode = korb_casecmp_fold_mode(c, KORB_REF_GET(self), o);
     if (UNLIKELY(mode == 2 && (korb_str_case_invalid(c, KORB_REF_GET(self)) || korb_str_case_invalid(c, o))))   /* folding reads every character */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "input string invalid");
-    {   /* Latin-1 & co. fold in their own repertoire: compare the two downcase(:fold) forms */
-        const uint32_t e1 = KORB_STR_ENC(KORB_REF_GET(self)), e2 = KORB_STR_ENC(o);
-        const bool sb1 = KORB_ENC_SB(c->vm, e1) && e1 != KORB_ENC_BINARY && e1 != KORB_ENC_USASCII && !korb_str_bytes_ascii(KORB_REF_GET(self));
-        const bool sb2 = KORB_ENC_SB(c->vm, e2) && e2 != KORB_ENC_BINARY && e2 != KORB_ENC_USASCII && !korb_str_bytes_ascii(o);
-        if (UNLIKELY(sb1 || sb2)) {
-            slots[0] = o;
-            slots[1] = UNWRAP(korb_str_transform(c, slots + 2, self, 1, 2));
-            slots[2] = UNWRAP(korb_str_transform(c, slots + 3, KORB_REF_AT(&slots[0]), 1, 2));
-            const KorbString *const fa = VAL2STR(slots[1]), *const fb = VAL2STR(slots[2]);
-            return RESULT_OK(fa->len == fb->len && memcmp(korb_str_ptr(fa), korb_str_ptr(fb), fa->len) == 0 ? KORB_TRUE : KORB_FALSE);
-        }
-    }
+    if (UNLIKELY(korb_casecmp_xform_p(c, KORB_REF_GET(self)) || korb_casecmp_xform_p(c, o)))
+        return korb_casecmp_fold_eq(c, slots, KORB_REF_GET(self), o);
     const KorbString *s = VAL2STR(KORB_REF_GET(self)), *t = VAL2STR(o);
     char *fa, *fb; uint32_t la, lb;
     korb_case_transform_buf(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), korb_str_ptr(s), s->len, 1, mode, &fa, &la);
@@ -2205,6 +2210,8 @@ static RESULT korb_m_sym_casecmp_p(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = korb_fstr_get(c, slots + 1, korb_sym_name(c->vm, ia), c->vm->sym_lens[ia], c->vm->sym_encs[ia]);
     slots[1] = korb_fstr_get(c, slots + 2, korb_sym_name(c->vm, ib), c->vm->sym_lens[ib], c->vm->sym_encs[ib]);
     if (!korb_casecmp_compatible(c, slots[0], slots[1])) return RESULT_OK(KORB_NIL);
+    if (UNLIKELY(korb_casecmp_xform_p(c, slots[0]) || korb_casecmp_xform_p(c, slots[1])))
+        return korb_casecmp_fold_eq(c, slots + 2, slots[0], slots[1]);
     const int mode = korb_casecmp_fold_mode(c, slots[0], slots[1]);
     const KorbString *s = VAL2STR(slots[0]), *t = VAL2STR(slots[1]);
     char *fa, *fb; uint32_t la, lb;

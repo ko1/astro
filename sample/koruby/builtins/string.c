@@ -786,7 +786,8 @@ static bool korb_case_transform_buf(const struct korb_vm *vm, uint32_t enc,
                 const unsigned char m0 = (unsigned char)multi[0];
                 const uint32_t flen = m0 < 0x80 ? 1u : m0 >= 0xF0 ? 4u : m0 >= 0xE0 ? 3u : 2u;
                 memcpy(dst + w, multi, flen); w += flen;
-                korb_case_transform_buf(vm, KORB_ENC_UTF8, multi + flen, ml - flen, 1, mode, &tail, &tlen);
+                /* mode 0: the tail comes from the special-casing table, so :turkic does not touch it ("ﬃ" → "Ffi", not "Ffı") */
+                korb_case_transform_buf(vm, KORB_ENC_UTF8, multi + flen, ml - flen, 1, 0, &tail, &tlen);
                 memcpy(dst + w, tail, tlen); w += tlen;
                 free(tail);
             } else {
