@@ -886,17 +886,14 @@ static RESULT korb_time_float_comp(CTX *c, korb_value *slots, const double d, ko
     return RESULT_OK(KORB_NIL);
 }
 /* dst_hint: -1 none, else the isdst a repeated wall-clock hour resolves to */
-static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, korb_slice a, bool utc, int dst_hint) {
-    korb_sword_t comp[6] = { 1970, 1, 1, 0, 0, 0 };
-    __int128 year = 0; bool year_wide = false;           /* a Bignum year (comp[0] unused then) */
-    double subsec = 0.0;                                     /* fractional seconds (Float/Rational sec arg) */
-    long exact_ns = -1; int64_t srn = 0, srd = 1;            /* …exactly, when it converts (below one ns in srn/srd) */
-    const korb_sword_t defs = (korb_sword_t)KORB_SLICE_LEN(a);
-    /* The 10-argument form is C's struct tm order (sec, min, hour, mday, month,
-     * year, wday, yday, isdst, tz) — the last four are ignored, like CRuby. */
-    const bool cstyle = (defs == 10);
+/* The year..sec components as Time.utc / Time.new read them (#to_int, String, Float, Rational seconds), shared by
+ * the plain and the `in:` / positional-zone paths.  slots[0] is the caller's (a rooted class); `defs` = argument count. */
+static RESULT korb_time_read_parts(CTX *c, korb_value *slots, const korb_slice a, const korb_sword_t defs, const bool cstyle,
+                                   korb_sword_t *const comp, __int128 *const yearp, bool *const year_widep, double *const subsecp,
+                                   long *const exact_nsp, int64_t *const srnp, int64_t *const srdp) {
     static const uint32_t cidx[6] = { 5, 4, 3, 2, 1, 0 };
-    slots[0] = cls;                                          /* root cls across #to_int/#to_str dispatch */
+    __int128 year = *yearp; bool year_wide = *year_widep; double subsec = *subsecp;
+    long exact_ns = *exact_nsp; int64_t srn = *srnp, srd = *srdp;
     for (korb_sword_t i = 0; i < 6 && i < defs; i++) {
         korb_value cv = KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i);
         if (i == 5 && KORB_OBJECT_P(cv) && korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_r", 4))) {
@@ -962,6 +959,21 @@ static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, ko
             CHECK(korb_time_str_comp(c, slots + 1, cv, i == 1, &comp[i]));
         }
     }
+    *yearp = year; *year_widep = year_wide; *subsecp = subsec; *exact_nsp = exact_ns; *srnp = srn; *srdp = srd;
+    return RESULT_OK(KORB_NIL);
+}
+
+static RESULT korb_time_from_parts(CTX *c, korb_value *slots, korb_value cls, korb_slice a, bool utc, int dst_hint) {
+    korb_sword_t comp[6] = { 1970, 1, 1, 0, 0, 0 };
+    __int128 year = 0; bool year_wide = false;           /* a Bignum year (comp[0] unused then) */
+    double subsec = 0.0;                                     /* fractional seconds (Float/Rational sec arg) */
+    long exact_ns = -1; int64_t srn = 0, srd = 1;            /* …exactly, when it converts (below one ns in srn/srd) */
+    const korb_sword_t defs = (korb_sword_t)KORB_SLICE_LEN(a);
+    /* The 10-argument form is C's struct tm order (sec, min, hour, mday, month,
+     * year, wday, yday, isdst, tz) — the last four are ignored, like CRuby. */
+    const bool cstyle = (defs == 10);
+    slots[0] = cls;                                          /* root cls across #to_int/#to_str dispatch */
+    CHECK(korb_time_read_parts(c, slots, a, defs, cstyle, comp, &year, &year_wide, &subsec, &exact_ns, &srn, &srd));
     if (defs >= 7 && !cstyle) {                              /* Time.utc/local 7th arg = microseconds */
         korb_value uv = KORB_SLICE_GET(a, 6);
         if (UNLIKELY(KORB_STRING_P(uv))) {                   /* obj2subsecx: a String is a decimal Integer */
@@ -1221,24 +1233,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
         __int128 year = 0; bool year_wide = false;
         double subsec = 0.0;                                 /* Float / Rational seconds keep their fraction */
         long exact_ns = -1; int64_t srn = 0, srd = 1;
-        for (uint32_t i = 0; i < 6 && i < n; i++) {
-            const korb_value cv = KORB_SLICE_GET(a, i);
-            if (FIXNUM_P(cv)) comp[i] = FIX2LONG(cv);
-            else if (i == 0 && KORB_BIGNUM_P(cv)) {
-                if (!korb_int_to_i128(cv, &year)) return korb_raise(c, slots, KORB_E_RANGE, 0, "year too big");
-                year_wide = true;
-            }
-            else if (i == 5 && (KORB_FLOAT_P(cv) || KORB_RATIONAL_P(cv))) {
-                __int128 tt; int64_t xn, xd;
-            if (korb_exact_ns(cv, 1000000000, &tt, &xn, &xd) && tt >= 0 && tt < (__int128)61 * 1000000000) {
-                comp[5] = (korb_sword_t)(tt / 1000000000); exact_ns = (long)(tt % 1000000000); srn = xn; srd = xd;
-            } else { double sv = 0; if (korb_num_to_d(cv, &sv)) { comp[5] = (korb_sword_t)sv; subsec = sv - (double)comp[5]; } }
-            }
-            else if (KORB_FLOAT_P(cv)) comp[i] = (korb_sword_t)korb_float_val(cv);
-            else if (KORB_STRING_P(cv)) {                    /* "1979" / "may": as the plain path parses them */
-                CHECK(korb_time_str_comp(c, slots + 8, cv, i == 1, &comp[i]));
-            }
-        }
+        CHECK(korb_time_read_parts(c, slots, a, (korb_sword_t)n, false, comp, &year, &year_wide, &subsec, &exact_ns, &srn, &srd));
         CHECK(korb_time_validate(c, slots, comp));
         if (!year_wide) year = comp[0];
         /* the components are wall clock in the given zone: `wall` is them read as

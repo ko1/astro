@@ -1382,6 +1382,7 @@ static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_s
     const korb_value o = korb_meth_owner_raw(c, m);
     const korb_value ro = korb_reflect_owner(c, o, m->mid);
     if (ro != KORB_NIL) return RESULT_OK(ro);
+    if (m->from_super) return RESULT_OK(o);                         /* super_method states its (possibly virtual) owner itself */
     const korb_value uo = korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), o, m->mid);
     return RESULT_OK(uo != KORB_NIL ? uo : o);
 }
@@ -1426,6 +1427,36 @@ static bool korb_class_owns_method(const KorbClass *mk, uint32_t mid, const stru
     }
     return false;
 }
+/* Index in mro of the first class strictly between lo and hi that CRuby defines `mid` on itself (korb_reflect_own_tab) while
+ * koruby only inherits it: a step of the CRuby super chain koruby's table has no entry for, else -1. */
+static int korb_reflect_virt_between(struct korb_vm *const vm, const korb_value *const mro, const int lo, const int hi, const uint32_t mid) {
+    const char *const mn = korb_sym_name(vm, mid);
+    for (int j = lo + 1; j < hi; j++) {
+        if (!KORB_CLASS_P(mro[j]) || VAL2CLASS(mro[j])->name_sym == 0) continue;
+        const char *const kn = korb_sym_name(vm, VAL2CLASS(mro[j])->name_sym);
+        for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++)
+            if (strcmp(korb_reflect_own_tab[i].mid, mn) == 0 && strcmp(korb_reflect_own_tab[i].klass, kn) == 0 &&
+                korb_const_get(vm, korb_intern(vm, kn, strlen(kn))) == mro[j]) return j;
+    }
+    return -1;
+}
+/* A super_method result whose owner `vcls` is CRuby's (virtual) one and whose body is `def`'s own method: Array#freeze above is
+ * Kernel#freeze here.  pos is the 1-based place in the receiver's MRO. */
+static RESULT korb_super_virtual_make(CTX *c, korb_value *slots, const korb_value vcls, const korb_value start, const korb_value def,
+                                      const korb_value recv, const bool unbound, const uint32_t mid, const int pos) {
+    slots[0] = vcls;
+    slots[1] = start;
+    slots[2] = def;
+    RESULT r = unbound ? korb_unbound_new(c, slots + 3, slots[1], mid) : korb_method_new(c, slots + 3, recv, mid);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);
+    VAL2METH(r.value)->from_super = 1;
+    VAL2METH(r.value)->mro_pos = (uint16_t)pos;
+    struct korb_method *const sm = korb_class_own_method(slots[2], mid);
+    if (LIKELY(sm != NULL)) { VAL2METH(r.value)->entry = sm; sm->pinned = 1; }
+    else korb_meth_pin(c, r.value);
+    return r;
+}
 /* Method#super_method → a Method for the definition above this one in the
  * receiver's MRO (fixed super-owner), or nil if there's no super. */
 static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd (korb_runtime.c) */
@@ -1458,6 +1489,22 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
             bool seen = false;
             for (int i = 0; i < n && !seen; i++) seen = mro[i] == tail;
             if (!seen && KORB_CLASS_P(tail)) n += korb_linearize_mro(tail, mro + n, KORB_MRO_MAX - n);
+        }
+    }
+    {   /* a table-owned (virtual) owner: step through CRuby's own-method chain, then on to the real definition */
+        const korb_value raw = korb_meth_owner_raw(c, m);
+        const korb_value vo = m->from_super ? m->owner : korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), raw, m->mid);
+        if (KORB_CLASS_P(vo) && vo != cur_owner && km != NULL) {
+            int jv = -1, d = -1;
+            for (int i = 0; i < n; i++) {
+                if (jv < 0 && mro[i] == vo) jv = i;
+                if (d < 0 && mro[i] == cur_owner) d = i;
+            }
+            if (jv >= 0 && d > jv && (!m->from_super || korb_reflect_virt_between(c->vm, mro, jv - 1, jv + 1, mid) == jv)) {
+                const int vj = korb_reflect_virt_between(c->vm, mro, jv, d, mid);
+                if (vj >= 0) return korb_super_virtual_make(c, slots, mro[vj], start, cur_owner, recv, unbound, mid, vj + 1);
+                return korb_super_virtual_make(c, slots, cur_owner, start, cur_owner, recv, unbound, mid, d + 1);
+            }
         }
     }
     int di = -1;
@@ -1495,6 +1542,9 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
             return r;
         }
         if (!korb_class_owns_method(VAL2CLASS(mro[i]), mid, NULL)) continue;
+        {   const int vj = korb_reflect_virt_between(c->vm, mro, di, i, mid);   /* CRuby has a class between that koruby lacks */
+            if (vj >= 0) return korb_super_virtual_make(c, slots, mro[vj], start, mro[i], recv, unbound, mid, vj + 1);
+        }
         slots[0] = mro[i];                                          /* root super-owner across the alloc */
         slots[1] = start;                                           /* the class whose MRO the chain walks */
         /* Keep the ORIGINAL class as the unbound recv: it is what the next

@@ -22473,8 +22473,11 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         else if (km != NULL && km->orig_mid && km->orig_mid != km->mid && KORB_CLASS_P(km->super_owner))
             def_cls = km->super_owner;                            /* an alias: where the aliased body was defined */
         if (m->default_new) { km = NULL; def_cls = korb_default_new_owner(c->vm, m); }   /* Class#new, or the core class's singleton `new` */
+        if (m->from_super && m->entry != NULL && KORB_CLASS_P(m->owner) && m->owner != m->entry->owner &&
+            korb_reflect_virt_between(c->vm, &m->owner, -1, 1, m->mid) == 0)
+            def_cls = m->owner;                                   /* super_method's CRuby-only step (Array#freeze above is Kernel#freeze) */
         { const korb_value ro = korb_reflect_owner(c, def_cls, m->mid);   /* Integer(Comparable)#clamp */
-          const korb_value uo = ro != KORB_NIL ? ro : korb_reflect_own_owner(c->vm, start, def_cls, m->mid);   /* Array#freeze (koruby: Kernel's) */
+          const korb_value uo = ro != KORB_NIL ? ro : m->from_super ? KORB_NIL : korb_reflect_own_owner(c->vm, start, def_cls, m->mid);   /* Array#freeze (koruby: Kernel's) */
           if (uo != KORB_NIL) def_cls = uo; }
         fprintf(fp, "#<%s: ", m->unbound ? "UnboundMethod" : "Method");
         const char *sharp = "#";
