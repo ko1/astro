@@ -294,11 +294,12 @@ korb_fiber_sweep(CTX *c)
 
 static struct korb_thread *korb_thread_boot(CTX *c);   /* fwd (thread.c, included later) */
 
+static RESULT korb_fiber_fill(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd */
+
+/* the pool limit: GC for the stacks of unreachable suspended fibers, else FiberError */
 static RESULT
-korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
+korb_fiber_pool_check(CTX *c, korb_value *slots)
 {
-    if (UNLIKELY(block == NULL))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(vm->fiber_pool_max == UINT32_MAX)) {
         const char *const e = getenv("RUBY_SHARED_FIBER_POOL_MAXIMUM_COUNT");
@@ -313,12 +314,32 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
         if (vm->fiber_stacks_live >= vm->fiber_pool_max)
             return korb_raise_fiber_error(c, slots, "can't allocate fiber stack: the fiber pool is at its maximum count");
     }
+    return RESULT_OK(KORB_NIL);
+}
+
+static RESULT
+korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    if (UNLIKELY(block == NULL))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
+    CHECK(korb_fiber_pool_check(c, slots));
     slots[0] = 0;   /* below the cells used here: the allocs publish it too */
     /* the block as a Proc: that closes the creating frame's env, which the fiber
      * may outlive (graphql's Dataloader resumes fibers after spawn_fiber returned) */
     if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(captured_self);   /* &blk: already a Proc */
     else slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
-    KorbFiber *fb = korb_alloc(c, slots + 2, sizeof(KorbFiber), KORB_OBJ_FIBER);   /* no GC below */
+    KorbFiber *const fb0 = korb_alloc(c, slots + 2, sizeof(KorbFiber), KORB_OBJ_FIBER);
+    fb0->rep = NULL;
+    slots[0] = (korb_value)fb0;
+    return korb_fiber_fill(c, slots, block, def_env, captured_self);
+}
+
+/* Give the uninitialized Fiber in slots[0] its rep, running `block` (slots[1] = the block as a Proc, built by the caller). */
+static RESULT
+korb_fiber_fill(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    struct korb_vm *const vm = c->vm;
+    KorbFiber *const fb = VAL2FIBER(slots[0]);   /* no GC below */
     KorbFiberRep *rep = calloc(1, sizeof(KorbFiberRep));
     if (!rep) { fprintf(stderr, "koruby: oom (fiber rep)\n"); abort(); }
     fb->rep = rep;
@@ -762,27 +783,42 @@ static RESULT korb_m_fiber_storage(CTX *c, korb_value *slots, korb_ref self, kor
                           "Fiber storage can only be accessed from the Fiber it belongs to");
     return korb_fiber_storage_of(c, slots, rep, false);
 }
-/* Fiber#initialize(blocking:, storage:): reached by a subclass's `super(**k, &b)`; Fiber.new already built the fiber, so only storage: is applied */
-static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* Fiber#initialize(blocking:, storage:) { }: on a Fiber.allocate'd (rep NULL) fiber it builds the fiber; a subclass's `super(**k, &b)` reaches
+ * it after Fiber.new built the fiber (the first call then only applies the keywords); any later call is "cannot initialize twice" (CRuby's order:
+ * keywords, block, twice) */
+static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     uint32_t n = KORB_SLICE_LEN(a);
     korb_value sv = KORB_NIL;
-    bool has_sv = false;
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+    bool has_sv = false, blocking = false;
+    const KorbFiberRep *const rep0 = VAL2FIBER(KORB_REF_GET(self))->rep;
+    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {   /* positional arguments are ignored (CRuby) */
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         for (uint32_t k = 0; k < kh->len; k++) {
             const korb_value kk = korb_hash_pairs(kh)[2 * k];
             if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) { sv = korb_hash_pairs(kh)[2 * k + 1]; has_sv = true; }
-            else if (kk != ID2SYM(korb_intern_lit(c->vm, "blocking", 8)))
+            else if (kk == ID2SYM(korb_intern_lit(c->vm, "blocking", 8))) blocking = KORB_TRUTHY(korb_hash_pairs(kh)[2 * k + 1]);
+            else
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", SYMBOL_P(kk) ? KORB_INSPECT_TMP(c, kk) : korb_type_name(kk));
         }
-        n--;
     }
-    if (UNLIKELY(n > 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+    if (has_sv) CHECK(korb_fiber_check_storage(c, slots, sv));
+    if (UNLIKELY(block == NULL && (rep0 == NULL || rep0->init_done)))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
+    if (UNLIKELY(rep0 != NULL && rep0->init_done)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "cannot initialize twice");
+    if (rep0 == NULL) {
+        CHECK(korb_fiber_pool_check(c, slots));
+        slots[0] = KORB_REF_GET(self);
+        if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(cself);
+        else slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(cself), 0));
+        CHECK(korb_fiber_fill(c, slots, block, def_env, cself));
+    }
+    VAL2FIBER(KORB_REF_GET(self))->rep->init_done = 1;
+    if (blocking) VAL2FIBER(KORB_REF_GET(self))->rep->blocking = 1;
     if (has_sv) {
         slots[1] = sv;
         CHECK(korb_fiber_apply_storage(c, slots + 1, KORB_REF_GET(self), sv));
     }
-    return RESULT_OK(KORB_NIL);
+    return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_fiber_storage_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value h = KORB_SLICE_GET(a, 0);
