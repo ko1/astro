@@ -6134,6 +6134,19 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "initialize", korb_m_struct_initialize, -1);
 }
 
+static bool korb_struct_ident_ch(const unsigned char ch) { return ch == '_' || ch >= 0x80 || isalnum(ch); }
+/* p[0, n] + "=" is an attrset id (rb_is_attrset_id): a local / const / ivar / cvar / gvar name, or a
+ * method name ending in ? or !.  `x==` / `x<=` / `1a=` / `[]=` are not (Struct.new accepts them). */
+static bool korb_struct_attrset_name_p(const char *const p, size_t n) {
+    size_t i = 0;
+    if (n && (p[n - 1] == '?' || p[n - 1] == '!')) n--;
+    if (i < n && p[i] == '$') i++;
+    else if (i < n && p[i] == '@') { i++; if (i < n && p[i] == '@') i++; }
+    if (i >= n || isdigit((unsigned char)p[i]) || !korb_struct_ident_ch((unsigned char)p[i])) return false;
+    for (; i < n; i++) if (!korb_struct_ident_ch((unsigned char)p[i])) return false;
+    return true;
+}
+
 /* `base` = the class .new was called on (Struct itself, or a Struct subclass
  * used as a factory like `class Apple < Struct`).  The new struct class is a
  * subclass of `base` and, when named, a constant under `base`. */
@@ -6223,7 +6236,7 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
             for (size_t k = 0; k < sizeof ops / sizeof ops[0]; k++)   /* rb_id_attrset: [] / []= are the only operators it maps */
                 if (strcmp(mn, ops[k]) == 0)
                     return korb_raise(c, slots, KORB_E_NAME, 0, "cannot make operator ID :%s attrset", mn);
-            if (ml > 1 && mn[ml - 1] == '=' && strcmp(mn, "[]=") != 0)
+            if (ml > 1 && mn[ml - 1] == '=' && korb_struct_attrset_name_p(mn, ml - 1))
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid struct member: %s", mn);   /* an attrset id (CRuby) */
         }
         {   /* duplicate member → ArgumentError */
@@ -9542,9 +9555,10 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     }
     if (ssing != KORB_NIL) CHECK(korb_singleton_copy(c, slots + 2, slots[1], ssing));
     korb_caches_flush(vm);
-    /* CRuby fires the copy's method_added for every copied method: the singleton's first, then the instance methods' */
+    /* CRuby fires the copy's method_added for every copied method: the singleton's first (a Class only:
+     * a Module's singleton methods fire nothing), then the instance methods' */
     slots[2] = ssing;
-    if (ssing != KORB_NIL)
+    if (ssing != KORB_NIL && !VAL2CLASS(slots[0])->is_module)
         for (uint32_t i = 0; i < VAL2CLASS(slots[2])->method_cnt; i++)
             CHECK(korb_fire_method_added(c, slots + 3, slots[1], VAL2CLASS(slots[2])->methods[i]->mid));
     for (uint32_t i = 0; i < n && i < VAL2CLASS(slots[0])->method_cnt; i++)

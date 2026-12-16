@@ -211,13 +211,20 @@ class Enumerator
     size = opts.key?(:size) ? opts.delete(:size) : Float::INFINITY
     raise ArgumentError, "unknown keyword#{'s' if opts.size > 1}: #{opts.keys.map(&:inspect).join(', ')}" unless opts.empty?
     Enumerator.new(size) do |y|
-      begin   # CRuby rescues StopIteration around the whole body, including the first block.call
-        cur = args.empty? ? block.call(nil) : args[0]
-        loop do
-          y << cur
-          cur = block.call(cur)
+      if args.empty?
+        # CRuby rescues StopIteration around the first block.call too; `y <<` stays outside the rescue
+        # because a first(n) / take bound is a StopIteration here (gen_bound) that only `loop` lets through
+        begin
+          cur = block.call(nil)
+        rescue StopIteration
+          next
         end
-      rescue StopIteration
+      else
+        cur = args[0]
+      end
+      loop do
+        y << cur
+        cur = block.call(cur)
       end
     end
   end

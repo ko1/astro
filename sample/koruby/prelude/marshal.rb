@@ -467,7 +467,7 @@ module Marshal
   # round trip).  Dumping it would also make an ordinary NoMethodError
   # undumpable whenever the receiver is, say, a File -- rspec-support's
   # `in_sub_process` marshals exceptions back over a pipe.
-  EXC_SKIP_IVARS__ = [:@__receiver, :@__has_recv, :@__priv_call].freeze
+  EXC_SKIP_IVARS__ = [:@__receiver, :@__has_recv, :@__priv_call, :@__lvars].freeze   # @__lvars: CRuby keeps local_variables in a hidden ivar too
 
   # Exception: CRuby stores the message and backtrace as the pseudo-ivars
   # :mesg and :bt (no '@'), ahead of any real instance variables.
