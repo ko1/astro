@@ -1075,6 +1075,68 @@ class Enumerator::ArithmeticSequence
     else exclude_end? ? v > e : v >= e
     end
   end
+  # arith_seq_each / arith_seq_first with a user-defined Numeric operand: the operands' own
+  # operators in CRuby's order (num_minus, num_idiv, num_mul, num_plus, NUM_GE = rb_num_coerce_relop)
+  private def __u_relop(x, y, op)
+    ary = y.coerce(x)
+    raise TypeError, "coerce must return [x, y]" unless Array === ary && ary.size == 2
+    r = ary[0].__send__(op, ary[1])
+    raise ArgumentError, "comparison of #{x.class} with #{y.class} failed" if r.nil?
+    r
+  end
+  private def __u_idiv(a, b)
+    q = (Float === a || Rational === a) ? a / b : a.div(b)
+    Integer === q ? q : q.floor
+  end
+  # rb_int_plus: a non-Integer left side goes through s.coerce(c)
+  private def __u_int_plus(c, s)
+    return c + s if Integer === c
+    ary = s.coerce(c)
+    raise TypeError, "coerce must return [x, y]" unless Array === ary && ary.size == 2
+    ary[0] + ary[1]
+  end
+  def __u_each
+    c, e, s = self.begin, self.end, step
+    x = exclude_end?
+    if e.nil?
+      loop { yield c; c = __u_int_plus(c, s) }
+    end
+    if s.equal?(0) || s == 0
+      loop { yield c }
+    end
+    len_1 = __u_idiv(e - c, s)
+    last = c + s * len_1
+    last -= s if x && (last.equal?(e) || last == e)
+    if s < 0
+      while __u_relop(c, last, :>=)
+        yield c
+        c += s
+      end
+    else
+      while __u_relop(last, c, :>=)
+        yield c
+        c += s
+      end
+    end
+    self
+  end
+  def __u_first(n = nil)
+    b, e, s = self.begin, self.end, step
+    if n.nil?
+      unless e.nil?
+        a0, a1 = 0.coerce(s)
+        r = a0 <=> a1
+        raise ArgumentError, "comparison of #{s.class} with 0 failed" if r.nil?
+        return nil if r > 0 && b > e
+        return nil if r < 0 && b < e
+      end
+      return b
+    end
+    out = []
+    return out if n == 0
+    __u_each { |v| out << v; break if out.size >= n }
+    out
+  end
   def __generic_first(n = nil)
     b, e, s = __generic_parts
     out = []
