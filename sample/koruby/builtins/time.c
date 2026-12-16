@@ -1734,7 +1734,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
     if (is_utc) tm.tm_zone = "UTC";                          /* CRuby reports "UTC" (%Z), not libc's "GMT" */
     /* A Time built from a timezone object names itself through #abbr (a String
      * zone is its own name); %Z prints that instead of libc's abbreviation. */
-    char zbuf[64]; bool has_zname = false;
+    char zbuf[64]; uint32_t zblen = 0; bool has_zname = false;
     uint32_t res_enc = KORB_STR_ENC(KORB_SLICE_GET(a, 0));   /* the result is in the format's encoding */
     slots[0] = korb_ivar_get(c, KORB_REF_GET(self), korb_time_tz_sym(c->vm));
     if (slots[0] != KORB_NIL) {
@@ -1776,7 +1776,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_SLICE_GET(a, 0)));
                 slots[1] = slots[0];
                 slots[2] = UNWRAP(korb_str_new(c, slots + 2, en, (uint32_t)strlen(en)));
-                const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "encode", 6), 0, 1);
+                const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "__strftime_zone_conv", 20), 0, 1);
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;
                 slots[0] = er.value;
             }
@@ -1784,7 +1784,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         if (KORB_STRING_P(slots[0])) {
             uint32_t zl = VAL2STR(slots[0])->len;
             if (zl >= sizeof zbuf) zl = sizeof zbuf - 1;
-            memcpy(zbuf, korb_str_ptr(VAL2STR(slots[0])), zl); zbuf[zl] = 0;
+            memcpy(zbuf, korb_str_ptr(VAL2STR(slots[0])), zl); zbuf[zl] = 0; zblen = zl;
             has_zname = true;
         }
     }
@@ -1941,7 +1941,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 memcpy(efmt + o, tb, (size_t)tn); o += (size_t)tn;
             }
         } else if (spec == 'Z' && has_zname) {               /* the timezone object's own name */
-            for (const char *p = zbuf; *p && o + 1 < ecap; p++) efmt[o++] = *p;
+            for (uint32_t zi = 0; zi < zblen && o + 1 < ecap; zi++) efmt[o++] = zbuf[zi];
         } else if (spec == 'v') {                            /* VMS date: " 3-FEB-2001" */
             for (const char *p = "%e-%^b-"; *p && o + 1 < ecap; p++) efmt[o++] = *p;
             char yb[48]; korb_year_str(yb, sizeof yb, korb_tm_year(&tm, cyc), 4, 0, false);   /* width 4 with the sign */

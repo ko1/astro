@@ -47,6 +47,8 @@ static RESULT korb_m_int_bits(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[0] = o;
             RESULT tr = korb_send_impl(c, slots + 1, to_int_id, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+            if (UNLIKELY(!KORB_INTEGER_P(tr.value)))      /* CRuby rb_to_integer: "can't convert X into Integer (X#to_int gives Y)" */
+                return korb_raise_conv_mismatch(c, slots + 1, slots[0], tr.value, "Integer", "to_int");
             o = tr.value;                                 /* the old o may have moved under the send */
         }
         if (UNLIKELY(!KORB_INTEGER_P(o)))

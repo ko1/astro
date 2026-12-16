@@ -5483,7 +5483,7 @@ static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
         slots[0] = s0;                                   /* root receiver across the dispatch */
         RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+        if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
         if (LIKELY(KORB_STRING_P(sr.value))) { KORB_REF_SET(KORB_SLICE_REF(a, 0), sr.value); return RESULT_OK(KORB_NIL); }
         s0 = slots[0];                                   /* nil: the send may have moved it */
     }

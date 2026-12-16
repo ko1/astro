@@ -1283,8 +1283,8 @@ korb_m_thread_name_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
                 slots[0] = v;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
-                v = KORB_STRING_P(sr.value) ? sr.value : slots[0];   /* nil: the arg, which the send may have moved */
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+                v = sr.value;
             }
             if (UNLIKELY(!KORB_STRING_P(v)))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
