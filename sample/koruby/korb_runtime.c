@@ -28045,6 +28045,21 @@ korb_exc_build(CTX *c, korb_value *slots, korb_slice args)
         }
         return RESULT_OK(slots[1]);
     }
+    if (UNLIKELY(n == 1 && KORB_OBJECT_P(a0) && !KORB_EXC_P(a0))) {   /* rb_make_exception: rb_check_string_type first (a #to_str String is the RuntimeError message; nil falls through) */
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+        slots[0] = a0;
+        if (korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {
+            const RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (sr.value != KORB_NIL) {
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+                slots[0] = sr.value;
+                const RESULT r = korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "%s", "");
+                if (LIKELY(KORB_EXC_P(r.value))) ARO_STORE(c, VAL2EXC(r.value), &VAL2EXC(r.value)->msg, slots[0]);
+                return RESULT_OK(r.value);
+            }
+        }
+    }
     {   /* raise obj[, msg[, backtrace]] — the #exception protocol; also covers
          * `raise exc_instance, msg` (a fresh exception carrying msg). */
         const uint32_t exc_mid = korb_intern_lit(c->vm, "exception", 9);

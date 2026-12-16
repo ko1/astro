@@ -72,7 +72,7 @@ class IO
   private def __enc_arg(v)
     return nil if v.nil?
     return v if v.is_a?(Encoding)
-    v = v.to_str if !v.is_a?(String) && v.respond_to?(:to_str)
+    v = Kernel.__string_value(v) unless v.is_a?(String)   # StringValue: no #to_str "no implicit conversion", a nil / non-String answer "can't convert"
     # "bom|utf-8" — the BOM prefix only asks that a BOM be honoured on read
     v = v[4..-1] if v.is_a?(String) && v.downcase.start_with?("bom|")
     v == "-" ? nil : v

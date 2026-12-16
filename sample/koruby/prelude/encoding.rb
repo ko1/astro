@@ -295,6 +295,15 @@ class Encoding
   # Encoding.find(name) → the Encoding constant whose #name matches (case-folded),
   # else a fresh Encoding of that name (used by String#encoding for "other").
   @@__find_exact = {}   # name String as given (frozen) → Encoding, filled by find's memo hits
+  # force_encoding(obj) found no encoding for obj.to_str: the message names obj (what #to_s says), not the String (CRuby)
+  def self.__find_shown(name, shown)
+    find(name)
+  rescue ArgumentError => e
+    raise unless e.message.start_with?("unknown encoding name - ")
+    raise ArgumentError, "unknown encoding name - #{shown}"
+  end
+  private_class_method :__find_shown
+
   def self.find(name)
     if String === name && (hit = @@__find_exact[name])   # a name found before, as written (not the special ones)
       return hit

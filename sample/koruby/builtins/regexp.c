@@ -1577,8 +1577,17 @@ static RESULT korb_re_subject(CTX *c, korb_value *slots, korb_value v, korb_valu
     }
     *out = KORB_NIL; return RESULT_OK(KORB_FALSE);
 }
+/* korb_re_subject said "not String / Symbol": StringValue (#to_str once; a nil or non-String answer is the "can't convert" TypeError, no #to_str "no implicit conversion") */
+static RESULT korb_re_subject_to_str(CTX *c, korb_value *slots, korb_value v, korb_value *out) {
+    korb_value tmp = v;
+    const RESULT cr = korb_coerce_to_str(c, slots, &tmp);
+    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+    if (cr.value != KORB_TRUE) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
+    *out = tmp;
+    return RESULT_OK(KORB_TRUE);
+}
 /* `re =~ str` / `str =~ re` core: set $~, return match CHAR index (or nil). */
-static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_value str) {
+static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_value str, const bool eqq) {   /* eqq: #=== (a #to_str answering nil is no match) */
     if (!KORB_REGEXP_P(re)) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     if (!KORB_STRING_P(str)) {                            /* coerce Symbol / #to_str; else no match */
         slots[0] = re;                                    /* root re across the coercion alloc */
@@ -1588,9 +1597,8 @@ static RESULT korb_re_match_set(CTX *c, korb_value *slots, korb_value re, korb_v
             slots[1] = str;
             RESULT sr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");
-            if (!KORB_STRING_P(sr.value))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)", korb_coerce_name(c, slots[1]), korb_coerce_name(c, slots[1]), korb_coerce_name(c, sr.value));
+            if (UNLIKELY(eqq && sr.value == KORB_NIL)) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 2, (slots + 2)[-1], sr.value, "String", "to_str");   /* nil too */
             str = sr.value;
         } else { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
         re = slots[0];
@@ -1625,7 +1633,7 @@ static RESULT korb_m_str_match_op(CTX *c, korb_value *slots, korb_ref self, korb
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "=~", 2), 0, 1);
         }
     }
-    return korb_re_match_set(c, slots, KORB_SLICE_GET(a, 0), KORB_REF_GET(self));   /* not pat: korb_re_subject may have run Ruby */
+    return korb_re_match_set(c, slots, KORB_SLICE_GET(a, 0), KORB_REF_GET(self), false);   /* not pat: korb_re_subject may have run Ruby */
 }
 /* `Regexp.allocate` leaves a plain object behind, and a subclass whose
  * #initialize never reached `super` leaves a KORB_RE_UNINIT payload: every
@@ -1642,7 +1650,7 @@ static RESULT korb_m_re_match_op(CTX *c, korb_value *slots, korb_ref self, korb_
     if (UNLIKELY(v != KORB_NIL && !KORB_STRING_P(v) && !SYMBOL_P(v) &&
                  !(KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_str", 6)))))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
-    return korb_re_match_set(c, slots, KORB_REF_GET(self), v);
+    return korb_re_match_set(c, slots, KORB_REF_GET(self), v, false);
 }
 /* A character index in the SUBJECT's own encoding → a byte offset.  Only UTF-8
  * needs the stepping walk: a single-byte encoding (BINARY / US-ASCII /
@@ -1667,14 +1675,7 @@ static RESULT korb_m_re_match_q(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNWRAP(korb_re_subject(c, slots + 1, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE) {
         korb_value v = KORB_SLICE_GET(a, 0);                 /* nil → false; else #to_str or TypeError (rb_reg_match_p) */
         if (v == KORB_NIL) return RESULT_OK(KORB_FALSE);
-        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, slots + 1, &v, to_str)) {
-            slots[1] = v;
-            v = UNWRAP(korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL));
-        }
-        if (!KORB_STRING_P(v))
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        subj = v;
+        CHECK(korb_re_subject_to_str(c, slots + 1, v, &subj));
     }
     slots[1] = subj;
     korb_sword_t posl = 0;
@@ -1699,7 +1700,7 @@ static RESULT korb_m_re_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_s
         !KORB_STRING_P(KORB_SLICE_GET(a, 0)) && !SYMBOL_P(KORB_SLICE_GET(a, 0)))
         return RESULT_OK(KORB_FALSE);                     /* rb_reg_eqq: a non-String is false before the payload is looked at */
     KORB_RE_CHECK(c, slots, self);
-    RESULT r = korb_re_match_set(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0));
+    RESULT r = korb_re_match_set(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), true);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(r.value == KORB_NIL ? KORB_FALSE : KORB_TRUE);
 }
@@ -1715,7 +1716,7 @@ static RESULT korb_m_re_match_lastline(CTX *c, korb_value *slots, korb_ref self,
     if (!KORB_STRING_P(ll)) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }   /* before the check (CRuby) */
     KORB_RE_CHECK(c, slots, self);
     slots[1] = ll;
-    return korb_re_match_set(c, slots + 2, slots[0], slots[1]);
+    return korb_re_match_set(c, slots + 2, slots[0], slots[1], false);
 }
 /* The pattern bytes as stored, nil for a `Regexp.allocate` husk: #encoding and
  * #source are defined over this so neither has to re-enter the other. */
@@ -2096,7 +2097,7 @@ static RESULT korb_m_re_match(CTX *c, korb_value *slots, korb_ref self, korb_sli
     slots[0] = KORB_REF_GET(self); korb_value subj;
     if (KORB_SLICE_GET(a, 0) == KORB_NIL) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     if (UNWRAP(korb_re_subject(c, slots + 2, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE)
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        CHECK(korb_re_subject_to_str(c, slots + 2, KORB_SLICE_GET(a, 0), &subj));
     slots[1] = subj;
     long startc = 0;
     if (KORB_SLICE_LEN(a) >= 2) {                  /* pos: #to_int'd, not silently ignored */
@@ -2138,7 +2139,7 @@ static RESULT korb_m_re_match_byte(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = KORB_REF_GET(self);
     korb_value subj;
     if (UNWRAP(korb_re_subject(c, slots + 2, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE)
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+        CHECK(korb_re_subject_to_str(c, slots + 2, KORB_SLICE_GET(a, 0), &subj));
     slots[1] = subj;
     korb_sword_t off = 0;
     if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 1), &off)))
