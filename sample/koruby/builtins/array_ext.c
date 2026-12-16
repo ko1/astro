@@ -1597,11 +1597,15 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
         CHECK(korb_ary_push_val(c, slots + 3, row, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
         for (uint32_t j = 0; j < k; j++) {
             const korb_value cj = korb_ary_ptr(VAL2ARY(KORB_REF_GET(cargs)))[j];
-            if (UNLIKELY(en && KORB_ENUM_P(cj))) {      /* an each-source kept as an Enumerator: its next value, nil once it ended */
+            if (UNLIKELY(en && cj == KORB_NIL))         /* its source ended: CRuby's zip_i does not call #next again */
+                CHECK(korb_ary_push_val(c, slots + 3, row, KORB_NIL));
+            else if (UNLIKELY(en && KORB_ENUM_P(cj))) { /* an each-source kept as an Enumerator: its next value, nil once it ended */
                 slots[3] = cj;
                 const RESULT nr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "next", 4), 0, 0);   /* recv slots[3] */
                 if (UNLIKELY(nr.state != KORB_NORMAL)) {
                     if (!(nr.state == KORB_RAISE && KORB_EXC_P(nr.value) && VAL2EXC(nr.value)->etype == KORB_E_STOP_ITERATION)) return nr;
+                    const KorbArray *const ca = VAL2ARY(KORB_REF_GET(cargs));
+                    ARO_STORE(c, korb_ary_owner(ca), &korb_ary_ptr(ca)[j], KORB_NIL);   /* nil: ended (a coerced arg is never nil) */
                     CHECK(korb_ary_push_val(c, slots + 3, row, KORB_NIL));
                 } else {
                     slots[3] = nr.value;
