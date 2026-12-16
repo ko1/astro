@@ -3362,6 +3362,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                 slots[0] = name;
                 RESULT sr = korb_send_impl(c, slots + 1, to_str, line, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+                if (UNLIKELY(sr.value == KORB_NIL))          /* nil: CRuby inspects the name ("#<X> is not a symbol nor a string") */
+                    return korb_raise_line_fill(c, korb_raise_not_sym(c, slots + 1, slots[0]), line);
                 if (UNLIKELY(!KORB_STRING_P(sr.value)))      /* #to_str answered the wrong type: CRuby names the converter */
                     return korb_raise_conv_mismatch(c, slots + 1, slots[-(korb_sword_t)argc], sr.value, "String", "to_str");
                 slots[0] = sr.value;                        /* root the coerced String while interning */

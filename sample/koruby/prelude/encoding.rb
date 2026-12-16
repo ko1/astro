@@ -282,7 +282,7 @@ class Encoding
       raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String"
     end
     n = v.to_str
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(n)})" unless n.is_a?(String)
     find(n)
   end
   def self.default_external=(e)
@@ -1796,7 +1796,7 @@ class String
     unless v.is_a?(String)
       raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
       n = v.to_str
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless n.is_a?(String)
+      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(n)})" unless n.is_a?(String)
     end
     raise ArgumentError, "string contains null byte" if n.encoding.ascii_compatible? && n.include?("\0")   # StringValueCStr
     n
@@ -2140,7 +2140,7 @@ class String
     return v if v.is_a?(String)
     raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
     s = v.to_str
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless s.is_a?(String)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(s)})" unless s.is_a?(String)
     s
   end
   private :__encode_fallback

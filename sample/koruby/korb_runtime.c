@@ -8828,6 +8828,7 @@ static RESULT korb_alias_argsym(CTX *c, korb_value *slots, korb_value v, uint32_
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
         if (KORB_STRING_P(r.value)) return korb_alias_argsym(c, slots, r.value, out);   /* the String's own checks */
+        if (r.value == KORB_NIL) return korb_raise_not_sym(c, slots, slots[0]);   /* CRuby inspects the name */
         /* it answered #to_str but gave the wrong type: CRuby names the converter */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                           vnm, vnm, korb_coerce_name(c, r.value));
@@ -8887,6 +8888,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
                 return korb_raise_not_sym(c, slots, slots[0]);
             return sr;
         }
+        if (UNLIKELY(sr.value == KORB_NIL)) return korb_raise_not_sym(c, slots + 1, slots[0]);   /* CRuby inspects the name */
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                               nnm, nnm, korb_coerce_name(c, sr.value));
@@ -27113,8 +27115,9 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
                     return exc ? korb_raise_bad_integer(c, slots + 1, slots[0]) : RESULT_OK(KORB_NIL);
                 return RESULT_OK(iv);
             }
-            INT_FAIL(KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",   /* CRuby stops here; #to_i is not tried */
-                     onm, onm, korb_coerce_name(c, r.value));
+            if (r.value != KORB_NIL)   /* nil: rb_check_string_type is "not a String", #to_i is tried next */
+                INT_FAIL(KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",   /* CRuby stops here; #to_i is not tried */
+                         onm, onm, korb_coerce_name(c, r.value));
         }
         if (base_given) INT_FAIL(KORB_E_ARGUMENT, 0, "base specified for non string value");
         const uint32_t to_i = korb_intern_lit(c->vm, "to_i", 4);
@@ -27284,11 +27287,12 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
     if (has_to_str) {
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
-        korb_value sv = a0;
-        const RESULT sr = ovr_rt ? korb_coerce_to_str_asked(c, slots, &sv) : korb_coerce_to_str(c, slots, &sv);   /* ovr_rt: already asked */
+        slots[0] = a0;
+        const RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);   /* the probe above already asked */
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (sr.value == KORB_TRUE) return RESULT_OK(sv);
-        a0 = sv;                                          /* the probe dispatched: re-read */
+        if (KORB_STRING_P(sr.value)) return RESULT_OK(sr.value);
+        if (UNLIKELY(sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+        a0 = slots[0];                                    /* nil is "no String": #to_s follows (rb_check_string_type); re-read after the dispatch */
     }
     slots[0] = a0;                                        /* root across dispatch */
     /* CRuby's rb_check_funcall: an overridden #respond_to? decides first; otherwise

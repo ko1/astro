@@ -2408,6 +2408,7 @@ static RESULT korb_re_coerce_pat(CTX *c, korb_value *slots, korb_value pv, korb_
                 *out = UNWRAP(korb_re_alloc(c, slots + 1, slots[0], 0));
                 return RESULT_OK(KORB_TRUE);
             }
+            if (sr.value == KORB_NIL) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, slots[0]));   /* CRuby: nil from #to_str means "not a pattern" */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
         }
     }
@@ -2590,6 +2591,7 @@ static RESULT korb_re_coerce_pat_literal(CTX *c, korb_value *slots, korb_value p
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (KORB_STRING_P(sr.value)) return korb_re_coerce_pat_literal(c, slots, sr.value, out);
+            if (sr.value == KORB_NIL) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, slots[0]));   /* CRuby: nil from #to_str means "not a pattern" */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
         }
     }
