@@ -1031,7 +1031,7 @@ static RESULT korb_round_half_mode(CTX *c, korb_value *slots, korb_value hv, int
     }
     if (KORB_STRING_P(sv) && !korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv))) return korb_raise_bad_rounding(c, slots, sv);
     const char *nm; size_t len;
-    if (SYMBOL_P(sv)) { nm = korb_sym_name(c->vm, SYM2ID(sv)); len = strlen(nm); }
+    if (SYMBOL_P(sv)) { nm = korb_sym_name(c->vm, SYM2ID(sv)); len = c->vm->sym_lens[SYM2ID(sv)]; }
     else { nm = korb_str_ptr(VAL2STR(sv)); len = VAL2STR(sv)->len; }
     if (len == 4 && !strncasecmp(nm, "even", 4)) *half = 1;
     else if (len == 4 && !strncasecmp(nm, "down", 4)) *half = 2;
