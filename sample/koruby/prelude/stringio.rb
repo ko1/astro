@@ -616,15 +616,15 @@ class StringIO
     if !sep.nil? && !sep.is_a?(String) && limit.nil?
       # one non-String argument: a separator only if it is String-like,
       # otherwise it is the limit (CRuby's rb_io_getline_prepare)
-      if sep.respond_to?(:to_str)
-        sep = sep.to_str
+      str = sep.respond_to?(:to_str) ? String.try_convert(sep) : nil   # to_str answering nil: it is the limit (rb_check_string_type)
+      if str
+        sep = str
       else
         limit = sep
         sep = $/
       end
     elsif !sep.nil? && !sep.is_a?(String)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(sep)} into String" unless sep.respond_to?(:to_str)
-      sep = sep.to_str
+      sep = Kernel.__string_value(sep)              # a #to_str answering nil / a non-String is "can't convert"
     end
     if !limit.nil? && !limit.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{Kernel.__cname(limit)} into Integer" unless limit.respond_to?(:to_int)

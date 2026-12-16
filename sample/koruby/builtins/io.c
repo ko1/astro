@@ -2361,13 +2361,8 @@ static RESULT korb_m_io_getc(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     slots[0] = UNWRAP(korb_str_new(c, slots, cbuf, cl));
     KORB_STR_ENC_SET(slots[0], benc);
-    if (tag != benc) {                                     /* ext → int on a transcoding stream */
-        bool ok = false;
-        const RESULT tr = korb_tc_convert(c, slots + 1, slots[0], korb_enc_name_of(c->vm, benc),
-                                          korb_enc_name_of(c->vm, tag), &ok);
-        if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-        if (ok) slots[0] = tr.value;
-    }
+    if (tag != benc)                                       /* ext → int on a transcoding stream (an invalid byte raises, or invalid: :replace) */
+        return korb_io_apply_read_enc(c, slots + 1, self, &slots[0], tag);
     return RESULT_OK(slots[0]);
 }
 static RESULT korb_io_raise_eof(CTX *c, korb_value *slots) {
