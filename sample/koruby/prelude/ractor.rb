@@ -264,7 +264,7 @@ class Ractor
     me = self
     @thread = Thread.new do
       Thread.__current.instance_variable_set(:@__ractor, me)
-      Fiber.current.storage&.clear          # Thread.new copied the creator's storage; a Ractor starts with none (CRuby)
+      Fiber.current.storage = nil           # Thread.new copied the creator's storage; a Ractor starts with none (CRuby; #storage is a copy now)
       ThreadGroup.new.add(Thread.__current)   # each Ractor has its own default group; its threads inherit it
       begin
         v = me.instance_exec(*args, &blk)
