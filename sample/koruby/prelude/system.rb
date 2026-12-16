@@ -2918,10 +2918,12 @@ end
 class Fiber
   # the current fiber's stack (with this frame, as a cfunc's); another fiber's is not observable here, so [] (CRuby: [] too for an unstarted or finished one)
   def backtrace(start = nil, len = nil)
+    alive?   # FiberError "uninitialized fiber" for a dup / clone / allocate
     return [] unless equal?(Fiber.current)
     start ? (len ? caller(start, len) : caller(start)) : caller(0)
   end
   def backtrace_locations(start = nil, len = nil)
+    alive?
     return [] unless equal?(Fiber.current)
     start ? (len ? caller_locations(start, len) : caller_locations(start)) : caller_locations(0)
   end

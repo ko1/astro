@@ -1775,7 +1775,7 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
         if (KORB_IS_BC(KORB_C_NIL) || KORB_IS_BC(KORB_C_TRUE) || KORB_IS_BC(KORB_C_FALSE) ||
             KORB_IS_BC(KORB_C_INTEGER) || KORB_IS_BC(KORB_C_FLOAT) || KORB_IS_BC(KORB_C_SYMBOL) ||
             KORB_IS_BC(KORB_C_PROC) ||                    /* Proc is built from a block, not allocate'd */
-            KORB_IS_BC(KORB_C_THREAD) || KORB_IS_BC(KORB_C_FIBER))
+            KORB_IS_BC(KORB_C_THREAD))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", korb_sym_name(c->vm, cn));
         {   /* a subclass of an immediate-valued class, or Method / UnboundMethod, has no allocator either */
             static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL };
@@ -1868,6 +1868,12 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             inst = RESULT_OK((korb_value)e);
             break;
           }
+          case KORB_C_FIBER: {                       /* CRuby: an uninitialized Fiber (rep NULL; every use raises FiberError) */
+            KorbFiber *const nf = korb_alloc(c, slots + 1, sizeof(KorbFiber), KORB_OBJ_FIBER);
+            nf->rep = NULL;
+            inst = RESULT_OK((korb_value)nf);
+            break;
+          }
           case KORB_C_RANGE:  slots[1] = KORB_NIL;   /* nil..nil until #initialize; not frozen yet */
                               inst = korb_range_new(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_NIL, 0);
                               if (inst.state == KORB_NORMAL && inst.value != KORB_NIL)
@@ -1886,6 +1892,18 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
         }
     }
     return korb_obj_new(c, slots, KORB_REF_GET(self));
+}
+/* The user-visible Class#allocate: a Module subclass has no allocator (CRuby NoMethodError); Class#new reaches korb_m_class_allocate directly. */
+static RESULT korb_m_class_allocate_pub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value cv = KORB_REF_GET(self);
+    if (UNLIKELY(KORB_CLASS_P(cv) && !VAL2CLASS(cv)->is_singleton &&
+                 korb_class_le(cv, korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))) &&
+                 !korb_class_le(cv, korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5))))) {
+        char cnm[192];
+        if (VAL2CLASS(cv)->name_sym) korb_class_qname_into(c, cv, cnm, sizeof cnm); else korb_desc_inspect(c, cv, cnm, sizeof cnm);
+        return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'allocate' for class %s", cnm);
+    }
+    return korb_m_class_allocate(c, slots, self, a);
 }
 /* Clearing a temporary name also unnames the modules named under it (m::N),
  * whose names were temporary through m (CRuby, [Bug #21094]). */

@@ -866,8 +866,8 @@ static RESULT korb_m_fiber_blocking_p(CTX *c, korb_value *slots, korb_ref self, 
     (void)a;
     const KorbFiberRep *const rep = VAL2FIBER(KORB_REF_GET(self))->rep;
     if (UNLIKELY(rep == NULL)) return korb_raise_fiber_error(c, slots, "uninitialized fiber");
-    /* the root fiber has no body: it is always blocking */
-    return RESULT_OK((rep->body == NULL || rep->blocking) ? KORB_TRUE : KORB_FALSE);
+    /* the root fiber has no body: it is always blocking (a finished fiber lost its body too: not that) */
+    return RESULT_OK(((rep->body == NULL && rep->fstate != 3) || rep->blocking) ? KORB_TRUE : KORB_FALSE);
 }
 
 static RESULT

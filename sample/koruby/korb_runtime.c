@@ -20971,7 +20971,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_CLASS, "module_exec", korb_m_mod_class_exec, -1);
     korb_def_cmethod(c, KORB_C_CLASS, "alias_method", korb_m_class_alias_method, 2);
     korb_def_cmethod(c, KORB_C_CLASS, "superclass", korb_m_class_superclass, 0);
-    korb_def_cmethod(c, KORB_C_CLASS, "allocate", korb_m_class_allocate, 0);
+    korb_def_cmethod(c, KORB_C_CLASS, "allocate", korb_m_class_allocate_pub, 0);
     korb_def_cmethod(c, KORB_C_CLASS, "name", korb_m_class_name, 0);
     korb_def_cmethod(c, KORB_C_CLASS, "set_temporary_name", korb_m_module_set_temp_name, 1);
     korb_def_cmethod(c, KORB_C_CLASS, "constants", korb_m_mod_constants, -1);

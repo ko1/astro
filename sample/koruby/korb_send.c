@@ -3449,7 +3449,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         if (KORB_CLASS_P(meta)) m2 = korb_find_method_c(vm, meta, mid, &dc);
         if (!m2) { dc = KORB_NIL; m2 = korb_mcache_find(vm, self, mid, &dc); }
         if (m2) return korb_dispatch_method(c, slots, m2, mid, line, argc, dc, block, def_env, captured_self, true);
-        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for Kernel", korb_sym_name(vm, mid));
+        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for module Kernel", korb_sym_name(vm, mid));
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
         /* CRuby's opt_new gave way; `Class.new` is a C singleton method there, always traced */
