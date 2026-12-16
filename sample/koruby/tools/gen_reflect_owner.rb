@@ -36,3 +36,27 @@ rows.zip(own).each do |(n, m), o|
   puts %(    { "#{n}", #{m.dump}, "#{o}" },)
 end
 puts "};"
+# The reverse: public methods CRuby defines on the class itself (Array#freeze, Module#==,
+# Float#eql?) that koruby only inherits (from Kernel / BasicObject / Numeric).
+dump2 = <<~RUBY
+  require "json"
+  out = {}
+  #{CLASSES.inspect}.each do |n|
+    k = Object.const_get(n) rescue next
+    out[n] = k.public_instance_methods(false).map(&:to_s).sort
+  end
+  print JSON.generate(out)
+RUBY
+cru_pub = JSON.parse(IO.popen([cruby, "-e", dump2], &:read))
+kor_pub = JSON.parse(IO.popen({ "KORB_REFLECT_RAW" => "1" }, [koruby, "-e", dump2], &:read))
+rev = []
+CLASSES.each do |n|
+  next unless kor_pub[n] && cru_pub[n]
+  (cru_pub[n] - kor_pub[n]).each { |m| rev << [n, m] }
+end
+# keep only the ones koruby does resolve publicly through an ancestor (others are just missing methods)
+has = JSON.parse(IO.popen({ "KORB_REFLECT_RAW" => "1" }, [koruby, "-e", "require 'json'; print JSON.generate(#{JSON.generate(rev)}.map { |n, m| Object.const_get(n).public_method_defined?(m) })"], &:read))
+puts "/* {class, method}: public methods CRuby defines on the class itself that koruby inherits from an ancestor. */"
+puts "static const struct { const char *klass, *mid; } korb_reflect_own_tab[] = {"
+rev.zip(has).each { |(n, m), h| puts %(    { "#{n}", #{m.dump} },) if h }
+puts "};"

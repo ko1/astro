@@ -22472,8 +22472,10 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             def_cls = km->owner;                                  /* a visibility copy (`private :foo` in a subclass) shows the original's */
         else if (km != NULL && km->orig_mid && km->orig_mid != km->mid && KORB_CLASS_P(km->super_owner))
             def_cls = km->super_owner;                            /* an alias: where the aliased body was defined */
-        if (m->default_new) { km = NULL; def_cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS); }   /* Class#new */
-        { const korb_value ro = korb_reflect_owner(c, def_cls, m->mid); if (ro != KORB_NIL) def_cls = ro; }   /* Integer(Comparable)#clamp */
+        if (m->default_new) { km = NULL; def_cls = korb_default_new_owner(c->vm, m); }   /* Class#new, or the core class's singleton `new` */
+        { const korb_value ro = korb_reflect_owner(c, def_cls, m->mid);   /* Integer(Comparable)#clamp */
+          const korb_value uo = ro != KORB_NIL ? ro : korb_reflect_own_owner(c->vm, start, def_cls, m->mid);   /* Array#freeze (koruby: Kernel's) */
+          if (uo != KORB_NIL) def_cls = uo; }
         fprintf(fp, "#<%s: ", m->unbound ? "UnboundMethod" : "Method");
         const char *sharp = "#";
         /* UnboundMethod, or a bound one defined in a module: CRuby prints only the defining module; a bound one

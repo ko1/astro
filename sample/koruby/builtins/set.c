@@ -2289,6 +2289,38 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
         for (uint32_t j = 0; j < r->len && !seen; j++) seen = korb_ary_ptr(r)[j] == sym;
         if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
     }
+    /* methods CRuby defines on this very class while koruby inherits them (Array#freeze) */
+    if ((vis_mask & 1u) && KORB_CLASS_P(KORB_REF_GET(klass_ref)) && VAL2CLASS(KORB_REF_GET(klass_ref))->name_sym != 0) {
+        const char *const kn = korb_sym_name(c->vm, VAL2CLASS(KORB_REF_GET(klass_ref))->name_sym);
+        for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++) {
+            if (strcmp(korb_reflect_own_tab[i].klass, kn) != 0) continue;
+            if (korb_const_get(c->vm, korb_intern(c->vm, kn, strlen(kn))) != KORB_REF_GET(klass_ref)) break;
+            const korb_value sym = ID2SYM(korb_intern(c->vm, korb_reflect_own_tab[i].mid, strlen(korb_reflect_own_tab[i].mid)));
+            bool seen = false;
+            const KorbArray *const b = VAL2ARY(KORB_REF_GET(blocked));
+            for (uint32_t j = 0; j < b->len && !seen; j++) seen = korb_ary_ptr(b)[j] == sym;
+            const KorbArray *const r = VAL2ARY(KORB_REF_GET(result));
+            for (uint32_t j = 0; j < r->len && !seen; j++) seen = korb_ary_ptr(r)[j] == sym;
+            if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
+        }
+    }
+    /* the singleton `new` (and Class.allocate) CRuby defines on the core classes (korb_core_new_owner) */
+    if ((vis_mask & 1u) && KORB_CLASS_P(KORB_REF_GET(klass_ref)) && VAL2CLASS(KORB_REF_GET(klass_ref))->is_singleton) {
+        const korb_value att = korb_singleton_attached_vm(c->vm, KORB_REF_GET(klass_ref));
+        if (korb_core_new_exact_p(c->vm, att) && korb_own_singleton_class(c->vm, att) == KORB_REF_GET(klass_ref)) {
+            const uint32_t names[2] = { korb_intern_lit(c->vm, "allocate", 8), korb_intern_lit(c->vm, "new", 3) };
+            const uint32_t nn = att == korb_builtin_class_obj(c->vm, KORB_C_CLASS) ? 2 : 1;
+            for (uint32_t k = 2 - nn; k < 2; k++) {
+                const korb_value sym = ID2SYM(names[k]);
+                bool seen = false;
+                const KorbArray *const b = VAL2ARY(KORB_REF_GET(blocked));
+                for (uint32_t j = 0; j < b->len && !seen; j++) seen = korb_ary_ptr(b)[j] == sym;
+                const KorbArray *const r = VAL2ARY(KORB_REF_GET(result));
+                for (uint32_t j = 0; j < r->len && !seen; j++) seen = korb_ary_ptr(r)[j] == sym;
+                if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
+            }
+        }
+    }
     return RESULT_OK(KORB_NIL);
 }
 /* Walk the MRO from `start_class` (class → included modules → super …) collecting
