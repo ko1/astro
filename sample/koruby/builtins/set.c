@@ -2307,7 +2307,7 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
     /* the singleton `new` (and Class.allocate) CRuby defines on the core classes (korb_core_new_owner) */
     if ((vis_mask & 1u) && KORB_CLASS_P(KORB_REF_GET(klass_ref)) && VAL2CLASS(KORB_REF_GET(klass_ref))->is_singleton) {
         const korb_value att = korb_singleton_attached_vm(c->vm, KORB_REF_GET(klass_ref));
-        if (korb_core_new_exact_p(c->vm, att) && korb_own_singleton_class(c->vm, att) == KORB_REF_GET(klass_ref)) {
+        if (korb_core_new_owner(c->vm, att) == KORB_REF_GET(klass_ref)) {   /* also a Struct.new class (its own `new`) */
             const uint32_t names[2] = { korb_intern_lit(c->vm, "allocate", 8), korb_intern_lit(c->vm, "new", 3) };
             const uint32_t nn = att == korb_builtin_class_obj(c->vm, KORB_C_CLASS) ? 2 : 1;
             for (uint32_t k = 2 - nn; k < 2; k++) {
