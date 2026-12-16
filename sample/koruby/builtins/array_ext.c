@@ -1567,11 +1567,14 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
                 RESULT er = korb_send_impl(c, slots + 3, to_enum_id, 0, 1, NULL, NULL, NULL);   /* recv=slots[1], arg=slots[2] */
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;
                 slots[2] = er.value;                          /* the enumerator (rooted) */
+                if (en) { slots[1] = slots[2]; done = true; }   /* Enumerable#zip (CRuby zip_i): read with #next, row by row; the source is not run to the end (its ensure stays) */
+                else {
                 /* only as many as self has (CRuby take_items): an endless one stops, a shared one resumes (Bug #17814) */
                 slots[3] = LONG2FIX((korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len);
                 RESULT r = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "first", 5), 0, 1, NULL, NULL, NULL);   /* recv at slots[2] */
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
+                }
             }
             if (UNLIKELY(!done))                              /* neither Array-like nor iterable */
             {
@@ -1592,8 +1595,21 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
         slots[2] = UNWRAP(korb_ary_new(c, slots + 3, k + 1));              /* row at slots[2] */
         korb_ref row = KORB_REF_AT(&slots[2]);
         CHECK(korb_ary_push_val(c, slots + 3, row, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
-        for (uint32_t j = 0; j < k; j++)
-            CHECK(korb_ary_push_val(c, slots + 3, row, korb_zip_elem(korb_ary_ptr(VAL2ARY(KORB_REF_GET(cargs)))[j], i)));
+        for (uint32_t j = 0; j < k; j++) {
+            const korb_value cj = korb_ary_ptr(VAL2ARY(KORB_REF_GET(cargs)))[j];
+            if (UNLIKELY(en && KORB_ENUM_P(cj))) {      /* an each-source kept as an Enumerator: its next value, nil once it ended */
+                slots[3] = cj;
+                const RESULT nr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "next", 4), 0, 0);   /* recv slots[3] */
+                if (UNLIKELY(nr.state != KORB_NORMAL)) {
+                    if (!(nr.state == KORB_RAISE && KORB_EXC_P(nr.value) && VAL2EXC(nr.value)->etype == KORB_E_STOP_ITERATION)) return nr;
+                    CHECK(korb_ary_push_val(c, slots + 3, row, KORB_NIL));
+                } else {
+                    slots[3] = nr.value;
+                    CHECK(korb_ary_push_val(c, slots + 4, row, slots[3]));
+                }
+            } else
+                CHECK(korb_ary_push_val(c, slots + 3, row, korb_zip_elem(cj, i)));
+        }
         if (block != NULL) {
             const KorbArray *const ra = VAL2ARY(slots[2]);
             RESULT r;
