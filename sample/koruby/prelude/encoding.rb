@@ -1085,7 +1085,7 @@ UTF-8>UTF-32 1e
       return v if v.is_a?(String)
       raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
       r = v.to_str
-      raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{r.class})" unless r.is_a?(String)
+      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
       r
     end
 

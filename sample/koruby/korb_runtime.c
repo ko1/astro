@@ -24551,7 +24551,7 @@ korb_bi_abort(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = mv;
             const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) { ((korb_value *)args.p)[0] = sr.value; ok = true; }
         }
         if (!ok)

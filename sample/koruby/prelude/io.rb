@@ -739,6 +739,8 @@ class IO
        (mode == "rb" ? (obj.respond_to?(:readpartial) || obj.respond_to?(:read)) : obj.respond_to?(:write))
       return [obj, false]
     end
+    # rb_check_string_type answering nil: not a path, so an IO-like (its #read / #write is missing later: NoMethodError)
+    return [obj, false] if !obj.is_a?(String) && !obj.respond_to?(:to_path) && obj.respond_to?(:to_str) && String.try_convert(obj).nil?
     path = obj
     unless path.is_a?(String)
       path = obj.to_path if obj.respond_to?(:to_path)

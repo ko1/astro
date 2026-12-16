@@ -2476,7 +2476,13 @@ class Object
   # not defined on the singleton class itself.
   def singleton_method(name)
     sc = begin; singleton_class; rescue TypeError; nil; end   # Integer / Float / Symbol have none: NameError below
-    sym = name.to_sym
+    sym = if name.is_a?(Symbol) then name
+          elsif name.is_a?(String) then name.to_sym
+          else
+            n = name.respond_to?(:to_str) ? name.to_str : nil   # a #to_str answering nil / a non-String is "not a symbol nor a string"
+            raise TypeError, "#{name.inspect} is not a symbol nor a string" unless n.is_a?(String)
+            n.to_sym
+          end
     m = begin
           method(sym)
         rescue NameError

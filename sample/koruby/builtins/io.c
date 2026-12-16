@@ -2977,6 +2977,15 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         if (KORB_STRING_P(pr.value)) slots[0] = pr.value;
     }
+    /* StringValue last: a #to_str answering nil / a non-String is "can't convert" (cold: only a non-String, non-IO target) */
+    if (!KORB_STRING_P(slots[0]) && KORB_OBJECT_P(slots[0]) && korb_io_rep(c, slots[0]) == NULL &&
+        !(na_ == 1 && korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "to_io", 5))) &&
+        korb_responds_to(c, slots[0], korb_intern_lit(c->vm, "to_str", 6))) {
+        const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+        slots[0] = sr.value;
+    }
     if (KORB_STRING_P(slots[0])) {
         /* Take the path onto the stack: the flush below can park (and so GC),
            which would move the String's bytes out from under a borrow. */
