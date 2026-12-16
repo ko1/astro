@@ -224,6 +224,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
         }
     }
     char nbuf[64] = {0};
+    korb_value shown = KORB_UNDEF;              /* the object a #to_str answered for: CRuby's "unknown encoding name" names it, not its String */
     if (!KORB_STRING_P(enc) && KORB_OBJECT_P(enc)) {   /* EXPERIMENT FENCOBJ: an Encoding is taken as one before any #to_str probe (CRuby's rb_to_encoding) */
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
         if (KORB_CLASS_P(encm) && korb_obj_real_klass(enc) == encm) {
@@ -238,7 +239,7 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
-            enc = sr.value;
+            enc = sr.value; shown = KORB_SLICE_GET(a, 0);
         } else {
             const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
             const bool is_enc = KORB_OBJECT_P(enc) && (!KORB_CLASS_P(encm) || korb_obj_real_klass(enc) == encm);   /* any other @name holder is not one */
@@ -260,7 +261,9 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
         if (KORB_CLASS_P(encm)) {                     /* nil while the prelude itself is loading */
             slots[0] = encm; slots[1] = enc;
-            RESULT fr = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "find", 4), 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(shown != KORB_UNDEF)) slots[2] = shown;
+            RESULT fr = UNLIKELY(shown != KORB_UNDEF) ? korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "__find_shown", 12), 0, 2, NULL, NULL, NULL)
+                                                      : korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "find", 4), 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
             slots[0] = fr.value;                      /* root across the ivar read */
             const korb_value nm = korb_ivar_get(c, slots[0], ID2SYM(korb_intern_lit(c->vm, "@name", 5)));

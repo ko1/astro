@@ -1408,6 +1408,15 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..5)", KORB_SLICE_LEN(a));
     if (UNLIKELY(KORB_SLICE_LEN(a) == 4))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 4, expected 2, 3, or 5)");
+    {   /* StringValue(str): #to_str once, before anything is measured (it can run Ruby); the String replaces the argument (rooted by the caller) */
+        const uint32_t ri = KORB_RANGE_P(KORB_SLICE_GET(a, 0)) ? 1 : (KORB_SLICE_LEN(a) >= 3 ? 2 : 0);
+        if (UNLIKELY(ri != 0 && !KORB_STRING_P(KORB_SLICE_GET(a, ri)))) {
+            slots[0] = KORB_SLICE_GET(a, ri);
+            const RESULT cr = korb_coerce_to_str(c, slots + 1, &slots[0]);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (cr.value == KORB_TRUE) KORB_SLICE_SET(a, ri, slots[0]);
+        }
+    }
     KORB_STR_MODIFY(c, slots, self);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t bn = s->len;
