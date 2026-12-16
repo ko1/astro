@@ -27287,11 +27287,14 @@ korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
     if (has_to_str) {
         /* CRuby's rb_String asks #to_str FIRST; only an object without one falls
          * through to #to_s (a #to_str that gives a non-String is an error). */
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
         slots[0] = a0;
-        const RESULT sr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);   /* the probe above already asked */
-        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-        if (KORB_STRING_P(sr.value)) return RESULT_OK(sr.value);
-        if (UNLIKELY(sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+        if (ovr_rt || korb_responds_to_coerce(c, slots + 1, slots[0], to_str)) {   /* respond_to_missing? decides for a #method_missing */
+            const RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (KORB_STRING_P(sr.value)) return RESULT_OK(sr.value);
+            if (UNLIKELY(sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+        }
         a0 = slots[0];                                    /* nil is "no String": #to_s follows (rb_check_string_type); re-read after the dispatch */
     }
     slots[0] = a0;                                        /* root across dispatch */
