@@ -2425,13 +2425,12 @@ struct CTX_struct {
     /* Backtrace bookkeeping.  At the END of the struct on purpose: every field
      * above keeps the offset it had, so the dispatch path's loads (slots_limit,
      * cstack_limit, vm, ...) keep their cache lines.
-     * cfunc_link: the innermost C method that is RUNNING A BLOCK (`each`,
-     *   `instance_exec`, `Proc#call`), as a ready CFRAME link to its argument
-     *   window; 0 = none.  A block frame it starts has no parse-time link - a C
+     * cfunc_link: the innermost running C method (`each`, `Array()`, ...), as a
+     *   ready CFRAME link to its argument window; 0 = none.  A block frame it starts has no parse-time link - a C
      *   method, not a call node, placed it - so the block frame gets this one.
      *   Kept pre-tagged because a yield stores it as-is: the block path then
-     *   loads and stores, with no arithmetic per yield.  Written only by the
-     *   dispatch of block-taking builtins (save on entry, restore on return).
+     *   loads and stores, with no arithmetic per yield.  Written by every C call
+     *   from a framed site (korb_cframe_enter: save on entry, restore on return).
      * carry_base / carry_line_bits: single use - the frame a call comes from, for
      *   a dispatch that rebuilds the callee window (korb_send_impl) or reserves no
      *   header cells (a splat call, a yield), and so cannot be handed a link in

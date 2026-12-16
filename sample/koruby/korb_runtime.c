@@ -13055,6 +13055,7 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
  * else falls back to the plain lookup + #respond_to_missing?.
  * slots needs >= 3 free cells; *selfp is written back after the dispatch. */
 static int korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mid, RESULT *err);   /* fwd */
+static korb_value korb_flink_cur_cframe(const CTX *c, const korb_value *dst);   /* fwd */
 static bool
 korb_check_funcall_respond_to(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
@@ -13131,6 +13132,10 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         const bool sing = VAL2CLASS(dcls)->is_singleton;
         slots[0] = *v;                                   /* the warning runs Ruby: park the receiver */
         if (korb_deprecated_enabled_p(c)) {              /* the message calls the receiver's #to_s: only when it would be shown */
+        uint32_t cf = 0, cl = 0;                         /* rb_category_warn names where the question was asked: before #to_s takes the carry */
+        const korb_value fl = c->carry_base == NULL ? korb_flink_cur_cframe(c, slots + 1) : 0;   /* else the C method we run under */
+        const korb_value *const link = fl != 0 ? korb_flink_ptr(fl) + KORB_FLINK_OFF : NULL;
+        const bool at = (link != NULL || c->carry_base != NULL) && korb_cur_pos(c, slots + 1, link, c->carry_base, c->carry_line_bits, &cf, &cl);
         char who[256];
         if (sing) {                                      /* PRIsVALUE of the object: its #to_s */
             const RESULT ts = korb_send(c, slots + 1, korb_intern_lit(vm, "to_s", 4), 0, 0);
@@ -13140,9 +13145,7 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
         char msg[512];
         snprintf(msg, sizeof msg, "%s%crespond_to?(:%s) uses the deprecated method signature, which takes one parameter",
                  who, sing ? '.' : '#', korb_sym_name(vm, mid));
-        uint32_t cf = 0, cl = 0;                         /* rb_category_warn names where the question was asked */
-        if (c->carry_base != NULL && korb_cur_pos(c, slots + 1, NULL, c->carry_base, c->carry_line_bits, &cf, &cl))
-            korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
+        if (at) korb_warn_deprecated_at(c, slots + 1, korb_sym_name(vm, cf), cl, msg);
         else korb_warn_deprecated(c, slots + 1, msg);
         }
         if (have_loc) {                                  /* CRuby hands it to Warning.warn as :deprecated, whatever the flag: the default one drops it */
@@ -15134,8 +15137,19 @@ korb_mul_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t 
         return korb_str_repeat_ref(c, slots, lhs, cnt, line);
     }
     if (KORB_ARRAY_P(l) && KORB_OBJECT_P(rhs)) {        /* Array * obj: CRuby tries #to_str (join) first, then #to_int (repeat count) */
-        const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
-        if (!korb_responds_to_coerce_p(c, slots, &rhs, korb_intern_lit(c->vm, "to_str", 6)) && korb_responds_to_coerce_p(c, slots, &rhs, to_int)) {
+        const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6), to_str = korb_intern_lit(c->vm, "to_str", 6);
+        bool str = false;
+        if (korb_responds_to_coerce_p(c, slots, &rhs, to_str)) {   /* rb_check_string_type: asked once, join gets the String */
+            slots[1] = rhs;
+            const RESULT sr = korb_send_impl(c, slots + 2, to_str, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL))
+                return korb_raise_conv_mismatch(c, slots + 2, slots[1], sr.value, "String", "to_str");
+            str = sr.value != KORB_NIL;
+            rhs = str ? sr.value : slots[1];
+        }
+        if (!str && !korb_responds_to_coerce_p(c, slots, &rhs, to_int)) return korb_raise_no_int(c, slots, rhs);
+        if (!str) {
             slots[1] = rhs;                              /* receiver for the dispatch (base[-1]) */
             RESULT ir = korb_send_impl(c, slots + 2, to_int, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
