@@ -3385,6 +3385,7 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
             slots[0] = pv;                             /* recv for the #to_str dispatch (self stays the caller's rooted korb_ref) */
             RESULT sr = korb_send_impl(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (sr.value == KORB_NIL) return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, slots[0]));   /* CRuby: nil from #to_str means "not a pattern" */
             if (!KORB_STRING_P(sr.value)) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
             pv = sr.value;                             /* the coerced String pattern; downstream roots it like the literal-String path */
         } else return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Regexp)", korb_coerce_name(c, pv));

@@ -1751,6 +1751,12 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                 const RESULT zr = korb_send(c, slots + 3, ab, 0, 1);
                 if (UNLIKELY(zr.state != KORB_NORMAL)) return zr;
                 slots[0] = zr.value;
+                if (UNLIKELY(slots[0] != KORB_NIL && !KORB_STRING_P(slots[0]))) {   /* CRuby: rb_obj_as_string ("5" for an Integer abbr) */
+                    slots[1] = slots[0];
+                    const RESULT tr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+                    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+                    slots[0] = tr.value;
+                }
             } else slots[0] = KORB_NIL;
         }
         if (KORB_STRING_P(slots[0]) && !korb_str_ascii_only_p(c->vm, slots[0]) &&
