@@ -1087,7 +1087,10 @@ static RESULT korb_int_iter(CTX *c, korb_value *slots, korb_ref self, korb_slice
             slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth))); slots[2] = lv;
             return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__iter_enum_bad", 15), 0, 2);
         }
-        else return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), lv, true);   /* non-numeric limit: CRuby blames the refused coerce */
+        else {                                          /* a non-numeric limit (nil, a user Numeric): CRuby loops with `i > to`, so its coerce / <=> run */
+            slots[0] = KORB_REF_GET(self); slots[1] = lv; slots[2] = up ? KORB_TRUE : KORB_FALSE;
+            return korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "__iter_generic", 14), 0, 2, block, def_env, cself);
+        }
     }
     if (block == NULL) {                              /* → Enumerator of the sequence */
         const korb_sword_t cnt = up ? to - from : from - to;

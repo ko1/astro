@@ -1795,6 +1795,11 @@ static RESULT korb_m_cpx_polar(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 /* Complex.rect(real[, imag]) / .rectangular — build a Complex, preserving the
  * components' types.  Both must be real (non-real → TypeError). */
+/* rb_complex_new: no real? check on the parts (Numeric#i of a user Numeric) */
+static RESULT korb_m_cpx_new_raw(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_cpx_new(c, slots, KORB_SLICE_GET(a, 0), KORB_SLICE_GET(a, 1));
+}
 static RESULT korb_m_cpx_class_rect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
@@ -13405,7 +13410,8 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
       slots[1] = korb_obj_singleton(c, slots + 1, slots[0]).value;
       korb_class_def_cfn(c, slots[1], "polar", korb_m_cpx_polar, -1);
       korb_class_def_cfn(c, slots[1], "rect", korb_m_cpx_class_rect, -1);
-      korb_class_def_cfn(c, slots[1], "rectangular", korb_m_cpx_class_rect, -1); }
+      korb_class_def_cfn(c, slots[1], "rectangular", korb_m_cpx_class_rect, -1);
+      korb_class_def_cfn(c, slots[1], "__new_raw", korb_m_cpx_new_raw, 2); }
     /* Array / Integer / String / Hash.try_convert on their singletons */
     { static const struct { enum korb_class k; korb_method_fn fn; } tc[] = {
           { KORB_C_ARRAY, korb_m_ary_s_try_convert }, { KORB_C_INTEGER, korb_m_int_s_try_convert },
@@ -25705,7 +25711,10 @@ bad:
         static const uint32_t convlen[2] = { 4, 6 };
         for (int i = 0; i < 2; i++) {
             const uint32_t mid = korb_intern(c->vm, conv[i], convlen[i]);
-            if (!korb_responds_to(c, nv, mid)) continue;
+            slots[0] = nv;                               /* rb_respond_to: #respond_to_missing? counts (a #method_missing answering #to_r) */
+            const bool rsp = korb_responds_to_coerce(c, slots + 1, nv, mid);
+            nv = slots[0];
+            if (!rsp) continue;
             const char *const nnm = korb_coerce_name(c, nv);   /* interned: outlives the dispatch */
             slots[0] = nv;
             RESULT rr = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
