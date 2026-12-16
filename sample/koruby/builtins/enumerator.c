@@ -126,14 +126,25 @@ static RESULT korb_m_yielder_multi_p(CTX *c, korb_value *slots, korb_ref self, k
 static korb_value korb_gen_thread_id(const struct korb_vm *const vm) {   /* the green thread a drive runs in (0 = main) */
     return LONG2FIX((korb_sword_t)((vm->cur_thread == vm->main_thread ? 0 : (uintptr_t)vm->cur_thread) >> 3));
 }
-static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) {
+/* past = the count bound was already reached before this value.  NORMAL = no stop (the caller goes on). */
+static korb_value korb_gen_fiber_id(const struct korb_vm *const vm) {   /* the fiber a drive runs in (0 = the thread's own stack) */
+    return LONG2FIX((korb_sword_t)((uintptr_t)vm->running_fiber >> 3));
+}
+static RESULT korb_gen_bound_raise_n(CTX *c, korb_value *slots, const bool past) {
     /* the value came from another thread (`Thread.new { yield v }` under first): CRuby's break across threads */
     const KorbArray *const tup = VAL2ARY(slots[1]);
     if (tup->len > 5 && korb_ary_ptr(tup)[5] != korb_gen_thread_id(c->vm))
         return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* CRuby's rb_iter_break from another thread */
+    if (tup->len > 8 && korb_ary_ptr(tup)[6] == KORB_TRUE && korb_ary_ptr(tup)[8] != korb_gen_fiber_id(c->vm))
+        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* the drive waits in another fiber */
+    if (tup->len > 7 && korb_ary_ptr(tup)[6] == KORB_FALSE) {   /* the drive has returned: nobody would catch the throw */
+        if (past && korb_ary_ptr(tup)[7] == KORB_FALSE) return RESULT_OK(KORB_NIL);   /* CRuby's take_i past its count: no break */
+        return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");
+    }
     c->throw_tag = slots[1];   /* a throw, not StopIteration: the body's rescue must not see it, its ensure runs */
     return (RESULT){ KORB_NIL, KORB_THROW };
 }
+static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) { return korb_gen_bound_raise_n(c, slots, false); }
 static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool want_value) {
     const uint32_t ac = KORB_SLICE_LEN(a);
     const korb_value csym = ID2SYM(korb_intern_lit(c->vm, "@__c", 4));   /* @__c = [collector, limit, ops, op_state] */
@@ -222,8 +233,10 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     /* bounded: stop on a take/take_while bound, or once `limit` values collected
      * (a throw that korb_enum_gen_run catches). */
     if (term) return korb_gen_bound_raise(c, slots);
-    if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv))
-        return korb_gen_bound_raise(c, slots);
+    if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv)) {
+        const RESULT br = korb_gen_bound_raise_n(c, slots, VAL2ARY(slots[0])->len > (uint32_t)FIX2LONG(limv));
+        if (br.state != KORB_NORMAL) return br;
+    }
     /* #yield hands back what the consumer produced; a plain collect has none, so
      * nil — same as CRuby's collector, which is what stops a driven take_while. */
     return RESULT_OK(want_value ? KORB_NIL : KORB_REF_GET(self));
@@ -341,7 +354,7 @@ static RESULT korb_enum_live_drive(CTX *c, korb_value *slots, const korb_ref sel
     }
     return RESULT_OK(k == KORB_LIVE_WI ? slots[1] : slots[2]);   /* Array#each's return / the receiver */
 }
-static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_sword_t limit) {
+static RESULT korb_enum_gen_run_x(CTX *c, korb_value *slots, korb_ref self, korb_sword_t limit, const bool brk_always) {
     struct korb_vm *const vm = c->vm;
     if (vm->yielder_class == KORB_NIL) {                        /* bind Enumerator::Yielder (a GC root) */
         const korb_value ec = korb_const_get(vm, korb_intern_lit(vm, "Enumerator", 10));
@@ -384,7 +397,10 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
       /* this run's sink is the one installed now; a nested drive gets its own */
       CHECK(korb_ary_push_val(c, slots + 4, pr,
                               LONG2FIX(vm->gen_sink ? (korb_sword_t)vm->gen_sink->depth : 0)));
-      CHECK(korb_ary_push_val(c, slots + 4, pr, korb_gen_thread_id(vm))); }
+      CHECK(korb_ary_push_val(c, slots + 4, pr, korb_gen_thread_id(vm)));
+      CHECK(korb_ary_push_val(c, slots + 4, pr, KORB_TRUE));          /* [6] the drive is running (a kept block may push later) */
+      CHECK(korb_ary_push_val(c, slots + 4, pr, brk_always ? KORB_TRUE : KORB_FALSE));
+      CHECK(korb_ary_push_val(c, slots + 4, pr, korb_gen_fiber_id(vm))); }   /* [8] */   /* [7] first: every bound is a break */
     slots[4] = UNWRAP(korb_obj_new(c, slots + 4, vm->yielder_class));
     /* korb_ivar_set/get take a SYMBOL, not a raw ID: passing the ID stored the
      * tuple under SYM2ID(id), so reflection named it after an unrelated symbol. */
@@ -397,6 +413,7 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (br.state == KORB_NORMAL && br.value == KORB_UNDEF)
         br = KORB_PROC_P(slots[5]) ? korb_m_proc_call(c, slots + 7, KORB_REF_AT(&slots[5]), KORB_SLICE_MAKE(&slots[6], 1), NULL, NULL, NULL)
                                       : korb_send_impl(c, slots + 7, korb_intern_lit(vm, "call", 4), 0, 1, NULL, NULL, NULL);
+    { KorbArray *const tup = VAL2ARY(slots[3]); ARO_STORE(c, korb_ary_owner(tup), &korb_ary_ptr(tup)[6], KORB_FALSE); }
     if (br.state == KORB_THROW && c->throw_tag == slots[3]) {   /* our bound; an outer drive's passes through */
         c->throw_tag = KORB_NIL;
         return RESULT_OK(slots[2]);
@@ -421,6 +438,9 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
      * Enumerator#each semantics).  Materializing callers want the collector. */
     if (limit == -2 && br.state == KORB_NORMAL) return RESULT_OK(br.value);
     return RESULT_OK(slots[2]);                               /* finished naturally (finite) */
+}
+static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_sword_t limit) {
+    return korb_enum_gen_run_x(c, slots, self, limit, false);
 }
 /* Stream a (possibly infinite) generator's values straight to `block`, stopping
  * on a block break or StopIteration.  Uses the limit=-2 sink protocol so the
@@ -1572,7 +1592,9 @@ static RESULT korb_m_enum_first(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "array size too big");
     if (has_n && n == 0 && SELF_ENUM->mode != 0) return korb_ary_new(c, slots, 0);   /* first(0) pulls nothing (drive(0) would read one) */
     if (SELF_ENUM->mode != 0) {
-        RESULT d = korb_lazy_drive(c, slots, self, n < 0 ? 0 : n);
+        /* a generator's #first breaks on every value (first_i), first(n) only on the n-th (a kept block's later call) */
+        RESULT d = (!has_n && SELF_ENUM->mode == 3 && !korb_lazy_take0_p(c, SELF_ENUM->ops))
+                       ? korb_enum_gen_run_x(c, slots, self, 1, true) : korb_lazy_drive(c, slots, self, n < 0 ? 0 : n);
         if (UNLIKELY(d.state != KORB_NORMAL)) return d;
         if (!has_n) { const KorbArray *r = VAL2ARY(d.value); return RESULT_OK(r->len ? korb_ary_ptr(r)[0] : KORB_NIL); }
         return d;
