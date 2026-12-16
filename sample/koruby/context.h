@@ -780,8 +780,6 @@ typedef struct KorbException {
     korb_value ARO_GC_EDGE backtrace; /* Array<String> captured when first rescued/set, or nil (never raised) */
     uint8_t bt_user;         /* 1 = #backtrace came from set_backtrace, so there are no real
                               * positions behind it and #backtrace_locations stays nil (CRuby) */
-    uint8_t gen_bound;       /* 1 = a generator's first(n)/take bound, not a real StopIteration:
-                              * Kernel#loop lets it through (CRuby stops with rb_iter_break) */
     uint8_t raise_traced;    /* 1 = its :raise event fired (a C method passing it on does not fire it again) */
 } KorbException;
 

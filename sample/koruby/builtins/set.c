@@ -3700,8 +3700,7 @@ static RESULT korb_m_loop(CTX *c, korb_value *slots, korb_ref self, korb_slice a
             continue;
         }
         if (r.state == KORB_BREAK && korb_break_owned(c, block, def_env)) return RESULT_OK(r.value);   /* break [v] → loop value (only ours) */
-        if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_STOP_ITERATION &&
-            !VAL2EXC(r.value)->gen_bound) {                     /* StopIteration ends the loop: its #result (a user override counts) is the value */
+        if (r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_STOP_ITERATION) {   /* StopIteration ends the loop: its #result (a user override counts) is the value */
             slots[0] = r.value;
             return korb_send(c, slots + 1, korb_intern_lit(c->vm, "result", 6), 0, 0);
         }
