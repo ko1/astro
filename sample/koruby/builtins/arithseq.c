@@ -79,8 +79,6 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
         return korb_aseq_generic(c, slots, self, "__generic_to_a", 0, KORB_NIL);   /* begin + i*step, in Ruby */
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
-    if (UNLIKELY(!use_float && (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))))
-        return korb_aseq_generic(c, slots, self, "__u_to_a", 0, KORB_NIL);   /* Enumerable#to_a over each: the operands' own operators */
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0;
@@ -92,6 +90,8 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(limv) || !FIXNUM_P(stepv) ||
                      (FIX2LONG(stepv) > 0 ? FIX2LONG(limv) > FIXNUM_MAX - FIX2LONG(stepv)
                                           : FIX2LONG(limv) < FIXNUM_MIN - FIX2LONG(stepv)))) {
+            if (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))
+                return korb_aseq_generic(c, slots, self, "__u_to_a", 0, KORB_NIL);   /* each over the operands' own operators */
             if (!KORB_INTEGER_P(beginv) || !KORB_INTEGER_P(limv) || !KORB_INTEGER_P(stepv))
                 return korb_aseq_generic(c, slots, self, "__generic_to_a", 0, KORB_NIL);   /* Rational, BigDecimal, ... */
             slots[0] = beginv;                                        /* a value leaves the Fixnum range */

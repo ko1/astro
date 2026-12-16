@@ -1142,9 +1142,13 @@ class Enumerator::ArithmeticSequence
     __u_each { |v| out << v }
     out
   end
-  # rb_int_plus / rb_int_minus / rb_int_mul / rb_int_idiv: an Integer left side computes, any other goes through y.coerce(x)
+  # rb_int_plus / rb_int_minus / rb_int_mul: an Integer left side computes, any other goes through y.coerce(x); rb_int_idiv's other side is num_div
   private def __u_int_op(x, y, op)
     return x.__send__(op, y) if Integer === x
+    if op == :div
+      raise ZeroDivisionError, "divided by 0" if 0 == y
+      return (x / y).floor
+    end
     ary = y.coerce(x)
     raise TypeError, "coerce must return [x, y]" unless Array === ary && ary.size == 2
     ary[0].__send__(op, ary[1])
