@@ -649,10 +649,11 @@ module Marshal
     end
     from_io = false
     io = nil
-    unless data.is_a?(String) || data.respond_to?(:to_str) || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
+    str = data.is_a?(String) ? data : (data.respond_to?(:to_str) ? String.try_convert(data) : nil)   # rb_check_string_type (a #to_str answering nil is not a String) comes before the IO test
+    unless str || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
       raise TypeError, "instance of IO needed"
     end
-    data = String.try_convert(data) if !data.is_a?(String) && data.respond_to?(:to_str)   # CRuby's rb_check_string_type comes before the IO test
+    data = str if str
     if data.respond_to?(:read) && !data.is_a?(String)
       from_io = true
       data.binmode if data.respond_to?(:binmode)   # CRuby switches the stream to bytes first

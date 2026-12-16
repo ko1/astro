@@ -1760,8 +1760,15 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
         const korb_value v = KORB_SLICE_GET(a, from);
         /* String-ish → separator, anything else → limit (CRuby tries the String
          * conversion first, non-raising) */
-        if (v == KORB_NIL || KORB_STRING_P(v) ||
-            (KORB_OBJECT_P(v) && korb_responds_to(c, v, korb_intern_lit(c->vm, "to_str", 6)))) sep = v;
+        if (v == KORB_NIL || KORB_STRING_P(v)) sep = v;
+        else if (KORB_OBJECT_P(v) && korb_responds_to(c, v, korb_intern_lit(c->vm, "to_str", 6))) {
+            slots[0] = v;                                   /* rb_check_string_type: a #to_str answering nil makes it the limit (NUM2INT's message) */
+            const RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (sr.value == KORB_NIL) lim = KORB_SLICE_GET(a, from);
+            else if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, slots + 1, slots[0], sr.value, "String", "to_str");
+            else sep = sr.value;
+        }
         else lim = v;
     } else if (np == 2) {
         sep = KORB_SLICE_GET(a, from);
