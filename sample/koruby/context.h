@@ -1741,6 +1741,7 @@ struct korb_vm {
     uint8_t  *fstr_pin;               /* [slot]: a node / a symbol holds this slot's number (korb_fstr_slot): a root.  Others are weak (korb_fstr_sweep) */
     uint32_t *fstr_free;              /* slots whose String died: reused by the next entry */
     uint32_t  fstr_nfree, fstr_free_capa;
+    uint32_t  fstr_idx_used;          /* index slots taken, live or tombstone (a dead entry's slot stays) */
     uint32_t *fstr_idx;               /* open-addressing index into fstr_vals (entry+1, 0 = empty) */
     korb_value hkey_cache[256];       /* frozen copies of short mutable String hash keys, shared by content (0 = empty) */
     uint32_t *sym_fstr;               /* [symbol id]: its name's fstr_vals slot + 1 (Symbol#name / #to_s), 0 = not yet */
