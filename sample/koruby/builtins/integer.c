@@ -316,6 +316,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return korb_float_new(c, slots, pow(base, e));
     }
     if (KORB_RATIONAL_P(ev)) {                         /* Integer ** Rational */
+        if (UNLIKELY(KORB_SLICE_LEN(a) >= 2)) return korb_raise(c, slots, KORB_E_TYPE, 0, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
         if (VAL2RAT(ev)->den == LONG2FIX(1)) {         /* integer-valued exponent → Rational result (CRuby) */
             const RESULT ip = korb_int_pow(c, slots, selfv, VAL2RAT(ev)->num, 0);
             if (UNLIKELY(ip.state != KORB_NORMAL)) return ip;

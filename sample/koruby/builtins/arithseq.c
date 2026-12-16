@@ -41,6 +41,11 @@ static RESULT korb_aseq_notfloat(CTX *c, korb_value *slots, const korb_value b, 
     if (bad != KORB_UNDEF) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, bad));
     return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
 }
+/* cold: a beginless sequence computes with nil: a Float end / step → NUM2DBL(nil), else nil is coerced into the end's class (num_minus(e, nil)) */
+static RESULT korb_aseq_nilbegin(CTX *c, korb_value *slots, const korb_value l, const korb_value s) {
+    if (KORB_FLOAT_P(l) || KORB_FLOAT_P(s)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Float");
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(l == KORB_NIL ? s : l));
+}
 static RESULT korb_aseq_generic(CTX *c, korb_value *slots, korb_ref self, const char *const meth, const uint32_t argc, const korb_value arg) {
     slots[0] = KORB_REF_GET(self);
     if (argc) slots[1] = arg;
@@ -123,6 +128,11 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     double bd, ld, sd;
     if (!korb_num_to_d(beginv, &bd) || !korb_num_to_d(stepv, &sd) || (limv != KORB_NIL && !korb_num_to_d(limv, &ld))) {
+        if (UNLIKELY(beginv == KORB_NIL && (FIXNUM_P(stepv) || KORB_FLOAT_P(stepv) || KORB_BIGNUM_P(stepv) || KORB_RATIONAL_P(stepv)) &&
+                     (limv == KORB_NIL || FIXNUM_P(limv) || KORB_FLOAT_P(limv) || KORB_BIGNUM_P(limv) || KORB_RATIONAL_P(limv)))) {   /* (..10).step(n).size: arith_seq_size computes with the nil begin */
+            if (limv == KORB_NIL || (stepv == LONG2FIX(0) && !KORB_FLOAT_P(limv))) return korb_float_new(c, slots, INFINITY);
+            return korb_aseq_nilbegin(c, slots, limv, stepv);
+        }
         if (UNLIKELY(korb_aseq_user_p(beginv) || korb_aseq_user_p(stepv) || korb_aseq_user_p(limv))) {   /* arith_seq_size: NUM2DBL for a Float sequence, else rb_int_* with coerce */
             if (KORB_FLOAT_P(beginv) || KORB_FLOAT_P(stepv) || KORB_FLOAT_P(limv)) return korb_aseq_notfloat(c, slots, beginv, limv, stepv);
             return korb_aseq_generic(c, slots, self, "__u_size", 0, KORB_NIL);
@@ -237,8 +247,12 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(beginv == KORB_NIL)) {                  /* (..10).step(2): no first element; taking one adds to nil */
         if (!want_n) return RESULT_OK(KORB_NIL);
         if (n == 0) return korb_ary_new(c, slots, 0);
-        if (KORB_FLOAT_P(stepv)) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of nil into Float");
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(stepv));
+        if (!KORB_FLOAT_P(limv) && !KORB_FLOAT_P(stepv) && stepv == LONG2FIX(0)) {   /* each yields the (nil) begin forever */
+            slots[0] = UNWRAP(korb_ary_new(c, slots, (uint32_t)n));
+            for (korb_sword_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_NIL));
+            return RESULT_OK(slots[0]);
+        }
+        return korb_aseq_nilbegin(c, slots, limv, stepv);
     }
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
         return korb_aseq_generic(c, slots, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
