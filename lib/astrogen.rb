@@ -1056,9 +1056,9 @@ module ASTroGen
       # SPECIALIZE: C expression for the name of the EVAL function the SD calls.
       def eval_all_sd_eval_name_expr = "\"EVAL_#{@name}\""
 
-      def build_eval_all_dispatch(kids)
-        f = "n->u.#{@name}.#{kids.name}"
-        body_args = comma_operands(@operands.map do |op|
+      # the operands a @eval_all node's dispatcher hands its EVAL once the children are staged (`_cnt` = their count)
+      def eval_all_dispatch_body_args
+        comma_operands(@operands.map do |op|
           if op.children?       then eval_all_body_arg(op)
           elsif op.storageless? then op.dispatch_default_expr
           elsif op.ref?         then "&n->u.#{@name}.#{op.name}"
@@ -1066,6 +1066,11 @@ module ASTroGen
           else                       "n->u.#{@name}.#{op.name}"
           end
         end)
+      end
+
+      def build_eval_all_dispatch(kids)
+        f = "n->u.#{@name}.#{kids.name}"
+        body_args = eval_all_dispatch_body_args
         pro = eval_all_dispatch_prologue(kids)
         <<~C
         static __attribute__((no_stack_protector)) #{result_type}

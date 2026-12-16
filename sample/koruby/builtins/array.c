@@ -62,8 +62,8 @@ static RESULT korb_m_ary_initialize(CTX *c, korb_value *slots, korb_ref self, ko
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
-static RESULT korb_m_ary_len(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { (void)c;(void)slots;(void)a; return RESULT_OK(LONG2FIX(SELF_ARY->len)); }
-static RESULT korb_m_ary_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_ARY->len == 0 ? KORB_TRUE : KORB_FALSE); }
+static RESULT korb_m_ary_len(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { (void)c;(void)slots;(void)a; KORB_CINL_ARY_LEN(KORB_CINL_FN) }
+static RESULT korb_m_ary_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_ARY_EMPTY(KORB_CINL_FN) }
 static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_ARRAY_P(o)) {                            /* coerce via #to_ary, else nil */
@@ -143,6 +143,7 @@ static RESULT korb_m_ary_first(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * without this `[1,2,3].first(1, 2)` quietly answered [1]. */
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
+    KORB_CINL_ARY_FIRST(KORB_CINL_FNV)
     if (KORB_SLICE_LEN(a) >= 1) {                    /* first(n) → first n as array */
         korb_sword_t n;
         if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int, NaN / Inf / Bignum are RangeError */
@@ -160,6 +161,7 @@ static RESULT korb_m_ary_last(CTX *c, korb_value *slots, korb_ref self, korb_sli
      * without this `[1,2,3].first(1, 2)` quietly answered [1]. */
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
+    KORB_CINL_ARY_LAST(KORB_CINL_FNV)
     if (KORB_SLICE_LEN(a) >= 1) {                    /* last(n) → last n as array */
         korb_sword_t n;
         if (UNLIKELY(!korb_to_index(KORB_SLICE_GET(a, 0), &n))) CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));   /* #to_int, NaN / Inf / Bignum are RangeError */

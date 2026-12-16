@@ -1563,6 +1563,7 @@ static RESULT korb_m_str_copy_bytes(CTX *c, korb_value *slots, korb_ref self, ko
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CINL_STR_GETBYTE(KORB_CINL_FN)
     korb_sword_t i;
     korb_value iv = KORB_SLICE_GET(a, 0);
     if (!korb_to_index(iv, &i)) {

@@ -3335,7 +3335,7 @@ node_const_set_on(CTX *c, NODE *n, korb_value *slots, korb_id name_sym, int32_t 
 
 // implicit-self call `mid(args...)` (any fixed arity).  argv@eval_all stages the
 // args (no recv — self is slots[self_off]); replaces the call0..3 family.
-NODE_DEF @framehdr @kind_profile(sh, korb_sitehint_t)
+NODE_DEF @framehdr @pg_variant @kind_profile(sh, korb_sitehint_t)
 node_call(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, struct korb_inlcache *ic@ref, NODE **argv@eval_all)
 {
     /* self is staged as the receiver (argv[0]) → base[-1], uniform with node_send.
@@ -3490,7 +3490,7 @@ node_call_splat_blkproc(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_fl
 // stages [recv, arg0..arg_{n-1}] into consecutive slots (zero-alloc); the body
 // gets only the count (argv_cnt).  Replaces the send0..3 family.  Per-call-site
 // inline cache via ic@ref.  Actual `*splat` still uses node_send_splat.
-NODE_DEF @framehdr @kind_profile(sh, korb_sitehint_t)
+NODE_DEF @framehdr @pg_variant @kind_profile(sh, korb_sitehint_t)
 node_send(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int32_t self_off, NODE **argv@eval_all, COMPILED_CONST struct korb_inlcache *ic@ref)
 {
     (void)n;
@@ -3514,7 +3514,8 @@ node_send(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int
         }
     } else if (sh == KORB_SH_CFUNC) {   /* EXPERIMENT PGSITE: only C-method class hits here: the class test on ckey and the call in place */
         const korb_value k = LIKELY(AROH_IS_GC_OBJECT(recv)) ? korb_hdr_klass(recv) : c->vm->sdi_cls[recv & 63u];
-        if (LIKELY(c->refinements == KORB_NIL && k == lic->ckey)) {
+        /* no c->refinements test: a name some refinement defines has no ckey (korb_ic_fill_raw) */
+        if (LIKELY(k == lic->ckey)) {
             const struct korb_method *const m = lic->m;
             KORB_CFN_CHECK(c, lic, m);
             /* an SD's copy: ckey says m's function is P's, called without reading m's */
@@ -3534,6 +3535,146 @@ node_send(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int
     (void)flink;   /* codegen stores it into base[-3]; the body never reads it */
     /* the link is in the frame; korb_send_alt takes it raw and decodes once */
     return korb_send_alt(c, slots, mid, slots[-(korb_sword_t)argv_cnt - 2], argc, lic, caller_self);
+}
+
+/* ---- a send the bake turned into its @pg_variant (koruby_gen.rb, korb_pg_site_make): the hit is a
+ * condition node and the C method's body node, folded into the SD; the rest is the base's own text ---- */
+
+/* the staged receiver's class is the site's cell (the cache's ckey: flushed by a redefinition, include / prepend, refine) */
+NODE_DEF
+node_pg_klass_is(CTX *c, NODE *n, korb_value *slots, korb_cell cell, int32_t roff)
+{
+    (void)n;
+    const korb_value r = slots[roff];
+    const korb_value k = LIKELY(AROH_IS_GC_OBJECT(r)) ? korb_hdr_klass(r) : c->vm->sdi_cls[r & 63u];
+    return RESULT_OK(LIKELY(k == *cell) ? KORB_TRUE : KORB_FALSE);
+}
+
+/* C methods' bodies as nodes, one per cinl/ body (KORB_CINL_NODE: the receiver and arguments are the staged slots) */
+NODE_DEF
+node_m_OBJ_NIL_Q(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_OBJ_NIL_Q(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_NIL_NIL_Q(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_NIL_NIL_Q(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_STR_EMPTY(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_STR_EMPTY(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_ARY_EMPTY(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_ARY_EMPTY(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_HASH_EMPTY(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_HASH_EMPTY(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_HASH_KEY_Q(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_HASH_KEY_Q(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_HASH_AREF(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_HASH_AREF(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_OBJ_EQUAL(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_OBJ_EQUAL(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_SYM_TO_SYM(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_SYM_TO_SYM(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_INT_SELF(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_INT_SELF(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_ARY_LEN(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_ARY_LEN(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_OBJ_IS_A(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_OBJ_IS_A(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_STR_TO_S(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_STR_TO_S(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_STR_GETBYTE(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_STR_GETBYTE(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_ARY_FIRST(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_ARY_FIRST(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_ARY_LAST(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_ARY_LAST(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_MOD_CASE_EQ(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_MOD_CASE_EQ(KORB_CINL_NODE)
+}
+
+NODE_DEF
+node_m_HASH_FETCH(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+    KORB_CINL_HASH_FETCH(KORB_CINL_NODE)
 }
 
 /* ---- AOT-only inline sends (enum korb_sdi, korb_sdi_tab) -------------------------------

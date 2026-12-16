@@ -55,6 +55,7 @@
  * with (v & 7) != 0 or v == 0 — exactly the non-heap encodings above.
  * --------------------------------------------------------------------------- */
 typedef int64_t  korb_value;
+typedef const korb_value *korb_cell;   /* a site's class cell (its cache's ckey), read by a baked condition node */
 typedef korb_value korb_flink;   /* a frame link word (node.h, KORB_FLINK_*): bit 0 set, never a reference (the CodeQL queries skip it) */
 #define ARO_VALUE korb_value
 /* A korb_value stored in an object's ivar area, read and written only as this type: a C type other than korb_value
@@ -1327,6 +1328,7 @@ typedef RESULT (*korb_method_fn)(CTX *c, korb_value *slots, korb_ref self, korb_
  * exactly that builtin (vm->sdi_fn) and calls the plain send otherwise.  The interpreter
  * never looks at it. */
 #include "iter/iters.h"
+#include "cinl/cinls.h"
 #define KORB_SDI_BLK_E(K, ...) KORB_SDI_BLK_##K,
 enum korb_sdi {
     KORB_SDI_NONE = 0,
@@ -1361,6 +1363,7 @@ typedef RESULT (*korb_method_blk_fn)(CTX *c, korb_value *slots, korb_ref self,
                                      korb_slice args, struct Node *block, korb_value *def_env,
                                      korb_value *captured_self);
 
+struct korb_node_arena;
 struct korb_method {
     uint32_t mid;            /* interned name (current; changes on alias) */
     uint32_t orig_mid;       /* name at original definition; survives alias (for #original_name) */

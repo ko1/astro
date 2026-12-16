@@ -8472,7 +8472,8 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
             memset(p + vm->mid_refined_cap, 0, cap - vm->mid_refined_cap);
             vm->mid_refined = p; vm->mid_refined_cap = cap;
         }
-        vm->mid_refined[mid] = 1;
+        /* a name's first refinement is a redefinition for its caches: none keeps a ckey (korb_ic_fill_raw) */
+        if (!vm->mid_refined[mid]) { vm->mid_refined[mid] = 1; korb_ic_flush_mid(vm, mid); }
     }
     struct korb_method *m = NULL;
     uint32_t slot = 0;
@@ -19514,11 +19515,26 @@ korb_sdi_kind_blk(const struct korb_vm *vm, uint32_t mid, uint32_t argc, const N
         if (argc == korb_sdi_tab[k].argc && strcmp(nm, korb_sdi_tab[k].name) == 0) return k;
     return KORB_SDI_NONE;
 }
+/* a C method's function → its body (cinl/cinls.h) */
+#define KORB_CINL_FWD(K, FN, AC, ...) static RESULT FN(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+KORB_CINLS_PLAIN(KORB_CINL_FWD)
+#define KORB_CINL_FWDB(K, FN, AC, ...) static RESULT FN(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);
+KORB_CINLS_BLK(KORB_CINL_FWDB)
+#undef KORB_CINL_FWDB
+#undef KORB_CINL_FWD
+uint8_t
+korb_cinl_kind(void (*const fn)(void))
+{
+#define KORB_CINL_ROW(K, FN, AC, ...) if (fn == (void (*)(void))FN) return KORB_CINL_##K;
+    KORB_CINLS(KORB_CINL_ROW)
+#undef KORB_CINL_ROW
+    return KORB_CINL_NONE;
+}
 const char *
 korb_sdi_eval_name(const struct Node *n, const char *base)
 {
     const uint8_t k = n->head.flags.sd_inl;
-    if (k == KORB_SDI_NONE || k >= KORB_SDI_N) return base;
+    if (k == KORB_SDI_NONE || k >= KORB_SDI_N || korb_pg_base(n->head.kind) != NULL) return base;   /* a @pg_variant has its own EVAL */
     return n->head.kind == &kind_node_call ? korb_sdi_call_eval[k] : korb_sdi_tab[k].eval;
 }
 /* stands in a korb_sdi_tab row whose builtins were not found: no method has this rfn */

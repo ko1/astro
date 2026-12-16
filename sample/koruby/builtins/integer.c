@@ -54,7 +54,7 @@ static RESULT korb_m_int_neg (CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (KORB_BIGNUM_P(v)) return RESULT_OK(korb_mp_sgn(VAL2BIG(v)->z) < 0 ? KORB_TRUE : KORB_FALSE);
     return RESULT_OK(FIX2LONG(v) < 0 ? KORB_TRUE : KORB_FALSE);
 }
-static RESULT korb_m_int_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
+static RESULT korb_m_int_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_INT_SELF(KORB_CINL_FN) }
 static RESULT korb_m_true_lit (CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_TRUE); }
 /* boolean logical ops (true & | ^ / false&nil share & | ^). */
 static RESULT korb_m_bool_true_and(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self; korb_value o = KORB_SLICE_GET(a, 0); return RESULT_OK((o != KORB_NIL && o != KORB_FALSE) ? KORB_TRUE : KORB_FALSE); }
