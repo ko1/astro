@@ -24,7 +24,18 @@ static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double
     if (KORB_OBJECT_P(v)) {
         const korb_value numeric = korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7));
         const korb_value vcls = korb_class_obj_of(c, v);
-        numeric_to_f = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric) && korb_responds_to(c, v, to_f);
+        const bool is_num = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric);
+        numeric_to_f = is_num && korb_responds_to(c, v, to_f);
+        if (is_num && !numeric_to_f) {                   /* rb_check_funcall: a #method_missing answering #to_f counts too */
+            slots[1] = slots[0];                         /* v may be stale: respond_to_missing? ran Ruby */
+            const RESULT cr = korb_check_funcall(c, slots + 2, &slots[1], to_f);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (KORB_TRUTHY(cr.value)) {
+                if (LIKELY(korb_num_to_d(slots[1], out))) return RESULT_OK(KORB_NIL);
+                const char *const on = korb_coerce_name(c, slots[0]);
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, slots[1]));
+            }
+        }
     }
     if (numeric_to_f) {
         RESULT fr = korb_send_impl(c, slots + 1, to_f, 0, 0, NULL, NULL, NULL);

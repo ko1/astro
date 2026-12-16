@@ -22,11 +22,12 @@ end
 class Numeric
   def coerce(other)
     return [other, self] if other.instance_of?(self.class)
-    [Float(other), Float(self)]
+    x = Float(self)   # num_coerce: rb_Float(x) of the receiver first, then of the argument
+    [Float(other), x]
   end
   # Generic fallbacks for Numeric subclasses (Integer/Float/Rational/Complex have
   # their own C implementations, which take precedence).
-  def i = Complex(0, self)                # Numeric#i (Rational and user Numerics; Integer/Float have C ones)
+  def i = Complex.__send__(:__new_raw, 0, self)                # Numeric#i (Rational and user Numerics; Integer/Float have C ones)
   def abs; self < 0 ? -self : self; end
   alias magnitude abs                     # CRuby: #magnitude is an alias of #abs (same UnboundMethod)
   # CRuby Numeric#-@: 0 - self via #coerce (subtract 2nd from 1st).
@@ -62,7 +63,12 @@ class Numeric
   def %(other); self - other * self.div(other); end
   alias modulo %                          # CRuby: #modulo is an alias of #%
   # CRuby num_divmod is [num_div, num_modulo]; #/ is therefore dispatched twice.
-  def divmod(other); [self.div(other), self % other]; end
+  # CRuby's num_divmod is rb_assoc_new(num_div(x, y), num_modulo(x, y)) and gcc evaluates the modulo first:
+  # num_modulo is `x - y * x.div(y)` (the subclass's own #% is never called)
+  def divmod(other)
+    m = self - other * self.div(other)
+    [self.div(other), m]
+  end
   # A Numeric has no identity of its own, so CRuby refuses singleton methods on
   # one (Integer/Float already raise from the C side).
   def singleton_method_added(name)
@@ -132,7 +138,7 @@ class Numeric
   # Rounding fallbacks: CRuby's Numeric converts to Float and delegates.
   def floor(ndigits = 0); Float(self).floor(ndigits); end   # rb_Float: no #to_f is a TypeError, not a NoMethodError
   def ceil(ndigits = 0); Float(self).ceil(ndigits); end
-  def round(ndigits = 0); Float(self).round(ndigits); end
+  def round(ndigits = 0, **kw); Float(self).round(ndigits, **kw); end   # num_round: flo_round(argc, argv, rb_Float(num)), half: included
   def truncate(ndigits = 0); Float(self).truncate(ndigits); end
   # Complex-number protocol for a real Numeric (Complex overrides these).
   def real; self; end

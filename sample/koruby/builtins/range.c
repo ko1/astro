@@ -293,6 +293,21 @@ static RESULT korb_m_range_cover(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(cov ? KORB_TRUE : KORB_FALSE);
 }
 
+/* range_integer_edge_p: rb_check_to_integer(beg, "to_int") (a missing or non-Integer answer is nil), then end's if beg's was nil */
+static RESULT korb_range_integer_edge_p(CTX *c, korb_value *slots, const korb_ref self, bool *out) {
+    *out = false;
+    for (int k = 0; k < 2; k++) {
+        const KorbRange *const r = VAL2RANGE(KORB_REF_GET(self));   /* re-read: #to_int may have moved it */
+        slots[0] = KORB_REF_GET(self);
+        slots[1] = k == 0 ? r->rbegin : r->rend;
+        if (KORB_INTEGER_P(slots[1])) { *out = true; return RESULT_OK(KORB_NIL); }
+        if (!KORB_OBJECT_P(slots[1])) continue;
+        const RESULT cr = korb_check_funcall(c, slots + 2, &slots[1], korb_intern_lit(c->vm, "to_int", 6));
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (KORB_TRUTHY(cr.value) && KORB_INTEGER_P(slots[1])) { *out = true; return RESULT_OK(KORB_NIL); }
+    }
+    return RESULT_OK(KORB_NIL);
+}
 /* include?/member?: membership of a single value (a Range/other container is not an element). */
 static RESULT korb_m_range_include(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value x = KORB_SLICE_GET(a, 0);
@@ -403,24 +418,28 @@ not_both_strings: ;
                 (tim != KORB_NIL && korb_class_has_ancestor(dcls, tim)); })) {
         return korb_m_range_cover(c, slots, self, a);
     }
-    else if (korb_responds_to(c, r->rbegin, korb_intern_lit(c->vm, "to_int", 6)) || korb_responds_to(c, r->rend, korb_intern_lit(c->vm, "to_int", 6))) {
+    else if (({ bool edge; const RESULT er = korb_range_integer_edge_p(c, slots, self, &edge);
+                if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+                edge; })) {
         /* range_integer_edge_p: an endpoint that converts to an Integer makes the range linear: cover?, never #succ */
         return korb_m_range_cover(c, slots, self, a);
     }
-    else if (korb_responds_to(c, defb, korb_intern_lit(c->vm, "to_str", 6))) {
+    /* below here r / defb are stale: #to_int (or #method_missing) may have run Ruby and moved the Range */
+    else if (({ const KorbRange *const r2 = VAL2RANGE(KORB_REF_GET(self));
+                korb_responds_to(c, r2->rbegin != KORB_NIL ? r2->rbegin : r2->rend, korb_intern_lit(c->vm, "to_str", 6)); })) {
         /* a String-coercible Comparable bound (e.g. mspec's SpecVersion) is treated
          * like a String range by CRuby's #include?, which for such objects reduces
          * to #cover? (a <=> comparison) rather than #succ iteration. */
         return korb_m_range_cover(c, slots, self, a);
     }
-    else if (r->rbegin == KORB_NIL || r->rend == KORB_NIL) {
+    else if (VAL2RANGE(KORB_REF_GET(self))->rbegin == KORB_NIL || VAL2RANGE(KORB_REF_GET(self))->rend == KORB_NIL) {
         /* custom-object range with an open bound → can't succ-walk → TypeError. */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot determine inclusion in beginless/endless ranges");
     }
     else {
         /* custom-object range → succ-membership: walk begin, begin.succ, ...
          * checking == x, until current passes end (CRuby: include? ≠ cover here). */
-        if (!korb_responds_to(c, r->rbegin, korb_intern_lit(c->vm, "succ", 4))) {   /* range_each: no #succ is a TypeError */
+        if (!korb_responds_to(c, VAL2RANGE(KORB_REF_GET(self))->rbegin, korb_intern_lit(c->vm, "succ", 4))) {   /* range_each: no #succ is a TypeError */
             char nm[128];
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't iterate from %s", korb_range_iter_name(c, VAL2RANGE(KORB_REF_GET(self))->rbegin, nm, sizeof nm));
         }
@@ -462,7 +481,9 @@ static RESULT korb_range_eq_via(CTX *c, korb_value *slots, korb_ref self, korb_s
     for (int k = 0; k < 2; k++) {                                     /* k=0 begins, k=1 ends */
         const korb_value x = slots[2 * k], y = slots[2 * k + 1];
         bool eq;
-        if (KORB_OBJECT_P(x) || KORB_OBJECT_P(y)) {                   /* dispatch the endpoint's own operator */
+        if (x == y && KORB_OBJECT_P(x)) {                             /* rb_equal / rb_eql: the same object is equal without a call */
+            eq = true;
+        } else if (KORB_OBJECT_P(x) || KORB_OBJECT_P(y)) {            /* dispatch the endpoint's own operator */
             slots[4] = x; slots[5] = y;                              /* recv, arg */
             RESULT r = korb_send_impl(c, slots + 6, mid, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
