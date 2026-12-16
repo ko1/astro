@@ -228,7 +228,9 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         const uint32_t v = (uint32_t)(s >> 2);
         /* only the categories an SD specialises on; node_call's self calls stay as they are */
-        const bool on = w->site_on && (s & 3) == 1 && (v == KORB_SH_ATTR_R || (v == KORB_SH_CFUNC && n->head.kind == &kind_node_send));
+        const bool on = w->site_on && (s & 3) == 1 && (v == KORB_SH_ATTR_R || (v == KORB_SH_CFUNC && (n->head.kind == &kind_node_send || korb_pg_base(n->head.kind) == &kind_node_send)) ||
+                         /* only a Ruby method's entry at a name the AOT inline sends take (korb_sdi_tab): the plain node_send's SD */
+                         (v == KORB_SH_ENTRY && n->head.kind == &kind_node_send && n->head.flags.sd_inl != KORB_SDI_NONE && n->head.flags.sd_inl < KORB_SDI_N));
         n->head.flags.pg_hint = on ? (uint8_t)v : 0;
         if (on) w->nkind++;
         w->nslots++;
@@ -268,10 +270,11 @@ korb_prof_ic(struct korb_prof_walk *const w, const NODE *const n, struct korb_in
         if (n->head.flags.ty_observed && (n->head.flags.ty_l & 0x7fu) == 1u << (KORB_SH_CFUNC - 1) &&
             korb_cfn_entry_name((struct korb_vm *)(uintptr_t)w->vm, ic->m, mid, nm, sizeof nm, &blk)) {
             const uint32_t l = (uint32_t)strlen(nm) + 1u;
-            uint64_t d = hash_merge(korb_prof_fnv(nm, l), hash_uint32(0x63666e31u)) & ~(uint64_t)7;
-            if (d == 0) d = 8;
+            /* bits 3..9 = the function's body (enum korb_cinl): P's, so H does not turn on what the name resolves to at bind */
+            uint64_t d = hash_merge(korb_prof_fnv(nm, l), hash_uint32(0x63666e31u)) & ~(uint64_t)0x3ff;
+            if (d == 0) d = 0x400;
             if (w->shout) korb_prof_shnames_add(w->shout, d, 1, nm, l);
-            s = d | (blk ? 4u : 0u) | 1u;
+            s = d | ((uint64_t)korb_cinl_kind(korb_method_cfn(ic->m)) << 3) | (blk ? 4u : 0u) | ((n->head.flags.ty_r & 0x80u) ? 2u : 0u) | 1u;   /* 2: the site also missed (several classes) */
         }
         if (n->head.flags.ty_observed && (n->head.flags.ty_l & 0x7fu) == 1u << (KORB_SH_CFUNC - 1)) {
             const char *const tr = getenv("KORUBY_CFN_TRACE");   /* "rec <method> <cache filled> <named>" per C-only site */
@@ -287,12 +290,16 @@ korb_prof_ic(struct korb_prof_walk *const w, const NODE *const n, struct korb_in
       case KORB_PROF_MARK: {
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         /* once: an SD bound to the node holds the function as a hole's value */
-        const char *const nm = w->site_on && (s & 3) == 1 && ic->cfn == NULL ? korb_prof_name_find(w, s & ~(uint64_t)7) : NULL;
+        const char *const nm = w->site_on && (s & 1) && ic->cfn == NULL ? korb_prof_name_find(w, s & ~(uint64_t)0x3ff) : NULL;
         if (nm) {
-            void (*const fn)(void) = korb_cfn_site_fn(w->bind_vm, nm, mid, (s & 4) != 0);
+            void (*fn)(void) = korb_cfn_site_fn(w->bind_vm, nm, mid, (s & 4) != 0);
+            /* P's body is not this run's function's (the name resolves to another, or to none yet): the site never hits */
+            if (korb_cinl_kind(fn) != ((s >> 3) & 0x7f)) fn = (void (*)(void))korb_cfn_unbound;
             /* a filled cache keys on its function being cfn (korb_ic_fill_raw) */
             if (ic->ckey != KORB_IC_NONE && (ic->m == NULL || korb_method_cfn(ic->m) != fn)) ic->ckey = KORB_IC_NONE;
             ic->cfn = fn; ic->cblk = (s & 4) != 0;
+            /* one class only, and P's function has a body node: the site becomes its @pg_variant */
+            if (!(s & 2) && fn != (void (*)(void))korb_cfn_unbound) korb_pg_site_make(w->bind_vm, (NODE *)(uintptr_t)n, (uint8_t)((s >> 3) & 0x7f));
             w->nkind++;
             const char *const tr = getenv("KORUBY_CFN_TRACE");   /* "<name> <method> <bound>" per site */
             FILE *const f = tr && *tr ? fopen(tr, "a") : NULL;

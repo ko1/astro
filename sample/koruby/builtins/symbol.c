@@ -24,7 +24,7 @@ static RESULT korb_m_sym_name(CTX *c, korb_value *slots, korb_ref self, korb_sli
     vm->sym_fstr[id] = korb_fstr_slot(vm, v) + 1;
     return RESULT_OK(v);
 }
-static RESULT korb_m_sym_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
+static RESULT korb_m_sym_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_SYM_TO_SYM(KORB_CINL_FN) }
 /* Symbol.all_symbols → an Array of every interned Symbol. */
 static RESULT korb_m_sym_all_symbols(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; (void)a;
@@ -74,7 +74,7 @@ static RESULT korb_m_false_to_s(CTX *c, korb_value *slots, korb_ref self, korb_s
 
 /* ---- universal (Object) methods ------------------------------------------ */
 
-static RESULT korb_m_obj_nil_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_FALSE); }
+static RESULT korb_m_obj_nil_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; KORB_CINL_OBJ_NIL_Q(KORB_CINL_FN) }
 /* Default BasicObject#method_missing(name, *args) — raises NoMethodError.  Lets a
  * user method_missing call `super` for the unhandled case (CRuby semantics). */
 static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -122,7 +122,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
     }
     return r;
 }
-static RESULT korb_m_nil_nil_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_TRUE); }
+static RESULT korb_m_nil_nil_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; KORB_CINL_NIL_NIL_Q(KORB_CINL_FN) }
 static RESULT korb_m_obj_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)c;(void)slots; return RESULT_OK(korb_value_eq(KORB_REF_GET(self), KORB_SLICE_GET(a,0)) ? KORB_TRUE : KORB_FALSE); }
 /* Object#=== — the default is `self == other`, so a subclass's overridden #==
  * is honoured (dispatch rather than the identity korb_m_obj_eq). */
@@ -153,7 +153,7 @@ static RESULT korb_m_obj_nmatch(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_FALSE : KORB_TRUE);
 }
-static RESULT korb_m_obj_equal(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots; return RESULT_OK(KORB_REF_GET(self) == KORB_SLICE_GET(a,0) ? KORB_TRUE : KORB_FALSE); }
+static RESULT korb_m_obj_equal(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots; KORB_CINL_OBJ_EQUAL(KORB_CINL_FN) }
 static RESULT korb_m_obj_itself(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 /* freeze: no-op (koruby has no frozen state) → self.  frozen?: true only for
  * immediates (Integer/Symbol/nil/true/false), false otherwise. */

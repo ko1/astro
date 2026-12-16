@@ -2659,6 +2659,11 @@ main(int argc, char *argv[])
     c->vm->cur_load_abs = korb_reg_abspath(c->vm, src_name);   /* before any Dir.chdir: a relative name resolves only now */
     c->vm->prof_app_key = korb_prof_app_key(src_name);   /* the app's P: also fixed before any Dir.chdir */
     c->vm->prof_app = korb_prof_app_dest(src_name);
+    {   /* @pg_variant bases get room only when this run will read a profile (the bake's, or the app's) */
+        const char *const pf = getenv("KORUBY_PROFILE");
+        if (!OPTION.plain && ((OPTION.pg_compile && pf && *pf) || (!OPTION.baking && c->vm->prof_app && access(c->vm->prof_app, R_OK) == 0)))
+            korb_node_pg_room_on(c->vm->node_arena);
+    }
     /* -s: leading `-name[=value]` arguments become globals and leave ARGV. */
     int argv_start = i;
     if (OPTION.switch_args) {

@@ -348,7 +348,7 @@ static RESULT korb_m_hash_kwmark(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_hash_size(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)c;(void)slots;(void)a; return RESULT_OK(LONG2FIX(SELF_HASH->len)); }
-static RESULT korb_m_hash_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_HASH->len == 0 ? KORB_TRUE : KORB_FALSE); }
+static RESULT korb_m_hash_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_HASH_EMPTY(KORB_CINL_FN) }
 static RESULT korb_m_hash_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a)  { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 /* default_proc.(hash, key) without a #call send: CRuby calls the proc itself (a redefined Proc#call is
  * not seen), and the generic send was 53k an iteration in railsbench.  slots needs >= 3 free cells. */
@@ -385,6 +385,7 @@ static RESULT korb_m_hash_cmp_by_id_q(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK((((AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_CMP_BY_ID) ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CINL_HASH_AREF(KORB_CINL_FN)
     RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     const KorbHash *h = SELF_HASH;                        /* re-read after possible eql? dispatch */
@@ -445,6 +446,7 @@ static RESULT korb_m_hash_assoc(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 
 static RESULT korb_m_hash_key_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CINL_HASH_KEY_Q(KORB_CINL_FN)
     RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     return RESULT_OK(idx >= 0 ? KORB_TRUE : KORB_FALSE);
@@ -579,6 +581,7 @@ korb_hash_fetch_miss(CTX *c, korb_value *slots, korb_ref self, const korb_value 
 }
 static RESULT korb_m_hash_fetch(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
+    KORB_CINL_HASH_FETCH(KORB_CINL_FNV)
     if (UNLIKELY(KORB_SLICE_LEN(a) == 2 && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "block supersedes default value argument"));
     RESULT ferr; int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;

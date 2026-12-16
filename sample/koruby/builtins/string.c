@@ -3,12 +3,13 @@
 /* ---- String methods ------------------------------------------------------ */
 
 static RESULT korb_m_str_len(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(LONG2FIX(SELF_STR->len)); }
-static RESULT korb_m_str_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(SELF_STR->len == 0 ? KORB_TRUE : KORB_FALSE); }
+static RESULT korb_m_str_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_STR_EMPTY(KORB_CINL_FN) }
 static RESULT korb_m_str_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 static bool korb_exact_class_p(CTX *c, korb_value v, int cls);   /* fwd (array.c) */
 /* String#to_s — self, but a SUBCLASS instance converts to a plain String (CRuby). */
 static RESULT korb_m_str_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
+    KORB_CINL_STR_TO_S(KORB_CINL_FN)
     const korb_value v = KORB_REF_GET(self);
     if (LIKELY(korb_exact_class_p(c, v, KORB_C_STRING))) return RESULT_OK(v);
     /* korb_str_new allocates, so the receiver's buffer can MOVE under it: copy

@@ -63,6 +63,7 @@ struct NodeHead {
         uint8_t ty_l, ty_r;         /* bit (kind - 1) per korb_ty_kind seen (a body can be the site itself, so not head.line) */
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
         bool ty_poly : 1;           /* @kind_profile: the interp's slot saw two values (ty_hint reads 0) */
+        bool pg_room : 1;           /* @pg_variant: allocated at the variant's size (korb_pg_make) */
         uint8_t ty_hint;            /* @kind_profile: the interp's slot value (0 = unvisited or poly); not the bake's ty_l / ty_r */
         uint8_t pg_hint;            /* D: the kind slot's value a profile put on this node (0 = generic); in H */
     } flags;
@@ -318,6 +319,11 @@ void korb_cfn_check(CTX *c, const struct korb_inlcache *ic, const struct korb_me
 #define KORB_CFN_CHECK(c, ic, m) ((void)0)
 #endif
 void (*korb_cfn_site_fn(struct korb_vm *vm, const char *name, uint32_t mid, bool blk))(void);   /* korb_runtime.c */
+bool korb_pg_make(struct Node *n, struct Node *cond, struct Node *body);   /* node_alloc.c (@pg_variant) */
+const struct NodeKind *korb_pg_base(const struct NodeKind *k);
+struct korb_inlcache *korb_pg_site_ic(struct Node *n, uint32_t *cnt);
+void korb_node_pg_room_on(struct korb_node_arena *na);   /* node.c: nodes made from here on can become their variant */
+bool korb_pg_site_make(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* node.c: turn a site into its variant for body `kind` */
 bool korb_cfn_entry_name(struct korb_vm *vm, const struct korb_method *m, uint32_t mid, char *out, size_t outsz, bool *blk);
 void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t name);
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
@@ -744,6 +750,7 @@ bool korb_blk_inl_enter(CTX *c, korb_value *slots, struct korb_inlcache *ic, uin
 RESULT korb_blk_inl_tail(CTX *c, korb_value *slots, struct Node *block, korb_value *bf, uint32_t blocals, RESULT r);
 RESULT korb_blk_inl_leave_cold(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt,
                                const struct korb_blk_inl *st, RESULT r);
+uint8_t korb_cinl_kind(void (*fn)(void));   /* korb_runtime.c: enum korb_cinl of a C method's function, 0 = none */
 void korb_sdi_init(CTX *c);                                                      /* after boot: fill vm->sdi_fn */
 bool korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                        struct korb_inlcache *ic, RESULT *out);   /* the same for any other non-class receiver / public method */
@@ -2175,7 +2182,7 @@ typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
-enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_CFUNC = 3 };
+enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
 /* the SD of this site takes a constant copy of its cache (koruby_gen.rb COMPILED_TYPES): the plain node_send's C-method hint */
 static inline bool korb_ic_bake_p(const struct Node *const n, const struct korb_inlcache *const ic)
@@ -2355,7 +2362,8 @@ korb_ic_fill_raw(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t valid, k
         if (kind == KORB_IC_INSTANCE) {
             ic->cfunc_ok = 1;
             /* a site with P's function keys only on that function: its SD calls it without reading m's */
-            if (ic->cfn == NULL || korb_method_cfn(m) == ic->cfn) ic->ckey = klass;
+            /* nor on a name some refinement defines (its sites take the common path, using or not): ckey alone says the function runs */
+            if ((ic->cfn == NULL || korb_method_cfn(m) == ic->cfn) && (mid >= vm->mid_refined_cap || !vm->mid_refined[mid])) ic->ckey = klass;
         }
     }
     if (m == NULL || kind != KORB_IC_INSTANCE) return;

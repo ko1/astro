@@ -41,6 +41,7 @@ struct korb_node_arena {   /* one per VM (vm->node_arena) */
     size_t live_held;                /* bytes of the collectable units that survived it */
     int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free (default), 3 ask for majors like 2 but only count */
     bool idx_dirty;
+    bool pg_room;                    /* @pg_variant bases are made at the variant's size */
     bool repo_window;                /* code_repo rows keep their index (code_repo_window) */
     CTX *gc_ctx;                     /* the context of the running major GC */
     NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
@@ -130,6 +131,9 @@ node_unit_bytes(struct korb_node_arena *const na, size_t size)
     u->bytes += size;
     return n;
 }
+/* @pg_variant: a run with a profile makes its base nodes at the variant's size */
+static inline bool node_pg_room(const struct korb_node_arena *const na) { return na->pg_room; }
+void korb_node_pg_room_on(struct korb_node_arena *const na) { na->pg_room = true; }
 static NODE *
 node_allocate(struct korb_node_arena *const na, const size_t size)
 {
@@ -757,5 +761,25 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
     else if (m != NULL && ic->klass != KORB_NIL && ic->klass != KORB_IC_NONE && korb_value_klass(c->vm, recv) == ic->klass)
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
-    korb_ty_observe(c, n, cat, 9);
+    /* the r side's bit 8 = a miss on a filled cache (another class), not the first call's */
+    korb_ty_observe(c, n, cat, cat == 8 && ic->klass != KORB_IC_NONE ? 8 : 9);
 }
+
+/* the bake turns a send whose site hit one C method with a body node (cinl/) into its @pg_variant:
+ * same node, same cache; the condition reads the cache's ckey as its cell */
+bool
+korb_pg_site_make(struct korb_vm *const vm, NODE *const n, const uint8_t kind)
+{
+    static const struct { NODE *(*alloc)(struct korb_node_arena *); uint8_t argc; } bodies[KORB_CINL_N] = {
+#define KORB_PG_BODY(K, FN, AC, ...) [KORB_CINL_##K] = { ALLOC_node_m_##K, AC },
+        KORB_CINLS(KORB_PG_BODY)
+#undef KORB_PG_BODY
+    };
+    if (kind >= KORB_CINL_N || bodies[kind].alloc == NULL || !n->head.flags.pg_room) return false;
+    uint32_t cnt;
+    struct korb_inlcache *const ic = korb_pg_site_ic(n, &cnt);
+    if (ic == NULL) return false;
+    if (cnt != (uint32_t)bodies[kind].argc + 1u) return false;
+    return korb_pg_make(n, ALLOC_node_pg_klass_is(vm->node_arena, &ic->ckey, -(int32_t)cnt), bodies[kind].alloc(vm->node_arena));
+}
+

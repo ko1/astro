@@ -971,9 +971,8 @@ static bool korb_obj_kind_of_p(CTX *c, korb_value sv, korb_value target) {
     return nested && korb_class_has_ancestor(start, target);
 }
 static RESULT korb_m_obj_is_a(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    korb_value target = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(!KORB_CLASS_P(target))) return korb_raise(c, slots, KORB_E_TYPE, 0, "class or module required");
-    return RESULT_OK(korb_obj_kind_of_p(c, KORB_REF_GET(self), target) ? KORB_TRUE : KORB_FALSE);
+    KORB_CINL_OBJ_IS_A(KORB_CINL_FN)
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "class or module required");
 }
 static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     struct korb_vm *const vm = c->vm;
@@ -1729,7 +1728,7 @@ static RESULT korb_m_class_attr1(CTX *c, korb_value *slots, korb_ref self, korb_
 /* Module#=== (`Klass === obj`): true iff obj.is_a?(Klass) — same test korb_case_eq uses. */
 static RESULT korb_m_class_case_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;   /* self is a Class / Module: korb_case_eq's answer is is_a?, so ask it directly */
-    return RESULT_OK(korb_obj_kind_of_p(c, KORB_SLICE_GET(a, 0), KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);
+    KORB_CINL_MOD_CASE_EQ(KORB_CINL_FN)
 }
 /* Class#superclass — the immediate superclass (nil at the top). */
 static RESULT korb_m_class_superclass(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

@@ -77,11 +77,95 @@ class KorubyNodeDef < ASTroGen::NodeDef
     self.class::Node.new($1, $2, option)
   end
 
-  # Without holes there is no _desc and no relocation to weave from: node.h's pool-mode switch must not stay on.
-  def build_head = self.class::Node.pool_mode? ? super : "#{super}\n#undef ASTRO_NODEHEAD_POOL\n"
+  # `NODE_DEF @pg_variant`: a second node <name>_pg with the same operands + `NODE *cond, NODE *body`.  Its text is the hit
+  # (cond true: the method's body node; a body that does not cover the case answers KORB_UNDEF), then the base past its
+  # staging (STAGED_<name>, build_dispatch): one out-of-line call, the send's text stays the base's alone.
+  # The parser makes only the base; the bake turns one into its variant in place (korb_pg_make, build_alloc).
+  def parse_def(lines, option)
+    return super unless option.to_s.include?('@pg_variant')
+    option = option.sub('@pg_variant', '').strip
+    raise "illformed node header: #{lines[0]}" unless /^([^(]+)\((.+)\)$/ =~ lines[0].chomp
+    name, fields = $1, $2
+    out = super(lines, option)
+    b = @nodes[name]
+    raise "#{name}: @pg_variant needs an @eval_all operand" unless b.children_op
+    b.pg_variant = "#{name}_pg"
+    unused = b.operands.map { "(void)#{it.children? ? "#{it.name}_cnt" : it.name};" }.join(' ')
+    v = super(["#{name}_pg(#{fields}, NODE *cond, NODE *body)\n", "{\n",
+               "    #{unused}\n",
+               "    { const RESULT pg_t_ = EVAL_ARG(c, cond); if (LIKELY(pg_t_.value == KORB_TRUE)) { const RESULT pg_r_ = EVAL_ARG(c, body); if (LIKELY(pg_r_.value != KORB_UNDEF)) return pg_r_; } }\n",
+               "    return STAGED_#{name}(c, n, slots);\n", "}\n"], option)
+    @nodes["#{name}_pg"].pg_base = name
+    "#{out}\n#{v}"
+  end
+
+  # the base past its staging: what its dispatcher does once the children are in their slots (a variant is its base's prefix)
+  def build_dispatch
+    staged = @nodes.values.select(&:pg_variant).map do |b|
+      <<~C
+      __attribute__((noinline, no_stack_protector)) RESULT
+      STAGED_#{b.name}(CTX *c, NODE *n, korb_value *slots)
+      {
+          const uint32_t _cnt = n->u.#{b.name}.#{b.children_op.name}_cnt;
+          return EVAL_#{b.name}(c, n, slots, #{b.eval_all_dispatch_body_args.sub(/\A,\s*/, '')});
+      }
+      C
+    end
+    # the host's alone: a copy in an SD would hold one bindable call (korb_entry_call) for every site of that SD
+    "#{super}\n#ifndef NODE_SKIP_COLD\n#{staged.join("\n")}#endif\n"
+  end
+
+  def build_head
+    h = self.class::Node.pool_mode? ? super : "#{super}\n#undef ASTRO_NODEHEAD_POOL\n"   # without holes there is no _desc and no relocation to weave from
+    "#{h}\n#{@nodes.values.select(&:pg_variant).map { "RESULT STAGED_#{it.name}(CTX *c, NODE *n, korb_value *slots);\n" }.join}"
+  end
+
+  def build_alloc
+    pg = @nodes.values.select(&:pg_variant)
+    arms = pg.map do |b|
+      v = b.pg_variant
+      <<~C
+          if (n->head.kind == &kind_#{b.name} && n->head.flags.pg_room) {
+              _Static_assert(offsetof(struct #{v}_struct, cond) == sizeof(struct #{b.name}_struct), "#{v} = #{b.name} + cond, body");
+              n->u.#{v}.cond = cond; n->u.#{v}.body = body;
+              n->head.kind = &kind_#{v}; n->head.dispatcher = DISPATCH_#{v}; n->head.dispatcher_name = "DISPATCH_#{v}";
+          } else
+      C
+    end
+    <<~C__
+    #{super}
+    // @pg_variant: a base node becomes its variant in place (a base is allocated at the variant's size)
+    bool
+    korb_pg_make(NODE *const n, NODE *const cond, NODE *const body)
+    {
+    #{arms.join}    return false;
+    #ifdef ASTRO_NODEHEAD_PARENT
+        cond->head.parent = n; body->head.parent = n;
+    #endif
+        n->head.flags.has_hash_value = false;
+        return true;
+    }
+    // a base's cache and staged count (receiver included)
+    struct korb_inlcache *
+    korb_pg_site_ic(NODE *const n, uint32_t *const cnt)
+    {
+    #{pg.map { |b| ic = b.pg_cache_op or raise "#{b.name}: @pg_variant needs a cache"; "    if (n->head.kind == &kind_#{b.name}) { *cnt = n->u.#{b.name}.#{b.children_op.name}_cnt; return &n->u.#{b.name}.#{ic.name}; }\n" }.join}    return NULL;
+    }
+    // the base kind of a variant, or NULL
+    const struct NodeKind *
+    korb_pg_base(const struct NodeKind *const k)
+    {
+    #{pg.map { "    if (k == &kind_#{it.pg_variant}) return &kind_#{it.name};\n" }.join}    return NULL;
+    }
+    C__
+  end
+
 
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
+    attr_accessor :pg_variant, :pg_base   # @pg_variant: the base's variant name / the variant's base name
+    attr_reader :operands
+    def pg_cache_op = @operands.find { it.ref? && it.type.include?('korb_inlcache') }
 
     # `NODE_DEF @kind_profile(ty[, type])` (docs/profile_spec.md §3.2): the slot is a storageless operand added last
     # (korb_tyhint_t = operand kinds; korb_sitehint_t = a send site's cache category, PGSITE)
@@ -137,6 +221,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
         next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
         next if op.storageless?
+        next if @pg_base && %w[cond body].include?(op.name)   # the walk is the base's: P's slots do not move when a site is turned
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?
           "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
@@ -442,14 +527,18 @@ class KorubyNodeDef < ASTroGen::NodeDef
       alloc_ops = @operands.reject { |o| o.ref? || o.storageless? }
       ref_ops = @operands.select(&:ref?)
       sname = "#{@name}_struct"
+      # @pg_variant: room to become the variant in place, only in a run that has a profile (node.c)
+      size = "sizeof(struct #{sname})"
+      size = "(node_pg_room(na) ? sizeof(struct #{@pg_variant}_struct) : #{size})" if @pg_variant
+      room = @pg_variant ? "    _n->head.flags.pg_room = node_pg_room(na);\n" : ''
       <<~C
       NODE *
       ALLOC_#{name}(#{alloc_params}) {
-          NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + sizeof(struct #{sname})")};
+          NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + #{size}")};
           _n->head.dispatcher = #{alloc_dispatcher_expr};
           _n->head.dispatcher_name = "DISPATCH_#{@name}";
           _n->head.kind = &kind_#{@name};
-      #ifdef ASTRO_NODEHEAD_SLOT_COUNT
+      #{room}#ifdef ASTRO_NODEHEAD_SLOT_COUNT
           _n->head.slot_count = #{slot_count};
       #endif
       #ifdef ASTRO_NODEHEAD_PARENT
@@ -780,6 +869,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
           nopool:  :node,
           label:   'korb_label_value(fp, vm, %{v});',
           dump:    'fputs("<%{name}>", fp);'),
+        # the address of a site's class cell; only nodes made at bake have one (never persisted)
+        'korb_cell' => TypeRule.new(
+          persist: 'fputs("NULL", fp);', load: 'not persisted: the bake makes the node',
+          hn:      :none,
+          gc:      :none,
+          bind:    :hole, hole: '(korb_cell)HOLE_PTR(%u)', nopool: :node,
+          label:   :none,
+          dump:    'fputs("<cell>", fp);'),
         # a source line for diagnostics (raise sites, warnings): out of the hash so nodes on different lines share SDs
         'korb_line' => TypeRule.new(
           persist: 'fprintf(fp, "%uU", %{f});', load: 'the number',
