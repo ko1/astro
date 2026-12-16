@@ -17,7 +17,7 @@ static bool korb_env_coerce_at(CTX *c, korb_value *slots, const uint32_t park, k
         if (asked) {
             const RESULT r = korb_send(c, slots + park + 1, to_str, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }
-            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
+            if (UNLIKELY(!KORB_STRING_P(r.value))) { *err = korb_raise_conv_mismatch(c, slots + park + 1, slots[park], r.value, "String", "to_str"); return false; }
             v = r.value;
         }
         if (UNLIKELY(!KORB_STRING_P(v))) {

@@ -27149,7 +27149,7 @@ korb_bi_format(CTX *c, korb_value *slots, korb_slice args)
         if (korb_responds_to(c, fmt, korb_intern_lit(c->vm, "to_str", 6))) {
             RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
+            if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (UNLIKELY(!KORB_STRING_P(r.value)))
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
             fmt = r.value;

@@ -1842,6 +1842,8 @@ class String
 
   def __encode_ecopts(to, opts) = encode(to, **opts)   # rb_str_encode(str, to, ecflags, ecopts) from a C extension
   private :__encode_ecopts
+  def __strftime_zone_conv(to) = encode(to, invalid: :replace, undef: :replace)   # Time#strftime: a %Z zone name into the format's encoding, "?" where nothing maps
+  private :__strftime_zone_conv
 
   def encode(*args, **opts)
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
