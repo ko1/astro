@@ -1360,7 +1360,34 @@ static korb_value korb_default_new_owner(struct korb_vm *const vm, const KorbMet
     korb_value so = KORB_NIL;
     if (!m->unbound) so = korb_core_new_owner(vm, m->recv);
     else if (KORB_CLASS_P(m->recv) && VAL2CLASS(m->recv)->is_singleton) so = korb_core_new_owner(vm, korb_singleton_attached_vm(vm, m->recv));
+    if (m->from_super && KORB_CLASS_P(m->owner)) return m->owner;   /* a super_method step already chose it */
     return KORB_CLASS_P(so) ? so : korb_builtin_class_obj(vm, KORB_C_CLASS);
+}
+/* the next owner of the allocator above `m`: Struct.new's class -> Struct's `new` -> Class#new -> none (nil) */
+static korb_value korb_default_new_super_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    const korb_value cur = korb_default_new_owner(vm, m), cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
+    if (cur == cls || !KORB_CLASS_P(cur)) return KORB_NIL;
+    const korb_value at = korb_singleton_attached_vm(vm, cur);
+    const korb_value nx = KORB_CLASS_P(at) ? korb_core_new_owner(vm, VAL2CLASS(at)->superclass) : KORB_NIL;
+    return KORB_CLASS_P(nx) ? nx : cls;
+}
+/* a Method for the allocator with CRuby's owner `owner`, found above `recv`'s / `start`'s own `new` */
+static RESULT korb_new_super_make(CTX *const c, korb_value *const slots, const korb_value owner, const korb_value start, const korb_value recv, const bool unbound, const uint32_t mid) {
+    slots[0] = owner;
+    slots[1] = start;
+    RESULT r = unbound ? korb_unbound_new(c, slots + 2, slots[1], mid) : korb_method_new(c, slots + 2, recv, mid);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    KorbMethod *const nm = VAL2METH(r.value);
+    nm->entry = NULL; nm->default_new = 1; nm->from_super = 1;
+    ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->owner, slots[0]);
+    return r;
+}
+/* CRuby defines Class.allocate on #<Class:Class> (every other class gets Class#allocate), else nil */
+static korb_value korb_class_allocate_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    if (m->from_super || m->mid != korb_intern_lit(vm, "allocate", 8)) return KORB_NIL;
+    const korb_value cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
+    const korb_value at = !m->unbound ? m->recv : (KORB_CLASS_P(m->recv) && VAL2CLASS(m->recv)->is_singleton) ? korb_singleton_attached_vm(vm, m->recv) : KORB_NIL;
+    return at == cls ? korb_own_singleton_class(vm, cls) : KORB_NIL;
 }
 /* CRuby's owner when it defines `mid` on a class between `start` and koruby's own owner
  * `raw` (Array#freeze while koruby resolves Kernel#freeze), else nil (korb_reflect_own_tab). */
@@ -1389,7 +1416,8 @@ static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_s
 static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     if (m->default_new)                                             /* the default allocator: Class#new, or the core class's singleton `new` */
         return korb_default_new_owner(c->vm, m);
-    if (m->owner != KORB_NIL) return m->owner;           /* fixed owner (e.g. from super_method) */
+    { const korb_value ao = korb_class_allocate_owner(c->vm, m); if (KORB_CLASS_P(ao)) return ao; }
+    if (m->owner != KORB_NIL) return m->owner;         /* fixed owner (e.g. from super_method) */
     if (m->missing) return m->unbound ? m->recv : korb_dispatch_class(c, m->recv);   /* CRuby: the receiver's class */
     /* the class whose table actually holds the entry: `public :m` on an
      * inherited private method (and alias_method) put a copy in the reopening
@@ -1464,6 +1492,11 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     (void)a;
     const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     const struct korb_method *const km = korb_meth_resolve(c, m);
+    if (m->default_new) {                                           /* the allocator: Struct.new's class / core `new` -> Class#new -> none */
+        const korb_value so = korb_default_new_super_owner(c->vm, m);
+        if (!KORB_CLASS_P(so)) return RESULT_OK(KORB_NIL);
+        return korb_new_super_make(c, slots, so, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), m->recv, m->unbound, m->mid);
+    }
     /* The entry's own ->owner is where the definition really lives, which is
      * what super resolution needs: `public :m` on an inherited private method
      * puts a COPY in the reopening class, and #owner reports that copy's class
@@ -1569,13 +1602,8 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     if (mid == c->vm->mid_new && KORB_CLASS_P(start) && VAL2CLASS(start)->is_singleton) {
         const korb_value at = korb_singleton_attached_vm(c->vm, start);
         if (KORB_CLASS_P(at) && !VAL2CLASS(at)->is_module) {
-            slots[0] = start;
-            RESULT r = unbound ? korb_unbound_new(c, slots + 1, slots[0], mid) : korb_method_new(c, slots + 1, recv, mid);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            KorbMethod *const nm = VAL2METH(r.value);
-            nm->entry = NULL; nm->default_new = 1; nm->from_super = 1;
-            ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->owner, korb_builtin_class_obj(c->vm, KORB_C_CLASS));
-            return r;
+            const korb_value nx = korb_core_new_owner(c->vm, VAL2CLASS(at)->superclass);   /* a core class's `new` below Class#new */
+            return korb_new_super_make(c, slots, KORB_CLASS_P(nx) ? nx : korb_builtin_class_obj(c->vm, KORB_C_CLASS), start, recv, unbound, mid);
         }
     }
     return RESULT_OK(KORB_NIL);
@@ -1788,9 +1816,9 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
     (void)a; const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     if (m->unbound) return RESULT_OK(KORB_REF_GET(self));
     if (m->default_new) {                                /* Class#new rebinds to any class (rspec-mocks); a core class's singleton `new` only to its subclasses */
-        const korb_value so = korb_core_new_owner(c->vm, m->recv);
-        const RESULT ur = korb_unbound_new(c, slots, KORB_CLASS_P(so) ? so : korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->mid);
-        if (LIKELY(ur.state == KORB_NORMAL) && KORB_CLASS_P(so)) VAL2METH(ur.value)->default_new = 1;
+        const korb_value so = korb_default_new_owner(c->vm, m);   /* Class when no core singleton (also a super_method step's) */
+        const RESULT ur = korb_unbound_new(c, slots, so, m->mid);
+        if (LIKELY(ur.state == KORB_NORMAL) && so != korb_builtin_class_obj(c->vm, KORB_C_CLASS)) VAL2METH(ur.value)->default_new = 1;
         return ur;
     }
     const RESULT r = korb_unbound_new(c, slots, korb_dispatch_class(c, m->recv), m->mid);
