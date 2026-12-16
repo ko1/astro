@@ -256,7 +256,12 @@ class IO
       ext, int = ext.split(":", 2)
       if int == "-" then int = nil; int_none = true end
     end
-    ext = __open_enc(ext)                     # an unknown name only warns (CRuby: "Unsupported encoding … ignored")
+    ext_obj = args[0]
+    two = args.length == 2
+    ext_unknown = two && ext.is_a?(String) && Encoding.__find_or_nil(ext).nil?
+    # the 2-argument form shows each argument as given (#to_s); the 1-argument form the #to_str name
+    ext = __open_enc(ext, (!two || ext_obj.nil? || ext_obj.is_a?(String) || ext_obj.is_a?(Encoding) ? ext : ext_obj))
+    int_unknown = two && !int_none && int.is_a?(String) && Encoding.__find_or_nil(int).nil?
     int = __open_enc(int, (int_obj.nil? || int_obj.is_a?(String) || int_obj.is_a?(Encoding) ? int : int_obj))
     # CRuby's validate_enc_binmode: an unset external encoding still means
     # default_external here, so `set_encoding(nil)` is checked too.
@@ -265,7 +270,18 @@ class IO
       raise ArgumentError, "ASCII incompatible encoding needs binmode"
     end
     @__enc_done = true          # an explicit set_encoding wins over the mode string
-    __enc_pair(ext, int, Encoding.default_external, int_none ? nil : Encoding.default_internal)
+    if ext_unknown && int.is_a?(Encoding)
+      @__enc = int                            # CRuby: an unknown external name leaves the internal one as the stream's encoding, no pair
+      @__enc2 = nil
+      __io_enc_reset
+    elsif int_unknown && ext.is_a?(Encoding) && ext != Encoding::BINARY
+      # CRuby: an unknown internal name pairs the external with the default external, even when they are the same
+      @__enc = Encoding.default_external
+      @__enc2 = ext
+      __io_enc_reset
+    else
+      __enc_pair(ext, int, Encoding.default_external, int_none ? nil : Encoding.default_internal)
+    end
     self
   end
 
