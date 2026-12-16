@@ -27,7 +27,7 @@ static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double
         const bool is_num = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric);
         numeric_to_f = is_num && korb_responds_to(c, v, to_f);
         if (is_num && !numeric_to_f) {                   /* rb_check_funcall: a #method_missing answering #to_f counts too */
-            slots[1] = v;
+            slots[1] = slots[0];                         /* v may be stale: respond_to_missing? ran Ruby */
             const RESULT cr = korb_check_funcall(c, slots + 2, &slots[1], to_f);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (KORB_TRUTHY(cr.value)) {
