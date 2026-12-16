@@ -212,8 +212,8 @@ class Enumerator
     raise ArgumentError, "unknown keyword#{'s' if opts.size > 1}: #{opts.keys.map(&:inspect).join(', ')}" unless opts.empty?
     Enumerator.new(size) do |y|
       if args.empty?
-        # CRuby rescues StopIteration around the first block.call too; `y <<` stays outside the rescue
-        # because a first(n) / take bound is a StopIteration here (gen_bound) that only `loop` lets through
+        # CRuby rescues StopIteration around the first block.call only (a first(n) / take bound is a
+        # throw, not StopIteration, so a rescue around `y <<` would not see it either)
         begin
           cur = block.call(nil)
         rescue StopIteration

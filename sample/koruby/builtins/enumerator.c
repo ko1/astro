@@ -120,9 +120,9 @@ static RESULT korb_m_yielder_multi_p(CTX *c, korb_value *slots, korb_ref self, k
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     return RESULT_OK(korb_enum_el_multi(KORB_SLICE_GET(a, 0)) ? KORB_TRUE : KORB_FALSE);
 }
-/* The yielder hit its bound: a StopIteration only the drive that owns this
- * yielder's tuple (slots[1]) catches — not a generator nested inside it, and
- * not a `loop` in the generator body (CRuby stops with rb_iter_break). */
+/* The yielder hit its bound: a KORB_THROW tagged with this yielder's tuple
+ * (slots[1]) that only the drive owning it catches — not a generator nested
+ * inside it, a `loop` or a rescue in the body (CRuby stops with rb_iter_break). */
 static korb_value korb_gen_thread_id(const struct korb_vm *const vm) {   /* the green thread a drive runs in (0 = main) */
     return LONG2FIX((korb_sword_t)((vm->cur_thread == vm->main_thread ? 0 : (uintptr_t)vm->cur_thread) >> 3));
 }
@@ -131,14 +131,8 @@ static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) {
     const KorbArray *const tup = VAL2ARY(slots[1]);
     if (tup->len > 5 && korb_ary_ptr(tup)[5] != korb_gen_thread_id(c->vm))
         return korb_raise(c, slots + 2, KORB_E_LOCALJUMP, 0, "unexpected break");   /* CRuby's rb_iter_break from another thread */
-    RESULT r = korb_raise(c, slots + 2, KORB_E_STOP_ITERATION, 0, "iteration reached limit");
-    if (LIKELY(KORB_EXC_P(r.value))) {
-        VAL2EXC(r.value)->gen_bound = 1;
-        slots[2] = r.value;
-        korb_exc_ivar_set(c, slots + 3, KORB_REF_AT(&slots[2]), ID2SYM(korb_intern_lit(c->vm, "@__gen_owner", 12)), slots[1]);
-        r.value = slots[2];
-    }
-    return r;
+    c->throw_tag = slots[1];   /* a throw, not StopIteration: the body's rescue must not see it, its ensure runs */
+    return (RESULT){ KORB_NIL, KORB_THROW };
 }
 static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool want_value) {
     const uint32_t ac = KORB_SLICE_LEN(a);
@@ -226,7 +220,7 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     slots[2] = v;                                             /* root across the push alloc, and for the return below */
     if (keep) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[2]));
     /* bounded: stop on a take/take_while bound, or once `limit` values collected
-     * (StopIteration — an enclosing `loop` swallows it, else gen_run catches it). */
+     * (a throw that korb_enum_gen_run catches). */
     if (term) return korb_gen_bound_raise(c, slots);
     if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv))
         return korb_gen_bound_raise(c, slots);
@@ -403,11 +397,9 @@ static RESULT korb_enum_gen_run(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (br.state == KORB_NORMAL && br.value == KORB_UNDEF)
         br = KORB_PROC_P(slots[5]) ? korb_m_proc_call(c, slots + 7, KORB_REF_AT(&slots[5]), KORB_SLICE_MAKE(&slots[6], 1), NULL, NULL, NULL)
                                       : korb_send_impl(c, slots + 7, korb_intern_lit(vm, "call", 4), 0, 1, NULL, NULL, NULL);
-    if (br.state == KORB_RAISE && KORB_EXC_P(br.value) && VAL2EXC(br.value)->etype == KORB_E_STOP_ITERATION) {
-        /* another (outer) generator's bound passes through this drive */
-        if (!VAL2EXC(br.value)->gen_bound ||   /* a StopIteration the generator body raised propagates (CRuby) */
-            korb_exc_ivar_get(br.value, ID2SYM(korb_intern_lit(vm, "@__gen_owner", 12))) != slots[3]) return br;
-        return RESULT_OK(slots[2]);                           /* hit the bound (or natural end) → collector */
+    if (br.state == KORB_THROW && c->throw_tag == slots[3]) {   /* our bound; an outer drive's passes through */
+        c->throw_tag = KORB_NIL;
+        return RESULT_OK(slots[2]);
     }
     /* A break the consumer's block raised is not this drive's to swallow — it
      * has to reach the call site that wrote the literal block.  Only a `break`
