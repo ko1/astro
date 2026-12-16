@@ -246,6 +246,7 @@ class IO
     __check_newline_binmode(opts)
     __apply_univ_opts(opts)
     __record_ecopts(opts)
+    int_obj = args[1]                          # CRuby's warning for the INTERNAL name shows the object as given (#to_s); the external one its #to_str
     ext = __enc_arg(ext)
     # "-" (or a "ext:-" pair) means "explicitly no internal encoding", which is
     # not the same as leaving it out (that one falls back to the default).
@@ -256,7 +257,7 @@ class IO
       if int == "-" then int = nil; int_none = true end
     end
     ext = __open_enc(ext)                     # an unknown name only warns (CRuby: "Unsupported encoding … ignored")
-    int = __open_enc(int)
+    int = __open_enc(int, (int_obj.nil? || int_obj.is_a?(String) || int_obj.is_a?(Encoding) ? int : int_obj))
     # CRuby's validate_enc_binmode: an unset external encoding still means
     # default_external here, so `set_encoding(nil)` is checked too.
     eff = ext.is_a?(Encoding) ? ext : Encoding.default_external
@@ -407,13 +408,13 @@ class IO
 
   # The open path only WARNS about an encoding nobody knows and carries on;
   # String#force_encoding is the strict one (CRuby rb_io_extract_modeenc).
-  private def __open_enc(v)
+  private def __open_enc(v, shown = v)
     return v unless v.is_a?(String)
     raise ArgumentError, "invalid encoding name (NUL byte)" if v.include?("\0")   # read as a C string
     begin
       Encoding.find(v)
     rescue ArgumentError
-      warn("Unsupported encoding #{v} ignored", uplevel: 0)   # prelude frames do not count
+      warn("Unsupported encoding #{shown} ignored", uplevel: 0)   # prelude frames do not count
       nil
     end
   end
