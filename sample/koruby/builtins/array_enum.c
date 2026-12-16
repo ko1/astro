@@ -2404,20 +2404,31 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (na >= 2 && bi >= 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step is given twice"); /* positional step + by: */
     }
     if (UNLIKELY(na > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..2)", na);
-    const korb_value limv0 = na >= 1 ? KORB_SLICE_GET(a, 0) : kwlim;                       /* limit (nil ⇒ endless) */
-    const korb_value stepv0 = na >= 2 ? KORB_SLICE_GET(a, 1) : (kwstep != KORB_NIL ? kwstep : LONG2FIX(1));
+    korb_value limv0 = na >= 1 ? KORB_SLICE_GET(a, 0) : kwlim;                       /* limit (nil ⇒ endless) */
+    korb_value stepv0 = na >= 2 ? KORB_SLICE_GET(a, 1) : (kwstep != KORB_NIL ? kwstep : LONG2FIX(1));
     /* a non-nil non-Numeric step — a String (even a numeric-looking "1") — is an
      * ArgumentError in CRuby.  nil is allowed and means a default step of 1 (but
      * is preserved verbatim for the ArithmeticSequence's inspect). */
     #define KORB_NUM_P(v) (FIXNUM_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v) || KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v))
+    /* blockless: a user-defined Numeric subclass makes an ArithmeticSequence too (num_step: rb_obj_is_kind_of(_, rb_cNumeric)) */
+    #define KORB_NUMK_P(v) (KORB_NUM_P(v) || (KORB_OBJECT_P(v) && korb_obj_kind_of_p(c, (v), korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7)))))
     const bool numeric_step = ((stepv0 == KORB_NIL) || KORB_NUM_P(stepv0)) && (limv0 == KORB_NIL || KORB_NUM_P(limv0));
+    const bool numeric_kind = (stepv0 == KORB_NIL || KORB_NUMK_P(stepv0)) && (limv0 == KORB_NIL || KORB_NUMK_P(limv0));
+    #undef KORB_NUMK_P
     #undef KORB_NUM_P
     if (block == NULL) {
         /* a non-numeric step defers the error to iteration time, so the result is
          * a plain Enumerator rather than an ArithmeticSequence (CRuby) */
         if (stepv0 == LONG2FIX(0) || (KORB_FLOAT_P(stepv0) && korb_float_val(stepv0) == 0.0))   /* Feature #15573 */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
-        if (!numeric_step) {
+        if (UNLIKELY(KORB_OBJECT_P(stepv0))) {            /* rb_equal(step, 0) asks the object's own #== */
+            slots[0] = limv0; slots[1] = stepv0; slots[2] = LONG2FIX(0);   /* receiver and argument sit just below the scratch pointer */
+            const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "==", 2), 0, 1);
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+            if (KORB_TRUTHY(er.value)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
+            limv0 = slots[0]; stepv0 = slots[1];          /* the send may have moved them */
+        }
+        if (!numeric_kind) {
             slots[0] = KORB_REF_GET(self);
             slots[1] = limv0;
             slots[2] = stepv0;
@@ -2483,9 +2494,10 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
          * to make `1.step("a") { }` spin instead of raising. */
         const bool endless = (limv == KORB_NIL);
         if (UNLIKELY(KORB_COMPLEX_P(limv))) {         /* the loop's own `limit < i` test is sent to the Complex: NoMethodError */
-            slots[0] = limv; slots[1] = selfv;
-            const RESULT cr = korb_send(c, slots + 2, korb_intern_lit(c->vm, FIXNUM_P(stepv) && FIX2LONG(stepv) < 0 ? "<" : ">", 1), 0, 1);
+            slots[0] = stepv; slots[1] = limv; slots[2] = selfv;   /* rooted across the send (limv is the receiver, selfv the argument): re-read after it (moving GC) */
+            const RESULT cr = korb_send(c, slots + 3, korb_intern_lit(c->vm, FIXNUM_P(stepv) && FIX2LONG(stepv) < 0 ? "<" : ">", 1), 0, 1);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            stepv = slots[0]; limv = slots[1]; selfv = slots[2];
         }
         if (UNLIKELY(KORB_RATIONAL_P(limv) || KORB_RATIONAL_P(stepv))) {   /* Integer ± Rational: the operands' own arithmetic (num_step's generic loop) */
             slots[0] = selfv;

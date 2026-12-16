@@ -33,6 +33,8 @@ static void korb_aseq_params(const KorbArithSeq *as, korb_value *beginv, korb_va
 static bool korb_aseq_generic_p(const korb_value v) {
     return AROH_IS_GC_OBJECT(v) && !KORB_FLOAT_P(v) && !KORB_INTEGER_P(v) && !KORB_STRING_P(v);
 }
+/* a user-defined Numeric (a plain object) among the operands: CRuby's arith_seq_each runs its own operators (prelude __u_each / __u_first) */
+static inline bool korb_aseq_user_p(const korb_value v) { return KORB_OBJECT_P(v); }
 static RESULT korb_aseq_generic(CTX *c, korb_value *slots, korb_ref self, const char *const meth, const uint32_t argc, const korb_value arg) {
     slots[0] = KORB_REF_GET(self);
     if (argc) slots[1] = arg;
@@ -143,6 +145,15 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
     if (block == NULL) return RESULT_OK(KORB_REF_GET(self));
+    {   /* a user-defined Numeric operand (and no Float): the operands' own operators, in CRuby's order */
+        korb_value bv, lv, sv; bool excl;
+        korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
+        if (UNLIKELY(!(KORB_FLOAT_P(bv) || KORB_FLOAT_P(lv) || KORB_FLOAT_P(sv)) &&
+                     (korb_aseq_user_p(bv) || korb_aseq_user_p(lv) || korb_aseq_user_p(sv)))) {
+            slots[0] = KORB_REF_GET(self);
+            return korb_send_blk(c, slots + 1, korb_intern_lit(c->vm, "__u_each", 8), 0, 0, block, def_env, cself, 0, KORB_UNDEF);
+        }
+    }
     {   /* an Integer sequence streams: a long (or endless) one must not materialize first */
         korb_value bv, lv, sv; bool excl;
         korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
@@ -220,6 +231,8 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
         return korb_aseq_generic(c, slots, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
+    if (UNLIKELY(!use_float && (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))))
+        return korb_aseq_generic(c, slots, self, "__u_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0; bool endless = (limv == KORB_NIL);
     if (use_float) {
         if (!korb_num_to_d(beginv, &s) || !korb_num_to_d(stepv, &st) || (!endless && !korb_num_to_d(limv, &lim)))
