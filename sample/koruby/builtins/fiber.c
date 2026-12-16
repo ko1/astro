@@ -795,12 +795,13 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
     uint32_t n = KORB_SLICE_LEN(a);
     korb_value sv = KORB_NIL;
     bool has_sv = false, blocking = false;
+    uint32_t si = 0;
     const KorbFiberRep *const rep0 = VAL2FIBER(KORB_REF_GET(self))->rep;
     if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {   /* positional arguments are ignored (CRuby) */
         const KorbHash *const kh = VAL2HASH(KORB_SLICE_GET(a, n - 1));
         for (uint32_t k = 0; k < kh->len; k++) {
             const korb_value kk = korb_hash_pairs(kh)[2 * k];
-            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) { sv = korb_hash_pairs(kh)[2 * k + 1]; has_sv = true; }
+            if (kk == ID2SYM(korb_intern_lit(c->vm, "storage", 7))) { sv = korb_hash_pairs(kh)[2 * k + 1]; has_sv = true; si = k; }
             else if (kk == ID2SYM(korb_intern_lit(c->vm, "blocking", 8))) blocking = KORB_TRUTHY(korb_hash_pairs(kh)[2 * k + 1]);
             else
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keyword: %s", SYMBOL_P(kk) ? KORB_INSPECT_TMP(c, kk) : korb_type_name(kk));
@@ -820,6 +821,7 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
     VAL2FIBER(KORB_REF_GET(self))->rep->init_done = 1;
     if (blocking) VAL2FIBER(KORB_REF_GET(self))->rep->blocking = 1;
     if (has_sv) {
+        sv = korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, n - 1)))[2 * si + 1];   /* re-read: a GC since the scan (check / fill) may have moved it */
         slots[1] = sv;
         CHECK(korb_fiber_apply_storage(c, slots + 1, KORB_REF_GET(self), sv));
     }
