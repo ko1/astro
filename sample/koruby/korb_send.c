@@ -2334,6 +2334,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_FIBER)) {
             const RESULT fr = korb_fiber_new(c, slots, block, def_env, captured_self);
+            if (LIKELY(fr.state == KORB_NORMAL)) VAL2FIBER(fr.value)->rep->init_done = 1;   /* a plain Fiber.new is initialized */
             if (LIKELY(fr.state == KORB_NORMAL) && argc >= 1) {   /* Fiber.new(storage: h) { … } */
                 const korb_value opts = slots[-(korb_sword_t)argc];
                 if (KORB_HASH_P(opts)) {

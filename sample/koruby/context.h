@@ -651,6 +651,7 @@ typedef struct KorbFiberRep {
     uint8_t killing;                 /* Fiber#kill: unwind the fiber at its suspension point */
     uint8_t killed;                  /* Fiber#kill was called once (a second call returns false) */
     uint8_t blocking;                /* Fiber.new(blocking: true) — #blocking? and Fiber.blocking? */
+    uint8_t init_done;               /* Fiber#initialize ran (a plain Fiber.new counts): a second one is "cannot initialize twice" */
     uint8_t fork_root;               /* a fork's child was made in it: it is that process's root, its end ends the process */
     uint8_t gc_seen;                 /* this GC reached its Fiber object and went through its edges (korb_fiber_ephemerons) */
     uint32_t loc_fsym, loc_line;     /* a finished fiber's block position (its body pointer is gone) */

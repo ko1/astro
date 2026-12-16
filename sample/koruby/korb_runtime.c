@@ -20820,7 +20820,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FIBER, "to_s", korb_m_fiber_inspect, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage", korb_m_fiber_storage, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage=", korb_m_fiber_storage_set, 1);
-    korb_def_cmethod(c, KORB_C_FIBER, "initialize", korb_m_fiber_initialize, -1);
+    korb_def_cmethod_blk(c, KORB_C_FIBER, "initialize", korb_m_fiber_initialize, -1);
     {   /* Fiber's class methods as real singleton entries, so respond_to? and
          * singleton_methods see them (they used to be a special case in the
          * dispatch cascade, invisible to reflection). */
