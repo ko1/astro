@@ -438,6 +438,9 @@ static RESULT korb_enum_gen_drive_block(CTX *c, korb_value *slots, korb_ref self
                                         NODE *block, korb_value *def_env, korb_value *cself) {
     slots[0] = KORB_NIL;                                      /* [0] = rooted break-value slot */
     slots[1] = (kind >= 1) ? UNWRAP(korb_ary_new(c, slots + 1, 8)) : KORB_NIL;   /* [1] = result collector */
+    /* the yielder yields under the generator body's set (the prelude's: nil), so the block must restore its own */
+    if (UNLIKELY(c->refinements != KORB_NIL) && block != NULL && block != KORB_BLK_CPROC && block->head.kind == &kind_node_entry)
+        korb_refine_cross_mark(c->vm, block);
     struct korb_gen_sink *const prev = c->vm->gen_sink;       /* save (nesting) */
     struct korb_gen_sink sink = { block, def_env, cself, &slots[0], &slots[1], kind, false, false,
                                   prev, prev ? prev->depth + 1u : 1u };
