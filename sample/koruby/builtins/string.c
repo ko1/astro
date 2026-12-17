@@ -51,6 +51,7 @@ static uint32_t korb_enc_char_bytes_other(const struct korb_vm *vm, uint32_t enc
  * KOI8-x, Windows-125x, IBM/CP 8-bit code pages, TIS-620, macRoman, …) is a
  * single-byte, ASCII-compatible encoding as far as character indexing goes. */
 static const signed char (*korb_enc_trans_by_name(const char *nm))[256];   /* fwd */
+static uint8_t korb_enc_trans_ix(const char *nm);   /* fwd */
 static bool korb_enc_name_single_byte(const char *name) {
     if (korb_enc_trans_by_name(name) != NULL) return false;   /* CP949, CP936, PCK, MacJapan …: CRuby's byte-structure table */
     static const char *const multi[] = {
@@ -139,6 +140,7 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
     for (uint32_t i = lo; i < hi - 1; i++) if (vm->str_enc_names[i] == 0) {
         vm->str_enc_names[i] = sym;
         vm->str_enc_sb[i] = korb_enc_name_single_byte(name);   /* byte == character */
+        vm->str_enc_trans[i] = korb_enc_trans_ix(name);
         return i;
     }
     /* Range full: its last slot is an overflow slot that takes the latest name
@@ -147,6 +149,7 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
     const uint32_t ov = hi - 1;
     vm->str_enc_names[ov] = sym;
     vm->str_enc_sb[ov] = korb_enc_name_single_byte(name);
+    vm->str_enc_trans[ov] = korb_enc_trans_ix(name);
     return ov;
 }
 /* Look up only: the index a name already has, or UINT32_MAX.  force_encoding
@@ -319,14 +322,20 @@ static bool korb_str_utf8_valid(const KorbString *s) {
 }
 #include "enc_trans.h"
 /* The CRuby (Onigmo) byte-structure table of a multi-byte encoding, or NULL. */
-static const signed char (*korb_enc_trans_by_name(const char *nm))[256] {
-    if (nm == NULL) return NULL;
+static uint8_t korb_enc_trans_ix(const char *const nm) {   /* 1 + index in korb_enc_trans_tab, or 0 */
+    if (nm == NULL) return 0;
     for (size_t i = 0; i < sizeof korb_enc_trans_tab / sizeof korb_enc_trans_tab[0]; i++)
-        if (strcasecmp(nm, korb_enc_trans_tab[i].name) == 0) return korb_enc_trans_tab[i].trans;
-    return NULL;
+        if (strcasecmp(nm, korb_enc_trans_tab[i].name) == 0) return (uint8_t)(i + 1);
+    return 0;
 }
+static const signed char (*korb_enc_trans_by_name(const char *nm))[256] {
+    const uint8_t k = korb_enc_trans_ix(nm);
+    return k ? korb_enc_trans_tab[k - 1].trans : NULL;
+}
+/* Looked up when the index is registered: every regexp match asks, and the name scan ran per call. */
 static const signed char (*korb_enc_trans_of(const struct korb_vm *vm, uint32_t enc))[256] {
-    return enc < KORB_ENC_OTHER_MIN ? NULL : korb_enc_trans_by_name(korb_enc_name_of(vm, enc));
+    const uint8_t k = enc < KORB_ENC_OTHER_MIN || enc >= KORB_STR_ENC_MAX ? 0 : vm->str_enc_trans[enc];
+    return k ? korb_enc_trans_tab[k - 1].trans : NULL;
 }
 /* Bytes of the character at p[i]: > 0 a valid one; < 0 an invalid run of that
  * many bytes (the prefix before the byte that broke it, at least 1; a truncated

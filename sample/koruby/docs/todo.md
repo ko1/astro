@@ -445,6 +445,10 @@
 - [P3][S] **Range#sum の init が Fixnum でないとき**（2026-12-04、trials/2026-12-04-codeql-triage/t）: `(3..2**33).sum(2**70)` が to_a で
   2^33 要素を作ろうとして終わらない（CRuby は閉じた式ですぐ返す）。`(1..10).sum(Rational(1, 3))` は koruby (166/3)、CRuby master は Float 55.333…。
 - [P3][S] **Fiber#storage= の「experimental」警告が出ない**（CRuby は `warning: Fiber#storage= is experimental and may be removed in the future!`）。
+- [P3][M] **多バイト encoding の照合ごとに subject 全体の妥当性を調べ直している**（2026-12-17、~/ruby/src/trials/2026-12-17-astrogre-m17n-pe/README.md §16）:
+  `korb_re_check_subject` → `korb_str_mb_broken_p` → `korb_enc_trans_valid` が `match?` / `=~` のたびに Shift_JIS / EUC-JP の文字列を
+  頭から走る（sp4 の perf で ci_lines の 20%、`korb_enc_trans_len`）。CRuby は coderange を文字列に覚える。UTF-8 は凍った文字列だけ
+  `vm->utf8_ok` に覚えている。また `korb_re_wide_unit` → `korb_enc_fixed_unit` が照合ごとに encoding 名を strcasecmp で比べている（同じ perf の strcasecmp が約 5%。呼び元は gdb の標本 2 件で見ただけ）。
 
 ## 例外・backtrace・警告
 
