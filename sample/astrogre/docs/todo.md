@@ -221,7 +221,10 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
 （agre_mbctype.h、tools/gen_mb_ctype.rb）で引く。残り（NotImplementedError にしている）:
 lookbehind `\X` `(?~)` `\u` と 0x80 以上の `\xHH`、ASCII 以外のバイトを含む bitmap クラス、
 `(?a)` の `\b`、/i の後方参照（バイトを比べるとき ASCII を畳むので、Shift_JIS の 2 バイト目の英字が畳まれる）、
-表の無い多バイトの scheme（Big5 など。astrogre_parse_enc に AGRE_MBENC_NONE）。rubyspec の `language/regexp/encoding_spec.rb` の
+表の無い多バイトの scheme（Big5 など。astrogre_parse_enc に AGRE_MBENC_NONE）。
+速さ（2026-12-17 sp4、koruby、~/ruby/src/trials/2026-12-17-astrogre-m17n-pe/README.md §15.2）: 変換する道より 2.3〜10.9 倍速いが、
+CRuby より遅い行がある: `\b\d+\b` 1.65 / 1.09 倍、`/ａｂｃ|abc/i` 2.35 / 1.95 倍（Shift_JIS / EUC-JP）。/i は先頭バイトの絞り込みが
+無く、`ａｂｃ` が uniclass_g（集合はポインタ、焼いても二分探索）の連なりになる。perf では見ていない。rubyspec の `language/regexp/encoding_spec.rb` の
 `/s` 3 例は koruby 側の段階 1（変換せずに渡す）待ち。
 
 ### `\k<name+N>` の nesting level 指定子
