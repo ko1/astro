@@ -1998,7 +1998,8 @@ static void korb_io_line_unit(CTX *c, korb_value *slots, korb_ref self, korb_ref
     bool be_;
     const uint32_t re = korb_io_read_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     la->unit = korb_re_enc_unit(c->vm, re, &be_);
-    la->bin = KORB_ENC_SB(c->vm, re);                /* a single-byte stream (binary, US-ASCII, ISO-8859-x): the limit counts bytes, no character to finish */
+    /* a single-byte stream (binary, US-ASCII, ISO-8859-x): the limit counts bytes; read only with a limit, so a plain gets skips the table */
+    la->bin = re == KORB_ENC_BINARY || (la->limit >= 0 && KORB_ENC_SB(c->vm, re));
     /* the default "\n" (and paragraph mode's "\n\n") match in the UTF-16/32 the buffered bytes are in (CRuby's prepare_getline_args) */
     bool wbe = true;
     const uint32_t xe = la->unit > 1 && !la->slurp ? korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self))) : re;
