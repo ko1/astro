@@ -3848,6 +3848,14 @@ static RESULT korb_exec_symproc(CTX *c, korb_value *slots, const uint32_t mid, c
     const struct korb_method *const sm = korb_class_find_method(korb_dispatch_class(c, slots[0]), mid, NULL);
     return korb_send_vis(c, slots + argc, mid, 0, argc - 1, sm != NULL && sm->visibility == 1 ? KORB_VIS_OUTSIDE : caller);
 }
+/* instance_exec / instance_eval / class_exec of a forwarded Proc whose body ended in a return / break: the Proc#call ends
+ * (a home method already returned: LocalJumpError) apply to the exec'd call too.  Off the normal path: only a non-NORMAL r gets here. */
+static __attribute__((noinline, cold)) RESULT
+korb_exec_fwd_ends(CTX *const c, korb_value *const slots, const RESULT r, const korb_value *const cself)
+{
+    if (!(r.state == KORB_RETURN || r.state == KORB_BREAK) || cself == NULL || !KORB_PROC_P(*cself) || VAL2PROC(*cself)->is_lambda) return r;
+    return korb_proc_call_ends(c, slots, *cself, r, false, c->cfunc_link ? korb_flink_ptr(c->cfunc_link) : NULL);
+}
 static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, bool singleton_definee) {
     if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_LOCALJUMP, 0, "no block given");
     const uint32_t argc = KORB_SLICE_LEN(a);
@@ -3901,6 +3909,7 @@ static RESULT korb_obj_exec_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     if (UNLIKELY(refined)) korb_refine_pop(c);
     korb_vis_leave(slots[0], saved_vis);
     korb_cref_pop(c);
+    if (UNLIKELY(r.state != KORB_NORMAL) && def_env == KORB_BLK_FWD) return korb_exec_fwd_ends(c, slots + 2 + argc, r, cself);
     return r;
 }
 static RESULT korb_m_obj_instance_exec(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -4073,6 +4082,7 @@ static RESULT korb_obj_eval_impl(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_refine_pop(c);
     korb_vis_leave(slots[0], saved_vis);
     korb_cref_pop(c);
+    if (UNLIKELY(r.state != KORB_NORMAL) && def_env == KORB_BLK_FWD) return korb_exec_fwd_ends(c, slots + 3, r, cself);
     return r;
 }
 
