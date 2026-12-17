@@ -1811,6 +1811,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (duplex) korb_io_rep(c, slots[0])->popen_duplex = 1;
     korb_ref io = KORB_REF_AT(&slots[0]);
     CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)), LONG2FIX(pid)));
+    CHECK(korb_io_capture_default_internal(c, slots + 1, io));   /* the pair resolves against the defaults at popen time */
     if (hi < KORB_SLICE_LEN(a)) {                    /* encoding: / autoclose: → the prelude */
         slots[1] = KORB_REF_GET(io);
         slots[2] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);

@@ -1189,7 +1189,7 @@ static size_t korb_fd_write_all(int fd, const char *p, size_t n) {
 static const char *korb_io_bom_at(const char *p, uint32_t n, uint32_t *blen);   /* fwd (builtins/io.c) */
 /* Encoding.default_external is ASCII-incompatible (rare): an unset external encoding then needs binmode when reading (validate_enc_binmode) */
 #define KORB_DEFEXT_INCOMPAT(c) UNLIKELY((c)->vm->enc_external != KORB_ENC_UTF8 && !korb_enc_ascii_compat_idx((c)->vm, (c)->vm->enc_external))
-struct korb_open_args { char mode[32]; int enc; int enc2; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; bool xset; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
+struct korb_open_args { char mode[32]; int enc; int enc2; bool intnone; bool bom; int8_t univ; bool text; bool bin; int8_t wnl; int iflags; int mflags; bool mset; int xflags; bool xset; };   /* mflags / xflags: `mode:` Integer / `flags:` (-1 = none), used by IO.write */   /* iflags: an Integer open_args mode (-1 = none) */   /* wnl: write decorator 0 / 1 crlf / 2 cr / 3 lf */
 static RESULT korb_io_apply_newline(CTX *c, korb_value *slots, korb_value v, int nl);   /* fwd (builtins/io.c) */   /* enc2: internal (transcode target); bom: a "BOM|enc" mode prefix; univ: -1 unset / newline option says 0|1; text: textmode: true */
 
 /* Universal newline in place: \r\n and \r become \n.  *nl_skip carries a trailing
@@ -1337,7 +1337,7 @@ static RESULT korb_open_args_hash(CTX *c, korb_value *slots, korb_value h, struc
         char *en = nm;
         if (i == 0 && strncasecmp(en, "BOM|", 4) == 0) { en += 4; o->bom = strncasecmp(en, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots + 1, en, link)); }   /* encoding: "BOM|UTF-8" as in a mode string */
         char *const colon = strchr(en, ':');
-        if (colon) { *colon = '\0'; if (colon[1]) CHECK(korb_open_enc_idx(c, slots + 1, colon + 1, link, &o->enc2)); }
+        if (colon) { *colon = '\0'; if (strcmp(colon + 1, "-") == 0) o->intnone = true; else if (colon[1]) CHECK(korb_open_enc_idx(c, slots + 1, colon + 1, link, &o->enc2)); }
         CHECK(korb_open_enc_idx(c, slots + 1, en, link, &o->enc));
     }
     return RESULT_OK(KORB_NIL);
@@ -1397,6 +1397,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
     snprintf(o->mode, sizeof o->mode, "%s", defmode);
     o->enc = -1;
     o->enc2 = -1;
+    o->intnone = false;
     o->bom = false;
     o->univ = -1;
     o->text = false;
@@ -1435,7 +1436,7 @@ korb_io_open_args(CTX *c, korb_value *slots, korb_value opts, const char *defmod
         char *ename = colon + 1;
         if (strncasecmp(ename, "BOM|", 4) == 0) { ename += 4; o->bom = strncasecmp(ename, "utf-", 4) == 0; CHECK(korb_open_bom_warn(c, slots, ename, link)); }
         char *const colon2 = strchr(ename, ':');       /* "r:ext:int" — the second names the internal one */
-        if (colon2) { *colon2 = '\0'; if (colon2[1]) CHECK(korb_open_enc_idx(c, slots, colon2 + 1, link, &o->enc2)); }
+        if (colon2) { *colon2 = '\0'; if (strcmp(colon2 + 1, "-") == 0) o->intnone = true; else if (colon2[1]) CHECK(korb_open_enc_idx(c, slots, colon2 + 1, link, &o->enc2)); }   /* "-": no internal encoding, not the default one */
         if (*ename) CHECK(korb_open_enc_idx(c, slots, ename, link, &o->enc));
     }
     if (o->enc == (int)KORB_ENC_BINARY) o->enc2 = -1;   /* no transcoding from binary (rb_io_ext_int_to_encs) */
@@ -1460,23 +1461,6 @@ static RESULT korb_io_int_arg(CTX *c, korb_value *slots, korb_value v, bool *giv
 }
 
 /* IO.read(path[, length[, offset]], **opts) → the file (or a slice) as a String. */
-/* The index of Encoding.default_external, or -1 when it is UTF-8 (the
- * default tag) or cannot be resolved. */
-static int korb_file_default_ext_enc(CTX *c, korb_value *slots) {
-    slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
-    if (!KORB_CLASS_P(slots[0])) return -1;
-    const RESULT er = korb_send(c, slots + 1, korb_intern_lit(c->vm, "default_external", 16), 0, 0);
-    if (er.state != KORB_NORMAL || !KORB_OBJECT_P(er.value)) return -1;
-    slots[0] = er.value;
-    const RESULT nr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "name", 4), 0, 0);
-    if (nr.state != KORB_NORMAL || !KORB_STRING_P(nr.value)) return -1;
-    uint32_t n; const char *const nm = korb_str_cstr_len(nr.value, &n);
-    char name[64];
-    snprintf(name, sizeof name, "%.*s", (int)(n < 63 ? n : 63), nm);
-    const uint32_t ix = korb_enc_index_pub(c->vm, name);
-    return (ix == UINT32_MAX || ix == KORB_ENC_UTF8) ? -1 : (int)ix;
-}
-
 static RESULT korb_io_len_huge(CTX *c, korb_value *slots, const korb_sword_t want, const korb_value buf);   /* builtins/io.c */
 static bool korb_io_mode_to_flags(const char *mode, int *out);   /* builtins/io.c */
 /* positional argument count: a trailing keyword Hash is not one (rb_scan_args "...:") */
@@ -1564,27 +1548,37 @@ static RESULT korb_file_read_impl(CTX *c, korb_value *slots, korb_slice a, const
     char *data = buf;
     int enc = oa.enc;
     if (enc < 0 && (oa.bin || strchr(oa.mode, 'b') != NULL)) enc = KORB_ENC_BINARY;   /* "rb" / binmode: with no encoding named */
-    if (enc < 0) enc = korb_file_default_ext_enc(c, slots + 1);   /* Encoding.default_external (CRuby) */
+    if (enc < 0) enc = (int)c->vm->enc_external;   /* Encoding.default_external, read from the VM as CRuby does (no Ruby call) */
     const bool univ = korb_open_univ(&oa);
     if (oa.bom) {                                        /* "r:BOM|enc": the mark decides and is dropped */
         uint32_t blen = 0;
         const char *const bname = korb_io_bom_at(buf, (uint32_t)len, &blen);
         if (bname) { data += blen; len -= blen; enc = (int)korb_enc_index_for_name(c->vm, bname); }
     }
+    int intr = oa.enc2;                                  /* an unnamed internal one is Encoding.default_internal (BINARY, "ext:-" and a BOM mode ignore it) */
+    if (intr < 0 && !oa.intnone && !oa.bom && c->vm->enc_internal != UINT32_MAX && enc != (int)KORB_ENC_BINARY) intr = (int)c->vm->enc_internal;
     /* CRuby decorates an ASCII-compatible source before transcoding, UTF-16 etc. after */
-    const bool univ_after = univ && oa.enc2 >= 0 && oa.enc2 != enc && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)enc);
+    const bool univ_after = univ && intr >= 0 && intr != enc && !korb_enc_ascii_compat_idx(c->vm, (uint32_t)enc);
     if (univ && !univ_after) { uint8_t skip = 0; len = korb_univ_nl_inplace(data, (uint32_t)len, &skip); }
     r = korb_str_new(c, slots + 1, data, (uint32_t)len);
     free(buf);
     if (LIKELY(r.state == KORB_NORMAL) && enc >= 0) KORB_STR_ENC_SET(r.value, (uint32_t)enc);
     /* an ext→int pair transcodes the bytes, it does not merely tag them */
-    if (LIKELY(r.state == KORB_NORMAL) && enc >= 0 && oa.enc2 >= 0 && oa.enc2 != enc) {
+    if (LIKELY(r.state == KORB_NORMAL) && enc >= 0 && intr >= 0 && intr != enc) {
         slots[1] = r.value;                            /* rooted across the converter's allocs */
         bool ok = false;
         const RESULT tr = korb_tc_convert(c, slots + 2, slots[1], korb_enc_name_of(c->vm, (uint32_t)enc),
-                                          korb_enc_name_of(c->vm, (uint32_t)oa.enc2), &ok);
+                                          korb_enc_name_of(c->vm, (uint32_t)intr), &ok);
         if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
         if (ok) r = RESULT_OK(tr.value);
+        else {                                         /* no direct table (UTF-16 ...): String#encode, which also raises the conversion errors */
+            const char *const tn = korb_enc_name_of(c->vm, (uint32_t)intr);
+            slots[2] = UNWRAP(korb_str_new(c, slots + 2, tn, (uint32_t)strlen(tn)));
+            const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "encode", 6), 0, 1);
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+            r = er;
+            ok = true;
+        }
         if (univ_after && ok && KORB_STRING_P(r.value)) {
             KorbString *const ts = VAL2STR(r.value);
             uint8_t skip = 0;
@@ -1934,25 +1928,26 @@ static RESULT korb_io_lines_mode_check(CTX *c, korb_value *slots, korb_slice a, 
 /* File.readlines / File.foreach slurp and split the file themselves, so the
  * `encoding:` option has to be honoured HERE: tag each record with the external
  * encoding and transcode it into the internal one when a pair was given. */
-static void korb_file_line_enc_defaults(const struct korb_vm *const vm, int *ext, int *intr) {
+static void korb_file_line_enc_defaults(const struct korb_vm *const vm, int *ext, int *intr, const bool intnone) {
     /* no encoding given: the defaults (UTF-8 and none, the usual case, need nothing) */
     if (*ext < 0 && vm->enc_external != KORB_ENC_UTF8) *ext = (int)vm->enc_external;
-    if (*intr < 0 && vm->enc_internal != UINT32_MAX && *ext != (int)KORB_ENC_BINARY) {   /* BINARY ignores the internal one */
+    if (*intr < 0 && !intnone && vm->enc_internal != UINT32_MAX && *ext != (int)KORB_ENC_BINARY) {   /* BINARY ignores the internal one */
         if (*ext < 0) *ext = (int)vm->enc_external;
         *intr = (int)vm->enc_internal;
     }
 }
 static RESULT korb_file_line_enc(CTX *c, korb_value *slots, korb_slice a, int *ext, int *intr, bool *univ) {
     *ext = -1; *intr = -1; *univ = false;
+    bool intnone = false;
     const uint32_t na = KORB_SLICE_LEN(a);
     const korb_value last = na >= 2 ? KORB_SLICE_GET(a, na - 1) : KORB_NIL;
     if (na >= 2 && KORB_HASH_P(last) && korb_kwargs_hash_p(last)) {
         struct korb_open_args oa;
         CHECK(korb_io_open_args(c, slots, last, "r", &oa, a.p + KORB_FLINK_OFF));
-        *ext = oa.enc; *intr = oa.enc2; *univ = korb_open_univ(&oa);
+        *ext = oa.enc; *intr = oa.enc2; *univ = korb_open_univ(&oa); intnone = oa.intnone;
         if (*ext < 0 && (oa.bin || strchr(oa.mode, 'b') != NULL)) *ext = (int)KORB_ENC_BINARY;   /* "rb" / binmode: */
     }
-    korb_file_line_enc_defaults(c->vm, ext, intr);
+    korb_file_line_enc_defaults(c->vm, ext, intr, intnone);
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_file_line_apply_enc(CTX *c, korb_value *slots, korb_value *vslot, int ext, int intr) {
