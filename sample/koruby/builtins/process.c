@@ -1160,10 +1160,10 @@ static pid_t korb_spawn_run_r(CTX *c, korb_value *slots, const struct korb_spawn
         /* vfork: the child borrows our memory until it execs, so a big heap costs
          * nothing to spawn (fork copied its page tables: ~11 ms per spawn), and
          * the PATH search happens here once instead of as failed execs there */
-        char **const env = korb_spawn_build_env(p);
+        char **volatile const env = korb_spawn_build_env(p);   /* volatile: -Wclobbered over vfork (the child never writes them) */
         uint32_t argc = 0;
         while (p->argv[argc] != NULL) argc++;
-        char **const sh_argv = malloc(sizeof(char *) * (argc + 2));   /* no #! line: run it with /bin/sh, as execvp does */
+        char **volatile const sh_argv = malloc(sizeof(char *) * (argc + 2));   /* no #! line: run it with /bin/sh, as execvp does */
         char path[PATH_MAX];
         if (env != NULL && sh_argv != NULL) {
             const int rerr = korb_spawn_resolve(korb_spawn_file(p), env, path, sizeof path);

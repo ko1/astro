@@ -12762,6 +12762,7 @@ static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls) {
         return;
     }
     /* a builtin or a class: its klass word; the flag still gates the builtin fast paths */
+    if (obj == 0) __builtin_unreachable();   /* callers pass heap objects; marks the holder == NULL arm of aro_gc_store dead (-Warray-bounds) */
     ARO_STORE(c, (void *)(uintptr_t)obj, (korb_value *)(uintptr_t)obj + 1, cls);
     ((AroObjectHeader *)(uintptr_t)obj)->flags |= KORB_FL_HAS_KLASS;
 }
@@ -29259,7 +29260,7 @@ korb_ctx_new(void)
             c->cstack_limit = &__stack_low + ((size_t)2 << 20);
 #else
             char here;
-            c->cstack_limit = &here - ((size_t)6 << 20);   /* fallback: ~6 MiB below */
+            c->cstack_limit = (const char *)((uintptr_t)&here - ((size_t)6 << 20));   /* fallback: ~6 MiB below (integer math: -Warray-bounds on &here - n) */
 #endif
             korb_re_sync_floor(c);
         }
