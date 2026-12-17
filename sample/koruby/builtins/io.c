@@ -1490,6 +1490,10 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
             slots[1] = v;
             v = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], nl));
         }
+        if (UNLIKELY(xcode) && !KORB_STRING_P(v)) {      /* a converting stream converts what #to_s gives (CRuby) */
+            slots[2] = v;
+            v = UNWRAP(korb_io_obj_as_string(c, slots + 2));
+        }
         if (UNLIKELY(rep->xml) && KORB_STRING_P(v)) {   /* xml: escapes (and quotes) the whole stream, transcoding included */
             slots[2] = KORB_REF_GET(self); slots[3] = v;
             v = UNWRAP(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__wxml", 6), 0, 1));
