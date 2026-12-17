@@ -2546,6 +2546,65 @@ ire_collect_first_byte_set(ire_node_t *n, uint8_t *out, int *out_n)
     }
 }
 
+/* First bytes of a match of `n` in a multi-byte scheme (a code is its bytes
+ * big-endian), into bm.  False when unknown or `n` can match empty. */
+static unsigned
+mb_code_lead(const uint32_t cp)
+{
+    return cp < 0x100 ? cp : cp < 0x10000 ? cp >> 8 : cp < 0x1000000 ? cp >> 16 : cp >> 24;
+}
+static bool
+ire_first_bytes_mb(const ire_node_t *const n, uint64_t bm[4])
+{
+    if (!n) return false;
+    switch (n->kind) {
+    case IRE_LIT: {
+        if (n->u.lit.len == 0) return false;
+        const uint8_t b = (uint8_t)n->u.lit.bytes[0];
+        if (n->u.lit.ci && b >= 0x80) return false;
+        bm[b >> 6] |= 1ULL << (b & 63);
+        if (n->u.lit.ci && ((b | 0x20) >= 'a' && (b | 0x20) <= 'z')) bm[(b ^ 0x20) >> 6] |= 1ULL << ((b ^ 0x20) & 63);
+        return true;
+    }
+    case IRE_ALT:
+        return ire_first_bytes_mb(n->u.alt.l, bm) && ire_first_bytes_mb(n->u.alt.r, bm);
+    case IRE_CONCAT:
+        for (size_t i = 0; i < n->u.cat.n; i++) {
+            const ire_node_t *const c = n->u.cat.xs[i];
+            switch (c->kind) {
+            case IRE_BOS: case IRE_EOS: case IRE_EOS_NL:
+            case IRE_BOL: case IRE_EOL:
+            case IRE_WB: case IRE_NWB:
+            case IRE_LOOKAHEAD: case IRE_NEG_LOOKAHEAD:
+            case IRE_EMPTY:
+                continue;
+            default:
+                return ire_first_bytes_mb(c, bm);
+            }
+        }
+        return false;
+    case IRE_GROUP:    return ire_first_bytes_mb(n->u.group.body, bm);
+    case IRE_NCGROUP:
+    case IRE_ATOMIC:   return ire_first_bytes_mb(n->u.nc.body, bm);
+    case IRE_REP:      return n->u.rep.min >= 1 && ire_first_bytes_mb(n->u.rep.body, bm);
+    case IRE_CLASS:
+        if (n->u.cls.bm[2] | n->u.cls.bm[3]) return false;
+        bm[0] |= n->u.cls.bm[0]; bm[1] |= n->u.cls.bm[1];
+        return true;
+    case IRE_UNICLASS:
+        bm[0] |= n->u.uni.bm[0]; bm[1] |= n->u.uni.bm[1];
+        for (uint32_t k = 0; k < n->u.uni.n; k++) {
+            const uint32_t lo = n->u.uni.r[k].lo, hi = n->u.uni.r[k].hi;
+            const unsigned l = mb_code_lead(lo), h = mb_code_lead(hi);
+            if ((lo < 0x100) != (hi < 0x100) || (lo < 0x10000) != (hi < 0x10000) ||
+                (lo < 0x1000000) != (hi < 0x1000000) || l > h) return false;   /* spans code lengths */
+            for (unsigned b = l; b <= h; b++) bm[b >> 6] |= 1ULL << (b & 63);
+        }
+        return true;
+    default: return false;
+    }
+}
+
 /* Walks an IR sub-tree and collects literal byte strings if the node
  * is essentially "alt-of-LIT" (possibly wrapped in groups).  On
  * success appends each literal's `{bytes, len}` to the out arrays
@@ -3977,8 +4036,10 @@ astrogre_parse_enc(const char *pat, size_t pat_len, uint32_t flags, const agre_s
 
     if (q.encoding == AGRE_ENC_MB && !agre_sch_self_sync(q.sch)) {
         /* second bytes may look like first bytes: no byte prefilter, start only at character heads */
+        uint64_t fb[4] = {0, 0, 0, 0};
         root = anchored_g ? ALLOC_node_grep_search(body, 2)
              : (!a && ire_leading_line_any_run(ir)) ? ALLOC_node_grep_search_g(body, 3, q.sch)
+             : !a && ire_first_bytes_mb(ir, fb) ? ALLOC_node_grep_search_g_first(body, q.sch, fb[0], fb[1], fb[2], fb[3])
              : ALLOC_node_grep_search_g(body, a, q.sch);
         if (ac_handle) { astrogre_ac_free(ac_handle); ac_handle = NULL; }
     }

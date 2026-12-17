@@ -105,6 +105,30 @@ node_grep_search_g(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t anc
     return MR_FAIL;
 }
 
+/* search_g with the pattern's first-byte set: steps by character as search_g
+ * does (second bytes may look like first bytes), but runs the body only where
+ * the byte can start a match.  The pattern cannot match empty. */
+NODE_DEF
+node_grep_search_g_first(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t sch, uint64_t f0, uint64_t f1, uint64_t f2, uint64_t f3)
+{
+    (void)n;
+    const uint64_t f[4] = {f0, f1, f2, f3};
+    const uint8_t *const str = c->str;
+    const size_t len = c->str_len;
+    for (size_t s = c->pos; s < len; ) {
+        const uint8_t b = str[s];
+        if ((f[b >> 6] >> (b & 63)) & 1) {
+            c->pos = s;
+            agre_clear_valid(c);
+            c->rep_top = NULL;
+            if (EVAL_ARG(c, body)) return MR_STOP;
+            if (c->stack_overflow) return MR_FAIL;
+        }
+        s += agre_sch_adv(sch, str + s, len - s);
+    }
+    return MR_FAIL;
+}
+
 /* memchr-prefilter variant of node_grep_search.
  *
  * Used when the parser detects that the pattern can only match at
