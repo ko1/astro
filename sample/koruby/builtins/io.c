@@ -831,8 +831,12 @@ static off_t korb_io_unread_back(const KorbIORep *const rep) {
  * ahead of the caller, plus the bytes we have not written out yet. */
 static off_t korb_io_tell_rep(KorbIORep *const rep) {
     if (UNLIKELY(!korb_io_open_p(rep)) || rep->fd == KORB_IO_FD_MEM) return 0;
-    const off_t at = lseek(rep->fd, 0, SEEK_CUR);
+    off_t at = lseek(rep->fd, 0, SEEK_CUR);
     if (at < 0) return 0;
+    if (UNLIKELY(rep->wlen > 0)) {                        /* O_APPEND: the pending bytes land at the end, so CRuby's tell flushes first */
+        const int fl = fcntl(rep->fd, F_GETFL);
+        if (fl >= 0 && (fl & O_APPEND) && korb_io_flush_rep(rep)) { at = lseek(rep->fd, 0, SEEK_CUR); if (at < 0) return 0; }
+    }
     const struct korb_io_rconv *const rc = rep->rconv;
     if (UNLIKELY(rc != NULL) && !rc->rbuf_raw) {          /* unread converted text and unconverted bytes count by their raw size */
         size_t back = rc->rawlen;
