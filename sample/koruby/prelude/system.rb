@@ -2475,7 +2475,7 @@ class Object
   # The Method object for a singleton method, or NameError when the method is
   # not defined on the singleton class itself.
   def singleton_method(name)
-    sc = begin; singleton_class; rescue TypeError; nil; end   # Integer / Float / Symbol have none: NameError below
+    sc = (__own_singleton__ rescue nil)   # never materializes one (a later NoMethodError would read "#<Foo:0x..>"); Integer / Float / Symbol have none: NameError below
     sym = if name.is_a?(Symbol) then name
           elsif name.is_a?(String) then name.to_sym
           else
@@ -2497,7 +2497,7 @@ class Object
       # superclass's singleton, which comes before that class in the ancestors.
       sup = sc.superclass
       own = sup ? sc.ancestors - sup.ancestors : sc.ancestors
-      return m if own.any? { |mod| mod.equal?(m.owner) }
+      return m if own.any? { |mod| mod.equal?(m.owner) && (mod.method_defined?(sym, false) || mod.private_method_defined?(sym, false)) }   # not a method_missing-made Method
     end
     raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", sym, receiver: self)
   end
