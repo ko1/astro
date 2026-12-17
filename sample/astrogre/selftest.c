@@ -258,7 +258,7 @@ bench_one(const char *name, const char *pat_lit, const char *input, int iters)
     astrogre_pattern_free(p);
 }
 
-extern void astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);
+extern bool astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);
 extern struct astrogre_option OPTION;
 extern int errno;
 #include <errno.h>
@@ -286,7 +286,10 @@ astrogre_run_file_bench(const char *file, const char *pat_lit, int iters, bool a
     astrogre_pattern *p = astrogre_parse_literal(pat_lit, strlen(pat_lit));
     if (!p) { free(buf); return 2; }
 
-    if (aot) astrogre_pattern_aot_compile(p, false);
+    if (aot && !astrogre_pattern_aot_compile(p, false)) {
+        fprintf(stderr, "AOT compile failed for %s\n", pat_lit);
+        astrogre_pattern_free(p); free(buf); return 2;
+    }
 
     /* warmup — count all matches once (also confirms total
      * matches in the buffer for the iter loop below) */

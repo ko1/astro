@@ -43,7 +43,7 @@ typedef struct backend_ops {
     void               (*free)    (backend_pattern_t *p);
     /* Optional: drive AOT-compile of this pattern.  NULL means the
      * backend doesn't participate in ASTro's code store (Onigmo). */
-    void               (*aot_compile)(backend_pattern_t *p, bool verbose);
+    bool               (*aot_compile)(backend_pattern_t *p, bool verbose);   /* false: the bake failed */
     /* True iff the backend's compiled pattern has a fast scan
      * primitive (so whole-file mmap is worthwhile).  NULL → assume
      * yes (Onigmo always has internal optimisation). */

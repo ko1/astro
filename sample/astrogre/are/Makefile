@@ -24,7 +24,7 @@ CFLAGS = -I$(ENGINE_DIR) -I$(RUNTIME_DIR) -I$(ARE_DIR) \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
          -Wno-unused-but-set-variable
 
-LDFLAGS =
+LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
 LIBS    = -ldl
 
 # Source set.  The engine sources are pulled from the parent dir so

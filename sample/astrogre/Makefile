@@ -12,7 +12,7 @@ CFLAGS = -I. -I$(RUNTIME_DIR) $(optflags) -ggdb3 -Wall \
          -mavx2 \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
          -Wno-unused-but-set-variable
-LDFLAGS =
+LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
 LIBS = -ldl
 
 # Engine sources shared by the runner binaries.  No grep CLI in here —
@@ -56,7 +56,7 @@ LIBASTROGRE_SRCS = $(ENGINE_SRCS) libastrogre_option.c
 libastrogre.so: $(LIBASTROGRE_SRCS) $(NODE_GENFILES) libastrogre.map Makefile \
                 node.h context.h backend.h parse.h aho_corasick.h \
                 unicode_prop.h unicode_gcb.h unicode_grapheme.h $(ASTROGRE_DEPS)
-	$(CC) $(CFLAGS) -fPIC -shared -Wl,--version-script=libastrogre.map \
+	$(CC) $(CFLAGS) -DASTROGRE_LIB -fPIC -shared -Wl,--version-script=libastrogre.map \
 	    -o $@ $(LIBASTROGRE_SRCS) $(LDFLAGS) $(LIBS)
 .PHONY: lib
 lib: libastrogre.so

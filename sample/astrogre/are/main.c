@@ -1658,7 +1658,10 @@ main(int argc, char *argv[])
     if (go.cs_mode == CS_MODE_AOT_COMPILE && go.backend->aot_compile) {
         OPTION.no_compiled_code = false;
         for (int i = 0; i < go.n_patterns; i++) {
-            go.backend->aot_compile(bps[i], go.cs_verbose);
+            if (!go.backend->aot_compile(bps[i], go.cs_verbose)) {
+                fprintf(stderr, "are: --aot: the code store failed to build or load\n");
+                return 2;
+            }
         }
         verbose_mark("after AOT compile");
     }
