@@ -84,10 +84,10 @@ agre_free(backend_pattern_t *bp)
     free(bp);
 }
 
-static void
+static bool
 agre_aot_compile(backend_pattern_t *bp, bool verbose)
 {
-    if (bp) astrogre_pattern_aot_compile(bp->p, verbose);
+    return bp == NULL || astrogre_pattern_aot_compile(bp->p, verbose);
 }
 
 static bool

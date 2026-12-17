@@ -4067,8 +4067,8 @@ astrogre_pattern_pure_literal(astrogre_pattern *p,
 }
 
 extern void astro_cs_compile(NODE *entry, const char *file);
-extern void astro_cs_build(const char *extra_cflags);
-extern void astro_cs_reload(void);
+extern bool astro_cs_build_ok(const char *extra_cflags);
+extern bool astro_cs_reload_ok(void);
 extern bool astro_cs_load(NODE *n, const char *file);
 extern void astrogre_reload_all_dispatchers(void);
 extern NODE *astrogre_rep_cont_singleton(void);
@@ -4174,10 +4174,10 @@ astrogre_pattern_print_lines(astrogre_pattern *p, const char *str, size_t len,
     return c->count_result;
 }
 
-void
+bool
 astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
 {
-    if (!p || !p->root) return;
+    if (!p || !p->root) return true;
     if (verbose) {
         fprintf(stderr, "astrogre: cs_compile h=%016lx /%s/\n",
                 (unsigned long)HASH(p->root), p->pat ? p->pat : "");
@@ -4229,8 +4229,10 @@ astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
         }
     }
 
-    astro_cs_build(NULL);
-    astro_cs_reload();
+    if (!astro_cs_build_ok(NULL) || !astro_cs_reload_ok()) {
+        astrogre_g_building = NULL;
+        return false;
+    }
     /* Re-resolve every node so this very run picks up the freshly-baked
      * SDs (otherwise only the *next* invocation benefits, since the
      * inner nodes' dispatchers were locked in at allocation time).  This
@@ -4239,4 +4241,5 @@ astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
     for (size_t i = 0; i < p->n_nodes; i++) astro_cs_load(p->nodes[i], NULL);
     astrogre_reload_all_dispatchers();
     astrogre_g_building = NULL;
+    return true;
 }

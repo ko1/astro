@@ -2,6 +2,7 @@
 #define ASTROGRE_NODE_H 1
 
 #include "context.h"
+#include "aho_corasick.h"   /* node_eval.c (also the SD prelude) calls astrogre_ac_scan */
 
 typedef struct Node NODE;
 typedef VALUE (*node_dispatcher_func_t)(CTX *c, NODE *n);

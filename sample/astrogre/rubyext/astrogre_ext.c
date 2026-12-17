@@ -52,7 +52,7 @@ extern bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t le
                                   size_t start, astrogre_match_t *out);
 extern astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags);
 extern void astrogre_pattern_free(astrogre_pattern *p);
-extern void astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);
+extern bool astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);
 extern int  astrogre_pattern_n_named(const astrogre_pattern *p);
 extern const char *astrogre_pattern_named_at(const astrogre_pattern *p, int i, int *out_idx);
 extern const char *astrogre_pattern_source(const astrogre_pattern *p, size_t *out_len);
@@ -181,7 +181,7 @@ static VALUE
 m_native_compile(int argc, VALUE *argv, VALUE self)
 {
     VALUE pat = m_compile(argc, argv, self);
-    astrogre_pattern_aot_compile(unwrap(pat), false);
+    if (!astrogre_pattern_aot_compile(unwrap(pat), false)) rb_raise(rb_eRuntimeError, "astrogre: AOT compile failed (code store build or load)");
     return pat;
 }
 
@@ -414,7 +414,7 @@ pattern_aot_compile_bang(int argc, VALUE *argv, VALUE self)
     VALUE verbose;
     rb_scan_args(argc, argv, "01", &verbose);
     bool v = !NIL_P(verbose) && RTEST(verbose);
-    astrogre_pattern_aot_compile(unwrap(self), v);
+    if (!astrogre_pattern_aot_compile(unwrap(self), v)) rb_raise(rb_eRuntimeError, "astrogre: AOT compile failed (code store build or load)");
     return self;
 }
 
