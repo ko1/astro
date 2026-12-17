@@ -1609,8 +1609,8 @@ static char *korb_file_slurp(const char *path, size_t *out_len) {
 
 /* IO.write(path, string[, offset], **opts) → the byte count.  An offset writes
  * into the existing file instead of truncating it. */
-static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)self;
+static RESULT korb_io_check_ascii_only(CTX *c, korb_value *slots, korb_value v, const char *const wenc);   /* fwd (builtins/io.c) */
+static RESULT korb_file_write_impl(CTX *c, korb_value *slots, korb_slice a, const bool binw) {
     KORB_ARGC_CHECK(c, slots, korb_file_pos_argc(a), 2, 3);
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
@@ -1657,17 +1657,11 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     if (oa.wnl != 0) slots[1] = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], oa.wnl));   /* before transcoding (CRuby) */
     /* IO.write opens the file itself, so the external encoding has to be applied
-     * here — there is no IO object whose write path would do it. */
-    if (oa.enc >= 0 && (uint32_t)oa.enc != KORB_ENC_BINARY) {
-        const uint32_t se = KORB_STR_ENC(slots[1]);
-        const char *const dn = korb_enc_name_of(c->vm, (uint32_t)oa.enc);
-        if (strcasecmp(korb_enc_name_of(c->vm, se), dn) != 0) {
-            bool ok = false;
-            const RESULT tr = korb_tc_convert(c, slots + 2, slots[1], korb_enc_name_of(c->vm, se), dn, &ok);
-            if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-            if (ok) slots[1] = tr.value;
-        }
-    }
+     * here — there is no IO object whose write path would do it.  binwrite never converts. */
+    int tenc = oa.enc;
+    /* no encoding named: Encoding.default_internal set means the write is converted to default_external (rb_io_ext_int_to_encs) */
+    if (UNLIKELY(tenc < 0 && !binw && c->vm->enc_internal != UINT32_MAX && !oa.intnone && !oa.bin && strchr(oa.mode, 'b') == NULL))
+        tenc = (int)c->vm->enc_external;
     mode_t perm = 0666;
     if (na < KORB_SLICE_LEN(a)) {                     /* re-read opts from the slice: the sends above may GC */
         const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, na));
@@ -1690,10 +1684,37 @@ static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_s
         close(fd);
         return korb_raise_errno(c, slots + 2, e, "rb_io_seek", path);
     }
+    if (!binw && tenc >= 0 && (uint32_t)tenc != KORB_ENC_BINARY) {
+        const uint32_t se = KORB_STR_ENC(slots[1]);
+        const char *const dn = korb_enc_name_of(c->vm, (uint32_t)tenc);
+        if (se == KORB_ENC_BINARY) { const RESULT cr = korb_io_check_ascii_only(c, slots + 2, slots[1], dn); if (UNLIKELY(cr.state != KORB_NORMAL)) { close(fd); return cr; } }   /* a byte above 0x7F has no meaning in UTF-8 */
+        if (strcasecmp(korb_enc_name_of(c->vm, se), dn) != 0) {
+            bool ok = false;
+            const RESULT tr = korb_tc_convert(c, slots + 2, slots[1], korb_enc_name_of(c->vm, se), dn, &ok);
+            if (UNLIKELY(tr.state != KORB_NORMAL)) { close(fd); return tr; }
+            if (ok) slots[1] = tr.value;
+            else {                                     /* no direct table: String#encode, which also raises the conversion errors */
+                const RESULT nr = korb_str_new(c, slots + 3, dn, (uint32_t)strlen(dn));
+                if (UNLIKELY(nr.state != KORB_NORMAL)) { close(fd); return nr; }
+                slots[2] = nr.value;
+                const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "encode", 6), 0, 1);
+                if (UNLIKELY(er.state != KORB_NORMAL)) { close(fd); return er; }
+                slots[1] = er.value;
+            }
+        }
+    }
     const KorbString *const ds = VAL2STR(slots[1]);
     const size_t w = korb_fd_write_all(fd, korb_str_ptr(ds), ds->len);   /* libc only: no GC below */
     close(fd);
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
+}
+static RESULT korb_m_file_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_file_write_impl(c, slots, a, false);
+}
+static RESULT korb_m_file_binwrite(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_file_write_impl(c, slots, a, true);
 }
 
 /* ---- line arguments (IO#gets / #readlines / #each_line, IO.foreach, …) -----
@@ -3616,7 +3637,7 @@ void korb_init_file(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[1], "read",        korb_m_file_read,        -1);
     korb_class_def_cfn(c, slots[1], "write",       korb_m_file_write,       -1);
     korb_class_def_cfn(c, slots[1], "binread",     korb_m_file_binread,     -1);
-    korb_class_def_cfn(c, slots[1], "binwrite",    korb_m_file_write,       -1);
+    korb_class_def_cfn(c, slots[1], "binwrite",    korb_m_file_binwrite,       -1);
     korb_class_def_cfn(c, slots[1], "readlines",   korb_m_file_readlines,   -1);
     korb_class_def_cfn_blk(c, slots[1], "foreach", korb_m_file_foreach,     -1);
     korb_class_def_cfn(c, slots[1], "delete",      korb_m_file_delete,      -1);
