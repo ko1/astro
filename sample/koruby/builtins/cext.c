@@ -1665,12 +1665,12 @@ kcx_rescue(KVALUE (*b_proc)(KVALUE), KVALUE data1, KVALUE (*r_proc)(KVALUE, KVAL
     KCX_END(c, j);
     c->cext_top = f; korb_cext_ctx = c;
     if (j.r.state != KORB_RAISE) kcx_throw(c, j.r);
-    const KVALUE exc = W(j.r.value);
+    const volatile KVALUE exc = W(j.r.value);          /* volatile: only to silence -Wclobbered (not written after setjmp, so no real hazard) */
     bool hit = false;
     for (int i = 0; i < ncls && !hit; i++) hit = RTEST_K(rb_obj_is_kind_of(exc, classes[i]));
     if (!hit) kcx_throw(c, (RESULT){ K(exc), KORB_RAISE });
     struct korb_cext_vm *const x = kcx_vm(c->vm);
-    const KVALUE saved = W(x->errinfo);                 /* a handle: r_proc runs Ruby */
+    const volatile KVALUE saved = W(x->errinfo);        /* a handle: r_proc runs Ruby; volatile as exc */
     x->errinfo = K(exc);
     korb_errinfo_push(c, K(exc));                       /* $! too: a raise in the handler takes exc as its cause (json) */
     struct korb_cext_jmp j2;
