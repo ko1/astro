@@ -1591,23 +1591,27 @@ node_begin(CTX *c, NODE *n, korb_value *slots, NODE *body@count_profile, NODE *r
     }
     if (flags & 2u) {                                  /* ensure: always runs */
         /* Park the in-flight value (exception / return / normal result) at
-         * slots[0] and run the ensure body ONE slot up (slots+1, baked at
-         * chain+1) so a GC inside ensure forwards the parked value instead of
+         * slots[0] (a throw's tag at slots[1]) and run the ensure body TWO slots up (slots+2, baked at
+         * chain+2) so a GC inside ensure forwards the parked value instead of
          * leaving the C-local `r.value` stale; re-read it afterwards. */
         slots[0] = r.value;
+        /* a `throw` in flight: its tag survives a catch/throw finished inside the ensure body (which clears c->throw_tag) */
+        const bool throwing = (r.state == KORB_THROW);
+        slots[1] = throwing ? c->throw_tag : KORB_NIL;
         /* while unwinding, `$!` is the in-flight exception for the ensure body
          * (CRuby); a normal exit leaves the enclosing $! alone. */
         const bool unwinding = (r.state == KORB_RAISE) && KORB_EXC_P(slots[0]);
         if (unwinding) korb_errinfo_push(c, slots[0]);
         /* a block's `return` in flight: a plain `return` run by the ensure body clears the target */
         korb_value *const saved_rt = c->return_target;
-        slots++;                                       /* EVAL_ARG, not EVAL: AOT bakes the ensure body into this SD */
+        slots += 2;                                    /* EVAL_ARG, not EVAL: AOT bakes the ensure body into this SD */
         RESULT er = EVAL_ARG(c, ensure_b);
-        slots--;
+        slots -= 2;
         if (unwinding) korb_errinfo_pop(c);
         if (er.state != KORB_NORMAL) return er;         /* ensure's raise/return wins */
         c->return_target = saved_rt;
         r.value = slots[0];
+        if (throwing) c->throw_tag = slots[1];
     }
     return r;
 }
