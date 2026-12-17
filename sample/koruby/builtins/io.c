@@ -1486,13 +1486,13 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
     size_t nb = 0;
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value v = KORB_SLICE_GET(a, i);
+        if (UNLIKELY(xcode) && !KORB_STRING_P(v)) {      /* a converting stream decorates and converts what #to_s gives (CRuby) */
+            slots[2] = v;
+            v = UNWRAP(korb_io_obj_as_string(c, slots + 2));
+        }
         if (nl != 0 && KORB_STRING_P(v)) {             /* CRuby decorates first, then transcodes */
             slots[1] = v;
             v = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], nl));
-        }
-        if (UNLIKELY(xcode) && !KORB_STRING_P(v)) {      /* a converting stream converts what #to_s gives (CRuby) */
-            slots[2] = v;
-            v = UNWRAP(korb_io_obj_as_string(c, slots + 2));
         }
         if (UNLIKELY(rep->xml) && KORB_STRING_P(v)) {   /* xml: escapes (and quotes) the whole stream, transcoding included */
             slots[2] = KORB_REF_GET(self); slots[3] = v;
