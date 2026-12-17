@@ -12706,7 +12706,7 @@ static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value o
 /* The value's OWN singleton class, if one has been materialized (nil otherwise).
  * A builtin's klass word may also hold a plain subclass, so the is_singleton check is what makes this "own
  * singleton" and not "dispatch class". */
-static bool korb_module_bare_singleton_p(const struct korb_vm *vm, korb_value sc);   /* fwd */
+static bool korb_module_bare_singleton_p(struct korb_vm *vm, korb_value sc);   /* fwd */
 static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value v) {
     if (!AROH_IS_GC_OBJECT(v) || !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))
         return KORB_NIL;
@@ -12714,7 +12714,7 @@ static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value 
     return (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton) ? ov : KORB_NIL;
 }
 /* A module's singleton (nil: none yet) that holds no method and no extended module: CRuby has no metaclass for such a module. */
-static bool korb_module_bare_singleton_p(const struct korb_vm *vm, const korb_value sc) {
+static bool korb_module_bare_singleton_p(struct korb_vm *const vm, const korb_value sc) {
     if (!KORB_CLASS_P(sc)) return true;
     if (VAL2CLASS(sc)->method_cnt != 0) return false;
     KORB_MRO_BUF(mro);
