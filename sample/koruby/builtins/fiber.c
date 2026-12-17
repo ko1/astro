@@ -166,9 +166,10 @@ korb_fiber_run(CTX *const c)
     }
     RESULT r = korb_send(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
     rep->fstate = 3;                                  /* done */
-    if (r.state == KORB_RETURN || r.state == KORB_BREAK)   /* `return` / `break` の逃げ場がない */
-        r = korb_raise(c, c->slots, KORB_E_LOCALJUMP, 0, "%s",
-                       r.state == KORB_RETURN ? "unexpected return" : "break from proc-closure");
+    if (r.state == KORB_BREAK)                        /* `break` の逃げ場がない (#reason :break) */
+        r = korb_raise_break_lje_pub(c, c->slots, r.value, 0);
+    else if (r.state == KORB_RETURN)                  /* `return` の逃げ場がない */
+        r = korb_raise(c, c->slots, KORB_E_LOCALJUMP, 0, "unexpected return");
     if (r.state == KORB_RAISE && r.value == KORB_UNDEF) r = RESULT_OK(KORB_NIL);   /* #kill sentinel */
     if (r.state == KORB_RAISE && KORB_EXC_P(r.value)) {   /* fixed now: its bottom is the block, not the resumer's frames */
         base[0] = r.value;
@@ -327,7 +328,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     /* the block as a Proc: that closes the creating frame's env, which the fiber
      * may outlive (graphql's Dataloader resumes fibers after spawn_fiber returned) */
     if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(captured_self);   /* &blk: already a Proc */
-    else slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0));
+    else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0)); }
     KorbFiber *const fb0 = korb_alloc(c, slots + 2, sizeof(KorbFiber), KORB_OBJ_FIBER);
     fb0->rep = NULL;
     slots[0] = (korb_value)fb0;
@@ -815,7 +816,7 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
         CHECK(korb_fiber_pool_check(c, slots));
         slots[0] = KORB_REF_GET(self);
         if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(cself);
-        else slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(cself), 0));
+        else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(cself), 0)); }
         CHECK(korb_fiber_fill(c, slots, block, def_env, cself));
     }
     VAL2FIBER(KORB_REF_GET(self))->rep->init_done = 1;

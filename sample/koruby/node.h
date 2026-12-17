@@ -884,6 +884,7 @@ RESULT korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fb
 bool korb_block_takes_kw_p(const struct Node *block);   /* korb_runtime.c */
 bool korb_block_kwempty_matters_p(const struct Node *block);   /* korb_runtime.c */
 bool korb_attr_needs_call(CTX *c, korb_value cls, const void *descs, uint32_t count);   /* node.def */
+void korb_block_break_orphan(CTX *c, NODE *b, korb_value cself);   /* b is a literal block whose creating call has returned (proc {}, Fiber.new ...): its `break` raises where it stands; a forwarded `&pr` (cself is the Proc of b) keeps its own call alive */
 RESULT korb_raise_break_lje_pub(CTX *c, korb_value *slots, korb_value value, uint32_t line);   /* LocalJumpError "break from proc-closure" */
 RESULT korb_raise_return_lje_pub(CTX *c, korb_value *slots, korb_value value, uint32_t line);  /* LocalJumpError "unexpected return" */
 struct Node *korb_entry_plain_twin(struct korb_vm *vm, struct Node *entry);
