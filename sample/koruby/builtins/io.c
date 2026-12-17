@@ -1486,6 +1486,10 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
     size_t nb = 0;
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value v = KORB_SLICE_GET(a, i);
+        if (UNLIKELY(xcode) && !KORB_STRING_P(v)) {      /* a converting stream decorates and converts what #to_s gives (CRuby) */
+            slots[2] = v;
+            v = UNWRAP(korb_io_obj_as_string(c, slots + 2));
+        }
         if (nl != 0 && KORB_STRING_P(v)) {             /* CRuby decorates first, then transcodes */
             slots[1] = v;
             v = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], nl));
@@ -4188,6 +4192,31 @@ static RESULT korb_file_int_opt_check(CTX *c, korb_value *slots, const korb_valu
     return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
 
+/* does the open option hash carry a truthy binmode: ? */
+static bool korb_opts_binmode_p(CTX *c, const korb_value fopts) {
+    if (!KORB_HASH_P(fopts)) return false;
+    const KorbHash *const oh = VAL2HASH(fopts);
+    const int32_t bi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
+    return bi >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * bi + 1]);
+}
+/* File.open's option-hash checks that CRuby makes before open(2) (the prelude's run after it, past the truncate).
+ * `bin`: the mode says binary; a truthy binmode: says it too. */
+static RESULT korb_open_pre_opts_check(CTX *c, korb_value *slots, const korb_value fopts, bool bin, const bool has_flags) {
+    const KorbHash *const oh = VAL2HASH(fopts);
+    if (has_flags) bin = false;                    /* flags: rebuilds fmode from the O_* bits alone: "wb" is no longer binmode (CRuby) */
+    const int32_t bi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
+    if (bi >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * bi + 1])) bin = true;
+    if (bin) {
+        static const char *const nk[] = { "newline", "universal_newline", "crlf_newline", "cr_newline" };
+        for (size_t k = 0; k < 4; k++) {
+            const int32_t ni = korb_hash_find(oh, ID2SYM(korb_intern(c->vm, nk[k], (uint32_t)strlen(nk[k]))));
+            if (ni >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * ni + 1]))
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "newline decorator with binary mode");
+        }
+    }
+    return RESULT_OK(KORB_NIL);
+}
+
 static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                struct Node *block, korb_value *def_env, korb_value *captured_self) {
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
@@ -4223,12 +4252,13 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (mi >= 0 && korb_hash_pairs(VAL2HASH(fopts))[2 * mi + 1] != KORB_NIL)
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "mode specified twice");
     }
-    int extra_flags = 0;
+    int extra_flags = 0; bool has_flags = false;
     long perm_cv = -1;                                   /* perm converted by NUM2INT (Float / #to_int), else -1 */
     if (KORB_HASH_P(fopts)) {                              /* flags: OR'd into the open(2) flags */
         const int32_t fi = korb_hash_find(VAL2HASH(fopts), ID2SYM(korb_intern_lit(c->vm, "flags", 5)));
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(fopts))[2 * fi + 1];
+            has_flags = fv != KORB_NIL;
             if (FIXNUM_P(fv)) { CHECK(korb_mode_int_check(c, slots, fv)); extra_flags = (int)FIX2LONG(fv); }
             else CHECK(korb_file_int_opt_check(c, slots, fv));
         }
@@ -4322,6 +4352,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
 #ifdef O_TMPFILE
         anon = (fl & O_TMPFILE) == O_TMPFILE;
 #endif
+        if (UNLIKELY(fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))))
+            CHECK(korb_open_pre_opts_check(c, slots, KORB_SLICE_GET(a, (uint32_t)fopts_idx), false, false));
         const mode_t perm = korb_file_perm_val(c, a, npos, fopts_idx, perm_cv);
         const int acc = (fl | extra_flags) & 3;   /* O_RDONLY=0 / O_WRONLY=1 / O_RDWR=2, 3 = neither (flags: is OR'd in first, CRuby) */
         rw = acc == 1 ? 2 : acc == 2 ? 3 : acc == 3 ? 0 : 1;
@@ -4350,14 +4382,22 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (b == 'r') rw = plus ? 3 : 1;
         else if (b == 'w' || b == 'a') rw = plus ? 3 : 2;
         else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
-        if (UNLIKELY(binary && fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx)))) {
-            /* a newline decorator with "wb" fails before the open truncates (the prelude check runs after it) */
-            const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
-            static const char *const nk[] = { "newline", "universal_newline", "crlf_newline", "cr_newline" };
-            for (size_t k = 0; k < 4; k++) {
-                const int32_t ni = korb_hash_find(oh, ID2SYM(korb_intern(c->vm, nk[k], (uint32_t)strlen(nk[k]))));
-                if (ni >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * ni + 1]))
-                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "newline decorator with binary mode");
+        if (UNLIKELY(fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))))
+            CHECK(korb_open_pre_opts_check(c, slots, KORB_SLICE_GET(a, (uint32_t)fopts_idx), binary, has_flags));
+        if (UNLIKELY(have_modestr && (mode[0] == 'r' || plus) && !binary && c->vm->enc_internal == UINT32_MAX)) {
+            /* "w+:UTF-16": a readable stream in an ASCII-incompatible encoding needs binmode — CRuby says so before the open truncates */
+            const char *const col = strchr(modestr, ':');
+            if (col != NULL && (strncasecmp(col + 1, "utf-16", 6) == 0 || strncasecmp(col + 1, "utf-32", 6) == 0)) {
+                const char *const e = col + 7;
+                bool bad = e[0] == '\0' || e[0] == ':' || ((strncasecmp(e, "le", 2) == 0 || strncasecmp(e, "be", 2) == 0) && (e[2] == '\0' || e[2] == ':'));
+                const char *const c2 = strchr(col + 1, ':');
+                if (c2 != NULL && c2[1] != '\0' && c2[1] != '-') bad = false;   /* an internal encoding to convert to */
+                if (bad && fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))) {
+                    const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
+                    const int32_t bi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
+                    if (bi >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * bi + 1])) bad = false;
+                }
+                if (bad) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding needs binmode");
             }
         }
         /* 'x' (O_EXCL) is only meaningful when the open creates the file */
@@ -4385,8 +4425,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (have_modestr) {                                  /* the prelude parses the encoding suffix back off this */
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
-        korb_io_rep(c, KORB_REF_GET(io))->univ = korb_mode_univ(modestr);
-        if (strchr(modestr, ':') != NULL) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open) */
+        korb_io_rep(c, KORB_REF_GET(io))->univ = has_flags ? 0 : korb_mode_univ(modestr);   /* flags: drops the text flag (CRuby) */
+        if (strchr(modestr, ':') != NULL && !(UNLIKELY(fopts_idx >= 0) && korb_opts_binmode_p(c, KORB_SLICE_GET(a, (uint32_t)fopts_idx)))) {   /* "r:UTF-16BE" needs binmode (CRuby checks at open; binmode: true counts) */
             slots[1] = KORB_REF_GET(io);
             CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_open_enc", 16), 0, 0));
         }
