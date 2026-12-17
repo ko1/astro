@@ -43,6 +43,7 @@ typedef struct KorbIORep {
     uint32_t cvt;                    /* univ: rbuf[..cvt) is already newline-converted */
     char    *uraw; uint32_t uraw_len, uraw_capa, uraw_out;   /* univ: the raw bytes rbuf[0..uraw_out) was converted from (binmode puts back the unread rest) */
     uint8_t  uraw_skip;              /* the nl_skip that conversion started with */
+    uint32_t ugend, ugorig;          /* univ: after #ungetc, rbuf[ugend..) is the converted text from index ugorig on (rbuf[..ugend) is pushed back; 0, 0 = none) */
     char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
@@ -588,6 +589,7 @@ static __attribute__((noinline)) uint32_t korb_io_fill_text_fn(CTX *c, korb_valu
         uint8_t skip = (from == 0) ? rep->nl_skip : 0;
         rep->uraw_len = 0;                                /* a fresh chunk keeps its raw form for #binmode */
         if (from == 0) {
+            rep->ugend = rep->ugorig = 0;
             if (rep->rlen > rep->uraw_capa) {
                 char *const nb = realloc(rep->uraw, rep->rlen);
                 if (nb) { rep->uraw = nb; rep->uraw_capa = rep->rlen; }
@@ -800,16 +802,22 @@ static bool korb_io_unget(KorbIORep *const rep, const char *p, uint32_t n) {
 /* IO#ungetc / #ungetbyte: CRuby sizes the buffer once (at least the first run), so pushing back past it fails. */
 static bool korb_io_unget_user(KorbIORep *const rep, const char *p, uint32_t n) {
     if (rep->rcapa && rep->rlen - rep->rpos + n > rep->rcapa) return false;
-    return korb_io_unget(rep, p, n);
+    const uint32_t old_rpos = rep->rpos, oend = rep->ugend, oorig = rep->ugorig;
+    if (!korb_io_unget(rep, p, n)) return false;
+    if (UNLIKELY(rep->univ)) {                           /* CRuby keeps the pushed-back text in cbuf: it is not part of the raw position */
+        rep->ugorig = old_rpos >= oend ? oorig + (old_rpos - oend) : oorig;
+        rep->ugend = old_rpos < oend ? oend + (rep->rpos + n - old_rpos) : rep->rpos + n;
+    }
+    return true;
 }
 
 /* Discard the read-ahead — the descriptor is about to move under us. */
-static void korb_io_drop_rbuf(KorbIORep *const rep) { rep->rpos = rep->rlen = rep->cvt = 0; rep->eof = 0; rep->nl_skip = 0; rep->noseek = 0; korb_io_rconv_reset(rep); }
+static void korb_io_drop_rbuf(KorbIORep *const rep) { rep->rpos = rep->rlen = rep->cvt = 0; rep->ugend = rep->ugorig = 0; rep->eof = 0; rep->nl_skip = 0; rep->noseek = 0; korb_io_rconv_reset(rep); }
 
 /* univ: how many raw bytes of the last chunk the text read so far came from (the \r\n of a converted \n counts once it is read) */
 static bool korb_io_univ_raw_used(const KorbIORep *const rep, uint32_t *const used) {
-    if (rep->rconv || rep->uraw_len == 0 || rep->cvt != rep->uraw_out) return false;
-    const uint32_t k = rep->rpos;
+    if (rep->rconv || rep->uraw_len == 0 || rep->cvt < rep->ugend || rep->ugorig + (rep->cvt - rep->ugend) != rep->uraw_out) return false;
+    const uint32_t k = rep->rpos >= rep->ugend ? rep->ugorig + (rep->rpos - rep->ugend) : rep->ugorig;
     if (k > rep->uraw_out) return false;
     uint32_t i = 0, o = 0;
     if (rep->uraw_skip && rep->uraw[0] == '\n') i = 1;
@@ -3250,7 +3258,7 @@ static void korb_io_unconvert_rest(KorbIORep *const rep) {
     memcpy(rep->rbuf, nb, (size_t)raw_rest + tail);
     free(nb);
     rep->rpos = 0; rep->rlen = raw_rest + tail; rep->cvt = 0;
-    rep->uraw_len = rep->uraw_out = 0; rep->nl_skip = 0;
+    rep->uraw_len = rep->uraw_out = 0; rep->nl_skip = 0; rep->ugend = rep->ugorig = 0;
 }
 /* IO#binmode — switch to byte semantics (reads produce ASCII-8BIT). */
 static RESULT korb_m_io_binmode(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
