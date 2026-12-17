@@ -4349,6 +4349,16 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (b == 'r') rw = plus ? 3 : 1;
         else if (b == 'w' || b == 'a') rw = plus ? 3 : 2;
         else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
+        if (UNLIKELY(binary && fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx)))) {
+            /* a newline decorator with "wb" fails before the open truncates (the prelude check runs after it) */
+            const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
+            static const char *const nk[] = { "newline", "universal_newline", "crlf_newline", "cr_newline" };
+            for (size_t k = 0; k < 4; k++) {
+                const int32_t ni = korb_hash_find(oh, ID2SYM(korb_intern(c->vm, nk[k], (uint32_t)strlen(nk[k]))));
+                if (ni >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * ni + 1]))
+                    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "newline decorator with binary mode");
+            }
+        }
         /* 'x' (O_EXCL) is only meaningful when the open creates the file */
         if (strchr(mode, 'x') != NULL && b != 'w')
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
