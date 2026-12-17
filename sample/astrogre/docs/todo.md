@@ -5,6 +5,9 @@
 
 ## 性能 — 次の一手
 
+- **master の AOT が焼けない（`are --aot` も同じ。2026-12-17 koruby の PGO の調べで発見）**: 焼きが失敗して interp のまま走る（静かに失敗するので interp 同士の比較になる）。
+  原因は 3 つ: SD の前置きが `aho_corasick.h` を読まない、`agre_timeout_ns` と `agre_backref_ci_len` が hidden。
+  worktree の中だけで直した patch は `~/ruby/src/trials/2026-12-16-koruby-pgo-attrib/src/reaot.patch`（未 commit）。焼きの失敗を exit status で落とす門番も要る。
 - **atomic group の中の選択肢 `*` が深い入力で極端に遅い**: `/(?>(?:a|bc)*)a/ =~ "a" * 40_000` が 54 s（CRuby は一瞬）。
   深い再帰の別 stack やり直し（match.c agre_eval_on_alt_stack）を入れた後に見つけた。1 回目の探索が guard で打ち切られた
   後のやり直しの中で atomic の境界ごとに何かを繰り返している可能性（未計測。perf record で hot 関数を見てから書くこと）。
