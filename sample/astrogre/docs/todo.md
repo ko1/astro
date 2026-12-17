@@ -196,6 +196,12 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
 
 ## 言語仕様の不足
 
+- **UTF-8 の回数つき `.`（`.{n}`・`.{n,m}`）が文字の途中から当たる（2026-12-17、m17n 段階 1 の fixture で見つけた）**:
+  `"アイ".match(/.{3}/)` が byte 1 から当たる（actual [1, 6]、expected nil）。`"ア\n".match(/.{2}/)` も同じ。`...` は正しい。
+  node_re_greedy_dot_utf8 / lazy_dot_utf8 が継続バイト（0x80〜0xBF）を 1 文字と数え、node_grep_search が全バイトを開始位置に試すため。
+  koruby の UTF-8 の Regexp と、段階 1 で変換する道に戻る Shift_JIS / EUC-JP の `/.{2}/i` に出る（fixture の 3 行）。
+  直し方の候補は、継続バイトで止める（node_re_dot_utf8 と揃う）。ただし are で不正な UTF-8 を `.*` が越えなくなるので、grep の test を見てから決める。
+
 ### Unicode
 - `/i` の Unicode case fold の残り（単純折り畳みは 2026-09-28、複数文字への折り畳みは 2026-10-23 に入れた。done.md）:
   - 逆向き（パターンの "ss" が ß に当たる）は /i のリテラル列の中だけ。`s{2}`・`[s]s` は ß に当たらない（Onigmo は当たる）。
