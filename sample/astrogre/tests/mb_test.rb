@@ -123,8 +123,7 @@ record = lambda do |ok, tag, msg = nil|
   end
 end
 
-ENCS.each do |enc|
-  CASES.each do |src, subjects|
+check = lambda do |enc, src, subjects|
     begin
       esrc = src.encode(enc)
     rescue EncodingError
@@ -152,7 +151,10 @@ ENCS.each do |enc|
       got_all = ag._match_all_offsets(s)
       record.(exp_all == got_all, "#{tag} (all)", "ruby=#{exp_all.inspect} astrogre=#{got_all.inspect}")
     end
-  end
+end
+
+ENCS.each do |enc|
+  CASES.each { |src, subjects| check.(enc, src, subjects) }
   UNSUPPORTED.each do |src|
     re = Regexp.new(src.encode(enc)) rescue next
     begin
@@ -163,6 +165,24 @@ ENCS.each do |enc|
     end
   end
 end
+
+# UTF-8: a search with no first-byte filter must start only at character heads
+# ("アイ".match(/.{3}/) matched from byte 1, actual [1, 6], expected nil; 2026-12-17).
+UTF8_CASES = [
+  [".{3}",      ["アイ", "アイウ", "😀a", "ア\nイ\r\nウ"]],
+  [".{2}",      ["ア\n", "アイウ", "ア\nイ\r\nウ"]],
+  [".{2,3}",    ["ア\n", "ア\nイ\r\nウ"]],
+  ["(?m:.{3})", ["アイ", "😀a"]],
+  ["(?i).{3}",  ["アイ", "😀a"]],
+  ["(?>.{2})",  ["ア\n", "アイウ"]],
+  [".{2}(?=\\z)", ["ア\nイ\r\nウ"]],
+  ["\\X\\X\\X", ["アイ", "😀a"]],
+  ["\\X{2}",    ["アイウ", "ア\nイ\r\nウ"]],
+  ["(?!ア)",    ["アイ", "aアb", "ア\nイ"]],
+  ["(?!ア).",   ["アイ", "アア"]],
+  ["[^a]{3}",   ["アイ", "éx"]],
+]
+UTF8_CASES.each { |src, subjects| check.("UTF-8", src, subjects) }
 
 puts "#{pass}/#{pass + fail} passed#{fail.zero? ? "" : "  (#{fail} failed)"}  [#{AOT ? "aot" : "interp"}]"
 exit(fail.zero? ? 0 : 1)

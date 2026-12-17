@@ -3641,7 +3641,7 @@ bool astrogre_last_error_unsupported(void) { return astrogre_unsupported_flag; }
 size_t
 astrogre_pattern_next_pos(const astrogre_pattern *const p, const char *const str, const size_t len, const size_t pos)
 {
-    if (pos >= len || p->encoding != AGRE_ENC_MB) return pos + 1;
+    if (pos >= len || p->encoding == AGRE_ENC_ASCII) return pos + 1;
     return pos + agre_sch_adv(p->scheme, (const uint8_t *)str + pos, len - pos);
 }
 
@@ -3935,6 +3935,10 @@ astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, const agr
             uint64_t tt[4];
             build_truffle_tables(cls->u.cls.bm, tt);
             root = ALLOC_node_grep_search_class_scan(body, tt[0], tt[1], tt[2], tt[3], a);
+        }
+        else if (q.encoding == AGRE_ENC_UTF8) {
+            /* no first-byte filter: start only at character heads, or `.{3}` and `(?!x)` match inside a character */
+            root = ALLOC_node_grep_search_g(body, a, q.sch);
         }
         else {
             root = ALLOC_node_grep_search(body, a);
