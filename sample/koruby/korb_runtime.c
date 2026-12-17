@@ -21228,6 +21228,15 @@ korb_register_core_methods(CTX *c)
     MOD_CFN("module_function", korb_m_module_function, -1);
     { struct korb_method *const m = korb_class_find_method(korb_const_get(c->vm, c->vm->name_module), korb_intern_lit(c->vm, "module_function", 15), NULL);
       if (m) m->visibility = 1; }                         /* private (CRuby) */
+    {   /* Module#private / public / protected are private instance methods in CRuby (also the Class and Object copies registered above), so `Class.new.respond_to?(:private)` is false and `k.private(:m)` raises NoMethodError */
+        static const char *const nm[] = { "private", "public", "protected" };
+        static const enum korb_class cl[] = { KORB_C_CLASS, KORB_C_OBJECT };
+        for (size_t i = 0; i < 3; i++) {
+            for (size_t j = 0; j < 2; j++) { struct korb_method *const m = korb_cmethod_slot(c->vm, cl[j], nm[i]); if (m) m->visibility = 1; }
+            struct korb_method *const m = korb_class_find_method(korb_const_get(c->vm, c->vm->name_module), korb_intern_lit(c->vm, nm[i], (uint32_t)strlen(nm[i])), NULL);
+            if (m) m->visibility = 1;
+        }
+    }
     MOD_CFN("private_constant", korb_m_mod_private_constant, -1);
     MOD_CFN("deprecate_constant", korb_m_deprecate_constant, -1);
     MOD_CFN("public_constant", korb_m_mod_public_constant, -1);
