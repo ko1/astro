@@ -18,6 +18,7 @@ typedef struct astrogre_pattern {
     bool case_insensitive;
     bool multiline;
     agre_encoding_t encoding;
+    agre_scheme_t scheme;  /* the characters it matches (agre_scheme.h) */
     bool anchored_bos;   /* true when pattern starts with \A — search loop can stop after pos==0 */
     bool fixed_string;   /* true when built via astrogre_parse_fixed (-F mode) */
     char *pat;           /* original pattern text (heap, owned) */
@@ -132,6 +133,17 @@ astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags
 /* Extra `flags` bit (above prism's PR_FLAGS_*): reject what Onigmo rejects but `are` accepts as an extension
  * (variable-length look-behind).  Set only by koruby's regex_bridge.c. */
 #define ASTROGRE_PARSE_RUBY_STRICT (1u << 30)
+/* astrogre_parse with the scheme (agre_scheme.h: naraku's nk_scheme_t) of the pattern and subject.
+ * astrogre_parse takes NK_SCHEME_SINGLE_BYTE under PR_FLAGS_ASCII_8BIT (128), else NK_SCHEME_UTF_8;
+ * prism's /e /s bits (64, 256) do not select a scheme (koruby passes them with a transcoded pattern). */
+astrogre_pattern *astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, agre_scheme_t scheme);
+astrogre_pattern *astrogre_parse_fixed_scheme(const char *bytes, size_t len, uint32_t flags, agre_scheme_t scheme);
+agre_scheme_t astrogre_flags_scheme(uint32_t flags);
+/* The last astrogre_parse failed on a feature this scheme does not have yet (not a syntax error):
+ * the caller may match another way (koruby transcodes to UTF-8). */
+bool astrogre_last_error_unsupported(void);
+/* Where to try next after an empty match at `pos` (one character of the pattern's scheme). */
+size_t astrogre_pattern_next_pos(const astrogre_pattern *p, const char *str, size_t len, size_t pos);
 /* Why the last astrogre_parse returned NULL (NULL if none).  astrogre_parse does
  * not print: the caller decides (are prints it; koruby raises RegexpError). */
 const char *astrogre_last_error(void);

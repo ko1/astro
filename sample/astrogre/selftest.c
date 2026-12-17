@@ -11,6 +11,7 @@
 #include "node.h"
 #include "context.h"
 #include "parse.h"
+#include "naraku_cases.h"
 
 static int test_pass = 0, test_fail = 0;
 
@@ -60,6 +61,52 @@ expect_capture(const char *pat_lit, const char *input, int idx, const char *expe
         fprintf(stderr, "FAIL CAP: %s vs %s [%d] want %s\n",
                 pat_lit, input, idx, expected ? expected : "(nil)");
     }
+    astrogre_pattern_free(p);
+}
+
+/* naraku's own cases (naraku_cases.h) through agre_scheme.h: the vendored scheme as astrogre calls it. */
+static void
+naraku_scheme_cases(void)
+{
+    for (size_t i = 0; i < sizeof naraku_next_cases / sizeof naraku_next_cases[0]; i++) {
+        const uint8_t *const b = (const uint8_t *)naraku_next_cases[i].bytes;
+        const size_t n = naraku_next_cases[i].n;
+        const agre_scheme_t s = naraku_next_cases[i].sch;
+        uint32_t code = 0;
+        const int got = agre_sch_next(s, b, n, &code);
+        const int want = naraku_next_cases[i].status == NK_CHAR_VALID ? naraku_next_cases[i].len
+                       : naraku_next_cases[i].status == NK_CHAR_INCOMPLETE ? -1 : 0;
+        const int glen = agre_sch_len(s, b, n);
+        /* agre_sch_len (naraku's length) tells only the valid length; it may give up early on a broken one */
+        const bool ok = got == want && (want <= 0 || code == naraku_next_cases[i].code)
+                     && (want > 0 ? glen == want : glen <= 0);
+        if (ok) test_pass++;
+        else { test_fail++; fprintf(stderr, "FAIL naraku next_char %s: next %d (want %d) code %x len %d\n",
+                                    naraku_next_cases[i].src, got, want, code, glen); }
+    }
+    for (size_t i = 0; i < sizeof naraku_head_cases / sizeof naraku_head_cases[0]; i++) {
+        const uint8_t *const b = (const uint8_t *)naraku_head_cases[i].bytes;
+        const size_t n = naraku_head_cases[i].n;
+        bool ok = true;
+        for (size_t pos = 0; pos <= n; pos++)
+            ok &= nk_scheme_char_head_inline((nk_scheme_t)naraku_head_cases[i].sch, b, n, pos) == naraku_head_cases[i].heads[pos];
+        if (ok) test_pass++;
+        else { test_fail++; fprintf(stderr, "FAIL naraku char_head %s\n", naraku_head_cases[i].src); }
+    }
+}
+
+/* A Shift_JIS pattern and subject in their own bytes: `pat` / `input` are Shift_JIS bytes. */
+static void
+expect_match_sch(const char *pat, uint32_t flags, agre_scheme_t sch, const char *input, int expect_start, int expect_end)
+{
+    astrogre_pattern *p = astrogre_parse_scheme(pat, strlen(pat), flags, sch);
+    if (!p) { fprintf(stderr, "TEST FAIL parse (scheme %u): %s\n", sch, pat); test_fail++; return; }
+    astrogre_match_t m;
+    const bool r = astrogre_search(p, input, strlen(input), &m);
+    const bool ok = expect_start < 0 ? !r : r && (int)m.starts[0] == expect_start && (int)m.ends[0] == expect_end;
+    if (ok) test_pass++;
+    else { test_fail++; fprintf(stderr, "FAIL (scheme %u): %s vs %s -- got %d %zu..%zu, want %d..%d\n",
+                                sch, pat, input, r, r ? m.starts[0] : 0, r ? m.ends[0] : 0, expect_start, expect_end); }
     astrogre_pattern_free(p);
 }
 
@@ -235,6 +282,20 @@ astrogre_run_self_tests(void)
             test_pass++;
         else { test_fail++; fprintf(stderr, "FAIL fixed-string\n"); }
         astrogre_pattern_free(p);
+    }
+
+    naraku_scheme_cases();
+    /* Shift_JIS: ア = 83 41, so `A` must not match its second byte */
+    expect_match_sch("A", 0, NK_SCHEME_SHIFT_JIS, "\x83\x41", -1, -1);
+    expect_match_sch("A", 0, NK_SCHEME_SHIFT_JIS, "\x83\x41" "A", 2, 3);
+    expect_match_sch(".A", 0, NK_SCHEME_SHIFT_JIS, "\x83\x41" "A", 0, 3);
+    expect_match_sch("[^a]+", 0, NK_SCHEME_SHIFT_JIS, "a\x83\x41\x83\x43" "b", 1, 6);
+    expect_match_sch("\\\\", 0, NK_SCHEME_SHIFT_JIS, "\x83\x5c", -1, -1);           /* ソ ends in 0x5C */
+    expect_match_sch(".+", 0, NK_SCHEME_EUC_JP, "\x8f\xb0\xa1" "a\n", 0, 4);    /* JIS X 0212: 3 bytes */
+    {
+        const char *const pat = "\\w";
+        if (astrogre_parse_scheme(pat, strlen(pat), 0, NK_SCHEME_SHIFT_JIS) == NULL && astrogre_last_error_unsupported()) test_pass++;
+        else { test_fail++; fprintf(stderr, "FAIL: \\w in Shift_JIS should be unsupported\n"); }
     }
 
     printf("\n%d passed, %d failed\n", test_pass, test_fail);

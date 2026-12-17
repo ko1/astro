@@ -1,0 +1,297 @@
+# The scheme API: reading and writing characters, by hand-written expected
+# values. Bytes are hexadecimal; a quoted text is the bytes of UTF-8.
+
+# ---------------------------------------------------------------------------
+# Constant information: the minimum and maximum lengths of a character, and
+# the first byte from which a byte is not a single-byte character.
+# ---------------------------------------------------------------------------
+
+scheme_info single_byte => 1 1 100
+scheme_info us_ascii => 1 1 80
+scheme_info utf_8 => 1 4 80
+scheme_info wtf_8 => 1 4 80
+scheme_info cesu_8 => 1 6 80
+scheme_info utf_16le,utf_16be,wtf_16le,wtf_16be => 2 4 0
+scheme_info utf_32le,utf_32be => 4 4 0
+scheme_info shift_jis => 1 2 80
+scheme_info euc_jp => 1 3 80
+scheme_info euc_kr => 1 2 80
+scheme_info euc_tw => 1 4 80
+scheme_info big5,big5_hkscs,big5_uao => 1 2 80
+scheme_info gbk,cp949 => 1 2 80
+scheme_info gb18030,emacs_mule => 1 4 80
+
+group schemes = single_byte us_ascii utf_8 wtf_8 cesu_8 utf_16le utf_16be wtf_16le wtf_16be utf_32le utf_32be shift_jis euc_jp euc_kr euc_tw big5 big5_hkscs big5_uao gbk cp949 gb18030 emacs_mule
+group scheme_names = scheme:single_byte scheme:us_ascii scheme:utf_8 scheme:wtf_8 scheme:cesu_8 scheme:utf_16le scheme:utf_16be scheme:wtf_16le scheme:wtf_16be scheme:utf_32le scheme:utf_32be scheme:shift_jis scheme:euc_jp scheme:euc_kr scheme:euc_tw scheme:big5 scheme:big5_hkscs scheme:big5_uao scheme:gbk scheme:cp949 scheme:gb18030 scheme:emacs_mule
+
+# Every scheme is implemented.
+flag @scheme_names unimplemented => false
+
+flag UTF-8 unicode_codes => true
+flag UTF-8 self_sync => true
+flag Shift_JIS self_sync => false
+flag Shift_JIS back_linear => true
+flag ASCII-8BIT fixed_width => true
+flag ASCII-8BIT,US-ASCII,UTF-8,ISO-8859-1,Shift_JIS ascii_compatible => true
+
+# The schemes of the Chinese and Korean encodings and of Emacs-Mule are
+# ASCII-compatible. Emacs-Mule is self-synchronizing (its leading codes); the
+# others may scan back to the start to find the head of a character.
+group east_asian = scheme:euc_kr scheme:big5 scheme:big5_hkscs scheme:big5_uao scheme:gbk scheme:cp949 scheme:gb18030 scheme:euc_tw scheme:emacs_mule
+flag @east_asian ascii_compatible => true
+flag scheme:emacs_mule self_sync => true
+flag scheme:euc_kr,scheme:big5,scheme:big5_hkscs,scheme:big5_uao,scheme:gbk,scheme:cp949,scheme:gb18030,scheme:euc_tw back_linear => true
+
+# ---------------------------------------------------------------------------
+# Reading one character: the status, the length to advance, the code, and the
+# number of the missing bytes.
+# ---------------------------------------------------------------------------
+
+next_char ASCII-8BIT 00 => valid 1 00 0
+next_char ASCII-8BIT 'A' => valid 1 41 0
+next_char ASCII-8BIT 80 => valid 1 80 0
+next_char ASCII-8BIT ffff => valid 1 FF 0
+
+next_char US-ASCII 7f => valid 1 7F 0
+next_char US-ASCII 80 => invalid 1 0 0
+next_char US-ASCII ff => invalid 1 0 0
+
+next_char ISO-8859-1 e9 => valid 1 E9 0
+next_char ISO-8859-1 ff => valid 1 FF 0
+
+next_char UTF-8 'A' => valid 1 41 0
+next_char UTF-8 c280 => valid 2 80 0
+next_char UTF-8 dfbf => valid 2 7FF 0
+next_char UTF-8 e0a080 => valid 3 800 0
+next_char UTF-8 'あ' => valid 3 3042 0
+next_char UTF-8 efbfbf => valid 3 FFFF 0
+next_char UTF-8 f0908080 => valid 4 10000 0
+next_char UTF-8 f48fbfbf => valid 4 10FFFF 0
+next_char UTF-8 'あA' => valid 3 3042 0
+# Invalid: a lone continuation byte, overlong forms, surrogates, above
+# U+10FFFF, invalid first bytes, and a byte that does not continue.
+next_char UTF-8 80 => invalid 1 0 0
+next_char UTF-8 bf80 => invalid 1 0 0
+next_char UTF-8 c080 => invalid 1 0 0
+next_char UTF-8 c1bf => invalid 1 0 0
+next_char UTF-8 e08080 => invalid 1 0 0
+next_char UTF-8 eda080 => invalid 1 0 0
+next_char UTF-8 f0808080 => invalid 1 0 0
+next_char UTF-8 f4908080 => invalid 1 0 0
+next_char UTF-8 f5808080 => invalid 1 0 0
+next_char UTF-8 ff => invalid 1 0 0
+next_char UTF-8 e341 => invalid 1 0 0
+next_char UTF-8 e38141 => invalid 1 0 0
+# Incomplete: the bytes end in the middle of a character that is valid so far.
+next_char UTF-8 c2 => incomplete 1 0 1
+next_char UTF-8 e3 => incomplete 1 0 2
+next_char UTF-8 e381 => incomplete 1 0 1
+next_char UTF-8 f0 => incomplete 1 0 3
+next_char UTF-8 f090 => incomplete 1 0 2
+next_char UTF-8 f09080 => incomplete 1 0 1
+
+next_char Shift_JIS 'A' => valid 1 41 0
+next_char Shift_JIS '\\' => valid 1 5C 0
+next_char Shift_JIS a1 => valid 1 A1 0
+next_char Shift_JIS b1 => valid 1 B1 0
+next_char Shift_JIS df => valid 1 DF 0
+next_char Shift_JIS 8140 => valid 2 8140 0
+next_char Shift_JIS 82a0 => valid 2 82A0 0
+next_char Shift_JIS 9ffc => valid 2 9FFC 0
+next_char Shift_JIS e040 => valid 2 E040 0
+next_char Shift_JIS fcfc => valid 2 FCFC 0
+next_char Shift_JIS 8180 => valid 2 8180 0
+# Invalid first bytes, and invalid second bytes (0x00..0x3F, 0x7F, 0xFD..0xFF).
+next_char Shift_JIS 80 => invalid 1 0 0
+next_char Shift_JIS a0 => invalid 1 0 0
+next_char Shift_JIS fd => invalid 1 0 0
+next_char Shift_JIS ff => invalid 1 0 0
+next_char Shift_JIS 823f => invalid 1 0 0
+next_char Shift_JIS 827f => invalid 1 0 0
+next_char Shift_JIS 82fd => invalid 1 0 0
+next_char Shift_JIS 8220 => invalid 1 0 0
+next_char Shift_JIS 82 => incomplete 1 0 1
+next_char Shift_JIS e0 => incomplete 1 0 1
+
+# ---------------------------------------------------------------------------
+# The maximal invalid subpart: the longest prefix that can still be the start
+# of a valid character (as String#scrub), or 0 at a valid character.
+# ---------------------------------------------------------------------------
+
+invalid_span UTF-8 'A' => 0
+invalid_span UTF-8 'あ' => 0
+invalid_span UTF-8 8080 => 1
+invalid_span UTF-8 c080 => 1
+invalid_span UTF-8 ff => 1
+invalid_span UTF-8 e341 => 1
+invalid_span UTF-8 e38141 => 2
+invalid_span UTF-8 e381 => 2
+invalid_span UTF-8 f09080 => 3
+invalid_span UTF-8 f0908041 => 3
+# 0xED 0xA0 is not a valid prefix (a surrogate), 0xE0 0x80 neither (overlong).
+invalid_span UTF-8 eda080 => 1
+invalid_span UTF-8 e08080 => 1
+invalid_span UTF-8 f4908080 => 1
+invalid_span Shift_JIS 82a0 => 0
+invalid_span Shift_JIS 8241 => 0
+invalid_span Shift_JIS 80 => 1
+invalid_span Shift_JIS 8220 => 1
+invalid_span Shift_JIS 82 => 1
+invalid_span Shift_JIS fd40 => 1
+invalid_span US-ASCII 'A' => 0
+invalid_span US-ASCII 8080 => 1
+invalid_span ASCII-8BIT ff => 0
+
+# ---------------------------------------------------------------------------
+# The minimal-unit advance: the offsets of the characters, where an invalid
+# unit is one character. On bytes that are not broken, the head of the
+# containing sequence of every position is the head of its character.
+# ---------------------------------------------------------------------------
+
+segments UTF-8 - => -
+segments UTF-8 'abc' => 0 1 2
+segments UTF-8 'aあb' => 0 1 4
+segments UTF-8 61e381 => 0 1 2
+segments UTF-8 e38182e3 => 0 3
+segments UTF-8 808041 => 0 1 2
+segments UTF-8 f09f988021 => 0 4
+segments UTF-8 eda080 => 0 1 2
+segments UTF-8 c080c280 => 0 1 2
+segments Shift_JIS 82a082a2 => 0 2
+segments Shift_JIS 4182a042 => 0 1 3
+segments Shift_JIS b182a0 => 0 1
+# A run of bytes that can all be first bytes: the parity from the start decides.
+segments Shift_JIS 818181 => 0 2
+segments Shift_JIS 81818181 => 0 2
+segments Shift_JIS 418181818181 => 0 1 3 5
+segments Shift_JIS 822082a0 => 0 1 2
+segments Shift_JIS 824182a0 => 0 2
+segments Shift_JIS 8082a0 => 0 1
+segments US-ASCII 618062 => 0 1 2
+segments ASCII-8BIT 6180ff => 0 1 2
+segments ISO-8859-1 e974e9 => 0 1 2
+
+# The paths that read a word at a time: 17 ASCII bytes, "あ", 9 ASCII bytes, a
+# broken "\xE3\x81", and "z".
+count UTF-8 'aaaaaaaaaaaaaaaaaあbbbbbbbbb'e381'z' => 30
+scan UTF-8 'aaaaaaaaaaaaaaaaaあbbbbbbbbb'e381'z' => broken 29
+offset_of UTF-8 'aaaaaaaaaaaaaaaaaあbbbbbbbbb'e381'z' 17 => 17
+offset_of UTF-8 'aaaaaaaaaaaaaaaaaあbbbbbbbbb'e381'z' 18 => 20
+offset_of UTF-8 'aaaaaaaaaaaaaaaaaあbbbbbbbbb'e381'z' 29 => 31
+
+# ---------------------------------------------------------------------------
+# Single-byte characters and non-first bytes
+# ---------------------------------------------------------------------------
+
+single_byte_char Shift_JIS 41,A1,DF => true
+single_byte_char Shift_JIS 80,81,E0 => false
+single_byte_char UTF-8,US-ASCII 80 => false
+single_byte_char ASCII-8BIT FF => true
+
+can_be_non_first_byte UTF-8 80,BF => true
+can_be_non_first_byte UTF-8 C2,41 => false
+can_be_non_first_byte Shift_JIS 40,FC => true
+can_be_non_first_byte Shift_JIS 7F,FD => false
+can_be_non_first_byte ASCII-8BIT 80 => false
+
+# ---------------------------------------------------------------------------
+# The head of the containing sequence of every position (and the end). On
+# broken bytes, it is not the boundary of the minimal-unit advance.
+# ---------------------------------------------------------------------------
+
+# UTF-8: the first byte of a sequence cut off by the end covers the rest (as Onigmo).
+char_head UTF-8 f09f => 0 0 2
+char_head UTF-8 61e381 => 0 1 1 3
+char_head UTF-8 6162f09f90 => 0 1 2 2 2 5
+# Invalid sequences that the first byte declares.
+char_head UTF-8 eda080 => 0 0 0 3
+char_head UTF-8 e08080 => 0 0 0 3
+# A first byte that does not cover, or no first byte within 3 bytes back.
+char_head UTF-8 c28080 => 0 0 2 3
+char_head UTF-8 e3818181 => 0 0 0 3 4
+char_head UTF-8 808041 => 0 1 2 3
+char_head UTF-8 c080c280 => 0 1 2 2 4
+# A stray continuation byte (not covered by a sequence) is its own head;
+# Onigmo goes back to the previous character.
+char_head UTF-8 6180 => 0 1 2
+char_head UTF-8 e3818280 => 0 0 0 3 4
+char_head UTF-8 c3a98080 => 0 0 2 3 4
+
+# Shift_JIS: a byte that can be a first byte declares 2 bytes when the next
+# byte can be a second byte, valid as a character or not.
+char_head Shift_JIS 822082a0 => 0 1 2 2 4
+char_head Shift_JIS 8140 => 0 0 2
+char_head Shift_JIS fcfc => 0 0 2
+char_head Shift_JIS 8082a0 => 0 1 1 3
+char_head Shift_JIS 4182 => 0 1 2
+char_head Shift_JIS 818181 => 0 0 2 3
+char_head Shift_JIS fd40 => 0 1 2
+# A stray byte that can be a second byte, not covered by a double-byte sequence.
+char_head Shift_JIS 4140 => 0 1 2
+char_head Shift_JIS 82a040 => 0 0 2 3
+char_head Shift_JIS a180 => 0 1 2
+char_head Shift_JIS b1fc => 0 1 2
+# A byte that cannot be a second byte is not covered by the first byte before it.
+char_head Shift_JIS 817f => 0 1 2
+char_head Shift_JIS 81208140 => 0 1 2 2 4
+char_head Shift_JIS 81817f => 0 0 2 3
+# A long run of bytes that can be first bytes pairs from its start.
+char_head Shift_JIS 8282828282 => 0 0 2 2 4 5
+char_head Shift_JIS 41828282 => 0 1 1 3 4
+
+char_head US-ASCII 618062 => 0 1 2 3
+
+# ---------------------------------------------------------------------------
+# Scanning the whole bytes (as Ruby's coderange): the kind, and the offset of
+# the first invalid character.
+# ---------------------------------------------------------------------------
+
+scan UTF-8 - => seven_bit 0
+scan UTF-8 'abc' => seven_bit 3
+scan UTF-8 'aé' => valid 3
+scan UTF-8 61ff62 => broken 1
+scan UTF-8 6162e381 => broken 2
+scan US-ASCII 'abc' => seven_bit 3
+scan US-ASCII 6180 => broken 1
+scan ASCII-8BIT 'abc' => seven_bit 3
+scan ASCII-8BIT 6180 => valid 2
+scan ISO-8859-1 e9 => valid 1
+scan Shift_JIS 82a0 => valid 2
+scan Shift_JIS b1 => valid 1
+scan Shift_JIS 82a082 => broken 2
+scan Shift_JIS 80 => broken 0
+
+# ---------------------------------------------------------------------------
+# Encoding a code: the status and the bytes (and, without a capacity, the
+# length without a buffer agrees).
+# ---------------------------------------------------------------------------
+
+encode UTF-8 41 => ok 'A'
+encode UTF-8 7F => ok 7f
+encode UTF-8 80 => ok c280
+encode UTF-8 7FF => ok dfbf
+encode UTF-8 800 => ok e0a080
+encode UTF-8 3042 => ok 'あ'
+encode UTF-8 FFFF => ok efbfbf
+encode UTF-8 10000 => ok f0908080
+encode UTF-8 10FFFF => ok f48fbfbf
+encode UTF-8 D800,DFFF => invalid_code -
+encode UTF-8 110000 => out_of_range -
+encode Shift_JIS 41 => ok 41
+encode Shift_JIS A1 => ok a1
+encode Shift_JIS 82A0 => ok 82a0
+encode Shift_JIS FCFC => ok fcfc
+encode Shift_JIS 80,A0,8100,82FD => invalid_code -
+encode Shift_JIS 10000 => out_of_range -
+encode US-ASCII 7F => ok 7f
+encode US-ASCII 80 => out_of_range -
+encode ASCII-8BIT FF => ok ff
+encode ASCII-8BIT 100 => out_of_range -
+encode ISO-8859-1 E9 => ok e9
+encode ISO-8859-1 100 => out_of_range -
+
+# Nothing is written when the capacity is too small.
+encode UTF-8 3042 cap=2 => no_room -
+encode UTF-8 3042 cap=3 => ok 'あ'
+encode Shift_JIS 82A0 cap=1 => no_room -
+encode ASCII-8BIT 41 cap=0 => no_room -

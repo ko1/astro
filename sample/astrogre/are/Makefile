@@ -11,6 +11,7 @@ ARE_DIR     := $(CURDIR)
 ENGINE_DIR  := $(ARE_DIR)/..
 RUNTIME_DIR := $(ENGINE_DIR)/../../runtime
 ONIGMO_DIR  := $(ENGINE_DIR)/onigmo
+include $(ENGINE_DIR)/naraku.mk
 
 CC      ?= gcc
 optflags ?= -O2
@@ -22,7 +23,7 @@ optflags ?= -O2
 CFLAGS = -I$(ENGINE_DIR) -I$(RUNTIME_DIR) -I$(ARE_DIR) \
          $(optflags) -ggdb3 -Wall -mavx2 \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
-         -Wno-unused-but-set-variable
+         -Wno-unused-but-set-variable $(NARAKU_CFLAGS)
 
 LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
 LIBS    = -ldl
@@ -37,7 +38,8 @@ ENG_SRCS = $(ENGINE_DIR)/node.c           \
            $(ENGINE_DIR)/backend_astrogre.c \
            $(ENGINE_DIR)/aho_corasick.c \
            $(ENGINE_DIR)/unicode_prop.c \
-           $(ENGINE_DIR)/unicode_tables.c
+           $(ENGINE_DIR)/unicode_tables.c \
+           $(NARAKU_SRCS)
 
 NODE_GENFILES = $(ENGINE_DIR)/node_eval.c       \
                 $(ENGINE_DIR)/node_dispatch.c   \
