@@ -2455,8 +2455,13 @@ static RESULT korb_m_num_step(CTX *c, korb_value *slots, korb_ref self, korb_sli
     korb_ref dst = {0};
     if (use_float) {
         double s, lim, st;
-        if (!korb_num_to_d(selfv, &s) || !korb_num_to_d(stepv, &st) || (limv != KORB_NIL && !korb_num_to_d(limv, &lim)))
+        if (!korb_num_to_d(selfv, &s) || !korb_num_to_d(stepv, &st) || (limv != KORB_NIL && !korb_num_to_d(limv, &lim))) {
+            if (KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)) {   /* cold: Float + Complex limit / step, NUM2DBL in Ruby (to_f) */
+                slots[0] = selfv; slots[1] = limv; slots[2] = stepv;
+                return korb_send_blk(c, slots + 3, korb_intern_lit(c->vm, "__step_cplx_float", 17), 0, 2, block, def_env, cself, 0, KORB_UNDEF);
+            }
             return korb_raise(c, slots, KORB_E_TYPE, 0, "step requires numeric arguments");
+        }
         if (limv == KORB_NIL) lim = st < 0 ? -HUGE_VAL : HUGE_VAL;   /* endless */
         if (st == 0.0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
         if (collect) { slots[0] = UNWRAP(korb_ary_new(c, slots, 8)); dst = KORB_REF_AT(&slots[0]); }  /* after reading the doubles */

@@ -13370,6 +13370,8 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
           const korb_value ec = korb_const_get(vm, vm->class_name[KORB_C_ENUMERATOR]);
           if (KORB_CLASS_P(ec)) {
               slots[0] = as;
+              slots[1] = ec;
+              ARO_STORE(c, VAL2CLASS(slots[0]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->superclass, slots[1]);   /* CRuby: ArithmeticSequence < Enumerator */
               korb_const_define_owned(c, korb_intern_lit(vm, "ArithmeticSequence", 18), slots[0], ec);
           }
       } }
@@ -13483,7 +13485,7 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
         korb_value k = korb_const_get(vm, vm->class_name[comp_in[i]]);
         (void)korb_do_include(c, slots + 1, k, KORB_SLICE_MAKE(&slots[0], 1));
     }
-    static const int enum_in[] = { KORB_C_ARRAY, KORB_C_HASH, KORB_C_RANGE, KORB_C_SET, KORB_C_ENUMERATOR, KORB_C_ARITHSEQ };
+    static const int enum_in[] = { KORB_C_ARRAY, KORB_C_HASH, KORB_C_RANGE, KORB_C_SET, KORB_C_ENUMERATOR };   /* ArithmeticSequence gets Enumerable through Enumerator */
     for (size_t i = 0; i < sizeof(enum_in)/sizeof(enum_in[0]); i++) {
         slots[0] = korb_const_get(vm, enum_sym);
         korb_value k = korb_const_get(vm, vm->class_name[enum_in[i]]);
@@ -21557,6 +21559,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARITHSEQ, "end", korb_m_aseq_end, 0);
     korb_def_cmethod(c, KORB_C_ARITHSEQ, "step", korb_m_aseq_step_acc, 0);
     korb_def_cmethod(c, KORB_C_ARITHSEQ, "exclude_end?", korb_m_aseq_exclude_end, 0);
+    korb_def_cmethod(c, KORB_C_ARITHSEQ, "inspect", korb_m_aseq_inspect, 0);
 
     /* Set */
     korb_def_cmethod(c, KORB_C_SET, "to_a", korb_m_set_to_a, 0);

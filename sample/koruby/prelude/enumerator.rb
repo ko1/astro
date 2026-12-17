@@ -1164,7 +1164,18 @@ class Enumerator::ArithmeticSequence
     last = __u_int_op(b, __u_int_op(s, len_1, :*), :+)
     (exclude_end? && last == e) ? len_1 : __u_int_op(len_1, 1, :+)
   end
+  # Float with a Complex operand: CRuby's ruby_float_step takes NUM2DBL of each (Complex#to_f: RangeError unless the imaginary part is exact 0)
+  private def __cplx_float? = Complex === self.end && (Float === self.begin || Float === step)   # a Complex step with a Float is CRuby's Complex#floor NoMethodError: left to the generic path
+  private def __cplx_float_seq
+    b, e, s = [self.begin, self.end, step].map { |v| Complex === v ? v.to_f : v }
+    exclude_end? ? (b...e).step(s) : (b..e).step(s)
+  end
   def __generic_first(n = nil)
+    if __cplx_float?
+      return __cplx_float_seq.first(n) unless n.nil?
+      (step > 0 ? self.begin > self.end : self.begin < self.end)   # arith_seq_first: NoMethodError from the Complex's > / <
+      return self.begin
+    end
     b, e, s = __generic_parts
     out = []
     k = 0
@@ -1178,6 +1189,7 @@ class Enumerator::ArithmeticSequence
   end
   def __generic_to_a
     raise RangeError, "cannot convert endless arithmetic sequence to an array" if self.end.nil?
+    return __cplx_float_seq.to_a if __cplx_float?
     b, e, s = __generic_parts
     out = []
     k = 0
@@ -1211,6 +1223,7 @@ class Enumerator::ArithmeticSequence
     ary
   end
   def __generic_size
+    return __cplx_float_seq.size if __cplx_float?
     b, e, s = __generic_parts
     return Float::INFINITY if e.nil?
     n = ((e - b) / s).floor
@@ -1242,3 +1255,14 @@ class Enumerator::Product
 end
 
 class Enumerator::ArithmeticSequence; class << self; undef_method :new; end; end   # CRuby: no constructor
+
+# ArithmeticSequence < Enumerator (CRuby), but its object is not a KorbEnumerator: Enumerator's own
+# C / prelude iterators (map, select, each_slice, zip, ...) read the Enumerator layout, so take
+# Enumerable's generic ones (over #each) instead.  next / peek / size / first / with_index etc. are defined above.
+class Enumerator::ArithmeticSequence
+  %i[collect collect_concat compact drop drop_while each_cons each_slice each_with_index each_with_object
+     filter filter_map find_all find_index flat_map grep grep_v group_by lazy map minmax partition reject
+     select take_while tally uniq zip].each do |m|
+    define_method(m, Enumerable.instance_method(m))
+  end
+end
