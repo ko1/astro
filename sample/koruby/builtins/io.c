@@ -1481,7 +1481,8 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const char *const wenc = xcode ? korb_enc_name_of(c->vm, (uint32_t)wenc_idx) : NULL;
     const int nl = korb_io_write_newline(c, KORB_REF_GET(self), rep);
     /* a stateful target keeps one converter across writes (CRuby's writeconv_asciicompat), so every string goes there */
-    const bool stateful = wenc && (strncasecmp(wenc, "ISO-2022-JP", 11) == 0 || strncasecmp(wenc, "CP5022", 6) == 0);
+    const bool stateful = wenc && (strncasecmp(wenc, "ISO-2022-JP", 11) == 0 || strncasecmp(wenc, "CP5022", 6) == 0
+                           || strcasecmp(wenc, "UTF-16") == 0 || strcasecmp(wenc, "UTF-32") == 0);   /* BOM state: via __wencode */
     size_t nb = 0;
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value v = KORB_SLICE_GET(a, i);
