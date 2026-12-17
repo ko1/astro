@@ -6231,10 +6231,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         if (bn->ensure_clause) {
             const pm_ensure_node_t *en = bn->ensure_clause;
-            /* node_begin runs the ensure body at slots+1 (one slot reserved to
-             * root the in-flight value across the ensure's GC), so bake its
-             * offsets at chain+1 to match. */
-            ensure_b = WITH_CHAIN(tc, 1, en->statements ? transduce_statements(tc, en->statements) : lit_nil(tc));
+            /* node_begin runs the ensure body at slots+2 (two slots reserved to
+             * root the in-flight value and a throw's tag across the ensure's GC), so bake its
+             * offsets at chain+2 to match. */
+            ensure_b = WITH_CHAIN(tc, 2, en->statements ? transduce_statements(tc, en->statements) : lit_nil(tc));
             flags |= 2u;
         }
         return ALLOC_node_begin(tc->na, body, rescues, ensure_b, else_b, flags);
