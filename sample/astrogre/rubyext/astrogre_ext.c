@@ -25,6 +25,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
+#include <naraku/scheme.h>
 
 /* Don't include context.h / node.h / parse.h here — they typedef their
  * own `VALUE` (int64_t for astrogre's match-result protocol) which
@@ -51,6 +53,10 @@ extern bool astrogre_search(astrogre_pattern *p, const char *str, size_t len, as
 extern bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t len,
                                   size_t start, astrogre_match_t *out);
 extern astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags);
+extern astrogre_pattern *astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, uint32_t scheme);
+extern bool astrogre_last_error_unsupported(void);
+extern size_t astrogre_pattern_next_pos(const astrogre_pattern *p, const char *str, size_t len, size_t pos);
+extern const char *astrogre_last_error(void);
 extern void astrogre_pattern_free(astrogre_pattern *p);
 extern bool astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);
 extern int  astrogre_pattern_n_named(const astrogre_pattern *p);
@@ -126,6 +132,17 @@ unwrap(VALUE self)
 /* ASTrogre.compile(regex_or_string, flags = 0) → Pattern              */
 /* ------------------------------------------------------------------ */
 
+/* The scheme of a Regexp / String by its encoding: the Japanese ones are multibyte schemes. */
+static uint32_t
+ext_scheme_of(VALUE obj, uint32_t flags)
+{
+    if (flags & PR_FLAGS_ASCII_8BIT) return NK_SCHEME_SINGLE_BYTE;
+    const char *const en = rb_enc_name(rb_enc_get(obj));
+    if (!strcmp(en, "EUC-JP")) return NK_SCHEME_EUC_JP;
+    if (!strcmp(en, "Shift_JIS") || !strcmp(en, "Windows-31J")) return NK_SCHEME_SHIFT_JIS;
+    return NK_SCHEME_UTF_8;
+}
+
 static VALUE
 m_compile(int argc, VALUE *argv, VALUE self)
 {
@@ -135,6 +152,7 @@ m_compile(int argc, VALUE *argv, VALUE self)
     const char *pat;
     long pat_len;
     uint32_t flags = 0;
+    uint32_t scheme = NK_SCHEME_UTF_8;
 
     if (rb_obj_is_kind_of(input, rb_cRegexp)) {
         VALUE source = rb_funcall(input, rb_intern("source"), 0);
@@ -146,6 +164,7 @@ m_compile(int argc, VALUE *argv, VALUE self)
         if (ropts & RB_RE_OPT_EXTENDED)   flags |= PR_FLAGS_EXTENDED;
         if (ropts & RB_RE_OPT_MULTILINE)  flags |= PR_FLAGS_MULTI_LINE;
         if (rb_enc_get_index(input) == rb_ascii8bit_encindex()) flags |= PR_FLAGS_ASCII_8BIT;   /* a binary Regexp: bytes, not UTF-8 */
+        scheme = ext_scheme_of(input, flags);
     } else {
         Check_Type(input, T_STRING);
         pat = RSTRING_PTR(input);
@@ -157,9 +176,12 @@ m_compile(int argc, VALUE *argv, VALUE self)
             if (ropts & RB_RE_OPT_EXTENDED)   flags |= PR_FLAGS_EXTENDED;
             if (ropts & RB_RE_OPT_MULTILINE)  flags |= PR_FLAGS_MULTI_LINE;
         }
+        scheme = ext_scheme_of(input, flags);
     }
 
-    astrogre_pattern *p = astrogre_parse(pat, (size_t)pat_len, flags);
+    astrogre_pattern *p = astrogre_parse_scheme(pat, (size_t)pat_len, flags, scheme);
+    if (!p && astrogre_last_error_unsupported())
+        rb_raise(rb_eNotImpError, "astrogre: %s", astrogre_last_error());
     if (!p) {
         rb_raise(rb_eArgError, "astrogre: failed to parse pattern: %.*s",
                  (int)pat_len, pat);
@@ -264,7 +286,7 @@ pattern_match_all(VALUE self, VALUE str)
     astrogre_match_t m;
     while (astrogre_search_from(p, s, (size_t)len, pos, &m)) {
         rb_ary_push(arr, match_pair(&m, 0));
-        pos = (m.ends[0] == m.starts[0]) ? m.ends[0] + 1 : m.ends[0];
+        pos = (m.ends[0] == m.starts[0]) ? astrogre_pattern_next_pos(p, s, (size_t)len, m.ends[0]) : m.ends[0];
         if (pos > (size_t)len) break;
     }
     return arr;
@@ -287,7 +309,7 @@ pattern_count(VALUE self, VALUE str)
     astrogre_match_t m;
     while (astrogre_search_from(p, s, (size_t)len, pos, &m)) {
         n++;
-        pos = (m.ends[0] == m.starts[0]) ? m.ends[0] + 1 : m.ends[0];
+        pos = (m.ends[0] == m.starts[0]) ? astrogre_pattern_next_pos(p, s, (size_t)len, m.ends[0]) : m.ends[0];
         if (pos > (size_t)len) break;
     }
     return LONG2NUM(n);

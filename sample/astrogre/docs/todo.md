@@ -196,6 +196,10 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
 
 ## 言語仕様の不足
 
+- **`\R` が繰り返しの中で `\r\n` を 2 つに分ける（2026-12-17、UTF-8 の文字の途中の探索を洗ったときに見つけた）**:
+  `"\r\n" =~ /\R{2}/` と `/\R\R/` が当たる（actual 0、expected nil）。Onigmo の `\R` は `(?>\r\n|[\n\v\f\r…])` で、\r\n を 1 つとして atomic に食う。
+
+
 ### Unicode
 - `/i` の Unicode case fold の残り（単純折り畳みは 2026-09-28、複数文字への折り畳みは 2026-10-23 に入れた。done.md）:
   - 逆向き（パターンの "ss" が ß に当たる）は /i のリテラル列の中だけ。`s{2}`・`[s]s` は ß に当たらない（Onigmo は当たる）。
@@ -209,15 +213,14 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
   意図的に据え置き。
 
 ### エンコーディング
-EUC-JP (`/e`)、Windows-31J (`/s`)。需要次第で。
-
-エンジンが知っているのは UTF-8 とバイト列だけなので、これらの
-エンコーディングの subject では `.` が 1 文字を正しく数えられない
-(Windows-31J の半角カナ `\xC3` は 1 byte だが、今は UTF-8 の先行
-バイトとして 2 byte 消費してしまう)。`agre_encoding_t` を増やして
-`.` / クラス / lookbehind の後ろ向き走査に per-encoding の文字長を
-入れる必要がある。rubyspec の `language/regexp/encoding_spec.rb`
-の `/s` 3 例がこれ待ち。
+2026-12-17〜（branch agre-m17n）: Shift_JIS / Windows-31J / EUC-JP を自分のバイト列のまま照合する
+1 歩目。文字の区切りは naraku の scheme（vendor/naraku、agre_scheme.h）、`astrogre_parse_scheme`
+で scheme を渡し、`.`・クラス・繰り返しは `_g` ノード（scheme は畳める operand）。設計と記録は
+~/ruby/src/trials/2026-12-17-astrogre-m17n-pe/README.md。tests/mb_test.rb（CRuby と比較）。
+残り（NotImplementedError にしている。2 歩目 = charset を Onigmo の判定から作る）:
+`\w` `\b` `\p{}` POSIX bracket `/i` lookbehind `\X` `(?~)` `\u` と 0x80 以上の `\xHH`、
+ASCII 以外のバイトを含む bitmap クラス。rubyspec の `language/regexp/encoding_spec.rb` の
+`/s` 3 例は koruby 側の段階 1（変換せずに渡す）待ち。
 
 ### `\k<name+N>` の nesting level 指定子
 level 0 (`\k<name-0>` / `\k<name+0>`) は素の後方参照として通すが、
@@ -269,6 +272,10 @@ parse.h の `astrogre_parse(pat, len, flags)` も同等の API。)
 
 ## テスト
 
+- tests/regex_test.rb の "[subroutine-recursion] optional self-ref" が落ちる（`(?<x>\g<x>?a)` の match が nil、test は "aaa" を期待）。
+  CRuby master はこのパターンを "never ending recursion" の SyntaxError にするので、期待値から決め直す（2026-12-17 確認）。
+  884 行目が nil で test 全体を止めていたので、2026-12-17 に `&.[](0)` にして FAIL として数えるようにした（4713/4714）。
+  また最大 RSS が 4.2 GB あり、MemoryMax=4G の scope では kill される（8G で回す）。
 - tests/regex_test.rb は、rubyext を今のソースから作り直すと `Regexp.new("[\xc3]".b)` で "failed to parse pattern" になり、
   858 行目の `re_opt.match("aaa")[0]` で止まる（2026-10-23 に確認、変更前の木でも同じ）。コミット済みの古い astrogre_ext.so では
   4714/4714 が通る。バイナリのパターンの扱いが rubyext と libastrogre で違うとみられる（未調査）。

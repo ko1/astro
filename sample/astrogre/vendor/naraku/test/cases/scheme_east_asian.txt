@@ -1,0 +1,186 @@
+# The schemes of the Chinese, Korean and Japanese encodings and of
+# Emacs-Mule, by hand-written expected values. `scheme:NAME` names a scheme
+# (the operations of the schemes call the scheme API with it directly).
+
+# ---------------------------------------------------------------------------
+# Reading one character
+# ---------------------------------------------------------------------------
+
+next_char scheme:euc_kr b0a1 => valid 2 B0A1 0
+next_char scheme:euc_kr b0 => incomplete 1 0 1
+next_char scheme:euc_kr b041 => invalid 1 0 0
+next_char scheme:euc_kr 80 => invalid 1 0 0
+next_char scheme:euc_kr ff => invalid 1 0 0
+next_char scheme:big5 a440 => valid 2 A440 0
+next_char scheme:big5 a4a1 => valid 2 A4A1 0
+next_char scheme:big5 a480 => invalid 1 0 0
+next_char scheme:big5 8740 => invalid 1 0 0
+# First bytes from 0x87 (as HKSCS) and 0x81 (as Big5-UAO); Onigmo's are from 0xA1.
+next_char scheme:big5_hkscs 8740 => valid 2 8740 0
+next_char scheme:big5_hkscs 8640 => invalid 1 0 0
+next_char scheme:big5_uao 8140 => valid 2 8140 0
+next_char scheme:big5_uao 8040 => invalid 1 0 0
+# 0x80 is a single-byte character in GBK and CP949 (as Onigmo).
+next_char scheme:gbk 80 => valid 1 80 0
+next_char scheme:gbk 8140 => valid 2 8140 0
+next_char scheme:gbk 817f => invalid 1 0 0
+next_char scheme:gbk ff => invalid 1 0 0
+next_char scheme:cp949 80 => valid 1 80 0
+next_char scheme:cp949 8141 => valid 2 8141 0
+next_char scheme:cp949 815b => invalid 1 0 0
+next_char scheme:cp949 8161 => valid 2 8161 0
+next_char scheme:gb18030 81308130 => valid 4 81308130 0
+next_char scheme:gb18030 8140 => valid 2 8140 0
+next_char scheme:gb18030 8130 => incomplete 1 0 2
+next_char scheme:gb18030 813081 => incomplete 1 0 1
+next_char scheme:gb18030 813041 => invalid 1 0 0
+next_char scheme:gb18030 80 => invalid 1 0 0
+next_char scheme:euc_tw c4a1 => valid 2 C4A1 0
+next_char scheme:euc_tw 8ea2a1a1 => valid 4 8EA2A1A1 0
+next_char scheme:euc_tw 8eb1a1a1 => invalid 1 0 0
+next_char scheme:euc_tw 8ea2 => incomplete 1 0 2
+next_char scheme:emacs_mule 81e9 => valid 2 81E9 0
+next_char scheme:emacs_mule 92a4a2 => valid 3 92A4A2 0
+next_char scheme:emacs_mule 9ae0a1 => valid 3 9AE0A1 0
+next_char scheme:emacs_mule 9aa0a1 => valid 3 9AA0A1 0
+# The private character sets of one dimension (A0..EF) after 9A or 9B, and of
+# two dimensions (F0..FE) after 9C or 9D, as Emacs reads them.
+next_char scheme:emacs_mule 9ba0a1 => valid 3 9BA0A1 0
+next_char scheme:emacs_mule 9af0a1 => invalid 1 0 0
+next_char scheme:emacs_mule 9a9fa1 => invalid 1 0 0
+next_char scheme:emacs_mule 9df0a1a1 => valid 4 9DF0A1A1 0
+next_char scheme:emacs_mule 9cefa1a1 => invalid 1 0 0
+next_char scheme:emacs_mule 9dffa1a1 => invalid 1 0 0
+next_char scheme:emacs_mule 9cf0a1a1 => valid 4 9CF0A1A1 0
+next_char scheme:emacs_mule 9cf5a1a1 => valid 4 9CF5A1A1 0
+next_char scheme:emacs_mule 9df5a1a1 => valid 4 9DF5A1A1 0
+next_char scheme:emacs_mule 9e => invalid 1 0 0
+next_char scheme:emacs_mule a0 => invalid 1 0 0
+next_char scheme:emacs_mule 80 => invalid 1 0 0
+
+# EUC-JP: ASCII, JIS X 0208, the half-width katakana after SS2, and JIS X 0212 after SS3.
+next_char EUC-JP 'A' => valid 1 41 0
+next_char EUC-JP a4a2 => valid 2 A4A2 0
+next_char EUC-JP 8eb1 => valid 2 8EB1 0
+next_char EUC-JP 8fb0a1 => valid 3 8FB0A1 0
+next_char EUC-JP a4 => incomplete 1 0 1
+next_char EUC-JP 8fb0 => incomplete 1 0 1
+next_char EUC-JP a441 => invalid 1 0 0
+next_char EUC-JP 80 => invalid 1 0 0
+
+# Big5, Big5-HKSCS and Big5-UAO: 87 40 is 䏰 of HKSCS, a character in
+# Big5-HKSCS and Big5-UAO and invalid in Big5; 81 40 is of Big5-UAO only.
+next_char Big5-HKSCS,Big5-UAO 8740 => valid 2 8740 0
+next_char Big5 8740 => invalid 1 0 0
+next_char Big5-UAO 8140 => valid 2 8140 0
+next_char Big5-HKSCS 8140 => invalid 1 0 0
+next_char Big5 a440 => valid 2 A440 0
+
+# EUC-TW: plane 1 in two bytes, and the planes 1..16 after SS2; plane 17 (8E B1) is out of it.
+next_char EUC-TW c4a1 => valid 2 C4A1 0
+next_char EUC-TW 8ea2a1a1 => valid 4 8EA2A1A1 0
+next_char EUC-TW 8eb0a1a1 => valid 4 8EB0A1A1 0
+next_char EUC-TW 8eb1a1a1 => invalid 1 0 0
+
+# ---------------------------------------------------------------------------
+# The maximal invalid subpart
+# ---------------------------------------------------------------------------
+
+invalid_span scheme:gb18030 81308141 => 3
+invalid_span scheme:gb18030 813041 => 2
+invalid_span scheme:euc_tw 8ea241 => 2
+invalid_span scheme:euc_tw 8eb1 => 1
+invalid_span scheme:emacs_mule 92a441 => 2
+invalid_span scheme:euc_kr b041 => 1
+invalid_span EUC-JP 8fb041 => 2
+
+# ---------------------------------------------------------------------------
+# The head of the containing sequence of every position (and the end)
+# ---------------------------------------------------------------------------
+
+char_head scheme:euc_kr 41b0a1b0a1 => 0 1 1 3 3 5
+char_head scheme:euc_kr b0a1a1 => 0 0 2 3
+char_head scheme:euc_kr b041 => 0 1 2
+# A second byte that is ASCII.
+char_head scheme:big5 a44040 => 0 0 2 3
+char_head scheme:big5 4140 => 0 1 2
+char_head scheme:big5 a4a440 => 0 0 2 3
+char_head scheme:big5 8740 => 0 1 2
+char_head scheme:big5_hkscs 8740 => 0 0 2
+char_head scheme:big5_uao 8140 => 0 0 2
+char_head scheme:gbk 818181 => 0 0 2 3
+char_head scheme:gbk 8040 => 0 1 2
+char_head scheme:cp949 815b => 0 1 2
+char_head scheme:cp949 8141 => 0 0 2
+char_head scheme:gb18030 81308130 => 0 0 0 0 4
+char_head scheme:gb18030 41308130 => 0 1 2 2 4
+char_head scheme:gb18030 8181308130 => 0 0 2 3 3 5
+char_head scheme:gb18030 81308141 => 0 0 0 3 4
+char_head scheme:gb18030 8130813081308130 => 0 0 0 0 4 4 4 4 8
+# A long run of the bytes that can be both first and second bytes pairs from
+# its start, or from a first byte before it that cannot be a second byte
+# (81..A0 in Big5-UAO, 87..A0 in Big5-HKSCS).
+char_head scheme:euc_kr b0a1b0a1b0 => 0 0 2 2 4 5
+char_head scheme:euc_kr 41b0a1b041 => 0 1 1 3 4 5
+char_head scheme:euc_kr a0b0a1b0 => 0 1 1 3 4
+char_head scheme:big5 a4a4a4a440 => 0 0 2 2 4 5
+char_head scheme:big5 a4a4a4a4a440 => 0 0 2 2 4 4 6
+char_head scheme:big5_hkscs 87a4a4a4 => 0 0 2 2 4
+char_head scheme:big5_hkscs 86a4a4a4 => 0 1 1 3 4
+char_head scheme:big5_hkscs a487a4a440 => 0 1 1 3 3 5
+char_head scheme:big5_uao a4a4a481a4a440 => 0 0 2 3 3 5 5 7
+char_head scheme:big5_uao a4818140 => 0 1 2 2 4
+char_head scheme:gbk 8181818140 => 0 0 2 2 4 5
+char_head scheme:gbk 81818140 => 0 0 2 2 4
+char_head scheme:gbk 80818181 => 0 1 1 3 4
+char_head scheme:gbk 8180 => 0 0 2
+char_head scheme:cp949 b0b0b041 => 0 0 2 2 4
+char_head scheme:cp949 b0b041 => 0 0 2 3
+# GB18030: a run of 81..FE pairs from its start, also before 30..39; the run
+# goes on over a second byte of a four-byte sequence (30..39 after 81..FE).
+char_head scheme:gb18030 81818140 => 0 0 2 2 4
+char_head scheme:gb18030 4181818130 => 0 1 1 3 3 5
+char_head scheme:gb18030 41818130 => 0 1 1 3 4
+char_head scheme:gb18030 ff818180 => 0 1 1 3 4
+char_head scheme:gb18030 8181813081308181 => 0 0 2 2 2 2 6 6 8
+char_head scheme:gb18030 81813081308181 => 0 0 2 3 3 3 6 7
+char_head scheme:gb18030 8130813081818140 => 0 0 0 0 4 4 6 6 8
+char_head scheme:gb18030 8181813081 => 0 0 2 2 2 5
+char_head scheme:gb18030 813030818140 => 0 0 2 3 3 5 6
+char_head scheme:euc_tw 8ea2a1a1c4a1 => 0 0 0 0 4 4 6
+char_head scheme:euc_tw 8eb1a1 => 0 1 1 3
+char_head scheme:euc_tw 8ea241 => 0 0 2 3
+char_head scheme:emacs_mule 92a4a2a4 => 0 0 0 3 4
+char_head scheme:emacs_mule 41a4 => 0 1 2
+char_head scheme:emacs_mule 9a9fa1 => 0 1 2 3
+char_head scheme:emacs_mule 9cf0a1 => 0 0 0 3
+
+# EUC-JP: a run of trail bytes pairs from its start (or from SS3); a broken
+# SS3 sequence covers its trail byte (as the broken sequences of UTF-8; Onigmo
+# makes the trail byte its own head); a byte that cannot be a trail byte is
+# not covered.
+char_head EUC-JP 41a4a28fb0a18eb1 => 0 1 1 3 3 3 6 6 8
+char_head EUC-JP 8fa1a1a1a1 => 0 0 0 3 3 5
+char_head EUC-JP 8fa141 => 0 0 2 3
+char_head EUC-JP a441 => 0 1 2
+# A long run of trail bytes pairs from its start, or after SS2 or SS3.
+char_head EUC-JP 41a4a2a4a4a4 => 0 1 1 3 3 5 6
+char_head EUC-JP 8eb1a4a2a4 => 0 0 2 2 4 5
+char_head EUC-JP 8fa1a1a4a2a4 => 0 0 0 3 3 5 6
+
+# ---------------------------------------------------------------------------
+# Encoding a code
+# ---------------------------------------------------------------------------
+
+encode scheme:euc_kr B0A1 => ok b0a1
+encode scheme:gbk 80 => ok 80
+encode scheme:euc_kr 80 => invalid_code -
+encode scheme:gb18030 81308130 => ok 81308130
+encode scheme:gb18030 80,81308140 => invalid_code -
+encode scheme:euc_tw 8EA2A1A1 => ok 8ea2a1a1
+encode scheme:emacs_mule 9AE0A1 => ok 9ae0a1
+encode scheme:emacs_mule 9AA0A1 => ok 9aa0a1
+encode scheme:emacs_mule 9AF0A1 => invalid_code -
+encode EUC-JP A4A2 => ok a4a2
+encode EUC-JP 8FB0A1 => ok 8fb0a1
+encode EUC-JP 8FA1 => invalid_code -

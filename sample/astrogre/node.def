@@ -78,6 +78,33 @@ node_grep_search(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t ancho
     return MR_FAIL;
 }
 
+/* node_grep_search for a scheme whose second bytes may look like first bytes
+ * (Shift_JIS, EUC-JP): start positions step by whole characters, so the body
+ * only ever starts at the head of a character.  `sch` is an agre_scheme_t. */
+NODE_DEF
+node_grep_search_g(CTX * restrict c, NODE * restrict n, NODE *body, uint32_t anchored_bos, uint32_t sch)
+{
+    size_t start = c->pos;
+    size_t start_max = anchored_bos == 1 ? (start == 0 ? 1 : 0)
+                     : anchored_bos == 2 ? start + 1
+                     : c->str_len + 1;
+    for (size_t s = start; s < start_max; ) {
+        c->pos = s;
+        agre_clear_valid(c);
+        c->rep_top = NULL;
+        if (EVAL_ARG(c, body)) return MR_STOP;
+        if (c->stack_overflow) return MR_FAIL;
+        if (anchored_bos == 3) {   /* '\n' is one byte in every ASCII-compatible scheme */
+            const char *const nl = s < c->str_len ? memchr(c->str + s, '\n', c->str_len - s) : NULL;
+            if (nl == NULL) return MR_FAIL;
+            s = (size_t)(nl - (const char *)c->str) + 1;
+        }
+        else if (s < c->str_len) s += agre_sch_adv(sch, c->str + s, c->str_len - s);
+        else s++;
+    }
+    return MR_FAIL;
+}
+
 /* memchr-prefilter variant of node_grep_search.
  *
  * Used when the parser detects that the pattern can only match at
@@ -1145,6 +1172,183 @@ node_re_dot_utf8_m(CTX * restrict c, NODE * restrict n, NODE *next)
     VALUE r = EVAL_ARG(c, next);
     if (!r) c->pos -= adv;
     return r;
+}
+
+/* `.` over the characters of scheme `sch` (agre_scheme.h); `ml` is /m.
+ * A broken character does not match, as node_re_dot_utf8. */
+NODE_DEF
+node_re_dot_g(CTX * restrict c, NODE * restrict n, uint32_t sch, uint32_t ml, NODE *next)
+{
+    if (c->pos >= c->str_len) return MR_FAIL;
+    const uint8_t *const p = c->str + c->pos;
+    if (!ml && *p == '\n') return MR_FAIL;
+    const int len = agre_sch_len(sch, p, c->str_len - c->pos);
+    if (len <= 0) return MR_FAIL;
+    c->pos += (size_t)len;
+    const VALUE r = EVAL_ARG(c, next);
+    if (!r) c->pos -= (size_t)len;
+    return r;
+}
+
+/* Greedy `.` rep over the characters of `sch`; backs off one character at a time. */
+NODE_DEF
+node_re_greedy_dot_g(CTX * restrict c, NODE * restrict n, int32_t min, int32_t max, NODE *next, uint32_t multiline, uint32_t sch)
+{
+    const size_t start = c->pos;
+    const size_t total = c->str_len;
+    const uint8_t *const str = c->str;
+    const int32_t cap = (max == -1) ? INT32_MAX : max;
+    size_t pos = start;
+    int32_t count = 0;
+    while (pos < total && count < cap) {
+        if (!multiline && str[pos] == '\n') break;
+        const int len = agre_sch_len(sch, str + pos, total - pos);
+        if (len <= 0) break;
+        pos += (size_t)len;
+        count++;
+    }
+    if (count < min) { c->pos = start; return MR_FAIL; }
+    for (;;) {
+        c->pos = pos;
+        const VALUE r = EVAL_ARG(c, next);
+        if (r) return MR_STOP;
+        if (count <= min || pos <= start) break;
+        pos = agre_sch_prev(sch, str, start, pos);
+        count--;
+    }
+    c->pos = start;
+    return MR_FAIL;
+}
+
+/* Lazy `.` rep over the characters of `sch`: shortest first. */
+NODE_DEF
+node_re_lazy_dot_g(CTX * restrict c, NODE * restrict n, int32_t min, int32_t max, NODE *next, uint32_t multiline, uint32_t sch)
+{
+    const size_t start = c->pos;
+    const size_t total = c->str_len;
+    const uint8_t *const str = c->str;
+    const int32_t cap = (max == -1) ? INT32_MAX : max;
+    size_t pos = start;
+    int32_t count = 0;
+    for (;;) {
+        if (count >= min) {
+            c->pos = pos;
+            const VALUE r = EVAL_ARG(c, next);
+            if (r) return MR_STOP;
+            if (count >= cap) break;
+        }
+        if (pos >= total) break;
+        if (!multiline && str[pos] == '\n') break;
+        const int len = agre_sch_len(sch, str + pos, total - pos);
+        if (len <= 0) break;
+        pos += (size_t)len;
+        count++;
+    }
+    c->pos = start;
+    return MR_FAIL;
+}
+
+/* A class over the characters of `sch`: ASCII on the bitmap (bm0/bm1), the
+ * rest by code in `set` (read from the NODE, as node_re_uniclass). */
+NODE_DEF
+node_re_uniclass_g(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint64_t bm1, uint64_t set_hash, void *set, uint32_t sch, NODE *next)
+{
+    (void)set; (void)set_hash;
+    if (c->pos >= c->str_len) return MR_FAIL;
+    const uint8_t b = c->str[c->pos];
+    int len;
+    if (LIKELY(b < 0x80)) {
+        if (!((((b < 64) ? bm0 : bm1) >> (b & 63)) & 1ULL)) return MR_FAIL;
+        len = 1;
+    }
+    else {
+        uint32_t code;
+        len = agre_sch_next(sch, c->str + c->pos, c->str_len - c->pos, &code);
+        if (len <= 0) return MR_FAIL;
+        if (!agre_cpset_contains((const agre_cpset_t *)n->u.node_re_uniclass_g.set, code)) return MR_FAIL;
+    }
+    c->pos += (size_t)len;
+    const VALUE r = EVAL_ARG(c, next);
+    if (!r) c->pos -= (size_t)len;
+    return r;
+}
+
+/* Greedy rep of node_re_uniclass_g's class. */
+NODE_DEF
+node_re_greedy_uniclass_g(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint64_t bm1, uint64_t set_hash, void *set, int32_t min, int32_t max, uint32_t sch, NODE *next)
+{
+    (void)set; (void)set_hash;
+    const agre_cpset_t *const s = (const agre_cpset_t *)n->u.node_re_greedy_uniclass_g.set;
+    const size_t start = c->pos;
+    const size_t total = c->str_len;
+    const uint8_t *const str = c->str;
+    const int32_t cap = (max == -1) ? INT32_MAX : max;
+    size_t pos = start;
+    int32_t count = 0;
+    while (pos < total && count < cap) {
+        const uint8_t b = str[pos];
+        int len;
+        if (LIKELY(b < 0x80)) {
+            if (!((((b < 64) ? bm0 : bm1) >> (b & 63)) & 1ULL)) break;
+            len = 1;
+        }
+        else {
+            uint32_t code;
+            len = agre_sch_next(sch, str + pos, total - pos, &code);
+            if (len <= 0 || !agre_cpset_contains(s, code)) break;
+        }
+        pos += (size_t)len;
+        count++;
+    }
+    if (count < min) { c->pos = start; return MR_FAIL; }
+    for (;;) {
+        c->pos = pos;
+        const VALUE r = EVAL_ARG(c, next);
+        if (r) return MR_STOP;
+        if (count <= min || pos <= start) break;
+        pos = agre_sch_prev(sch, str, start, pos);
+        count--;
+    }
+    c->pos = start;
+    return MR_FAIL;
+}
+
+/* Lazy rep of node_re_uniclass_g's class: shortest first. */
+NODE_DEF
+node_re_lazy_uniclass_g(CTX * restrict c, NODE * restrict n, uint64_t bm0, uint64_t bm1, uint64_t set_hash, void *set, int32_t min, int32_t max, uint32_t sch, NODE *next)
+{
+    (void)set; (void)set_hash;
+    const agre_cpset_t *const s = (const agre_cpset_t *)n->u.node_re_lazy_uniclass_g.set;
+    const size_t start = c->pos;
+    const size_t total = c->str_len;
+    const uint8_t *const str = c->str;
+    const int32_t cap = (max == -1) ? INT32_MAX : max;
+    size_t pos = start;
+    int32_t count = 0;
+    for (;;) {
+        if (count >= min) {
+            c->pos = pos;
+            const VALUE r = EVAL_ARG(c, next);
+            if (r) return MR_STOP;
+            if (count >= cap) break;
+        }
+        if (pos >= total) break;
+        const uint8_t b = str[pos];
+        int len;
+        if (LIKELY(b < 0x80)) {
+            if (!((((b < 64) ? bm0 : bm1) >> (b & 63)) & 1ULL)) break;
+            len = 1;
+        }
+        else {
+            uint32_t code;
+            len = agre_sch_next(sch, str + pos, total - pos, &code);
+            if (len <= 0 || !agre_cpset_contains(s, code)) break;
+        }
+        pos += (size_t)len;
+        count++;
+    }
+    c->pos = start;
+    return MR_FAIL;
 }
 
 /* ------------------------------------------------------------------ */

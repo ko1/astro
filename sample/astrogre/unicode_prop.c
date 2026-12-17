@@ -87,8 +87,14 @@ cpsetb_grow(agre_cpsetb_t *b, uint32_t need)
 bool
 agre_cpsetb_add(agre_cpsetb_t *b, uint32_t lo, uint32_t hi)
 {
+    return agre_cpsetb_add_max(b, lo, hi, AGRE_CP_MAX);
+}
+
+bool
+agre_cpsetb_add_max(agre_cpsetb_t *b, uint32_t lo, uint32_t hi, const uint32_t max)
+{
+    if (hi > max) hi = max;
     if (lo > hi) return true;
-    if (hi > AGRE_CP_MAX) hi = AGRE_CP_MAX;
 
     uint32_t i = b->n;
     while (i > 0 && b->r[i - 1].lo > lo) i--;
@@ -129,6 +135,12 @@ agre_cpsetb_add_set(agre_cpsetb_t *b, const agre_cpset_t *s)
 bool
 agre_cpsetb_complement(agre_cpsetb_t *b)
 {
+    return agre_cpsetb_complement_max(b, AGRE_CP_MAX);
+}
+
+bool
+agre_cpsetb_complement_max(agre_cpsetb_t *b, const uint32_t max)
+{
     agre_cprange_t *out = (agre_cprange_t *)malloc((b->n + 1) * sizeof(*out));
     if (out == NULL) return false;
     uint32_t n = 0, next = 0;
@@ -138,11 +150,11 @@ agre_cpsetb_complement(agre_cpsetb_t *b)
             out[n].hi = b->r[i].lo - 1;
             n++;
         }
-        if (b->r[i].hi >= AGRE_CP_MAX) { next = AGRE_CP_MAX; goto done; }
+        if (b->r[i].hi >= max) goto done;
         next = b->r[i].hi + 1;
     }
     out[n].lo = next;
-    out[n].hi = AGRE_CP_MAX;
+    out[n].hi = max;
     n++;
   done:
     free(b->r);

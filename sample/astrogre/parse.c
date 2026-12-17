@@ -125,6 +125,7 @@ typedef struct re_parser {
      * friends stay ASCII. */
     enum { AGRE_CC_DEFAULT, AGRE_CC_ASCII, AGRE_CC_UNICODE } cc_mode;
     agre_encoding_t encoding;
+    agre_scheme_t sch;   /* the characters of the pattern and subject (agre_scheme.h); AGRE_ENC_MB: not UTF-8 nor one byte */
     bool cls_and;        /* the class being parsed has `&&`: Onigmo folds no member of it */
     bool ruby_strict;    /* ASTROGRE_PARSE_RUBY_STRICT: Onigmo's look-behind length check (are keeps variable-length look-behind) */
     int in_lookbehind;   /* Onigmo does not widen "ss" to ß inside (?<=…) / (?<!…) */
@@ -178,6 +179,24 @@ static void re_error_nm(re_parser_t *q, const char *prefix, const uint8_t *s, co
     const size_t n = (size_t)(e - s) < 150 ? (size_t)(e - s) : 150;
     snprintf(buf, sizeof buf, "%s%.*s%s", prefix, (int)n, (const char *)s, suffix);
     re_error(q, buf);
+}
+
+/* A feature the multibyte schemes do not have yet: the caller can match another way (koruby transcodes). */
+static bool astrogre_unsupported_flag;
+static void re_unsupported(re_parser_t *q, const char *what) {
+    if (q->error) return;
+    re_error(q, what);
+    astrogre_unsupported_flag = true;
+}
+static bool q_mb(const re_parser_t *q) { return q->encoding == AGRE_ENC_MB; }
+/* The largest character code: a multibyte scheme's code is its bytes, past Unicode's. */
+static uint32_t q_cp_max(const re_parser_t *q) { return q_mb(q) ? AGRE_MB_CP_MAX : AGRE_CP_MAX; }
+/* class members are whole characters (cps holds the codes >= 0x80), not bytes */
+static bool q_chars(const re_parser_t *q) { return q->encoding != AGRE_ENC_ASCII; }
+/* Bytes of the character at q->p (1 unless a multibyte scheme). */
+static size_t re_char_len(const re_parser_t *q) {
+    if (!q_mb(q) || q->p >= q->end) return 1;
+    return agre_sch_adv(q->sch, q->p, (size_t)(q->end - q->p));
 }
 
 static int re_peek(re_parser_t *q) {
@@ -412,11 +431,12 @@ static bool parse_ctrl_escape(re_parser_t *q, bool dashed, uint8_t *out) {
 static void cls_cp_add(re_parser_t *q, agre_cpsetb_t *cps, uint32_t lo, uint32_t hi);   /* fwd (defined below) */
 /* In UTF-8 a negated shorthand takes a whole non-ASCII char, not its bytes. */
 static void shorthand_add(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps, int e) {
+    if (q_mb(q) && (e == 'w' || e == 'W')) { re_unsupported(q, "\\w in a multibyte encoding"); return; }
     uint64_t sb[4] = {0};
     bm_add_special(sb, e);
     if (cps != NULL && isupper(e)) {
         sb[2] = sb[3] = 0;
-        cls_cp_add(q, cps, 0x80, AGRE_CP_MAX);
+        cls_cp_add(q, cps, 0x80, q_cp_max(q));
     }
     bm_or(bm, sb);
 }
@@ -430,6 +450,7 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
         return 1;
     case 'p': case 'P':
         if (re_peek(q) != '{') { *out_byte = (uint8_t)c; return 0; }   /* no `{name}`: the letter itself (CRuby warns) */
+        if (q_mb(q)) { re_unsupported(q, "\\p{} in a multibyte encoding"); return 1; }
         parse_prop_ref(q, c == 'P', bm, cps, false);
         return 1;
     case 'n': *out_byte = '\n'; return 0;
@@ -539,6 +560,14 @@ static int parse_class_escape(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps
     case '[':  *out_byte = '[';  return 0;
     case '.':  *out_byte = '.';  return 0;
     default:
+        if (q_mb(q) && c >= 0x80) {   /* an escaped multibyte character is that character */
+            uint32_t code;
+            const int l = agre_sch_next(q->sch, q->p - 1, (size_t)(q->end - q->p + 1), &code);
+            if (l <= 0) { re_error(q, "invalid multibyte character"); return 1; }
+            q->p += l - 1;
+            *out_cp = code;
+            return 0;
+        }
         /* `\§` — an escaped multi-byte character is that character (CRuby).
          * Taking only the lead byte here left the continuation bytes to be
          * read as members, which then failed as "invalid UTF-8". */
@@ -574,7 +603,7 @@ cls_cp_add(re_parser_t *q, agre_cpsetb_t *cps, uint32_t lo, uint32_t hi)
         re_error(q, "multi-byte char-class member is not supported here");
         return;
     }
-    if (!agre_cpsetb_add(cps, lo, hi)) re_error(q, "out of memory in char-class");
+    if (!agre_cpsetb_add_max(cps, lo, hi, q_cp_max(q))) re_error(q, "out of memory in char-class");
 }
 
 /* Add a property's members within [0x80, AGRE_CP_MAX] to `cps` — or, when
@@ -712,7 +741,7 @@ cls_negate(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
     bm[2] = bm[3] = 0;                    /* UTF-8 mode: 0x80.. are not whole characters */
     /* cps holds only >= 0x80; adding the ASCII block first makes the
      * whole-space complement come back as the >= 0x80 complement. */
-    if (!agre_cpsetb_add(cps, 0, 0x7F) || !agre_cpsetb_complement(cps))
+    if (!agre_cpsetb_add(cps, 0, 0x7F) || !agre_cpsetb_complement_max(cps, q_cp_max(q)))
         re_error(q, "out of memory in char-class");
 }
 
@@ -783,6 +812,7 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
             while (q->p < q->end && *q->p != ':' && *q->p != ']') q->p++;
             const size_t name_len = (size_t)(q->p - name_start);
             if (q->p + 1 < q->end && q->p[0] == ':' && q->p[1] == ']') {
+                if (q_mb(q)) { re_unsupported(q, "POSIX bracket in a multibyte encoding"); return; }
                 uint64_t mask[4];
                 if (bm_posix_class((const char *)name_start, name_len, mask)) {
                     q->p += 2;  /* consume `:]` */
@@ -828,6 +858,13 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
                 prev_is_set = true;
                 continue;  /* set was applied */
             }
+            got_byte = true;
+        } else if (q_mb(q) && c >= 0x80) {
+            uint32_t code;
+            const int l = agre_sch_next(q->sch, q->p, (size_t)(q->end - q->p), &code);
+            if (l <= 0) { re_error(q, "invalid multibyte character"); return; }
+            q->p += l;
+            cp_val = code;
             got_byte = true;
         } else if (q->encoding == AGRE_ENC_UTF8 && c >= 0x80) {
             /* Literal multi-byte character: decode the whole codepoint (the
@@ -882,6 +919,12 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
                     return;
                 }
                 hi = hib;
+            } else if (q_mb(q) && c2 >= 0x80) {
+                uint32_t code;
+                const int l = agre_sch_next(q->sch, q->p, (size_t)(q->end - q->p), &code);
+                if (l <= 0) { re_error(q, "invalid multibyte character"); return; }
+                q->p += l;
+                hi_cp = code;
             } else if (q->encoding == AGRE_ENC_UTF8 && c2 >= 0x80) {
                 uint32_t cp = 0; int need = 0;
                 if      ((c2 & 0xE0) == 0xC0) { cp = (uint32_t)(c2 & 0x1F); need = 1; }
@@ -904,7 +947,7 @@ static void parse_class_body(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
             const uint32_t lo_c = cp_val ? cp_val : (uint32_t)byte_val;
             const uint32_t hi_c = hi_cp  ? hi_cp  : (uint32_t)hi;
             if (lo_c > hi_c) { re_error(q, "empty range in char class"); return; }
-            if (q->encoding != AGRE_ENC_UTF8) {
+            if (!q_chars(q)) {
                 /* Byte mode (/n): the whole range is bitmap territory. */
                 if (hi_c > 0xFF) { re_error(q, "invalid range in char class"); return; }
                 for (uint32_t i = lo_c; i <= hi_c; i++)
@@ -1187,8 +1230,9 @@ static ire_node_t *parse_class(re_parser_t *q) {
      * class stays byte-level and `\u{80+}` / `\p{}` are parse errors. */
     agre_cpsetb_t cps = { 0 };
     const bool utf8 = q->encoding == AGRE_ENC_UTF8;
+    const bool chars = q_chars(q);
     q->cls_and = false;
-    parse_class_body(q, n->u.cls.bm, utf8 ? &cps : NULL);
+    parse_class_body(q, n->u.cls.bm, chars ? &cps : NULL);
     if (q->case_insensitive && !q->cls_and) bm_ascii_ci_close(n->u.cls.bm);   /* [[:upper:]]/i takes a-z too */
     if (utf8 && q->case_insensitive) cls_ci_close(q, n->u.cls.bm, &cps);
     size_t mf[AGRE_MFOLD_N], nmf = 0;            /* members with a full fold to several codepoints: [ß] ~ "ss" */
@@ -1199,7 +1243,9 @@ static ire_node_t *parse_class(re_parser_t *q) {
             for (size_t j = 0; j < nmf && !dup; j++) dup = agre_mfold_same(mf[j], i);
             if (!dup) mf[nmf++] = i;
         }
-    if (negate) cls_negate(q, n->u.cls.bm, utf8 ? &cps : NULL);
+    if (negate) cls_negate(q, n->u.cls.bm, chars ? &cps : NULL);
+    if (q_mb(q) && (n->u.cls.bm[2] | n->u.cls.bm[3]))   /* a byte >= 0x80 (`\x82`) as a member */
+        re_unsupported(q, "a byte escape >= 0x80 in a class of a multibyte encoding");
     ire_node_t *r = n;
     if (cps.n > 0) {
         r = ire_uniclass(n->u.cls.bm, &cps);
@@ -1585,7 +1631,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 q->p++;
                 while (q->p < q->end && *q->p != ')') {
                     if (*q->p == '\\' && q->p + 1 < q->end) q->p++;
-                    q->p++;
+                    q->p += re_char_len(q);
                 }
                 if (q->p >= q->end) { re_error(q, "end pattern in group"); return NULL; }   /* no ')' (Onigmo) */
                 q->p++;  /* consume ')' */
@@ -1598,6 +1644,8 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 q->p++; capture = false; neg_lookahead = true;
             } else if (q->p < q->end && *q->p == '>') {
                 q->p++; capture = false; atomic = true;
+            } else if (q->p < q->end && *q->p == '~' && q_mb(q)) {
+                re_unsupported(q, "(?~) in a multibyte encoding"); return NULL;
             } else if (q->p < q->end && *q->p == '~') {
                 /* (?~BODY) — Onigmo absence operator.  Greedy match
                  * of input bytes such that BODY does not match
@@ -1652,7 +1700,9 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                  * (?<=…) / (?<!…) lookbehind. */
                 const bool angle = (*q->p == '<');
                 q->p++;
-                if (angle && q->p < q->end && *q->p == '=') {
+                if (angle && q_mb(q) && q->p < q->end && (*q->p == '=' || *q->p == '!')) {
+                    re_unsupported(q, "look-behind in a multibyte encoding"); return NULL;
+                } else if (angle && q->p < q->end && *q->p == '=') {
                     q->p++; capture = false; lookbehind = true;
                 } else if (angle && q->p < q->end && *q->p == '!') {
                     q->p++; capture = false; neg_lookbehind = true;
@@ -1684,7 +1734,10 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 while (q->p < q->end && *q->p != ':' && *q->p != ')') {
                     char fc = *q->p++;
                     if (fc == '-') turning_off = true;
-                    else if (fc == 'i') q->case_insensitive = !turning_off;
+                    else if (fc == 'i') {
+                        q->case_insensitive = !turning_off;
+                        if (q->case_insensitive && q_mb(q)) { re_unsupported(q, "/i in a multibyte encoding"); return NULL; }
+                    }
                     else if (fc == 'm') q->multiline = !turning_off;
                     else if (fc == 'x') q->extended = !turning_off;
                     /* a/d/u select one mode; they have no "off" form. */
@@ -1784,12 +1837,14 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         case 'A': return ire_new(IRE_BOS);
         case 'z': return ire_new(IRE_EOS);
         case 'Z': return ire_new(IRE_EOS_NL);
-        case 'b': return ire_new(IRE_WB);
-        case 'B': return ire_new(IRE_NWB);
+        case 'b': case 'B':
+            if (q_mb(q)) { re_unsupported(q, "\\b in a multibyte encoding"); return NULL; }
+            return ire_new(e == 'b' ? IRE_WB : IRE_NWB);
         case 'K': return ire_new(IRE_KEEP);
         case 'G': return ire_new(IRE_LAST_MATCH);
         case 'd': case 'D': case 'w': case 'W': case 's': case 'S':
         case 'h': case 'H': {
+            if (q_mb(q) && (e == 'w' || e == 'W')) { re_unsupported(q, "\\w in a multibyte encoding"); return NULL; }
             ire_node_t *n = ire_new(IRE_CLASS);
             bm_add_special(n->u.cls.bm, e);
             /* (?u) widens \d \w \s to their Unicode properties; \h (hex) is
@@ -1797,9 +1852,9 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             const char *const prop = uni_shorthand_prop(q, e);
             agre_cpsetb_t cps = { 0 };
             if (prop == NULL) {
-                if (q->encoding != AGRE_ENC_UTF8 || !isupper(e)) return n;
+                if (!q_chars(q) || !isupper(e)) return n;
                 n->u.cls.bm[2] = n->u.cls.bm[3] = 0;
-                cls_cp_add(q, &cps, 0x80, AGRE_CP_MAX);
+                cls_cp_add(q, &cps, 0x80, q_cp_max(q));
             } else {
                 posix_class_unicode(q, prop, strlen(prop), isupper(e) != 0, &cps);
             }
@@ -1809,6 +1864,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             return u;
         }
         case 'X':
+            if (q_mb(q)) { re_unsupported(q, "\\X in a multibyte encoding"); return NULL; }
             return ire_new(IRE_GRAPHEME);
         case 'p': case 'P': {
             /* `\p` with no `{name}` is not a property at all — CRuby warns
@@ -1821,6 +1877,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
                 n->u.lit.ci = q->case_insensitive;
                 return n;
             }
+            if (q_mb(q)) { re_unsupported(q, "\\p{} in a multibyte encoding"); return NULL; }
             uint64_t bm[4] = {0};
             agre_cpsetb_t cps = { 0 };
             if (!parse_prop_ref(q, e == 'P', bm, &cps, true)) { agre_cpsetb_free(&cps); return NULL; }
@@ -1912,6 +1969,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         case '5': case '6': case '7': case '8': case '9':
             return parse_num_escape(q, e);
         case 'u': {
+            if (q_mb(q)) { re_unsupported(q, "\\u in a multibyte encoding"); return NULL; }
             /* \uHHHH or \u{H...} — Unicode codepoint.  Encode as
              * UTF-8 bytes (1-4) and emit as IRE_LIT.  This way the
              * matcher's existing byte-by-byte comparison works on
@@ -2028,6 +2086,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             case 'e': b = 0x1b; break;
             case 'x':
                 if (!parse_hex_escape(q, &b)) return NULL;
+                if (q_mb(q) && b >= 0x80) { re_unsupported(q, "a byte escape >= 0x80 in a multibyte encoding"); return NULL; }
                 break;
             default: b = (uint8_t)e; break;
             }
@@ -2041,6 +2100,16 @@ static ire_node_t *parse_atom(re_parser_t *q) {
         default: {
             /* Unknown escape — treat as literal char, like Ruby. */
             ire_node_t *n = ire_new(IRE_LIT);
+            if (q_mb(q) && e >= 0x80) {   /* an escaped multibyte character: the whole character */
+                const int l = agre_sch_len(q->sch, q->p - 1, (size_t)(q->end - q->p + 1));
+                if (l <= 0) { free(n); re_error(q, "invalid multibyte character"); return NULL; }
+                n->u.lit.bytes = (char *)malloc((size_t)l);
+                memcpy(n->u.lit.bytes, q->p - 1, (size_t)l);
+                n->u.lit.len = (uint32_t)l;
+                n->u.lit.ci = q->case_insensitive;
+                q->p += l - 1;
+                return n;
+            }
             n->u.lit.bytes = (char *)malloc(1);
             n->u.lit.bytes[0] = (char)e;
             n->u.lit.len = 1;
@@ -2067,6 +2136,13 @@ static ire_node_t *parse_atom(re_parser_t *q) {
          * stay together as one literal token (so a quantifier following
          * binds to the whole codepoint, matching Ruby semantics). */
         int adv = 0;
+        if (q_mb(q) && c >= 0x80) {
+            const int l = agre_sch_len(q->sch, q->p - 1, (size_t)(q->end - q->p + 1));
+            if (l <= 0) { free(n->u.lit.bytes); free(n); re_error(q, "invalid multibyte character"); return NULL; }
+            n->u.lit.len = 1;
+            for (int i = 1; i < l; i++) n->u.lit.bytes[n->u.lit.len++] = (char)*q->p++;   /* cap 4 >= NK_SCHEME_MAX_CHAR_LEN of SJIS / EUC-JP */
+            return n;
+        }
         if (q->encoding == AGRE_ENC_UTF8) {
             uint8_t b = (uint8_t)c;
             if      (b < 0x80)         adv = 0;
@@ -2791,7 +2867,7 @@ ire_fixed_len(const ire_node_t *n, agre_encoding_t enc)
     case IRE_CLASS:         return 1;
     case IRE_UNICLASS:
     case IRE_GRAPHEME:      return -1;   /* variable byte width */
-    case IRE_DOT:           return enc == AGRE_ENC_UTF8 ? -1 : 1;
+    case IRE_DOT:           return enc != AGRE_ENC_ASCII ? -1 : 1;
     case IRE_BACKREF:       return -1;
     case IRE_BOS: case IRE_EOS: case IRE_EOS_NL:
     case IRE_BOL: case IRE_EOL:
@@ -2967,6 +3043,7 @@ typedef struct lower_ctx {
     re_parser_t *q;
     bool ci;
     agre_encoding_t enc;
+    agre_scheme_t sch;
     NODE *rep_cont;
     /* Subroutine references encountered during lower.  After main
      * lowering, the parser walks this and lowers each referenced
@@ -3042,6 +3119,7 @@ lower_lookbehind(lower_ctx_t *L, ire_node_t *body, NODE *tail, bool negative)
 }
 
 static NODE *make_dot(const lower_ctx_t *L, bool ml, NODE *tail) {
+    if (L->enc == AGRE_ENC_MB) return ALLOC_node_re_dot_g(L->sch, ml ? 1 : 0, tail);
     if (L->enc == AGRE_ENC_UTF8) {
         return ml ? ALLOC_node_re_dot_utf8_m(tail) : ALLOC_node_re_dot_utf8(tail);
     }
@@ -3073,6 +3151,8 @@ static NODE *
 lower_uniclass(lower_ctx_t *L, ire_node_t *n, NODE *tail)
 {
     agre_cpset_t *const s = lower_cpset(n);
+    if (L->enc == AGRE_ENC_MB)
+        return ALLOC_node_re_uniclass_g(n->u.uni.bm[0], n->u.uni.bm[1], agre_cpset_hash(s), s, L->sch, tail);
     return ALLOC_node_re_uniclass(n->u.uni.bm[0], n->u.uni.bm[1], agre_cpset_hash(s), s, tail);
 }
 
@@ -3202,6 +3282,11 @@ lower(lower_ctx_t *L, ire_node_t *n, NODE *tail)
          * boundaries in UTF-8 mode. */
         if (n->u.rep.body && n->u.rep.body->kind == IRE_DOT) {
             const uint32_t ml = n->u.rep.body->u.dot.ml ? 1 : 0;
+            if (L->enc == AGRE_ENC_MB) {
+                return n->u.rep.greedy
+                    ? ALLOC_node_re_greedy_dot_g(n->u.rep.min, n->u.rep.max, tail, ml, L->sch)
+                    : ALLOC_node_re_lazy_dot_g(n->u.rep.min, n->u.rep.max, tail, ml, L->sch);
+            }
             if (n->u.rep.greedy) {
                 if (L->enc == AGRE_ENC_UTF8) {
                     return ALLOC_node_re_greedy_dot_utf8(n->u.rep.min, n->u.rep.max, tail, ml);
@@ -3262,6 +3347,10 @@ lower(lower_ctx_t *L, ire_node_t *n, NODE *tail)
         }
         if (peeked && peeked->kind == IRE_UNICLASS && wrap_cap_idx == 0) {   /* a loop, not a C frame per character */
             agre_cpset_t *const s = lower_cpset(peeked);
+            if (L->enc == AGRE_ENC_MB)
+                return n->u.rep.greedy
+                    ? ALLOC_node_re_greedy_uniclass_g(peeked->u.uni.bm[0], peeked->u.uni.bm[1], agre_cpset_hash(s), s, n->u.rep.min, n->u.rep.max, L->sch, tail)
+                    : ALLOC_node_re_lazy_uniclass_g(peeked->u.uni.bm[0], peeked->u.uni.bm[1], agre_cpset_hash(s), s, n->u.rep.min, n->u.rep.max, L->sch, tail);
             return n->u.rep.greedy
                 ? ALLOC_node_re_greedy_uniclass(peeked->u.uni.bm[0], peeked->u.uni.bm[1], agre_cpset_hash(s), s, n->u.rep.min, n->u.rep.max, tail)
                 : ALLOC_node_re_lazy_uniclass(peeked->u.uni.bm[0], peeked->u.uni.bm[1], agre_cpset_hash(s), s, n->u.rep.min, n->u.rep.max, tail);
@@ -3546,6 +3635,32 @@ static void re_check_never_ending(re_parser_t *q)
  * turns it into its own exception message. */
 static char astrogre_errmsg[256];
 const char *astrogre_last_error(void) { return astrogre_errmsg[0] ? astrogre_errmsg : NULL; }
+bool astrogre_last_error_unsupported(void) { return astrogre_unsupported_flag; }
+
+/* Where to try next after an empty match at `pos`: past one character of the pattern's scheme. */
+size_t
+astrogre_pattern_next_pos(const astrogre_pattern *const p, const char *const str, const size_t len, const size_t pos)
+{
+    if (pos >= len || p->encoding == AGRE_ENC_ASCII) return pos + 1;
+    return pos + agre_sch_adv(p->scheme, (const uint8_t *)str + pos, len - pos);
+}
+
+/* `pos` if a character of the pattern's scheme starts there, else where the next one starts (a host that steps
+ * a search start by one byte, as rindex does, lands inside a Shift_JIS character). */
+size_t
+astrogre_pattern_char_ceil(const astrogre_pattern *const p, const char *const str, const size_t len, const size_t pos)
+{
+    if (pos == 0 || pos >= len || p->encoding != AGRE_ENC_MB || agre_sch_self_sync(p->scheme)) return pos;
+    const uint8_t *const u = (const uint8_t *)str;
+    const size_t h = nk_scheme_char_head_inline((nk_scheme_t)p->scheme, u, len, pos);
+    return h == pos ? pos : h + agre_sch_adv(p->scheme, u + h, len - h);
+}
+
+agre_scheme_t
+astrogre_flags_scheme(const uint32_t flags)
+{
+    return (flags & PR_FLAGS_ASCII_8BIT) ? NK_SCHEME_SINGLE_BYTE : NK_SCHEME_UTF_8;
+}
 const char *astrogre_last_warning(void) { return astrogre_warnmsg[0] ? astrogre_warnmsg : NULL; }
 static void astrogre_set_error(const char *msg) { snprintf(astrogre_errmsg, sizeof astrogre_errmsg, "%s", msg); }
 
@@ -3553,6 +3668,12 @@ NODE *astrogre_rep_cont_singleton(void);  /* defined in match.c */
 
 astrogre_pattern *
 astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
+{
+    return astrogre_parse_scheme(pat, pat_len, flags, astrogre_flags_scheme(flags));
+}
+
+astrogre_pattern *
+astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, const agre_scheme_t scheme)
 {
     re_parser_t q = {0};
     astrogre_warnmsg[0] = '\0';
@@ -3562,9 +3683,15 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     q.multiline        = (flags & PR_FLAGS_MULTI_LINE)  != 0;
     q.extended         = (flags & PR_FLAGS_EXTENDED)    != 0;
     q.ruby_strict      = (flags & ASTROGRE_PARSE_RUBY_STRICT) != 0;
-    if (flags & PR_FLAGS_ASCII_8BIT) q.encoding = AGRE_ENC_ASCII;
-    else                              q.encoding = AGRE_ENC_UTF8;
-    /* PR_FLAGS_UTF_8 also maps to UTF-8 here (default). */
+    astrogre_unsupported_flag = false;
+    q.sch = scheme;
+    q.encoding = q.sch == NK_SCHEME_SINGLE_BYTE ? AGRE_ENC_ASCII
+               : q.sch == NK_SCHEME_UTF_8      ? AGRE_ENC_UTF8 : AGRE_ENC_MB;
+    if (q.encoding == AGRE_ENC_MB && q.case_insensitive) {
+        astrogre_unsupported_flag = true;
+        astrogre_set_error("regex parse error: /i in a multibyte encoding");
+        return NULL;
+    }
 
     /* Detect leading \A so search loop can early-out on first iteration. */
     /* `\A?` / `\A*` / `\A{0,n}` may repeat the anchor zero times: not anchored then (conservatively any `{`) */
@@ -3626,6 +3753,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     L.q = &q;
     L.ci = q.case_insensitive;
     L.enc = q.encoding;
+    L.sch = q.sch;
     L.rep_cont = astrogre_rep_cont_singleton();
 
     astrogre_pattern *p = (astrogre_pattern *)calloc(1, sizeof(*p));
@@ -3744,7 +3872,14 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
         free(lens);
     }
 
-    if (anchored_g) {                                   /* one attempt at c->pos: no prefilter scan */
+    if (q.encoding == AGRE_ENC_MB && !agre_sch_self_sync(q.sch)) {
+        /* second bytes may look like first bytes: no byte prefilter, start only at character heads */
+        root = anchored_g ? ALLOC_node_grep_search(body, 2)
+             : (!a && ire_leading_line_any_run(ir)) ? ALLOC_node_grep_search_g(body, 3, q.sch)
+             : ALLOC_node_grep_search_g(body, a, q.sch);
+        if (ac_handle) { astrogre_ac_free(ac_handle); ac_handle = NULL; }
+    }
+    else if (anchored_g) {                                   /* one attempt at c->pos: no prefilter scan */
         root = ALLOC_node_grep_search(body, 2);
         if (ac_handle) { astrogre_ac_free(ac_handle); ac_handle = NULL; }
     }
@@ -3801,6 +3936,10 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
             build_truffle_tables(cls->u.cls.bm, tt);
             root = ALLOC_node_grep_search_class_scan(body, tt[0], tt[1], tt[2], tt[3], a);
         }
+        else if (q.encoding == AGRE_ENC_UTF8) {
+            /* no first-byte filter: start only at character heads, or `.{3}` and `(?!x)` match inside a character */
+            root = ALLOC_node_grep_search_g(body, a, q.sch);
+        }
         else {
             root = ALLOC_node_grep_search(body, a);
         }
@@ -3819,6 +3958,7 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
     p->case_insensitive = q.case_insensitive;
     p->multiline = q.multiline;
     p->encoding = q.encoding;
+    p->scheme = q.sch;
     p->anchored_bos = anchored_bos;
     p->pat = (char *)malloc(pat_len + 1);
     memcpy(p->pat, pat, pat_len);
@@ -3862,8 +4002,20 @@ astrogre_parse(const char *pat, size_t pat_len, uint32_t flags)
 astrogre_pattern *
 astrogre_parse_fixed(const char *bytes, size_t len, uint32_t flags)
 {
+    return astrogre_parse_fixed_scheme(bytes, len, flags, astrogre_flags_scheme(flags));
+}
+
+astrogre_pattern *
+astrogre_parse_fixed_scheme(const char *bytes, size_t len, uint32_t flags, const agre_scheme_t sch)
+{
     bool ci = (flags & PR_FLAGS_IGNORE_CASE) != 0;
-    agre_encoding_t enc = (flags & PR_FLAGS_ASCII_8BIT) ? AGRE_ENC_ASCII : AGRE_ENC_UTF8;
+    agre_encoding_t enc = sch == NK_SCHEME_SINGLE_BYTE ? AGRE_ENC_ASCII : sch == NK_SCHEME_UTF_8 ? AGRE_ENC_UTF8 : AGRE_ENC_MB;
+    astrogre_unsupported_flag = false;
+    if (enc == AGRE_ENC_MB && ci) {
+        astrogre_unsupported_flag = true;
+        astrogre_set_error("regex parse error: /i in a multibyte encoding");
+        return NULL;
+    }
 
     /* Pre-fold for /i so the matcher's CI compare is asymmetric. */
     char *buf = (char *)malloc(len + 1);
@@ -3885,7 +4037,8 @@ astrogre_parse_fixed(const char *bytes, size_t len, uint32_t flags)
     NODE *lit = ci ? ALLOC_node_re_lit_ci(buf, (uint32_t)len, cap_end)
                    : ALLOC_node_re_lit   (buf, (uint32_t)len, cap_end);
     NODE *body = ALLOC_node_re_cap_start(0, lit);
-    NODE *root = ALLOC_node_grep_search(body, 0);
+    NODE *root = enc == AGRE_ENC_MB && !agre_sch_self_sync(sch) ? ALLOC_node_grep_search_g(body, 0, sch)
+                                                                : ALLOC_node_grep_search(body, 0);
 
     astrogre_g_building = NULL;
     p->root = root;
@@ -3893,6 +4046,7 @@ astrogre_parse_fixed(const char *bytes, size_t len, uint32_t flags)
     p->case_insensitive = ci;
     p->multiline = false;
     p->encoding = enc;
+    p->scheme = sch;
     p->anchored_bos = false;
     p->fixed_string = true;
     p->pat = (char *)malloc(len + 1);
@@ -4229,7 +4383,10 @@ astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
         }
     }
 
-    if (!astro_cs_build_ok(NULL) || !astro_cs_reload_ok()) {
+#ifndef AGRE_NARAKU_INC
+#define AGRE_NARAKU_INC "."
+#endif
+    if (!astro_cs_build_ok("-I" AGRE_NARAKU_INC) || !astro_cs_reload_ok()) {
         astrogre_g_building = NULL;
         return false;
     }

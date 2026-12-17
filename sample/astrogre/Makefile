@@ -7,18 +7,19 @@ CC ?= gcc
 optflags ?= -O2
 ONIGMO_DIR = ./onigmo
 RUNTIME_DIR = ../../runtime
+include naraku.mk
 
 CFLAGS = -I. -I$(RUNTIME_DIR) $(optflags) -ggdb3 -Wall \
          -mavx2 \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
-         -Wno-unused-but-set-variable
+         -Wno-unused-but-set-variable $(NARAKU_CFLAGS)
 LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
 LIBS = -ldl
 
 # Engine sources shared by the runner binaries.  No grep CLI in here —
 # `are/are` adds the user-facing CLI on top.
 ENGINE_SRCS = node.c parse.c match.c backend_astrogre.c aho_corasick.c \
-              unicode_prop.c unicode_tables.c
+              unicode_prop.c unicode_tables.c $(NARAKU_SRCS)
 
 # Onigmo backend (built locally; opt-in via WITH_ONIGMO=1)
 ifdef WITH_ONIGMO
@@ -40,7 +41,7 @@ $(ONIGMO_DIR)/build/libonigmo.a: $(ONIGMO_DIR)/build_local.mk
 # `make self-test`, `make bench`, `make bench-file`.
 SELFTEST_SRCS = selftest_runner.c selftest.c $(ENGINE_SRCS)
 selftest_runner: $(SELFTEST_SRCS) $(NODE_GENFILES) Makefile node.h context.h \
-                 backend.h aho_corasick.h unicode_prop.h unicode_gcb.h unicode_grapheme.h $(ASTROGRE_DEPS)
+                 backend.h aho_corasick.h unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h naraku_cases.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(SELFTEST_SRCS) $(LDFLAGS) $(LIBS)
 
 self-test: selftest_runner
@@ -55,7 +56,7 @@ self-test: selftest_runner
 LIBASTROGRE_SRCS = $(ENGINE_SRCS) libastrogre_option.c
 libastrogre.so: $(LIBASTROGRE_SRCS) $(NODE_GENFILES) libastrogre.map Makefile \
                 node.h context.h backend.h parse.h aho_corasick.h \
-                unicode_prop.h unicode_gcb.h unicode_grapheme.h $(ASTROGRE_DEPS)
+                unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
 	$(CC) $(CFLAGS) -DASTROGRE_LIB -fPIC -shared -Wl,--version-script=libastrogre.map \
 	    -o $@ $(LIBASTROGRE_SRCS) $(LDFLAGS) $(LIBS)
 .PHONY: lib
@@ -117,5 +118,13 @@ regen:
 	rm -fv $(NODE_GENFILES)
 	$(MAKE)
 
-.PHONY: all clean clean-onigmo regen self-test \
+# The vendored naraku files are exactly what update.sh fetched (no network).
+vendor-check:
+	$(NARAKU_DIR)/check.sh
+
+# naraku's scheme test cases as C tables for the self-test (committed; rerun after update.sh).
+regen-naraku-cases:
+	ruby tools/gen_naraku_cases.rb > naraku_cases.h.tmp && mv naraku_cases.h.tmp naraku_cases.h
+
+.PHONY: all clean clean-onigmo regen self-test vendor-check regen-naraku-cases \
         bench bench-file bench-rg bench-tree bench-aot bench-all

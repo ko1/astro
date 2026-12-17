@@ -17,7 +17,11 @@ unless File.exist?(File.join(ROOT, "node_eval.c"))
   abort "astrogre/node_eval.c missing — run `make` in #{ROOT} first to generate AST glue"
 end
 
-$INCFLAGS << " -I#{ROOT} -I#{RUNTIME}"
+# vendored naraku: the same paths as ../naraku.mk
+NARAKU_INC  = File.join(ROOT, "vendor/naraku/include")
+NARAKU_SCH  = File.join(ROOT, "vendor/naraku/src/encoding/scheme")
+$INCFLAGS << " -I#{ROOT} -I#{RUNTIME} -I#{NARAKU_INC}"
+$CFLAGS << " -DAGRE_NARAKU_INC=\\\"#{NARAKU_INC}\\\""
 $CFLAGS << " -mavx2 -O2"
 $CFLAGS << " -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter -Wno-unused-but-set-variable"
 
@@ -31,9 +35,11 @@ $CFLAGS << " -DASTROGRE_SRC_DIR=\\\"#{ROOT}\\\""
 # dir; tell mkmf to find them via VPATH and list them in $srcs alongside
 # our wrapper.  mkmf compiles each .c into the corresponding .o.
 $VPATH << ROOT
+$VPATH << NARAKU_SCH
 $srcs = ["astrogre_ext.c", "astrogre_dump_helper.c",
          "node.c", "parse.c", "match.c", "aho_corasick.c",
-         "unicode_prop.c", "unicode_tables.c"]
+         "unicode_prop.c", "unicode_tables.c",
+         "next.c", "head.c", "info.c"]
 
 $LIBS << " -ldl"
 

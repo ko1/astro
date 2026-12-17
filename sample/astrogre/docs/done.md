@@ -5,6 +5,10 @@ v1 で入っているもの、カテゴリ別。[`todo.md`](./todo.md) の対。
 ## エンジン — 言語仕様
 
 ### Atom
+- UTF-8 の探索は文字の頭からだけ試す（2026-12-17）: 先頭バイトの絞り込みが無いパターン（`.{3}`・`(?!ア)`・`\X\X\X` など）は
+  node_grep_search がすべてのバイトを開始位置に試していたので、文字の途中から当たった（`"アイ".match(/.{3}/)`: actual [1, 6]、expected nil）。
+  node_re_greedy_dot_utf8 / lazy_dot_utf8 / grapheme が継続バイトを 1 文字と数えるのと重なって出た。UTF-8 では node_grep_search_g（scheme で 1 文字ずつ進む）を使う。
+  空の一致の後の次の位置（astrogre_pattern_next_pos）も UTF-8 では 1 文字進める。
 - `/i` の複数文字への折り畳み（2026-10-23）: ß ~ "ss"、ﬁ ~ "fi"、İ ~ "i̇" など CaseFolding の 104 文字（unicode_fold.h の
   agre_mfold_tab、tools/gen_unicode_fold.rb が CRuby から作る）。文字そのものは `(?:[ßẞ]|ss)`、クラスの要素は `[…]|ss` に、
   /i のリテラル列の "ss" は `(?:ss|[ßẞ])` に広げる。リテラルは最初の列から先を丸ごと最初の選択肢に残すので、ASCII の対象は

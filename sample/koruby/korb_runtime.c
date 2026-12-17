@@ -6660,6 +6660,8 @@ extern const char *koruby_re_warning(void);
 extern void koruby_re_set_timeout(double);
 extern int koruby_re_handle(const char *, size_t, unsigned, unsigned *, unsigned *);
 extern int koruby_re_exec_hf(unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *, const void *);
+extern int koruby_re_exec_sch(const char *, size_t, unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *);
+extern int koruby_re_scheme_of(const char *);
 static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
     if (vm->re_fn.fn == NULL) {
         vm->re_handle_fn = ARO_NOGC_FN(korb_re_handle_fn_t, koruby_re_handle);
@@ -6672,6 +6674,8 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_err_fn   = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_error);
         vm->re_warn_fn  = ARO_NOGC_FN(korb_nogc_re_msg, koruby_re_warning);
         vm->re_timeout_fn = ARO_NOGC_FN(korb_nogc_re_timeout, koruby_re_set_timeout);
+        vm->re_exec_sch_fn = ARO_NOGC_FN(korb_re_exec_sch_fn_t, koruby_re_exec_sch);
+        vm->re_scheme_of_fn = ARO_NOGC_FN(korb_nogc_re_scheme_of, koruby_re_scheme_of);
     }
     return vm->re_fn;
 }
@@ -6691,6 +6695,8 @@ static korb_re_exec_fn_t korb_re_load(struct korb_vm *vm) {
         vm->re_timeout_fn = KORB_RE_SYM(korb_nogc_re_timeout, "koruby_re_set_timeout");
         vm->re_handle_fn = KORB_RE_SYM(korb_re_handle_fn_t, "koruby_re_handle");
         vm->re_exec_h_fn = KORB_RE_SYM(korb_re_exec_h_fn_t, "koruby_re_exec_hf");
+        vm->re_exec_sch_fn = KORB_RE_SYM(korb_re_exec_sch_fn_t, "koruby_re_exec_sch");   /* NULL: always transcode */
+        vm->re_scheme_of_fn = KORB_RE_SYM(korb_nogc_re_scheme_of, "koruby_re_scheme_of");
 #undef KORB_RE_SYM
         if (vm->re_handle_fn.fn == NULL || vm->re_exec_h_fn.fn == NULL) {
             vm->re_handle_fn = ARO_NOGC_TRUST(korb_re_handle_fn_t, NULL);

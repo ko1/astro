@@ -23,6 +23,7 @@
 
 /* Unicode property sets — node_re_uniclass's `set` operand points at one. */
 #include "unicode_prop.h"
+#include "agre_scheme.h"
 /* Grapheme cluster segmentation — node_re_grapheme (`\X`). */
 #include "unicode_grapheme.h"
 
@@ -71,6 +72,7 @@ enum match_result {
 typedef enum {
     AGRE_ENC_ASCII = 0,
     AGRE_ENC_UTF8  = 1,
+    AGRE_ENC_MB    = 2,   /* a multibyte non-UTF-8 scheme (agre_scheme.h); the pattern's scheme says which */
 } agre_encoding_t;
 
 /* One capture group's state during a search. */

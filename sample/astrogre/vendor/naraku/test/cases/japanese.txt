@@ -1,0 +1,246 @@
+# The Japanese encodings: EUC-JP, Windows-31J, the replicas of EUC-JP
+# (CP51932, eucJP-ms, EUC-JIS-2004), Shift_JIS-2004, and the Shift_JIS of the
+# mobile carriers (SJIS-DoCoMo, SJIS-KDDI, SJIS-SoftBank), by hand-written
+# expected values. Bytes and codes are hexadecimal.
+
+# ---------------------------------------------------------------------------
+# EUC-JP
+# ---------------------------------------------------------------------------
+
+# The compat charset: as Shift_JIS, every non-ASCII character is word, graph
+# and print only.
+has EUC-JP A4A2 Word => true
+has EUC-JP A4A2 Alpha => false
+has EUC-JP 8FB0A1 Han => true
+# Han of JIS X 0212: the rows 16..77 up to 0x8FEDF3, mapped or not.
+has EUC-JP 8FEDF3 Han => true
+has EUC-JP 8FEDF4 Han => false
+has EUC-JP 8EB1 Katakana => true
+# The case folding only among ASCII and JIS X 0208: Ａ folds; Á of JIS X 0212 and Å do not.
+fold EUC-JP A3C1 case_fold=simple => A3E1
+fold EUC-JP 8FAAA1 case_fold=simple => 8FAAA1
+fold EUC-JP A2F2 case_fold=simple => A2F2
+
+# The consistent charset.
+has EUC-JP A4A2 Hiragana,Alpha mode=consistent => true
+has EUC-JP 8FAAA1 Lu mode=consistent => true
+# Á of JIS X 0212 folds to á, and Å of JIS X 0208 to å of JIS X 0212.
+fold EUC-JP 8FAAA1 case_fold=simple mode=consistent => 8FABA1
+fold EUC-JP A2F2 case_fold=simple mode=consistent => 8FABA9
+# The case mapping through Unicode.
+case_map EUC-JP upcase 8faba1 mode=consistent => 8faaa1
+# 0x8FA2B7 (TILDE of JIS X 0212) and 0x7E are both U+007E; the reverse table has 0x7E.
+has EUC-JP 8FA2B7 Assigned mode=consistent => true
+
+# ---------------------------------------------------------------------------
+# Windows-31J
+# ---------------------------------------------------------------------------
+
+# The IBM extensions are Han (by the rows of JIS X 0208): 纊 of the
+# NEC-selected IBM extensions and of the IBM extensions. Ⅰ of the NEC special
+# characters is not Latin.
+has Windows-31J ED40 Han => true
+has Windows-31J FA5C Han => true
+has Windows-31J 8754 Latin => false
+# The Roman numerals do not fold (the case folding of JIS X 0208 only).
+fold Windows-31J 8754 case_fold=simple => 8754
+fold Windows-31J 8260 case_fold=simple => 8281
+
+# The consistent charset: the codes of a cased character are one class (Ⅰ of
+# NEC and IBM, ⅰ of NEC-selected and IBM); the codes of an uncased one are not (纊).
+fold Windows-31J 8754,FA4A,FA40,EEEF case_fold=simple mode=consistent => EEEF
+unfold Windows-31J EEEF case_fold=simple mode=consistent => 8754 FA40 FA4A
+fold Windows-31J ED40 case_fold=simple mode=consistent => ED40
+fold Windows-31J FA5C case_fold=simple mode=consistent => FA5C
+# The user-defined area maps to the private use area (as Ruby's converter).
+has Windows-31J F040 Co mode=consistent => true
+has Windows-31J 8754 Nl mode=consistent => true
+has Windows-31J EEEF Lower mode=consistent => true
+
+# The case mapping maps to the code in the slot of the original code, or else
+# to the code that encoding chooses. The slots of Windows-31J are the areas of CP932.
+# ⅰ of the IBM extensions (0xFA40) → Ⅰ of the IBM extensions (0xFA4A).
+case_map_code Windows-31J upcase FA40 mode=consistent => FA4A
+case_map Windows-31J upcase fa40 mode=consistent => fa4a
+# ⅰ of the NEC-selected IBM extensions (0xEEEF): the area has no capital, so
+# Ⅰ of the NEC special characters (0x8754), as encoding chooses.
+case_map_code Windows-31J upcase EEEF mode=consistent => 8754
+case_map Windows-31J upcase eeef mode=consistent => 8754
+# Ⅰ of the NEC special characters (0x8754): the area has no small letter, so
+# ⅰ of the IBM extensions (0xFA40), as encoding chooses.
+case_map_code Windows-31J downcase 8754,FA4A mode=consistent => FA40
+# The folding (`/i`) does not depend on it: the four codes are one class.
+fold Windows-31J FA4A case_fold=simple mode=consistent => EEEF
+
+# ---------------------------------------------------------------------------
+# The replicas of EUC-JP, and Shift_JIS-2004
+# ---------------------------------------------------------------------------
+
+# The compat charset of the replicas is the one of EUC-JP (as Onigmo's
+# replicas): À of JIS X 0213 (1-9-23) does not fold; Ａ folds.
+fold EUC-JIS-2004 A9B7 case_fold=simple => A9B7
+fold CP51932 A3C1 case_fold=simple => A3E1
+
+# EUC-JIS-2004: the letters of JIS X 0213 have case in the consistent charset (À → à).
+fold EUC-JIS-2004 A9B7 case_fold=simple mode=consistent => A9D6
+case_map EUC-JIS-2004 upcase a9d6 mode=consistent => a9b7
+# Plane 2 (after SS3): 𠂉.
+has EUC-JIS-2004 8FA1A1 Han mode=consistent => true
+# A code mapped to a sequence (か゚) has the properties of its base
+# character, and no case.
+has EUC-JIS-2004 A4F7 Hiragana mode=consistent => true
+fold EUC-JIS-2004 A4F7 case_fold=simple mode=consistent => A4F7
+case_map EUC-JIS-2004 upcase a4f7 mode=consistent => a4f7
+# JIS X 0213 1-17 and 1-79 are FULLWIDTH MACRON and FULLWIDTH YEN SIGN (as Ruby).
+has EUC-JIS-2004 A1B1 Sk mode=consistent => true
+has EUC-JIS-2004 A1EF Sc mode=consistent => true
+
+# Shift_JIS-2004 is not in Ruby: its compat charset is the consistent one (À → à).
+fold Shift_JIS-2004 8556 case_fold=simple => 8575
+fold Shift_JIS-2004 8556 case_fold=simple mode=consistent => 8575
+unfold Shift_JIS-2004 8575 case_fold=simple => 8556
+# 𠂉 (plane 2), not a user-defined area.
+has Shift_JIS-2004 F040 Han => true
+has Shift_JIS-2004 F040 Co => false
+# か゚
+has Shift_JIS-2004 82F5 Hiragana => true
+fold Shift_JIS-2004 82F5 case_fold=simple => 82F5
+
+# CP51932: the NEC special characters (row 13) and the NEC-selected IBM
+# extensions (rows 89..92) of Windows-31J, in the EUC form; no JIS X 0212.
+has CP51932 ADB5 Nl mode=consistent => true
+fold CP51932 ADB5 case_fold=simple mode=consistent => FCF1
+has CP51932 F9A1 Han mode=consistent => true
+has CP51932 8FB0A1 Cn mode=consistent => true
+
+# eucJP-ms: Ａ folds (the compat charset of EUC-JP). The NEC special
+# characters (row 13) and the IBM extensions (plane 2, rows 83..84): the
+# Roman numerals are one class (the codes of a cased character fold together).
+fold eucJP-ms A3C1 case_fold=simple => A3E1
+fold eucJP-ms ADB5 case_fold=simple mode=consistent => 8FF3F3
+fold eucJP-ms 8FF3FD case_fold=simple mode=consistent => 8FF3F3
+# The user-defined areas map to the private use area.
+has eucJP-ms F5A1 Co mode=consistent => true
+has eucJP-ms 8FFEFE Co mode=consistent => true
+# JIS X 0212 in the Windows style: 0x8FA2B7 is FULLWIDTH TILDE.
+has eucJP-ms 8FA2B7 Sm mode=consistent => true
+
+# ---------------------------------------------------------------------------
+# The Shift_JIS of the mobile carriers (replicas of Windows-31J)
+# ---------------------------------------------------------------------------
+
+# The compat charset is the one of Windows-31J: the emoji area is its
+# user-defined area, without properties.
+has SJIS-DoCoMo F89F Co => false
+has SJIS-DoCoMo ED40 Han => true
+# EmojiSources.txt: DoCoMo 0xF89F, KDDI 0xF660 and SoftBank 0xF98B are U+2600 (☀).
+has SJIS-DoCoMo F89F So mode=consistent => true
+has SJIS-KDDI F660 So mode=consistent => true
+has SJIS-SoftBank F98B So mode=consistent => true
+# An emoji that Ruby's converter does not convert: 🌀.
+has SJIS-DoCoMo F8A4 So mode=consistent => true
+# A code of the user-defined area that is no emoji of EmojiSources.txt: Co.
+has SJIS-DoCoMo F94A,F040 Co mode=consistent => true
+# A keycap (# U+20E3) has the properties of its base character.
+has SJIS-DoCoMo F985 Po mode=consistent => true
+# A flag (KDDI 0xF3D1, the flag of GB; UK in Ruby's older table): the regional indicator.
+has SJIS-KDDI F3D1 So mode=consistent => true
+# SoftBank's user-defined area holds the emoji of the codes 0x900 above them:
+# 0xF049 is the emoji of 0xF949 (☎).
+has SJIS-SoftBank F049 So mode=consistent => true
+# SoftBank's emoji area over the IBM extensions: 0xFBAA is SoftBank's own
+# character (Co), not the kanji of Windows-31J.
+has SJIS-SoftBank FBAA Co mode=consistent => true
+has SJIS-SoftBank FBAA Han mode=consistent => false
+
+# ---------------------------------------------------------------------------
+# UTF8-MAC and the UTF-8 of the mobile carriers (replicas of UTF-8)
+# ---------------------------------------------------------------------------
+
+# UTF8-MAC is UTF-8: Ruby converts it from and to UTF-8 by NFD and NFC, and its
+# codes mean the same.
+has_same_as UTF8-MAC UTF-8 41,E9,3042,2600,E63E,1F1EF,FFFF Word,Alpha,Upper,Lower,So,Co,Cn,Emoji mode=compat,consistent => true
+normalize UTF8-MAC nfd 'é' mode=compat,consistent => 'e'cc81 modified=true
+
+# The compat charset of UTF8-DoCoMo, UTF8-KDDI and UTF8-SoftBank is the one of
+# UTF-8: the private use characters of their emoji are Co.
+has_same_as UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank UTF-8 41,E9,3042,2600,E63E,E488,E04A,E4CC,E50B Word,Alpha,So,Co,Emoji mode=compat => true
+
+# The consistent charset maps their emoji as the consistent charsets of their
+# Shift_JIS (EmojiSources.txt): DoCoMo U+E63E (0xF89F), KDDI U+E488 (0xF660)
+# and SoftBank U+E04A (0xF98B) are U+2600 (☀).
+has UTF8-DoCoMo E63E So,Emoji mode=consistent => true
+has UTF8-KDDI E488 So,Emoji mode=consistent => true
+has UTF8-SoftBank E04A So,Emoji mode=consistent => true
+has UTF8-DoCoMo E63E Co mode=consistent => false
+# The other code points are themselves: U+2600, and the private use characters
+# that are no emoji of the carrier. KDDI's emoji are at the private use
+# characters of its list (U+E488 for 0xF660), not at its Shift_JIS codes less
+# 0x700 (U+EF59 for 0xF659), which no document of KDDI gives.
+has UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank 2600 So,Emoji mode=consistent => true
+has UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank E000,F8FF Co mode=consistent => true
+has UTF8-KDDI EF59,E63E Co mode=consistent => true
+has UTF8-SoftBank E63E,E488 Co mode=consistent => true
+# An emoji of DoCoMo's lists without a character in EmojiSources.txt stays Co.
+has UTF8-DoCoMo E6D1 Co mode=consistent => true
+
+# A flag of KDDI (U+E4CC) and SoftBank (U+E50B), the regional indicators J and
+# P, is one cluster, and the next does not pair with its second regional
+# indicator, as in their Shift_JIS. In the compat mode each is a character of
+# its own.
+grapheme_boundaries UTF8-KDDI ee938c mode=consistent => 0 3
+grapheme_boundaries UTF8-KDDI ee938cee938cee938c mode=consistent => 0 3 6 9
+grapheme_boundaries UTF8-SoftBank ee948bee948b mode=consistent => 0 3 6
+grapheme_boundaries UTF8-KDDI,UTF8-SoftBank ee938cee948b mode=compat => 0 3 6
+# A flag of regional indicators after the carrier's flag.
+grapheme_boundaries UTF8-KDDI ee938cf09f87aff09f87b5 mode=consistent => 0 3 11
+# A keycap of DoCoMo (U+E6E0, 0x23 U+20E3) after a digit: a cluster of its own.
+grapheme_boundaries UTF8-DoCoMo 31ee9ba0 mode=consistent => 0 1 4
+
+# The case folding of UTF-8, and Ⓜ of DoCoMo (U+E65C, U+24C2), a cased
+# character, folds as U+24C2 in the consistent mode; ☀ is uncased, and its
+# two codes are not the same by the case folding.
+fold UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank 4B,212A case_fold=simple mode=compat,consistent => 6B
+fold UTF8-DoCoMo E65C,24C2 case_fold=simple mode=consistent => 24DC
+fold UTF8-DoCoMo E65C case_fold=simple mode=compat => E65C
+ci UTF8-DoCoMo E65C 24DC mode=consistent => true
+ci UTF8-DoCoMo E65C 24DC mode=compat => false
+ci UTF8-DoCoMo E63E 2600 mode=consistent => false
+# The case mapping keeps the area of the code: ⓜ upcases to U+24C2, and Ⓜ of
+# DoCoMo downcases to ⓜ.
+case_map UTF8-DoCoMo upcase e2939c mode=consistent => e29382
+case_map UTF8-DoCoMo downcase ee999c mode=consistent => e2939c
+case_map UTF8-DoCoMo downcase ee999c mode=compat => ee999c
+
+# The normalization of the consistent mode reads the emoji as their
+# characters, as in the Shift_JIS of the carriers: ™ of DoCoMo (U+E732) is TM
+# by NFKC; the result keeps the area of the code (U+2000 is U+2002, not the
+# EN SPACE of KDDI, U+E58D); a flag (a code mapped to a sequence) is
+# unchanged.
+normalize UTF8-DoCoMo nfkc ee9cb2 mode=consistent => 'TM' modified=true
+normalize UTF8-DoCoMo nfkc ee9cb2 mode=compat => ee9cb2 modified=false
+normalize UTF8-KDDI nfc e28080 mode=consistent => e28082 modified=true
+normalize UTF8-KDDI nfkc ee968d mode=consistent => ' ' modified=true
+normalize UTF8-KDDI nfc,nfd,nfkc,nfkd ee938c mode=consistent => ee938c modified=false
+normalize_bound UTF8-MAC,UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank nfkc 3 => 33
+
+# The strings of emoji: the private use characters of the carriers' emoji in
+# their strings, besides the strings of UTF-8, in every combination (built
+# into a cache: U+2600 U+FE0F is also 0xE63E U+FE0F in DoCoMo, and a ZWJ
+# sequence of KDDI has the codes of its emoji in each place).
+string_prop_kind UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank RGI_Emoji,Basic_Emoji,RGI_Emoji_ZWJ_Sequence mode=consistent => derived
+string_prop_kind UTF8-MAC,UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank RGI_Emoji mode=compat => static
+string_prop_kind UTF8-MAC RGI_Emoji mode=consistent => static
+string_prop_count UTF8-DoCoMo RGI_Emoji mode=consistent => 4788
+string_prop_count UTF8-KDDI RGI_Emoji_ZWJ_Sequence mode=consistent => 5206
+# The woman cook: KDDI 0xE4FA is U+1F469, and 0xE4D1 U+1F373.
+string_prop_has UTF8-KDDI RGI_Emoji_ZWJ_Sequence,RGI_Emoji 1F469+200D+1F373,E4FA+200D+1F373,1F469+200D+E4D1,E4FA+200D+E4D1 mode=consistent => true
+string_prop_has UTF8-KDDI RGI_Emoji_ZWJ_Sequence E4FA+200D+E4D1 mode=compat => false
+string_prop_count UTF8-KDDI,UTF8-SoftBank RGI_Emoji_ZWJ_Sequence mode=compat => 1614
+string_prop_max_len UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank RGI_Emoji mode=consistent => 10
+string_prop_count UTF8-MAC,UTF8-DoCoMo,UTF8-KDDI,UTF8-SoftBank RGI_Emoji_Flag_Sequence mode=compat => 259
+string_prop_count UTF8-DoCoMo RGI_Emoji_Flag_Sequence mode=consistent => 259
+string_prop_count UTF8-KDDI,UTF8-SoftBank RGI_Emoji_Flag_Sequence mode=consistent => 269
+string_prop_has UTF8-KDDI RGI_Emoji_Flag_Sequence,RGI_Emoji E4CC,1F1EF+1F1F5 mode=consistent => true
+string_prop_has UTF8-KDDI RGI_Emoji_Flag_Sequence E4CC mode=compat => false
+string_prop_has UTF8-DoCoMo Basic_Emoji E63E+FE0F,2600+FE0F mode=consistent => true

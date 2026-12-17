@@ -22,14 +22,16 @@ root/.complete: coruby koruby_regex.so tools/make_root.sh lib/ruby/rubygems/defa
 # find libastrogre.so at runtime.
 ASTROGRE = ../astrogre
 ASTROGRE_ABS := $(abspath $(ASTROGRE))
+include $(ASTROGRE)/naraku.mk
 $(ASTROGRE)/libastrogre.so: $(ASTROGRE)/parse.c $(ASTROGRE)/node.c $(ASTROGRE)/match.c \
                             $(ASTROGRE)/backend_astrogre.c $(ASTROGRE)/aho_corasick.c $(ASTROGRE)/node.def \
                             $(ASTROGRE)/unicode_prop.c $(ASTROGRE)/unicode_tables.c \
                             $(ASTROGRE)/unicode_prop.h $(ASTROGRE)/unicode_gcb.h \
-                            $(ASTROGRE)/unicode_grapheme.h
+                            $(ASTROGRE)/unicode_grapheme.h $(ASTROGRE)/agre_scheme.h \
+                            $(NARAKU_SRCS) $(NARAKU_HDRS)
 	$(MAKE) -C $(ASTROGRE) lib
 koruby_regex.so: regex_bridge.c $(ASTROGRE)/libastrogre.so
-	cc -shared -fPIC -O2 -mavx2 -I$(ASTROGRE) -I$(RUNTIME) \
+	cc -shared -fPIC -O2 -mavx2 -I$(ASTROGRE) -I$(RUNTIME) $(NARAKU_CFLAGS) \
 	    regex_bridge.c \
 	    -L$(ASTROGRE) -lastrogre -Wl,-rpath,$(ASTROGRE_ABS) \
 	    -o koruby_regex.so

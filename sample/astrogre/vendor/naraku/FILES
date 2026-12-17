@@ -1,0 +1,14 @@
+# Files taken from https://github.com/makenowjust/naraku, unmodified.
+# update.sh fetches exactly these; make vendor-check fails on any other file.
+LICENSE
+COPYRIGHT
+include/naraku/common.h
+include/naraku/scheme.h
+include/naraku/internal/scheme.h
+src/encoding/scheme/common.h
+src/encoding/scheme/next.c
+src/encoding/scheme/head.c
+src/encoding/scheme/info.c
+test/cases/scheme.txt
+test/cases/scheme_east_asian.txt
+test/cases/japanese.txt
