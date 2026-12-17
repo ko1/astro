@@ -1438,7 +1438,7 @@ static RESULT korb_io_check_ascii_only(CTX *c, korb_value *slots, korb_value v, 
     for (uint32_t k = 0; k < s->len; k++) {
         if (p[k] < 0x80) continue;
         char em[160];
-        if (strcasecmp(wenc, "UTF-8") == 0) snprintf(em, sizeof em, "\"\\x%02X\" from ASCII-8BIT to UTF-8", p[k]);
+        if (strcasecmp(wenc, "UTF-8") == 0 || strncasecmp(wenc, "UTF-16", 6) == 0 || strncasecmp(wenc, "UTF-32", 6) == 0) snprintf(em, sizeof em, "\"\\x%02X\" from ASCII-8BIT to UTF-8", p[k]);
         else snprintf(em, sizeof em, "\"\\x%02X\" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to %s", p[k], wenc);   /* the pivot leg fails */
         return korb_raise_nested(c, slots, "Encoding", "UndefinedConversionError", em);
     }
@@ -4606,7 +4606,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, io_sing, "read",      korb_m_file_read,      -1);
     korb_class_def_cfn(c, io_sing, "binread",   korb_m_file_binread,   -1);
     korb_class_def_cfn(c, io_sing, "write",     korb_m_file_write,     -1);
-    korb_class_def_cfn(c, io_sing, "binwrite",  korb_m_file_write,     -1);
+    korb_class_def_cfn(c, io_sing, "binwrite",  korb_m_file_binwrite,     -1);
     korb_class_def_cfn(c, io_sing, "readlines", korb_m_file_readlines, -1);
     korb_class_def_cfn_blk(c, io_sing, "foreach", korb_m_file_foreach, -1);
     korb_class_def_cfn(c, io_sing, "select",    korb_m_io_s_select,    -1);   /* POLL blop (thread.c) */
