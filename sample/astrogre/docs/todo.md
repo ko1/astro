@@ -272,8 +272,9 @@ parse.h の `astrogre_parse(pat, len, flags)` も同等の API。)
 
 ## テスト
 
-- tests/regex_test.rb は 2026-12-17 にも master の木で 884 行目（`(?<x>\g<x>?a)` が nil）で止まる
-  （`&.[](0)` にした写しでは 4713/4714、落ちるのは "[subroutine-recursion] optional self-ref"）。
+- tests/regex_test.rb の "[subroutine-recursion] optional self-ref" が落ちる（`(?<x>\g<x>?a)` の match が nil、test は "aaa" を期待）。
+  CRuby master はこのパターンを "never ending recursion" の SyntaxError にするので、期待値から決め直す（2026-12-17 確認）。
+  884 行目が nil で test 全体を止めていたので、2026-12-17 に `&.[](0)` にして FAIL として数えるようにした（4713/4714）。
   また最大 RSS が 4.2 GB あり、MemoryMax=4G の scope では kill される（8G で回す）。
 - tests/regex_test.rb は、rubyext を今のソースから作り直すと `Regexp.new("[\xc3]".b)` で "failed to parse pattern" になり、
   858 行目の `re_opt.match("aaa")[0]` で止まる（2026-10-23 に確認、変更前の木でも同じ）。コミット済みの古い astrogre_ext.so では

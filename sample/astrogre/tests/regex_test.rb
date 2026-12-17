@@ -881,7 +881,7 @@ category "subroutine-recursion" do
   # Optional self-reference: was previously rejected ("recursive
   # subroutine not supported"); now permitted.
   re_opt = ASTrogre.compile('(?<x>\g<x>?a)')
-  re_opt.match("aaa")[0] == "aaa" ? record_pass("optional self-ref") :
+  re_opt.match("aaa")&.[](0) == "aaa" ? record_pass("optional self-ref") :
                                      record_fail("optional self-ref", "")
 end
 
