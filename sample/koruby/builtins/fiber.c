@@ -328,7 +328,7 @@ korb_fiber_new(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb
     /* the block as a Proc: that closes the creating frame's env, which the fiber
      * may outlive (graphql's Dataloader resumes fibers after spawn_fiber returned) */
     if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(captured_self);   /* &blk: already a Proc */
-    else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0)); korb_block_break_orphan(c, block, KORB_CSELF_VAL(captured_self)); }
+    else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(captured_self), 0)); }
     KorbFiber *const fb0 = korb_alloc(c, slots + 2, sizeof(KorbFiber), KORB_OBJ_FIBER);
     fb0->rep = NULL;
     slots[0] = (korb_value)fb0;
@@ -816,7 +816,7 @@ static RESULT korb_m_fiber_initialize(CTX *c, korb_value *slots, korb_ref self, 
         CHECK(korb_fiber_pool_check(c, slots));
         slots[0] = KORB_REF_GET(self);
         if (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) slots[1] = KORB_CSELF_VAL(cself);
-        else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(cself), 0)); korb_block_break_orphan(c, block, KORB_CSELF_VAL(cself)); }
+        else { slots[1] = UNWRAP(korb_make_proc(c, slots + 1, block, def_env, KORB_CSELF_VAL(cself), 0)); }
         CHECK(korb_fiber_fill(c, slots, block, def_env, cself));
     }
     VAL2FIBER(KORB_REF_GET(self))->rep->init_done = 1;

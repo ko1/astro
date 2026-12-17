@@ -2992,6 +2992,22 @@ kp_defines_method_p(struct kp_ctx *tc, uint32_t mid)
     return !strcmp(nm, "define_method") || !strcmp(nm, "define_singleton_method");
 }
 
+/* `Proc.new { }` / `Fiber.new { }` / `Enumerator.new { }` (also `::Fiber`) written with a literal block: that call returns
+ * before the block runs, so a `break` directly in it raises LocalJumpError where it stands (CRuby) */
+static void
+kp_mark_orphan_literal(struct kp_ctx *tc, const pm_call_node_t *cn, NODE *entry)
+{
+    if (entry == NULL || cn->block == NULL || !PM_NODE_TYPE_P(cn->block, PM_BLOCK_NODE) || cn->receiver == NULL) return;
+    if (!kp_cid_is(tc, cn->name, "new")) return;
+    pm_constant_id_t rc;
+    if (PM_NODE_TYPE_P(cn->receiver, PM_CONSTANT_READ_NODE)) rc = ((const pm_constant_read_node_t *)cn->receiver)->name;
+    else if (PM_NODE_TYPE_P(cn->receiver, PM_CONSTANT_PATH_NODE) && ((const pm_constant_path_node_t *)cn->receiver)->parent == NULL)
+        rc = ((const pm_constant_path_node_t *)cn->receiver)->name;
+    else return;
+    if (kp_cid_is(tc, rc, "Proc") || kp_cid_is(tc, rc, "Fiber") || kp_cid_is(tc, rc, "Enumerator"))
+        korb_block_break_orphan(tc->c, entry, KORB_NIL);
+}
+
 static NODE *
 kp_block_entry(struct kp_ctx *tc, const pm_node_t *blk)
 {
@@ -3474,6 +3490,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         const bool dm_blk = kp_defines_method_p(tc, mid);
         tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
+        kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
         if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
@@ -3923,6 +3940,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const bool dm_blk = kp_defines_method_p(tc, mid);
         tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
+        kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
         if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
