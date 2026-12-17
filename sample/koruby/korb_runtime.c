@@ -2243,6 +2243,8 @@ static inline uint32_t korb_7bit_prefix(const unsigned char *const p, const uint
 /* The String's coderange, computed once and kept in capa_enc until a write drops it (CRuby's rb_enc_str_coderange).
  * An ASCII-incompatible encoding is not cached: its 7-bit bytes are not ASCII characters. */
 static uint32_t korb_utf8_count_cr(const char *b, uint32_t nbytes, uint32_t *cr);   /* fwd (builtins/string.c) */
+static const signed char (*korb_enc_trans_of(const struct korb_vm *vm, uint32_t enc))[256];   /* fwd (builtins/string.c) */
+static bool korb_enc_trans_valid(const signed char (*trans)[256], const unsigned char *restrict p, uint32_t n);   /* fwd (builtins/string.c) */
 static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) {
     KorbString *const s = VAL2STR(sv);
     const uint32_t known = KORB_STR_CR(s);
@@ -2254,7 +2256,12 @@ static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) 
     uint32_t cr = KORB_STR_CR_7BIT;
     if (a != s->len) {
         if (enc == KORB_ENC_UTF8) { (void)korb_utf8_count_cr((const char *)p + a, s->len - a, &cr); if (cr == KORB_STR_CR_7BIT) cr = KORB_STR_CR_VALID; }
-        else cr = korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a) ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+        else {   /* CRuby's byte structure where koruby has its table, as valid_encoding? and the regexp entry judge */
+            const signed char (*const tr)[256] = korb_enc_trans_of(vm, enc);
+            const bool ok = tr != NULL ? korb_enc_trans_valid(tr, p + a, s->len - a)
+                                       : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a);
+            cr = ok ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
+        }
     }
     KORB_STR_CR_SET(s, cr);
     return cr;

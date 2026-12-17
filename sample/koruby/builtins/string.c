@@ -358,12 +358,18 @@ static bool korb_enc_trans_valid(const signed char (*const trans)[256], const un
     }
     return true;
 }
+/* Broken by CRuby's byte structure `trans`.  Kept as the coderange: the regexp entry asks on every match. */
+static bool korb_str_trans_broken(const struct korb_vm *const vm, const korb_value sv, const signed char (*const trans)[256]) {
+    const uint32_t cr = korb_str_cr_scan(vm, sv);
+    if (cr != KORB_STR_CR_UNKNOWN) return cr == KORB_STR_CR_BROKEN;
+    const KorbString *const s = VAL2STR(sv);   /* ASCII-incompatible: not cached */
+    return !korb_enc_trans_valid(trans, (const unsigned char *)korb_str_ptr(s), s->len);
+}
 /* A multi-byte legacy encoding (EUC-JP, Shift_JIS, ...) whose bytes are broken: a regexp search raises on it. */
 static bool korb_str_mb_broken_p(const struct korb_vm *const vm, const korb_value sv) {
     if (LIKELY(KORB_STR_ENC(sv) < KORB_ENC_OTHER_MIN)) return false;
     const signed char (*const trans)[256] = korb_enc_trans_of(vm, KORB_STR_ENC(sv));
-    const KorbString *const s = VAL2STR(sv);
-    return trans != NULL && !korb_enc_trans_valid(trans, (const unsigned char *)korb_str_ptr(s), s->len);
+    return trans != NULL && korb_str_trans_broken(vm, sv, trans);
 }
 /* String#valid_encoding? — true for ASCII-8BIT/US-ASCII-tagged (every byte legal)
  * and for a well-formed sequence in the string's own encoding. */
@@ -379,8 +385,7 @@ static RESULT korb_m_str_valid_encoding(CTX *c, korb_value *slots, korb_ref self
     if (enc >= KORB_ENC_OTHER_MIN) {   /* "other": CRuby's byte structure, else the transcoder's tables */
         const KorbString *const s = VAL2STR(v);
         const signed char (*const trans)[256] = korb_enc_trans_of(c->vm, enc);
-        if (trans != NULL)
-            return RESULT_OK(korb_enc_trans_valid(trans, (const unsigned char *)korb_str_ptr(s), s->len) ? KORB_TRUE : KORB_FALSE);
+        if (trans != NULL) return RESULT_OK(korb_str_trans_broken(c->vm, v, trans) ? KORB_FALSE : KORB_TRUE);
         return RESULT_OK(korb_enc_bytes_valid(c->vm, enc, korb_str_ptr(s), s->len) ? KORB_TRUE : KORB_FALSE);
     }
     return RESULT_OK(korb_str_utf8_valid(VAL2STR(v)) ? KORB_TRUE : KORB_FALSE);
