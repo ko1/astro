@@ -75,6 +75,7 @@ struct kp_frame {
     int32_t  method_rest_slot;/* `def m(*rest)` → the rest param's local slot, for forwarding super (-1 = none) */
     int32_t  method_post_base;/* `def m(*rest, a, b)` → first post-param slot, for forwarding super (-1 = none) */
     uint32_t method_post_cnt; /* number of post params (params after *rest), for forwarding super */
+    int32_t *fwd_remap;       /* only with a `(b, c)` param: local to read for each positional (np) then post (pc) param when forwarding super (NULL = slot == index) */
     struct korb_kw_info *method_kw_info; /* `def m(k:, ...)` → keyword params, for forwarding super (NULL = none) */
     uint32_t max_ref_depth;   /* B3: deepest outer-scope depth this block's body reads (0=none) */
     /* B3: a closure normally captures only this frame's DECLARED locals (synth
@@ -709,6 +710,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->method_rest_slot = -1;
     f->method_post_base = -1;
     f->method_post_cnt = 0;
+    f->fwd_remap = NULL;
     f->method_kw_info = NULL;
     f->class_name_sym = 0;
     f->body_label = 0;
@@ -4458,6 +4460,40 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     }
     tc->frame->method_kw_info = kw_info;   /* for forwarding super (`super` re-passes the keyword args) */
 
+    /* A `(b, c)` parameter: the staged argument slot is overwritten by the unpacked
+     * locals, but a bare `super` forwards the ORIGINAL argument (CRuby keeps it in a
+     * hidden local).  Copy each one into a synth local at entry and point zsuper at it;
+     * the plain params' locals shifted too, so name them all.  Methods without a
+     * destructuring parameter keep fwd_remap NULL: their code does not change. */
+    uint32_t *destr_synth = NULL;          /* [i] for required, [req_cnt + i] for post: synth local or UINT32_MAX */
+    if (has_destructured || post_destructured) {
+        destr_synth = korb_node_unit_alloc(tc->na, sizeof(uint32_t) * (req_cnt + post_cnt));
+        int32_t *const remap = korb_node_unit_alloc(tc->na, sizeof(int32_t) * (params_cnt + post_cnt));
+        if (!destr_synth || !remap) abort();
+        for (uint32_t i = 0; i < params_cnt + post_cnt; i++) remap[i] = -1;
+        for (uint32_t i = 0; i < req_cnt + post_cnt; i++) destr_synth[i] = UINT32_MAX;
+        for (uint32_t i = 0; i < req_cnt; i++) {
+            const pm_node_t *const p = dn->parameters->requireds.nodes[i];
+            if (PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) {
+                destr_synth[i] = alloc_synth_local(tc);
+                remap[i] = (int32_t)destr_synth[i];
+            } else remap[i] = (int32_t)lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
+        }
+        for (uint32_t j = 0; j < opt_cnt; j++) {
+            const pm_optional_parameter_node_t *const op = (const pm_optional_parameter_node_t *)dn->parameters->optionals.nodes[j];
+            remap[req_cnt + j] = (int32_t)lvar_index(tc, (const pm_node_t *)op, op->name);
+        }
+        for (uint32_t i = 0; i < post_cnt; i++) {
+            const pm_node_t *const p = ps->posts.nodes[i];
+            if (PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) {
+                destr_synth[req_cnt + i] = alloc_synth_local(tc);
+                remap[params_cnt + i] = (int32_t)destr_synth[req_cnt + i];
+            } else remap[params_cnt + i] = (int32_t)lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
+        }
+        tc->frame->fwd_remap = remap;
+        tc->frame->cap_min = (uint32_t)tc->frame->locals->size + tc->frame->synth_cnt;   /* a block's zsuper reads the synth copies */
+    }
+
     NODE *body;
     if (blk_param_name && kp_blk_passthru(tc, dn->body, blk_param_name)) tc->frame->blk_fwd_name = blk_param_name;
     if (dn->body == NULL) {
@@ -4496,6 +4532,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
                 NODE *const un = massign_general(tc, &mt->lefts, mt->rest, &mt->rights, bake_lget(tc, i));
                 if (!un) { pop_frame(tc); return kp_unsupported(tc, p, "destructuring parameter"); }
                 body = ALLOC_node_seq(tc->na, un, body);
+                body = ALLOC_node_seq(tc->na, bake_lset(tc, destr_synth[i], bake_lget(tc, i)), body);   /* the original arg, for a bare super */
             } else {
                 const uint32_t L = lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
                 if (L != i) body = ALLOC_node_seq(tc->na, bake_lset(tc, L, bake_lget(tc, i)), body);
@@ -4521,6 +4558,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             NODE *const un = massign_general(tc, &mt->lefts, mt->rest, &mt->rights, bake_lget(tc, post_base + i));
             if (!un) { pop_frame(tc); return kp_unsupported(tc, p, "destructuring parameter"); }
             body = ALLOC_node_seq(tc->na, un, body);
+            body = ALLOC_node_seq(tc->na, bake_lset(tc, destr_synth[req_cnt + i], bake_lget(tc, post_base + i)), body);
         } else if (post_destructured) {
             const uint32_t L = lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
             if (L != post_base + i) body = ALLOC_node_seq(tc->na, bake_lset(tc, L, bake_lget(tc, post_base + i)), body);
@@ -5130,7 +5168,7 @@ build_fwd_kwargs(struct kp_ctx *tc, struct korb_kw_info *kw, uint32_t n, uint32_
  * np + (rest?1:0) + pc, indexing the segments in that order. */
 static NODE *
 build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_base, uint32_t pc,
-               struct korb_kw_info *kw, uint32_t total, uint32_t depth)
+               struct korb_kw_info *kw, uint32_t total, uint32_t depth, const int32_t *remap)
 {
     if (total == 0) return ALLOC_node_ary_new(tc->na, 0);
     const uint32_t bi = total - 1;                        /* build index of the last element */
@@ -5140,7 +5178,7 @@ build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_
     if (has_kw && bi == np + has_rest + pc) {             /* trailing kwargs hash element */
         NODE *acc, *kwh;
         WITH_CHAIN(tc, sc,                             /* _kw shares node_ary_push's layout */
-                   (acc = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth),
+                   (acc = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth, remap),
                     kwh = build_fwd_kwargs(tc, kw, kw->count, depth)));
         /* _kw: an EMPTY forwarded kwargs Hash is dropped, as at any other call
          * site — `def m(*, **); super; end` must reach a 0-arity parent. */
@@ -5150,8 +5188,12 @@ build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_
     if (bi < np)                          slot = (int32_t)bi;                          /* positional */
     else if (has_rest && bi == np)      { slot = rest_slot; is_rest = true; }          /* *rest (splat) */
     else                                  slot = (int32_t)(post_base + (bi - np - has_rest));  /* post */
+    if (remap && !is_rest) {              /* a `(b, c)` param moved the locals: read the original arg / the shifted local */
+        const int32_t r = remap[bi < np ? bi : np + (bi - np - has_rest)];
+        if (r >= 0) slot = r;
+    }
     NODE *acc, *elem;
-    WITH_CHAIN(tc, sc, (acc  = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth),
+    WITH_CHAIN(tc, sc, (acc  = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth, remap),
                         elem = bake_lget_at(tc, depth, slot)));
     return is_rest ? KP_LINK(tc, node_ary_concat, acc, elem, kp_flink_at(tc, kp_cur_line(tc), kind_node_ary_concat.slot_count)) : ALLOC_node_ary_push(tc->na, acc, elem);
 }
@@ -8327,7 +8369,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 /* `def m(a, ...)` keeps `a` as a named param, so the synth rest
                  * holds only what follows it: forward [a, ..., *rest]. */
                 const uint32_t lead = mf->method_params;
-                WITH_CHAIN(tc, 1, (farr = lead ? build_fwd_args(tc, lead, fslot, 0, 0, NULL, lead + 1, fdep)
+                WITH_CHAIN(tc, 1, (farr = lead ? build_fwd_args(tc, lead, fslot, 0, 0, NULL, lead + 1, fdep, mf->fwd_remap)
                                                : kp_fwd_args(tc, fdep, fslot)));
                 if (fn->block) {
                     NODE *bentry = kp_block_entry(tc, (const pm_node_t *)fn->block);
@@ -8352,7 +8394,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * post + keyword) and its incoming block: build [pos..., *rest, post...,
          * {kwargs}] via super_fwd. */
         const uint32_t total = np + (rest_slot >= 0 ? 1u : 0u) + pc + has_kw;
-        if (!fn->block && depth == 0 && rest_slot < 0 && pc == 0 && !has_kw &&
+        if (!fn->block && depth == 0 && rest_slot < 0 && pc == 0 && !has_kw && !mf->fwd_remap &&
             mf->method_mid != 0 && !mf->dm_body && mf == tc->frame) {   /* a plain `def` (a define_method body's params are not its first locals) */
             /* positional parameters only: copy them from the frame, no Array (node_super_fwd_lv) */
             tc->frame->uses_block = true;                 /* reserve the block trio, as emit_super_fwd */
@@ -8364,7 +8406,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return _l;
         }
         NODE *arr;
-        WITH_CHAIN(tc, 1, (arr = build_fwd_args(tc, np, rest_slot, pb, pc, kw, total, depth)));
+        WITH_CHAIN(tc, 1, (arr = build_fwd_args(tc, np, rest_slot, pb, pc, kw, total, depth, mf->fwd_remap)));
         if (fn->block) {                                  /* `super { ... }` — forwarded args + a literal block */
             NODE *bentry = kp_block_entry(tc, (const pm_node_t *)fn->block);
             if (!bentry) return kp_unsupported(tc, node, "super with a non-literal block");
