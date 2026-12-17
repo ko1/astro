@@ -306,8 +306,13 @@ korb_value korb_fstr_find(const struct korb_vm *const vm, const char *const byte
         if (s->len == len && KORB_STR_ENC(v) == enc && memcmp(korb_str_ptr(s), bytes, len) == 0) return v;
     }
 }
+/* A dead entry's value: a String that matches nothing (len is never equal), so korb_fstr_find walks past the index
+ * slots still naming it (tombstones) with its usual compare. */
+static const KorbString korb_fstr_dead = { .len = UINT32_MAX };
+#define KORB_FSTR_DEAD ((korb_value)(uintptr_t)&korb_fstr_dead)
 static void korb_fstr_index_put(struct korb_vm *const vm, const uint32_t i) {
-    if (vm->fstr_vals[i] == 0) return;   /* a free slot */
+    if (vm->fstr_vals[i] == KORB_FSTR_DEAD) return;   /* a free slot */
+    vm->fstr_idx_used++;
     const KorbString *const s = VAL2STR(vm->fstr_vals[i]);
     uint32_t slot = korb_fstr_hash(korb_str_ptr(s), s->len, KORB_STR_ENC(vm->fstr_vals[i])) & vm->fstr_idx_mask;
     while (vm->fstr_idx[slot] != 0) slot = (slot + 1) & vm->fstr_idx_mask;
@@ -376,12 +381,18 @@ bool korb_lit_maybe(const struct korb_vm *const vm, const char *const bytes, con
         if (vm->lit_hs[j] == h) return true;
     return false;
 }
+static void korb_fstr_reindex(struct korb_vm *const vm) {
+    memset(vm->fstr_idx, 0, sizeof(uint32_t) * ((size_t)vm->fstr_idx_mask + 1));
+    vm->fstr_idx_used = 0;
+    for (uint32_t i = 0; i < vm->fstr_cnt; i++) korb_fstr_index_put(vm, i);
+}
 /* Enter the frozen String v in the pool (no entry for its bytes yet). */
 static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
-    if (vm->fstr_nfree != 0) {                          /* a dead entry's slot: the index has room for it already */
+    if (vm->fstr_nfree != 0) {                          /* a dead entry's slot (its old index slot stays a tombstone) */
         const uint32_t i = vm->fstr_free[--vm->fstr_nfree];
         vm->fstr_vals[i] = v; vm->fstr_pin[i] = 0;
-        korb_fstr_index_put(vm, i);
+        if ((vm->fstr_idx_used + 1) * 4 > (vm->fstr_idx_mask + 1) * 3) korb_fstr_reindex(vm);   /* too many tombstones */
+        else korb_fstr_index_put(vm, i);
         return;
     }
     if (vm->fstr_cnt == vm->fstr_capa) {
@@ -398,6 +409,7 @@ static void korb_fstr_put(struct korb_vm *const vm, const korb_value v) {
         vm->fstr_idx = calloc(n, sizeof(uint32_t));
         if (!vm->fstr_idx) abort();
         vm->fstr_idx_mask = n - 1;
+        vm->fstr_idx_used = 0;
         for (uint32_t i = 0; i < vm->fstr_cnt; i++) korb_fstr_index_put(vm, i);
     } else {
         korb_fstr_index_put(vm, vm->fstr_cnt - 1);
@@ -431,23 +443,17 @@ uint32_t korb_fstr_slot(struct korb_vm *const vm, const korb_value v) {
 /* AROH_WEAK_WALK: an entry nobody names by slot goes when its String does; the others follow it. */
 static void korb_fstr_sweep(CTX *c) {
     struct korb_vm *const vm = c->vm;
-    bool died = false;
     for (uint32_t i = 0; i < vm->fstr_cnt; i++) {
-        if (vm->fstr_pin[i] || vm->fstr_vals[i] == 0) continue;
+        if (vm->fstr_pin[i] || vm->fstr_vals[i] == KORB_FSTR_DEAD) continue;
         void *const np = aro_gc_finalize_check(c, (void *)(uintptr_t)vm->fstr_vals[i]);
         if (np != NULL) { vm->fstr_vals[i] = (korb_value)(uintptr_t)np; continue; }
-        vm->fstr_vals[i] = 0;
+        vm->fstr_vals[i] = KORB_FSTR_DEAD;
         if (vm->fstr_nfree == vm->fstr_free_capa) {
             vm->fstr_free_capa = vm->fstr_free_capa ? vm->fstr_free_capa * 2 : 64;
             vm->fstr_free = realloc(vm->fstr_free, sizeof(uint32_t) * vm->fstr_free_capa);
             if (!vm->fstr_free) abort();
         }
         vm->fstr_free[vm->fstr_nfree++] = i;
-        died = true;
-    }
-    if (died) {                                         /* open addressing: no single delete */
-        memset(vm->fstr_idx, 0, sizeof(uint32_t) * ((size_t)vm->fstr_idx_mask + 1));
-        for (uint32_t i = 0; i < vm->fstr_cnt; i++) korb_fstr_index_put(vm, i);
     }
 }
 /* An interned (fstring) String — a pool entry: CRuby gives it no singleton class. */
