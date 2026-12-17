@@ -4237,6 +4237,16 @@ static RESULT korb_open_pre_opts_check(CTX *c, korb_value *slots, const korb_val
     if (has_flags) bin = false;                    /* flags: rebuilds fmode from the O_* bits alone: "wb" is no longer binmode (CRuby) */
     const int32_t bi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
     if (bi >= 0 && KORB_TRUTHY(korb_hash_pairs(oh)[2 * bi + 1])) bin = true;
+    const int32_t nli = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "newline", 7)));
+    if (nli >= 0) {                                /* the value is judged before the binmode conflict (CRuby: rb_econv_prepare_options first) */
+        const korb_value nv = korb_hash_pairs(oh)[2 * nli + 1];
+        if (nv != KORB_NIL) {
+            const char *const sn = SYMBOL_P(nv) ? korb_sym_name(c->vm, SYM2ID(nv)) : NULL;
+            if (sn == NULL) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected value for newline option");
+            if (strcmp(sn, "lf") != 0 && strcmp(sn, "crlf") != 0 && strcmp(sn, "cr") != 0 && strcmp(sn, "universal") != 0)
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unexpected value for newline option: %s", sn);
+        }
+    }
     if (bin) {
         static const char *const nk[] = { "newline", "universal_newline", "crlf_newline", "cr_newline" };
         for (size_t k = 0; k < 4; k++) {
@@ -4415,7 +4425,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
         if (UNLIKELY(fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))))
             CHECK(korb_open_pre_opts_check(c, slots, KORB_SLICE_GET(a, (uint32_t)fopts_idx), binary, has_flags));
-        if (UNLIKELY(have_modestr && (mode[0] == 'r' || plus) && !binary && c->vm->enc_internal == UINT32_MAX)) {
+        if (UNLIKELY(has_flags)) binary = false;       /* flags: rebuilds fmode from the O_* bits alone: the mode's "b" is gone (CRuby) */
+        if (UNLIKELY(have_modestr && (mode[0] == 'r' || plus) && !binary)) {
             /* "w+:UTF-16": a readable stream in an ASCII-incompatible encoding needs binmode — CRuby says so before the open truncates */
             const char *const col = strchr(modestr, ':');
             if (col != NULL && (strncasecmp(col + 1, "utf-16", 6) == 0 || strncasecmp(col + 1, "utf-32", 6) == 0)) {
@@ -4423,6 +4434,11 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 bool bad = e[0] == '\0' || e[0] == ':' || ((strncasecmp(e, "le", 2) == 0 || strncasecmp(e, "be", 2) == 0) && (e[2] == '\0' || e[2] == ':'));
                 const char *const c2 = strchr(col + 1, ':');
                 if (c2 != NULL && c2[1] != '\0' && c2[1] != '-') bad = false;   /* an internal encoding to convert to */
+                if (bad && c->vm->enc_internal != UINT32_MAX && c2 == NULL) {   /* Encoding.default_internal converts unless it is the external one */
+                    char en[40]; const size_t n = (size_t)(strchr(col + 1, ':') ? strchr(col + 1, ':') - (col + 1) : (long)strlen(col + 1));
+                    snprintf(en, sizeof en, "%.*s", (int)(n < sizeof en - 1 ? n : sizeof en - 1), col + 1);
+                    if (korb_enc_index_pub(c->vm, en) != c->vm->enc_internal) bad = false;
+                }
                 if (bad && fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))) {
                     const KorbHash *const oh = VAL2HASH(KORB_SLICE_GET(a, (uint32_t)fopts_idx));
                     const int32_t bi = korb_hash_find(oh, ID2SYM(korb_intern_lit(c->vm, "binmode", 7)));
@@ -4453,6 +4469,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (!anon)
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)),
                             KORB_SLICE_GET(a, 0)));   /* File#path / #to_path */
+    CHECK(korb_io_capture_default_internal(c, slots + 1, io));   /* before any prelude check below resolves the pair */
     if (have_modestr) {                                  /* the prelude parses the encoding suffix back off this */
         slots[1] = UNWRAP(korb_str_new(c, slots + 1, modestr, (uint32_t)strlen(modestr)));
         CHECK(korb_ivar_set(c, slots + 2, io, ID2SYM(korb_intern_lit(c->vm, "@__io_modestr", 13)), slots[1]));
@@ -4470,7 +4487,6 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
             }
         }
     }
-    CHECK(korb_io_capture_default_internal(c, slots + 1, io));
     if (fopts_idx >= 0) {                                /* encoding: / autoclose: → the prelude */
         slots[1] = KORB_REF_GET(io);
         slots[2] = KORB_SLICE_GET(a, (uint32_t)fopts_idx);   /* re-read: the slice is rooted, the C local was not */
