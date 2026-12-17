@@ -34,7 +34,7 @@ typedef struct koruby_re_match {
 typedef struct { char *pat; size_t len; unsigned flags, sch; astrogre_pattern *p; unsigned gen; char *warn; } kre_cache_ent;   /* warn: the compile's Onigmo warning (NULL: none) */   /* gen: bumped whenever the slot's pattern changes (a handle = slot + gen) */
 static kre_cache_ent g_cache[KRE_CACHE_SLOTS];
 
-/* sch: the scheme the pattern and subject are read in (naraku's nk_scheme_t), KRE_SCH_FLAGS = from flags (UTF-8 / binary) */
+/* sch: the encoding the pattern and subject are read in (an index of kre_encs), KRE_SCH_FLAGS = from flags (UTF-8 / binary) */
 #define KRE_SCH_FLAGS (~0u)
 static uint64_t kre_hash(const char *b, size_t n, unsigned flags, unsigned sch) {
     uint64_t h = 1469598103934665603ULL ^ ((uint64_t)flags << 1) ^ ((uint64_t)sch << 40);
@@ -49,10 +49,18 @@ static uint64_t kre_hash(const char *b, size_t n, unsigned flags, unsigned sch) 
 #define KRE_MEMO_SLOTS 64
 static struct { const char *pat; size_t len; unsigned flags, sch, slot; } g_memo[KRE_MEMO_SLOTS];
 
-/* Patterns the scheme cannot compile yet (astrogre: NotImplementedError — \w, /i, ...), so a scanning loop does not
+/* Patterns the scheme cannot compile yet (astrogre: NotImplementedError — look-behind, \X, ...), so a scanning loop does not
  * re-parse them per match.  A hash hit only sends the caller back to transcoding, which is always right. */
 #define KRE_UNSUP_SLOTS 256
 static struct { uint64_t h; size_t len; unsigned flags, sch; } g_unsup[KRE_UNSUP_SLOTS];
+
+/* The encodings astrogre matches in their own bytes: naraku's scheme for the characters, astrogre's tables for \w, \p{},
+ * /i (Shift_JIS and Windows-31J share the scheme, not \p{Han}).  Only encodings whose character boundaries agree with
+ * koruby's enc_trans.h (tools/cmp_enc_trans_naraku.c: 0 differences) and that astrogre's tests/mb_test.rb covers. */
+static const struct { const char *name; nk_scheme_t sch; agre_mbenc_t mbenc; } kre_encs[] = {
+    { "Shift_JIS", NK_SCHEME_SHIFT_JIS, AGRE_MBENC_SHIFT_JIS }, { "Windows-31J", NK_SCHEME_SHIFT_JIS, AGRE_MBENC_WINDOWS_31J },
+    { "EUC-JP", NK_SCHEME_EUC_JP, AGRE_MBENC_EUC_JP },
+};
 
 /* Compile `pat`/`flags` (or return the cached entry).  NULL on compile error. */
 static kre_cache_ent *kre_get_ent_sch(const char *pat, size_t patlen, unsigned flags, unsigned sch) {
@@ -81,7 +89,7 @@ static kre_cache_ent *kre_get_ent_sch(const char *pat, size_t patlen, unsigned f
     if (sch != KRE_SCH_FLAGS && g_unsup[ui].h == h && g_unsup[ui].len == patlen && g_unsup[ui].flags == flags && g_unsup[ui].sch == sch)
         return NULL;
     astrogre_pattern *np = sch == KRE_SCH_FLAGS ? astrogre_parse(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT)
-                                                : astrogre_parse_scheme(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT, sch);
+                                                : astrogre_parse_enc(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT, kre_encs[sch].sch, kre_encs[sch].mbenc);
     if (np == NULL) {
         if (sch != KRE_SCH_FLAGS) { g_unsup[ui].h = h; g_unsup[ui].len = patlen; g_unsup[ui].flags = flags; g_unsup[ui].sch = sch; }
         return NULL;
@@ -159,16 +167,12 @@ int koruby_re_exec(const char *pat, size_t patlen, unsigned flags,
     return kre_run(p, str, slen, start, out, 0);
 }
 
-/* koruby's encoding (by name) → the scheme astrogre matches it in without transcoding; -1: none (koruby transcodes
- * to UTF-8).  Only encodings whose character boundaries agree with koruby's enc_trans.h
- * (tools/cmp_enc_trans_naraku.c: 0 differences) and that tests/mb_test.rb covers. */
+/* koruby's encoding (by name) → what astrogre matches it in without transcoding (an index of kre_encs); -1: none
+ * (koruby transcodes to UTF-8). */
 __attribute__((visibility("default")))
 int koruby_re_scheme_of(const char *encname) {
-    static const struct { const char *name; nk_scheme_t sch; } tab[] = {
-        { "Shift_JIS", NK_SCHEME_SHIFT_JIS }, { "Windows-31J", NK_SCHEME_SHIFT_JIS }, { "EUC-JP", NK_SCHEME_EUC_JP },
-    };
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
-        if (strcmp(encname, tab[i].name) == 0) return (int)tab[i].sch;
+    for (size_t i = 0; i < sizeof kre_encs / sizeof kre_encs[0]; i++)
+        if (strcmp(encname, kre_encs[i].name) == 0) return (int)i;
     return -1;
 }
 
@@ -178,6 +182,7 @@ int koruby_re_scheme_of(const char *encname) {
 __attribute__((visibility("default")))
 int koruby_re_exec_sch(const char *pat, size_t patlen, unsigned flags, unsigned sch,
                        const char *str, size_t slen, size_t start, koruby_re_match *out) {
+    if (sch >= sizeof kre_encs / sizeof kre_encs[0]) return -6;
     const kre_cache_ent *const e = kre_get_ent_sch(pat, patlen, flags, sch);
     if (e == NULL) return -6;
     start = astrogre_pattern_char_ceil(e->p, str, slen, start);   /* inside a character (rindex retries at +1): from the next one, as the transcoding path did */
