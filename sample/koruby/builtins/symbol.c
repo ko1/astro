@@ -534,6 +534,8 @@ static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_send_impl(c, slots + 2 + argc, korb_intern_lit(c->vm, "method_missing", 14), 0, argc + 1, block, def_env, cself);
     }
     if (UNLIKELY(m->default_new)) {
+        if (m->from_super && m->recv == korb_builtin_class_obj(c->vm, KORB_C_CLASS))   /* Class.method(:new).super_method: Class has no allocator (CRuby) */
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for Class");
         /* `Foo.method(:new)` captured the default allocator; a `def self.new`
          * added afterwards must not swallow the call (rspec-support does
          * exactly this and recursed forever).  Same one-shot marker the `super`
@@ -1347,7 +1349,8 @@ static bool korb_core_new_exact_p(struct korb_vm *const vm, const korb_value k) 
 static korb_value korb_core_new_owner(struct korb_vm *const vm, const korb_value recv) {
     if (!KORB_CLASS_P(recv) || VAL2CLASS(recv)->is_singleton || VAL2CLASS(recv)->is_module) return KORB_NIL;
     for (korb_value k = recv; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
-        if (korb_class_has_ancestor(k, korb_const_get(vm, korb_intern_lit(vm, "Struct", 6))) && k != korb_const_get(vm, korb_intern_lit(vm, "Struct", 6)) &&
+        const korb_value stc = korb_const_get(vm, korb_intern_lit(vm, "Struct", 6)), dtc = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
+        if (((korb_class_has_ancestor(k, stc) && k != stc) || (KORB_CLASS_P(dtc) && korb_class_has_ancestor(k, dtc) && k != dtc)) &&
             korb_class_own_method(KORB_CLASS_P(korb_own_singleton_class(vm, k)) ? korb_own_singleton_class(vm, k) : k, korb_intern_lit(vm, "members", 7)) != NULL)   /* Struct.new(...) makes a class with its own `new` */
             return korb_own_singleton_class(vm, k);
         if (!korb_core_new_exact_p(vm, k)) continue;
@@ -1368,6 +1371,8 @@ static korb_value korb_default_new_super_owner(struct korb_vm *const vm, const K
     const korb_value cur = korb_default_new_owner(vm, m), cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
     if (cur == cls || !KORB_CLASS_P(cur)) return KORB_NIL;
     const korb_value at = korb_singleton_attached_vm(vm, cur);
+    { const korb_value dtc = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));   /* a Data.define class's `new` has no super in CRuby */
+      if (KORB_CLASS_P(dtc) && KORB_CLASS_P(at) && at != dtc && korb_class_has_ancestor(at, dtc)) return KORB_NIL; }
     const korb_value nx = KORB_CLASS_P(at) ? korb_core_new_owner(vm, VAL2CLASS(at)->superclass) : KORB_NIL;
     return KORB_CLASS_P(nx) ? nx : cls;
 }
@@ -1381,6 +1386,15 @@ static RESULT korb_new_super_make(CTX *const c, korb_value *const slots, const k
     nm->entry = NULL; nm->default_new = 1; nm->from_super = 1;
     ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->owner, slots[0]);
     return r;
+}
+/* koruby gives File its own singleton `new` (File.new = open); CRuby has only IO's, so File.new's owner is #<Class:IO> and
+ * its super is Class#new.  Returns that IO singleton when `def` is File's singleton and `mid` is new, else nil. */
+static korb_value korb_file_new_owner(struct korb_vm *const vm, const korb_value def, const struct korb_method *const km, const uint32_t mid) {
+    if (mid != vm->mid_new || km == NULL || km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM || !KORB_CLASS_P(def) || !VAL2CLASS(def)->is_singleton) return KORB_NIL;
+    const korb_value at = korb_singleton_attached_vm(vm, def), file = korb_const_get(vm, korb_intern_lit(vm, "File", 4));
+    if (at != file || !KORB_CLASS_P(at)) return KORB_NIL;
+    const korb_value io = korb_const_get(vm, korb_intern_lit(vm, "IO", 2));
+    return KORB_CLASS_P(io) ? korb_own_singleton_class(vm, io) : KORB_NIL;
 }
 /* CRuby defines Class.allocate on #<Class:Class> (every other class gets Class#allocate), else nil */
 static korb_value korb_class_allocate_owner(struct korb_vm *const vm, const KorbMethod *const m) {
@@ -1406,7 +1420,11 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m);
 static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots; (void)a;
     const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
-    const korb_value o = korb_meth_owner_raw(c, m);
+    korb_value o = korb_meth_owner_raw(c, m);
+    if (m->mid == c->vm->mid_new && !m->default_new && KORB_CLASS_P(o) && VAL2CLASS(o)->is_singleton) {   /* File's own `new`: CRuby's is IO's */
+        const korb_value fo = korb_file_new_owner(c->vm, o, korb_class_own_method(o, m->mid), m->mid);
+        if (fo != KORB_NIL) return RESULT_OK(fo);
+    }
     const korb_value ro = korb_reflect_owner(c, o, m->mid);
     if (ro != KORB_NIL) return RESULT_OK(ro);
     if (m->from_super) return RESULT_OK(o);                         /* super_method states its (possibly virtual) owner itself */
@@ -1426,7 +1444,7 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     const korb_value klass = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
     korb_value def = KORB_NIL;
     const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, m->mid, &def) : NULL;
-    if (km != NULL && KORB_CLASS_P(def)) return def;
+    if (km != NULL && KORB_CLASS_P(def)) { const korb_value fo = korb_file_new_owner(c->vm, def, km, m->mid); return fo != KORB_NIL ? fo : def; }
     if (km && km->owner != KORB_NIL) return km->owner;   /* defining class/module */
     if (km == NULL && korb_universal_send_p(c->vm, m->mid)) {   /* no table entry: CRuby owns send / public_send in Kernel, __send__ in BasicObject */
         const korb_value own = korb_const_get(c->vm, m->mid == c->vm->mid___send__ ? korb_intern_lit(c->vm, "BasicObject", 11) : korb_intern_lit(c->vm, "Kernel", 6));
@@ -1492,6 +1510,8 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     (void)a;
     const KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     const struct korb_method *const km = korb_meth_resolve(c, m);
+    if (km != NULL && korb_file_new_owner(c->vm, km->owner, km, m->mid) != KORB_NIL)   /* File.new -> Class#new (CRuby has no File-level new) */
+        return korb_new_super_make(c, slots, korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->unbound ? m->recv : korb_dispatch_class(c, m->recv), m->recv, m->unbound, m->mid);
     if (m->default_new) {                                           /* the allocator: Struct.new's class / core `new` -> Class#new -> none */
         const korb_value so = korb_default_new_super_owner(c->vm, m);
         if (!KORB_CLASS_P(so)) return RESULT_OK(KORB_NIL);
@@ -1906,6 +1926,8 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
         return korb_raise_bind_mismatch(c, slots);
     }
     if (UNLIKELY(VAL2METH(KORB_REF_GET(self))->default_new)) {   /* Class#new rebound: run the allocator */
+        if (KORB_SLICE_GET(a, 0) == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && korb_default_new_owner(c->vm, VAL2METH(KORB_REF_GET(self))) == korb_builtin_class_obj(c->vm, KORB_C_CLASS))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for Class");   /* Class has no allocator (CRuby) */
         slots[0] = KORB_SLICE_GET(a, 0);
         for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
         c->vm->super_new_skip = korb_dispatch_class(c, slots[0]);

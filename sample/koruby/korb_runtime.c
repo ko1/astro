@@ -6295,10 +6295,10 @@ static RESULT korb_struct_define(CTX *c, korb_value *slots, korb_slice a, NODE *
      * interned above → no GC in def_cfn). */
     slots[2] = KORB_REF_GET(cls);                            /* root class across singleton alloc */
     slots[3] = UNWRAP(korb_obj_singleton(c, slots + 4, slots[2]));
-    korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
-    korb_class_def_cfn(c, slots[3], "keyword_init?", korb_m_struct_keyword_init_p, 0);
-    if (kwinit == 1) korb_class_def_cfn(c, slots[3], "inspect", korb_m_struct_s_inspect, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* Rec[...] == Rec.new(...) */
+    korb_class_def_cfn(c, slots[3], "keyword_init?", korb_m_struct_keyword_init_p, 0);
+    korb_class_def_cfn(c, slots[3], "inspect", korb_m_struct_s_inspect, 0);   /* CRuby always defines it (the suffix only when keyword_init: true) */
+    korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     CHECK(korb_fire_inherited(c, slots + 2, cls));   /* rb_class_inherited: after the members (4.1 keeps them in the class), before the block */
     if (block != NULL) {                                      /* Struct.new(...) do ... end → class-body methods */
         slots[2] = KORB_REF_GET(cls);                       /* root the class as the block's self/cref */
@@ -6573,8 +6573,9 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
      * korb_def_data_common) so an `include`d module can override them */
     slots[2] = KORB_REF_GET(cls);                            /* root across singleton alloc */
     slots[3] = UNWRAP(korb_obj_singleton(c, slots + 4, slots[2]));
-    korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     korb_class_def_cfn_blk(c, slots[3], "[]", korb_m_class_new_bracket, -1);   /* D[...] == D.new(...) */
+    korb_class_def_cfn(c, slots[3], "inspect", korb_m_struct_s_inspect, 0);   /* CRuby defines it on each Data class too */
+    korb_class_def_cfn(c, slots[3], "members", korb_m_struct_class_members, 0);
     korb_class_undef_slot(vm, VAL2CLASS(slots[3]), slots[3], korb_intern_lit(vm, "define", 6));   /* a defined class cannot define (CRuby) */
     CHECK(korb_fire_inherited(c, slots + 2, cls));   /* rb_class_inherited: after the members, before the block */
     if (block != NULL) {                                      /* Data.define(...) do ... end → class-body methods */
@@ -12705,11 +12706,20 @@ static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value o
 /* The value's OWN singleton class, if one has been materialized (nil otherwise).
  * A builtin's klass word may also hold a plain subclass, so the is_singleton check is what makes this "own
  * singleton" and not "dispatch class". */
+static bool korb_module_bare_singleton_p(const struct korb_vm *vm, korb_value sc);   /* fwd */
 static korb_value korb_own_singleton_class(const struct korb_vm *vm, korb_value v) {
     if (!AROH_IS_GC_OBJECT(v) || !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))
         return KORB_NIL;
     const korb_value ov = korb_klass_override_get(vm, v);
     return (KORB_CLASS_P(ov) && VAL2CLASS(ov)->is_singleton) ? ov : KORB_NIL;
+}
+/* A module's singleton (nil: none yet) that holds no method and no extended module: CRuby has no metaclass for such a module. */
+static bool korb_module_bare_singleton_p(const struct korb_vm *vm, const korb_value sc) {
+    if (!KORB_CLASS_P(sc)) return true;
+    if (VAL2CLASS(sc)->method_cnt != 0) return false;
+    KORB_MRO_BUF(mro);
+    const int n = korb_linearize_mro(sc, mro, KORB_MRO_MAX);
+    return n >= 2 && mro[1] == korb_const_get(vm, korb_intern_lit(vm, "Module", 6));
 }
 /* The innermost Module.nesting level of an instance_eval(String): the receiver's singleton class (a class's always; an
  * object's only if it has one already, CRuby does not make one for it), else its class. */
@@ -22484,6 +22494,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             def_cls = km->owner;                                  /* a visibility copy (`private :foo` in a subclass) shows the original's */
         else if (km != NULL && km->orig_mid && km->orig_mid != km->mid && KORB_CLASS_P(km->super_owner))
             def_cls = km->super_owner;                            /* an alias: where the aliased body was defined */
+        if (m->mid == c->vm->mid_new) { const korb_value fo = korb_file_new_owner(c->vm, def_cls, km, m->mid); if (fo != KORB_NIL) def_cls = fo; }   /* File.new: IO's */
         if (m->default_new) { km = NULL; def_cls = korb_default_new_owner(c->vm, m); }   /* Class#new, or the core class's singleton `new` */
         else { const korb_value ao = korb_class_allocate_owner(c->vm, m); if (KORB_CLASS_P(ao)) def_cls = ao; }   /* Class.allocate */
         if (m->from_super && m->entry != NULL && KORB_CLASS_P(m->owner) && m->owner != m->entry->owner &&
@@ -22523,7 +22534,11 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             korb_value mk = KORB_NIL;
             if (KORB_CLASS_P(m->recv)) {
                 mk = korb_own_singleton_class(c->vm, m->recv);    /* nil when not materialized yet */
-                if (KORB_CLASS_P(mk)) korb_fprint_class_tostr(c, fp, mk);
+                if (VAL2CLASS(m->recv)->is_module && korb_module_bare_singleton_p(c->vm, mk)) {   /* CRuby makes a module's metaclass only for a singleton def / extend: else CLASS_OF is Module */
+                    mk = korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6));
+                    korb_fprint_class_tostr(c, fp, mk);
+                }
+                else if (KORB_CLASS_P(mk)) korb_fprint_class_tostr(c, fp, mk);
                 else { fputs("#<Class:", fp); korb_fprint_class_tostr(c, fp, m->recv); fputc('>', fp); }
             } else {
                 mk = korb_class_obj_of(c, m->recv);
