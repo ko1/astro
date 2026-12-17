@@ -1317,6 +1317,7 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
       korb_io_set_nonblock(rd); korb_io_set_nonblock(wr); }
     /* the encoding arguments (and any options Hash) apply to the read end */
     CHECK(korb_io_capture_default_internal(c, slots + 3, KORB_REF_AT(&slots[1])));
+    CHECK(korb_io_capture_default_internal(c, slots + 3, KORB_REF_AT(&slots[2])));   /* the write end gets the same pair (a BINARY String then needs converting, CRuby) */
     {
         const uint32_t an = KORB_SLICE_LEN(a);
         uint32_t pos = an;                                /* positional encoding args */
@@ -1431,13 +1432,14 @@ static RESULT korb_m_file_initialize(CTX *c, korb_value *slots, korb_ref self, k
 
 /* An ASCII-8BIT String on its way into a transcoding stream: CRuby routes every
  * conversion through UTF-8, where a byte above 0x7F is undefined. */
-static RESULT korb_io_check_ascii_only(CTX *c, korb_value *slots, korb_value v) {
+static RESULT korb_io_check_ascii_only(CTX *c, korb_value *slots, korb_value v, const char *const wenc) {
     const KorbString *const s = VAL2STR(v);
     const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
     for (uint32_t k = 0; k < s->len; k++) {
         if (p[k] < 0x80) continue;
-        char em[64];
-        snprintf(em, sizeof em, "\"\\x%02X\" from ASCII-8BIT to UTF-8", p[k]);
+        char em[160];
+        if (strcasecmp(wenc, "UTF-8") == 0) snprintf(em, sizeof em, "\"\\x%02X\" from ASCII-8BIT to UTF-8", p[k]);
+        else snprintf(em, sizeof em, "\"\\x%02X\" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to %s", p[k], wenc);   /* the pivot leg fails */
         return korb_raise_nested(c, slots, "Encoding", "UndefinedConversionError", em);
     }
     return RESULT_OK(KORB_NIL);
@@ -1535,7 +1537,7 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
             const uint32_t se = KORB_STR_ENC(v);
             /* CRuby pivots every conversion through UTF-8, and an ASCII-8BIT
              * byte above 0x7F has no meaning there — hence the raise. */
-            if (se == KORB_ENC_BINARY) CHECK(korb_io_check_ascii_only(c, slots + 1, v));
+            if (se == KORB_ENC_BINARY) CHECK(korb_io_check_ascii_only(c, slots + 1, v, wenc));
             if (stateful || strcasecmp(korb_enc_name_of(c->vm, se), wenc) != 0) {
                 slots[1] = v; bool ok = false;
                 const bool ecopts = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__ecopts", 9))) != KORB_NIL;
