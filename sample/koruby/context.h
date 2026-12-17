@@ -1548,6 +1548,8 @@ typedef struct { const char *(*fn)(const char *, size_t, unsigned, int, int *, u
 typedef struct { int (*fn)(const char *, size_t, unsigned, const char *, size_t, int *, int); } korb_re_name_groups_fn_t;
 typedef struct { void (*fn)(const void *); } korb_nogc_re_floor;
 typedef struct { void (*fn)(double); } korb_nogc_re_timeout;
+typedef struct { int (*fn)(const char *, size_t, unsigned, unsigned, const char *, size_t, size_t, struct korb_re_match *); } korb_re_exec_sch_fn_t;
+typedef struct { int (*fn)(const char *); } korb_nogc_re_scheme_of;
 /* node.def operand types handled by type (koruby_gen.rb OPERAND_TYPES); korb_lit is korb_lit_slot_t below */
 typedef uint32_t korb_id;               /* an interned symbol ID */
 typedef uint32_t korb_line;             /* a source line, for diagnostics only (korb_flink is the frame link word) */
@@ -2210,6 +2212,11 @@ struct korb_vm {
     struct Node *send_entries[2][8]; /* node_selfsend_entry for a bare `send` / `__send__` of argc arguments, made at the first fill */
     struct Node *new_entries[8];     /* EXPERIMENT NEWFAST: node_new_entry for `Klass.new` of argc arguments, made at the first fill */
     uint64_t cfn_checked;   /* a KORUBY_CFN_CHECK build: ckey hits whose function was compared with the site's cfn */
+    /* the regexp bridge's own-bytes path (koruby_re_exec_sch): an ASCII-compatible multibyte encoding astrogre reads
+     * without transcoding to UTF-8.  re_enc_sch[enc]: 0 not asked yet, scheme + 1, or -1 none.  Last so no offset moves. */
+    korb_re_exec_sch_fn_t re_exec_sch_fn;
+    korb_nogc_re_scheme_of re_scheme_of_fn;
+    int8_t re_enc_sch[KORB_STR_ENC_MAX];
 };
 #define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */

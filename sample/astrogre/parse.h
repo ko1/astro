@@ -144,6 +144,7 @@ agre_scheme_t astrogre_flags_scheme(uint32_t flags);
 bool astrogre_last_error_unsupported(void);
 /* Where to try next after an empty match at `pos` (one character of the pattern's scheme). */
 size_t astrogre_pattern_next_pos(const astrogre_pattern *p, const char *str, size_t len, size_t pos);
+size_t astrogre_pattern_char_ceil(const astrogre_pattern *p, const char *str, size_t len, size_t pos);
 /* Why the last astrogre_parse returned NULL (NULL if none).  astrogre_parse does
  * not print: the caller decides (are prints it; koruby raises RegexpError). */
 const char *astrogre_last_error(void);

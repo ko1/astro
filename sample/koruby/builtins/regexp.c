@@ -708,6 +708,16 @@ static inline uint32_t korb_re_char_len(const struct korb_vm *const vm, const ui
     }
     return unit;
 }
+/* The scheme astrogre reads `enc` in without transcoding (koruby_re_scheme_of: the one table, in the bridge), -1 none. */
+static int korb_re_enc_scheme(struct korb_vm *const vm, const uint32_t enc) {
+    if (enc >= KORB_STR_ENC_MAX || vm->re_exec_sch_fn.fn == NULL || vm->re_scheme_of_fn.fn == NULL) return -1;
+    if (vm->re_enc_sch[enc] == 0) {
+        const char *const tc = getenv("KORUBY_RE_TRANSCODE");   /* EXPERIMENT RESCH: 1 = transcode as before (A/B) */
+        const int s = tc && *tc == '1' ? -1 : vm->re_scheme_of_fn.fn(korb_enc_name_of(vm, enc));
+        vm->re_enc_sch[enc] = (int8_t)(s >= 0 && s < 127 ? s + 1 : -1);
+    }
+    return vm->re_enc_sch[enc] > 0 ? vm->re_enc_sch[enc] - 1 : -1;
+}
 /* The engine's return codes, plus -3 = malformed subject, -4 = malformed pattern.  m may be NULL. */
 static __attribute__((noinline, cold)) int
 korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const korb_value re,
@@ -716,6 +726,14 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
 {
     if (startb > slen) { if (m) m->matched = 0; return 0; }
     const KorbString *const pat = VAL2STR(VAL2RE(re)->source);
+    if (unit == 1) {                                     /* Shift_JIS / EUC-JP: matched in their own bytes, no transcoding */
+        const int sch = korb_re_enc_scheme(vm, senc);
+        if (sch >= 0) {
+            const int rc = vm->re_exec_sch_fn.fn(korb_str_ptr(pat), pat->len, VAL2RE(re)->flags & ~(KORB_RE_DERIVED | 128u),
+                                                 (unsigned)sch, sb, slen, startb, m);
+            if (rc != -6) return rc;                     /* -6: a feature the scheme lacks yet (\w, /i, ...): transcode below */
+        }
+    }
     korb_re_wide_buf pw;
     if (unit == 1 && korb_str_bytes_ascii((korb_value)(uintptr_t)pat)) {
         pw.u8 = malloc(pat->len ? pat->len : 1); pw.len = pat->len;

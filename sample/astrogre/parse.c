@@ -3643,6 +3643,17 @@ astrogre_pattern_next_pos(const astrogre_pattern *const p, const char *const str
     return pos + agre_sch_adv(p->scheme, (const uint8_t *)str + pos, len - pos);
 }
 
+/* `pos` if a character of the pattern's scheme starts there, else where the next one starts (a host that steps
+ * a search start by one byte, as rindex does, lands inside a Shift_JIS character). */
+size_t
+astrogre_pattern_char_ceil(const astrogre_pattern *const p, const char *const str, const size_t len, const size_t pos)
+{
+    if (pos == 0 || pos >= len || p->encoding != AGRE_ENC_MB || agre_sch_self_sync(p->scheme)) return pos;
+    const uint8_t *const u = (const uint8_t *)str;
+    const size_t h = nk_scheme_char_head_inline((nk_scheme_t)p->scheme, u, len, pos);
+    return h == pos ? pos : h + agre_sch_adv(p->scheme, u + h, len - h);
+}
+
 agre_scheme_t
 astrogre_flags_scheme(const uint32_t flags)
 {
