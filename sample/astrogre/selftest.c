@@ -292,10 +292,13 @@ astrogre_run_self_tests(void)
     expect_match_sch("[^a]+", 0, NK_SCHEME_SHIFT_JIS, "a\x83\x41\x83\x43" "b", 1, 6);
     expect_match_sch("\\\\", 0, NK_SCHEME_SHIFT_JIS, "\x83\x5c", -1, -1);           /* ソ ends in 0x5C */
     expect_match_sch(".+", 0, NK_SCHEME_EUC_JP, "\x8f\xb0\xa1" "a\n", 0, 4);    /* JIS X 0212: 3 bytes */
+    expect_match_sch("\\w+", 0, NK_SCHEME_SHIFT_JIS, "\x83\x41" "ab", 2, 4);         /* \w is ASCII */
+    expect_match_sch("\\bA", 0, NK_SCHEME_SHIFT_JIS, "\x83\x40" "A", -1, -1);       /* ァ (83 40 '@') is a word character */
+    expect_match_sch("\\p{Han}", 0, NK_SCHEME_EUC_JP, "a\x8f\xb0\xa1", 1, 4);
     {
-        const char *const pat = "\\w";
+        const char *const pat = "(?<=a)b";
         if (astrogre_parse_scheme(pat, strlen(pat), 0, NK_SCHEME_SHIFT_JIS) == NULL && astrogre_last_error_unsupported()) test_pass++;
-        else { test_fail++; fprintf(stderr, "FAIL: \\w in Shift_JIS should be unsupported\n"); }
+        else { test_fail++; fprintf(stderr, "FAIL: look-behind in Shift_JIS should be unsupported\n"); }
     }
 
     printf("\n%d passed, %d failed\n", test_pass, test_fail);

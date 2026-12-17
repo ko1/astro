@@ -708,7 +708,7 @@ static inline uint32_t korb_re_char_len(const struct korb_vm *const vm, const ui
     }
     return unit;
 }
-/* The scheme astrogre reads `enc` in without transcoding (koruby_re_scheme_of: the one table, in the bridge), -1 none. */
+/* What astrogre reads `enc` in without transcoding (koruby_re_scheme_of: the one table, in the bridge), -1 none. */
 static int korb_re_enc_scheme(struct korb_vm *const vm, const uint32_t enc) {
     if (enc >= KORB_STR_ENC_MAX || vm->re_exec_sch_fn.fn == NULL || vm->re_scheme_of_fn.fn == NULL) return -1;
     if (vm->re_enc_sch[enc] == 0) {
@@ -731,7 +731,7 @@ korb_re_exec_wide(struct korb_vm *const vm, const korb_re_exec_fn_t fn, const ko
         if (sch >= 0) {
             const int rc = vm->re_exec_sch_fn.fn(korb_str_ptr(pat), pat->len, VAL2RE(re)->flags & ~(KORB_RE_DERIVED | 128u),
                                                  (unsigned)sch, sb, slen, startb, m);
-            if (rc != -6) return rc;                     /* -6: a feature the scheme lacks yet (\w, /i, ...): transcode below */
+            if (rc != -6) return rc;                     /* -6: a feature the scheme lacks yet (look-behind, \X, ...): transcode below */
         }
     }
     korb_re_wide_buf pw;

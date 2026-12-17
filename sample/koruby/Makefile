@@ -27,7 +27,7 @@ $(ASTROGRE)/libastrogre.so: $(ASTROGRE)/parse.c $(ASTROGRE)/node.c $(ASTROGRE)/m
                             $(ASTROGRE)/backend_astrogre.c $(ASTROGRE)/aho_corasick.c $(ASTROGRE)/node.def \
                             $(ASTROGRE)/unicode_prop.c $(ASTROGRE)/unicode_tables.c \
                             $(ASTROGRE)/unicode_prop.h $(ASTROGRE)/unicode_gcb.h \
-                            $(ASTROGRE)/unicode_grapheme.h $(ASTROGRE)/agre_scheme.h \
+                            $(ASTROGRE)/unicode_grapheme.h $(ASTROGRE)/agre_scheme.h $(ASTROGRE)/agre_mbctype.h \
                             $(NARAKU_SRCS) $(NARAKU_HDRS)
 	$(MAKE) -C $(ASTROGRE) lib
 koruby_regex.so: regex_bridge.c $(ASTROGRE)/libastrogre.so

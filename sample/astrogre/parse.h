@@ -138,6 +138,11 @@ astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags
  * prism's /e /s bits (64, 256) do not select a scheme (koruby passes them with a transcoded pattern). */
 astrogre_pattern *astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, agre_scheme_t scheme);
 astrogre_pattern *astrogre_parse_fixed_scheme(const char *bytes, size_t len, uint32_t flags, agre_scheme_t scheme);
+/* The tables (agre_mbctype.h) a multibyte scheme reads \w, \b, POSIX brackets, \p{...} and /i from: Shift_JIS and
+ * Windows-31J share a scheme but not \p{Han}.  NONE: those go the caller's other way (astrogre_last_error_unsupported). */
+typedef enum { AGRE_MBENC_NONE = -1, AGRE_MBENC_SHIFT_JIS, AGRE_MBENC_WINDOWS_31J, AGRE_MBENC_EUC_JP, AGRE_MBENC_N } agre_mbenc_t;
+/* astrogre_parse_scheme with the tables; astrogre_parse_scheme takes Shift_JIS's for NK_SCHEME_SHIFT_JIS, EUC-JP's for NK_SCHEME_EUC_JP. */
+astrogre_pattern *astrogre_parse_enc(const char *pat, size_t pat_len, uint32_t flags, agre_scheme_t scheme, agre_mbenc_t mbenc);
 agre_scheme_t astrogre_flags_scheme(uint32_t flags);
 /* The last astrogre_parse failed on a feature this scheme does not have yet (not a syntax error):
  * the caller may match another way (koruby transcodes to UTF-8). */
