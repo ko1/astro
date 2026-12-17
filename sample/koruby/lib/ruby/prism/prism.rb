@@ -331,4 +331,26 @@ module Prism
       values.pack(template)
     end
   end
+
+  # C 拡張の StringQuery.local? / constant? / method_name? / keyword? の Ruby 版 (version: は無視する)。
+  # Translation::Ripper が constant? を使う。
+  class StringQuery
+    KEYWORDS__ = %w[__ENCODING__ __LINE__ __FILE__ BEGIN END alias and begin break case class def defined? do else
+                    elsif end ensure false for if in module next nil not or redo rescue retry return self super then
+                    true undef unless until when while yield].freeze
+    private_constant :KEYWORDS__
+
+    class << self
+      def local?(string, version: nil) = string.match?(/\A(?:\p{Lower}|_|[^\x00-\x7f](?<!\p{Upper}))[\p{Alnum}_]*\z/)
+      def constant?(string, version: nil) = string.match?(/\A\p{Upper}[\p{Alnum}_]*\z/)
+
+      def method_name?(string, version: nil)
+        return true if string.match?(/\A(?:\[\]=?|<=>|===?|=~|!=|!~|!|\*\*|[+\-]@?|[*\/%<>~^&|]|<<|>>|<=|>=|`)\z/)
+        base = string.sub(/[?!=]\z/, "")
+        local?(base) || constant?(base)
+      end
+
+      def keyword?(string, version: nil) = KEYWORDS__.include?(string)
+    end
+  end
 end

@@ -667,8 +667,7 @@ class Ripper
 
     def visit_program_node(node)
       return super unless (dl = @__data_loc)
-      body = node.statements.body
-      statements = visit_statements_node_body(body.empty? ? [nil] : body)
+      statements = visit_statements_node_body(node.statements)
       bounds(dl)
       on___end__(dl.slice.each_line.first)
       bounds(node.location)
@@ -684,11 +683,12 @@ class Ripper
     # the parse_error events, as far as the translator can (a node it does not know ends the walk, giving nil).
     # CRuby's error recovery (`stmts: error stmt`) drops the statements up to the broken one and goes on with
     # those after it (a module body whose last statement is broken becomes empty)
-    private def visit_statements_node_body(body)
-      return super unless @__recovering && !@__eof_at   # at the end of the input nothing after it is dropped
+    private def visit_statements_node_body(node, class_name_loc = nil)
+      return super unless node && @__recovering && !@__eof_at   # at the end of the input nothing after it is dropped
+      body = node.body
       last = body.rindex { |st| __has_error_node?(st) } or return super
       rest = body[(last + 1)..]
-      rest.empty? ? on_stmts_add(on_stmts_new, on_void_stmt) : super(rest)
+      rest.empty? ? on_stmts_add(on_stmts_new, on_void_stmt) : super(node.copy(body: rest), class_name_loc)
     end
 
     private def __has_error_node?(node)   # within this statement list (a nested one decides for itself)
