@@ -168,6 +168,7 @@ class IO
     @__enc_done = true
     ext = nil
     int = nil
+    intnone = false
     spec = @__io_modestr
     if spec && (i = spec.index(":"))
       e, n = spec[(i + 1)..-1].split(":", 2)
@@ -177,13 +178,14 @@ class IO
       bom = false if bom && !e.downcase.start_with?("utf-")   # a BOM is only looked for with a UTF encoding
       ext = Encoding.__find_or_nil(e) if e && !e.empty? && e != "-"   # an unknown name was warned about at open
       int = Encoding.__find_or_nil(n) if n && !n.empty? && n != "-"
+      intnone = n == "-"                          # "ext:-": no internal encoding, not Encoding.default_internal
       if bom && (name = __io_bom_encoding)
         ext = Encoding.find(name)                 # the BOM wins over the named encoding (CRuby)
       end
     end
     ext = Encoding::BINARY if ext.nil? && __io_binmode_raw?
     # the defaults as they were when the stream was created (captured in C)
-    __enc_pair(ext, int, @__ext_enc0 || Encoding.default_external, @__int_enc0)
+    __enc_pair(ext, int, @__ext_enc0 || Encoding.default_external, intnone ? nil : @__int_enc0)
   end
 
   # CRuby's validate_enc_binmode at open: a readable stream in an ASCII-incompatible
@@ -298,7 +300,7 @@ class IO
   # Accepts the option and records it: the C write path reads @__nl to decide
   # whether a written "\n" becomes "\r\n" (:crlf) or "\r" (:cr).
   private def __check_newline_opt(v)
-    raise ArgumentError, "newline decorator with binary mode" if __io_binmode_raw?
+    raise ArgumentError, "newline decorator with binary mode" if __io_binmode_raw? && !@__io_flagsbin
     __check_newline_value(v)
   end
 
@@ -306,6 +308,7 @@ class IO
   # mode rejects them too (CRuby: rb_econv_prepare_options + validate_enc_binmode).
   private def __check_newline_binmode(opts)
     return unless __io_binmode_raw?
+    return if @__io_flagsbin
     if opts[:universal_newline] || opts[:crlf_newline] || opts[:cr_newline]
       raise ArgumentError, "newline decorator with binary mode"
     end

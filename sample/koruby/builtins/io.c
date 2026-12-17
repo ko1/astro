@@ -3545,18 +3545,24 @@ static RESULT korb_m_io_close_on_exec_set(CTX *c, korb_value *slots, korb_ref se
  * created: changing them afterwards must not affect an already-open IO (the
  * prelude resolves the pair from these). */
 static RESULT korb_io_capture_default_internal(CTX *c, korb_value *slots, korb_ref io) {
+    /* the pair is read from the VM, not through Encoding.default_internal / default_external: CRuby never calls a user's override of them */
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
     if (!KORB_CLASS_P(slots[0])) return RESULT_OK(KORB_NIL);
-    slots[1] = slots[0];
-    const RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "default_internal", 16), 0, 0);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    slots[2] = r.value;
-    CHECK(korb_ivar_set(c, slots + 3, io, ID2SYM(korb_intern_lit(c->vm, "@__int_enc0", 11)), slots[2]));
-    slots[2] = slots[1];
-    const RESULT er = korb_send(c, slots + 3, korb_intern_lit(c->vm, "default_external", 16), 0, 0);
-    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
-    slots[2] = er.value;
-    return korb_ivar_set(c, slots + 3, io, ID2SYM(korb_intern_lit(c->vm, "@__ext_enc0", 11)), slots[2]);
+    for (int k = 0; k < 2; k++) {
+        const uint32_t ix = k == 0 ? c->vm->enc_internal : c->vm->enc_external;
+        slots[1] = KORB_NIL;
+        if (ix != UINT32_MAX) {
+            const char *const nm = korb_enc_name_of(c->vm, ix);
+            slots[2] = slots[0];
+            slots[3] = UNWRAP(korb_str_new(c, slots + 3, nm, (uint32_t)strlen(nm)));
+            const RESULT fr = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "find", 4), 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
+            slots[1] = fr.value;
+        }
+        CHECK(korb_ivar_set(c, slots + 4, io, ID2SYM(korb_intern_lit(c->vm, k == 0 ? "@__int_enc0" : "@__ext_enc0", 11)), slots[1]));
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
+    }
+    return RESULT_OK(KORB_NIL);
 }
 
 /* Hand back up to `want` bytes already sitting in the read buffer as a String,
@@ -4425,8 +4431,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %s", mode);
         if (UNLIKELY(fopts_idx >= 0 && KORB_HASH_P(KORB_SLICE_GET(a, (uint32_t)fopts_idx))))
             CHECK(korb_open_pre_opts_check(c, slots, KORB_SLICE_GET(a, (uint32_t)fopts_idx), binary, has_flags));
-        if (UNLIKELY(has_flags)) binary = false;       /* flags: rebuilds fmode from the O_* bits alone: the mode's "b" is gone (CRuby) */
-        if (UNLIKELY(have_modestr && (mode[0] == 'r' || plus) && !binary)) {
+        /* flags: rebuilds fmode from the O_* bits alone, so "b" does not exempt the UTF-16 check (the IO itself stays binmode, CRuby) */
+        if (UNLIKELY(have_modestr && (mode[0] == 'r' || plus) && (!binary || has_flags))) {
             /* "w+:UTF-16": a readable stream in an ASCII-incompatible encoding needs binmode — CRuby says so before the open truncates */
             const char *const col = strchr(modestr, ':');
             if (col != NULL && (strncasecmp(col + 1, "utf-16", 6) == 0 || strncasecmp(col + 1, "utf-32", 6) == 0)) {
@@ -4466,6 +4472,8 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
     korb_ref io = KORB_REF_AT(&slots[0]);
     if (binary)   /* remember binary mode → reads produce ASCII-8BIT strings */
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_io_bin_mid(c)), KORB_TRUE));
+    if (UNLIKELY(binary && has_flags))   /* flags: the mode's "b" only picks the BINARY encoding, it is not binmode (newline decorators stay legal, CRuby) */
+        CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_flagsbin", 14)), KORB_TRUE));
     if (!anon)
         CHECK(korb_ivar_set(c, slots + 1, io, ID2SYM(korb_intern_lit(c->vm, "@__io_path", 10)),
                             KORB_SLICE_GET(a, 0)));   /* File#path / #to_path */
