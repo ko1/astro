@@ -1860,7 +1860,7 @@ node_re_word_boundary_g(CTX * restrict c, NODE * restrict n, uint32_t sch, uint3
     if (c->pos > 0) {
         const uint8_t b = c->str[c->pos - 1];
         before = b >= 0x80 || agre_is_word_char(b);   /* a byte >= 0x80 ends a non-ASCII character; so may a letter */
-        if (!before && agre_sch_ascii_trail(sch))      /* `@` `[` ... may end a Shift_JIS character */
+        if (!before && b >= 0x40 && agre_sch_ascii_trail(sch))   /* `@` `[` ... may end a Shift_JIS character (second bytes are >= 0x40) */
             before = nk_scheme_char_head_inline((nk_scheme_t)sch, c->str, c->str_len, c->pos - 1) != c->pos - 1;
     }
     if ((before != after) == (neg != 0)) return MR_FAIL;
