@@ -2327,6 +2327,8 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (UNLIKELY(!FIXNUM_P(sv))) return korb_raise_no_int(c, slots, sv);
     korb_sword_t st = FIX2LONG(sv);
+    if (UNLIKELY(st <= 0) && (KORB_STRING_P(SELF_RANGE->rbegin) || SYMBOL_P(SELF_RANGE->rbegin)))   /* cold: master raises when the String / Symbol range is iterated */
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, st == 0 ? "step can't be 0" : "step can't be negative");
     if (UNLIKELY(st == 0)) {
         if (!b_num) st = -1;                                /* CRuby: a non-numeric range yields just its first element, no error */
         else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");

@@ -190,6 +190,13 @@ class Numeric
     n + 1
   end
 
+  # a block step with a Float and a Complex operand (korb_m_num_step's failure side): Complex -> Float (NUM2DBL), then the Float loop
+  def __step_cplx_float(limit, st, &block)
+    limit = limit.to_f if Complex === limit
+    st = st.to_f if Complex === st
+    step(limit, st, &block)
+  end
+
   def step(limit = (no_lim = true; nil), step_by = (no_st = true; nil), by: nil, to: nil, &block)
     kw = !by.nil? || !to.nil?
     limit = to unless to.nil?

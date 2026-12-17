@@ -619,6 +619,8 @@ static RESULT korb_m_kernel_inspect(CTX *c, korb_value *slots, korb_ref self, ko
     }
     return korb_any_to_s(c, slots, v);
 }
+/* ArithmeticSequence#inspect: its own entry (Enumerator's #inspect is inherited otherwise); the (recv.step(args)) rendering */
+static RESULT korb_m_aseq_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_obj_inspect(c, slots, self, a); }
 static bool korb_sym_shows_raw(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static bool korb_sym_label_bare_enc(const struct korb_vm *vm, const char *nm, uint32_t len, uint32_t enc);   /* fwd */
 static uint32_t korb_inspect_resenc(const struct korb_vm *vm);   /* fwd */
