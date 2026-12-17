@@ -217,9 +217,11 @@ Teddy / line-iteration nodes が landing したあと、標準の ASTro JIT
 1 歩目。文字の区切りは naraku の scheme（vendor/naraku、agre_scheme.h）、`astrogre_parse_scheme`
 で scheme を渡し、`.`・クラス・繰り返しは `_g` ノード（scheme は畳める operand）。設計と記録は
 ~/ruby/src/trials/2026-12-17-astrogre-m17n-pe/README.md。tests/mb_test.rb（CRuby と比較）。
-残り（NotImplementedError にしている。2 歩目 = charset を Onigmo の判定から作る）:
-`\w` `\b` `\p{}` POSIX bracket `/i` lookbehind `\X` `(?~)` `\u` と 0x80 以上の `\xHH`、
-ASCII 以外のバイトを含む bitmap クラス。rubyspec の `language/regexp/encoding_spec.rb` の
+2 歩目（branch agre-m17n-2）: `\w` `\b` POSIX bracket `\p{...}` `/i` を、CRuby に答えさせて作った表
+（agre_mbctype.h、tools/gen_mb_ctype.rb）で引く。残り（NotImplementedError にしている）:
+lookbehind `\X` `(?~)` `\u` と 0x80 以上の `\xHH`、ASCII 以外のバイトを含む bitmap クラス、
+`(?a)` の `\b`、/i の後方参照（バイトを比べるとき ASCII を畳むので、Shift_JIS の 2 バイト目の英字が畳まれる）、
+表の無い多バイトの scheme（Big5 など。astrogre_parse_enc に AGRE_MBENC_NONE）。rubyspec の `language/regexp/encoding_spec.rb` の
 `/s` 3 例は koruby 側の段階 1（変換せずに渡す）待ち。
 
 ### `\k<name+N>` の nesting level 指定子

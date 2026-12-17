@@ -1849,6 +1849,24 @@ node_re_non_word_boundary(CTX * restrict c, NODE * restrict n, void *set, NODE *
     return EVAL_ARG(c, next);
 }
 
+/* \b (neg 0) / \B (neg 1) in a multibyte scheme: Onigmo takes every non-ASCII character as a word character.
+ * c->pos starts a character (the _g search and nodes step by characters). */
+NODE_DEF
+node_re_word_boundary_g(CTX * restrict c, NODE * restrict n, uint32_t sch, uint32_t neg, NODE *next)
+{
+    (void)n;
+    const int after = c->pos < c->str_len && (c->str[c->pos] >= 0x80 || agre_is_word_char(c->str[c->pos]));
+    int before = 0;
+    if (c->pos > 0) {
+        const uint8_t b = c->str[c->pos - 1];
+        before = b >= 0x80 || agre_is_word_char(b);   /* a byte >= 0x80 ends a non-ASCII character; so may a letter */
+        if (!before && agre_sch_ascii_trail(sch))      /* `@` `[` ... may end a Shift_JIS character */
+            before = nk_scheme_char_head_inline((nk_scheme_t)sch, c->str, c->str_len, c->pos - 1) != c->pos - 1;
+    }
+    if ((before != after) == (neg != 0)) return MR_FAIL;
+    return EVAL_ARG(c, next);
+}
+
 /* ------------------------------------------------------------------ */
 /* Backreference                                                       */
 /* ------------------------------------------------------------------ */

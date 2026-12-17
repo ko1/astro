@@ -83,11 +83,77 @@ CASES = [
   ["[é]",        ["Éé"]],
   ["\\S+",       ["é É"]],
   ["[^ア]+",     ["アéア"]],
+  # step 2: \w, \b, POSIX brackets, \p{...}, /i from the encoding's tables (agre_mbctype.h)
+  ["\\w+",      ["アabc_1イ", "ソ\\x", "ｱｲa", "ァ@x"]],
+  ["\\W+",      ["abアイ!c", "ｱｲa", "a丂b"]],
+  ["[\\w]+",    ["アab_イ", "ｱa"]],
+  ["[\\W]+",    ["abアイ!c"]],
+  ["[^\\w]+",   ["abアイ!c", "aｱb"]],
+  ["[\\w\\d]+ア", ["xx1ア"]],
+  ["(?u)\\w+",  ["アabcイ!", "!ｱア"]],
+  ["(?u)\\W+",  ["アa! イ"]],
+  ["(?u)[\\w]+", ["アabcイ!"]],
+  ["(?u)[^\\w]+", ["アa! イ"]],
+  ["(?u)\\d+",  ["１２3"]],
+  ["(?a)\\w+",  ["アabcイ"]],
+  ["\\bx",      ["ァx", "ーx", "@x", "ア@x", "ソx", "ｱx", " x"]],
+  ["\\Bx",      ["ァx", "ーx", "@x", "ア@x", "ソx", "ｱx", " x"]],
+  ["x\\b",      ["xア", "x@", "x", "xｱ", "x "]],
+  ["\\b",       ["アa b", "@ア@", "ー[", ""]],
+  ["\\B",       ["アa b", "@ア@", "ー["]],
+  ["\\bア\\b", ["アア", " ア ", "@ア@", "ーアー"]],
+  ["[[:alpha:]]+", ["アabcイ", "éa", "ｱa"]],
+  ["[[:^alpha:]]+", ["アabcイ", "aéa"]],
+  ["[[:word:]]+", ["!アab_ｱ!", "!!"]],
+  ["[[:^word:]]+", ["!アab_ｱ!"]],
+  ["[[:graph:]]+", ["a ア　b"]],
+  ["[[:print:]]+", ["a ア　b\n"]],
+  ["[[:punct:]]+", ["ア!、。?"]],
+  ["[[:space:]]+", ["ア　 \tイ"]],
+  ["[[:upper:][:digit:]]+", ["aＡB1ア"]],
+  ["(?a)[[:word:]]+", ["!アab_ｱ!"]],
+  ["(?a)[[:^word:]]+", ["!アab_ｱ!"]],
+  ["(?a)[[:graph:]]+", ["a ア　b"]],
+  ["\\p{Hiragana}+", ["カタカナとひらがなゝ"]],
+  ["\\p{Katakana}+", ["ｱｲアイヴ", "ひら"]],
+  ["\\p{Han}+",  ["漢字かな丂々", "かな"]],
+  ["\\P{Han}+",  ["漢字かな丂ab"]],
+  ["\\p{^Han}+", ["漢字かな丂ab"]],
+  ["\\p{Latin}+", ["abcＡＢＣé!"]],
+  ["\\p{Greek}+", ["αβγ ΑΒΓ"]],
+  ["\\p{Cyrillic}+", ["абв АБВ ёЁ"]],
+  ["\\p{Word}+", ["!アab_ｱ!"]],
+  ["\\p{Alpha}+", ["アabcイ"]],
+  ["\\p{hiragana}\\p{HAN}", ["あ漢", "ア漢"]],
+  ["[\\p{Han}\\p{Hiragana}]+", ["カ漢字とかなカ"]],
+  ["[^\\p{Han}]+", ["漢字かなab漢"]],
+  ["[\\P{Han}&&[^a]]+", ["漢かなab"]],
+  ["\\p{Han}", ["髙﨑", "高崎"]],
+  ["(?i)ａ",     ["Ａａ", "A", "a"]],
+  ["(?i)Ａ+",    ["ａＡａｂ"]],
+  ["(?i)α",     ["Α", "α", "a"]],
+  ["(?i)д+",     ["ДдЖ"]],
+  ["(?i)ё",      ["Ё"]],
+  ["(?i)[ａ-ｃ]+", ["ＡＢＣｄ", "abc"]],
+  ["(?i)[^ａ]",  ["Ａａb"]],
+  ["(?i)[α-γ]+", ["ΑΒΓΔ"]],
+  ["(?i)\\p{Greek}+", ["αΑ"]],
+  ["(?i)ア",     ["ヂ", "ア", "ｱ"]],   # ア = 83 41 (A), ヂ = 83 61 (a)
+  ["(?i)ヂ",     ["ア", "ヂ"]],
+  ["(?i)a",      ["アa", "ア", "ヂA"]],
+  ["(?i)アa",    ["アA", "ヂa"]],
+  ["(?i)Ｋ",     ["k", "K", "ｋ"]],
+  ["(?i)k",      ["Ｋ", "K"]],
+  ["(?i:ａ)ｂ",  ["Ａｂ", "ＡＢ"]],
+  ["(?i)[[:upper:]]+", ["aＡB"]],
+  ["(?i)[^[:lower:]]+", ["aＡBア"]],
 ]
 
 # Must raise NotImplementedError in a multibyte scheme for now (step 2: the charset).
-UNSUPPORTED = ["\\w", "\\W+", "(?i)a", "\\bア", "(?<=ア)イ", "(?<!ア)イ", "[[:alpha:]]", "\\p{Alpha}",
-               "\\X", "(?~ア)", "[\\x82]", "\\x82", "\\u3042"]
+UNSUPPORTED = ["(?<=ア)イ", "(?<!ア)イ", "\\X", "(?~ア)", "[\\x82]", "\\x82", "\\u3042",
+               "(?a)\\bア", "(?i)(ア)\\1"]
+# CRuby rejects these in these encodings: astrogre must too (a parse error, not NotImplementedError).
+REJECTED = ["\\p{Arabic}", "\\p{L}", "\\p{Any}", "[[:han:]]"]
 
 def ruby_first(re, s)
   md = re.match(s)
@@ -163,6 +229,23 @@ ENCS.each do |enc|
     rescue NotImplementedError
       record.(true, "#{enc} unsupported #{src.inspect}")
     end
+  end
+  REJECTED.each do |src|
+    cr = begin
+      Regexp.new(src.encode(enc))
+      "compiled"
+    rescue RegexpError
+      "RegexpError"
+    end
+    ag = begin
+      ASTrogre.compile(src.encode(enc), 0)
+      "compiled"
+    rescue NotImplementedError
+      "NotImplementedError"
+    rescue ArgumentError
+      "RegexpError"
+    end
+    record.(cr == "RegexpError" && ag == "RegexpError", "#{enc} rejected #{src.inspect}", "ruby=#{cr} astrogre=#{ag}")
   end
 end
 

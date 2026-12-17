@@ -5,6 +5,14 @@ v1 で入っているもの、カテゴリ別。[`todo.md`](./todo.md) の対。
 ## エンジン — 言語仕様
 
 ### Atom
+- Shift_JIS / Windows-31J / EUC-JP の `\w` `\b` POSIX bracket `\p{...}` `/i`（2026-12-17、m17n の 2 歩目）: 変換せずに自分のバイト列で引く。
+  表は CRuby に 1 文字ずつ答えさせて作る（tools/gen_mb_ctype.rb → agre_mbctype.h。Onigmo の enc/*.c を写さないので、Shift_JIS の
+  1 バイトの半角カナが `\p{Katakana}` でないことなども一緒に写る）。`\w` `[[:alpha:]]` などは ASCII だけ、`\W` `[[:word:]]` と
+  \b の語の文字は非 ASCII を全部含む。`\p{Han}` は Windows-31J だけ NEC・IBM 拡張を含むので、表は encoding ごと
+  （astrogre_parse_enc の agre_mbenc_t。scheme は Shift_JIS と同じ）。/i は 1 対 1 の組（全角英字・ギリシャ・キリル）を
+  クラスにし、相手の無い多バイト文字はバイト列のまま（ASCII を畳むバイト比較だと、Shift_JIS の 2 バイト目の英字が畳まれる:
+  `/ア/i` が「ヂ」に当たる）。\b は node_re_word_boundary_g（前のバイトが `@` `[` などのときだけ文字の頭を探す）。
+  ついでに UTF-8 の `(?u)[\w]` が非 ASCII を取らなかったのも直した（クラスの中の \d \w \s も (?u) で Unicode に）。
 - UTF-8 の探索は文字の頭からだけ試す（2026-12-17）: 先頭バイトの絞り込みが無いパターン（`.{3}`・`(?!ア)`・`\X\X\X` など）は
   node_grep_search がすべてのバイトを開始位置に試していたので、文字の途中から当たった（`"アイ".match(/.{3}/)`: actual [1, 6]、expected nil）。
   node_re_greedy_dot_utf8 / lazy_dot_utf8 / grapheme が継続バイトを 1 文字と数えるのと重なって出た。UTF-8 では node_grep_search_g（scheme で 1 文字ずつ進む）を使う。

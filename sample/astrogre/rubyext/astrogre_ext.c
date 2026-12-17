@@ -54,6 +54,7 @@ extern bool astrogre_search_from(astrogre_pattern *p, const char *str, size_t le
                                   size_t start, astrogre_match_t *out);
 extern astrogre_pattern *astrogre_parse(const char *pat, size_t pat_len, uint32_t flags);
 extern astrogre_pattern *astrogre_parse_scheme(const char *pat, size_t pat_len, uint32_t flags, uint32_t scheme);
+extern astrogre_pattern *astrogre_parse_enc(const char *pat, size_t pat_len, uint32_t flags, uint32_t scheme, int mbenc);
 extern bool astrogre_last_error_unsupported(void);
 extern size_t astrogre_pattern_next_pos(const astrogre_pattern *p, const char *str, size_t len, size_t pos);
 extern const char *astrogre_last_error(void);
@@ -134,8 +135,13 @@ unwrap(VALUE self)
 
 /* The scheme of a Regexp / String by its encoding: the Japanese ones are multibyte schemes. */
 static uint32_t
-ext_scheme_of(VALUE obj, uint32_t flags)
+ext_scheme_of(VALUE obj, uint32_t flags, int *const mbenc)
 {
+    *mbenc = -1;   /* parse.h agre_mbenc_t: NONE -1, SHIFT_JIS 0, WINDOWS_31J 1, EUC_JP 2 */
+    if (!(flags & PR_FLAGS_ASCII_8BIT)) {
+        const char *const n = rb_enc_name(rb_enc_get(obj));
+        *mbenc = !strcmp(n, "Shift_JIS") ? 0 : !strcmp(n, "Windows-31J") ? 1 : !strcmp(n, "EUC-JP") ? 2 : -1;
+    }
     if (flags & PR_FLAGS_ASCII_8BIT) return NK_SCHEME_SINGLE_BYTE;
     const char *const en = rb_enc_name(rb_enc_get(obj));
     if (!strcmp(en, "EUC-JP")) return NK_SCHEME_EUC_JP;
@@ -153,6 +159,7 @@ m_compile(int argc, VALUE *argv, VALUE self)
     long pat_len;
     uint32_t flags = 0;
     uint32_t scheme = NK_SCHEME_UTF_8;
+    int mbenc = -1;
 
     if (rb_obj_is_kind_of(input, rb_cRegexp)) {
         VALUE source = rb_funcall(input, rb_intern("source"), 0);
@@ -164,7 +171,7 @@ m_compile(int argc, VALUE *argv, VALUE self)
         if (ropts & RB_RE_OPT_EXTENDED)   flags |= PR_FLAGS_EXTENDED;
         if (ropts & RB_RE_OPT_MULTILINE)  flags |= PR_FLAGS_MULTI_LINE;
         if (rb_enc_get_index(input) == rb_ascii8bit_encindex()) flags |= PR_FLAGS_ASCII_8BIT;   /* a binary Regexp: bytes, not UTF-8 */
-        scheme = ext_scheme_of(input, flags);
+        scheme = ext_scheme_of(input, flags, &mbenc);
     } else {
         Check_Type(input, T_STRING);
         pat = RSTRING_PTR(input);
@@ -176,10 +183,10 @@ m_compile(int argc, VALUE *argv, VALUE self)
             if (ropts & RB_RE_OPT_EXTENDED)   flags |= PR_FLAGS_EXTENDED;
             if (ropts & RB_RE_OPT_MULTILINE)  flags |= PR_FLAGS_MULTI_LINE;
         }
-        scheme = ext_scheme_of(input, flags);
+        scheme = ext_scheme_of(input, flags, &mbenc);
     }
 
-    astrogre_pattern *p = astrogre_parse_scheme(pat, (size_t)pat_len, flags, scheme);
+    astrogre_pattern *p = astrogre_parse_enc(pat, (size_t)pat_len, flags, scheme, mbenc);
     if (!p && astrogre_last_error_unsupported())
         rb_raise(rb_eNotImpError, "astrogre: %s", astrogre_last_error());
     if (!p) {

@@ -41,7 +41,7 @@ $(ONIGMO_DIR)/build/libonigmo.a: $(ONIGMO_DIR)/build_local.mk
 # `make self-test`, `make bench`, `make bench-file`.
 SELFTEST_SRCS = selftest_runner.c selftest.c $(ENGINE_SRCS)
 selftest_runner: $(SELFTEST_SRCS) $(NODE_GENFILES) Makefile node.h context.h \
-                 backend.h aho_corasick.h unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h naraku_cases.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
+                 backend.h aho_corasick.h unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h agre_mbctype.h naraku_cases.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(SELFTEST_SRCS) $(LDFLAGS) $(LIBS)
 
 self-test: selftest_runner
@@ -56,7 +56,7 @@ self-test: selftest_runner
 LIBASTROGRE_SRCS = $(ENGINE_SRCS) libastrogre_option.c
 libastrogre.so: $(LIBASTROGRE_SRCS) $(NODE_GENFILES) libastrogre.map Makefile \
                 node.h context.h backend.h parse.h aho_corasick.h \
-                unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
+                unicode_prop.h unicode_gcb.h unicode_grapheme.h agre_scheme.h agre_mbctype.h $(NARAKU_HDRS) $(ASTROGRE_DEPS)
 	$(CC) $(CFLAGS) -DASTROGRE_LIB -fPIC -shared -Wl,--version-script=libastrogre.map \
 	    -o $@ $(LIBASTROGRE_SRCS) $(LDFLAGS) $(LIBS)
 .PHONY: lib
@@ -126,5 +126,9 @@ vendor-check:
 regen-naraku-cases:
 	ruby tools/gen_naraku_cases.rb > naraku_cases.h.tmp && mv naraku_cases.h.tmp naraku_cases.h
 
-.PHONY: all clean clean-onigmo regen self-test vendor-check regen-naraku-cases \
+# What Onigmo answers for \p{...} / POSIX brackets / /i in Shift_JIS, Windows-31J, EUC-JP (committed; CRuby, about 20 s).
+regen-mb-ctype:
+	ruby tools/gen_mb_ctype.rb > agre_mbctype.h.tmp && mv agre_mbctype.h.tmp agre_mbctype.h
+
+.PHONY: all clean clean-onigmo regen self-test vendor-check regen-naraku-cases regen-mb-ctype \
         bench bench-file bench-rg bench-tree bench-aot bench-all

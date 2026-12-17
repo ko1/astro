@@ -57,4 +57,16 @@ agre_sch_self_sync(const agre_scheme_t s)
     }
 }
 
+/* Whether a byte < 0x80 may be a character's second byte (Shift_JIS, Big5: yes; EUC: no). */
+static inline __attribute__((always_inline)) bool
+agre_sch_ascii_trail(const agre_scheme_t s)
+{
+    switch ((nk_scheme_t)s) {
+    case NK_SCHEME_EUC_JP: case NK_SCHEME_EUC_KR: case NK_SCHEME_EUC_TW:
+        return false;
+    default:
+        return !agre_sch_self_sync(s);
+    }
+}
+
 #endif
