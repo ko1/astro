@@ -76,6 +76,13 @@ CASES = [
   ["(?=ア)",     ["イアウア"]],
   ["\\Gア",      ["アア", "イア"]],
   ["漢字|かな",  ["ひらがなと漢字", "カタカナ"]],
+  # EUC-JP JIS X 0212 (3 bytes, codes past U+10FFFF); not in Shift_JIS, so skipped there
+  ["[^a]",       ["éÉ", "aé"]],
+  ["[^a]+",      ["aéÉb"]],
+  ["[é-ü]+",     ["xéÉüy", "abc"]],
+  ["[é]",        ["Éé"]],
+  ["\\S+",       ["é É"]],
+  ["[^ア]+",     ["アéア"]],
 ]
 
 # Must raise NotImplementedError in a multibyte scheme for now (step 2: the charset).

@@ -189,6 +189,8 @@ static void re_unsupported(re_parser_t *q, const char *what) {
     astrogre_unsupported_flag = true;
 }
 static bool q_mb(const re_parser_t *q) { return q->encoding == AGRE_ENC_MB; }
+/* The largest character code: a multibyte scheme's code is its bytes, past Unicode's. */
+static uint32_t q_cp_max(const re_parser_t *q) { return q_mb(q) ? AGRE_MB_CP_MAX : AGRE_CP_MAX; }
 /* class members are whole characters (cps holds the codes >= 0x80), not bytes */
 static bool q_chars(const re_parser_t *q) { return q->encoding != AGRE_ENC_ASCII; }
 /* Bytes of the character at q->p (1 unless a multibyte scheme). */
@@ -434,7 +436,7 @@ static void shorthand_add(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps, in
     bm_add_special(sb, e);
     if (cps != NULL && isupper(e)) {
         sb[2] = sb[3] = 0;
-        cls_cp_add(q, cps, 0x80, AGRE_CP_MAX);
+        cls_cp_add(q, cps, 0x80, q_cp_max(q));
     }
     bm_or(bm, sb);
 }
@@ -601,7 +603,7 @@ cls_cp_add(re_parser_t *q, agre_cpsetb_t *cps, uint32_t lo, uint32_t hi)
         re_error(q, "multi-byte char-class member is not supported here");
         return;
     }
-    if (!agre_cpsetb_add(cps, lo, hi)) re_error(q, "out of memory in char-class");
+    if (!agre_cpsetb_add_max(cps, lo, hi, q_cp_max(q))) re_error(q, "out of memory in char-class");
 }
 
 /* Add a property's members within [0x80, AGRE_CP_MAX] to `cps` — or, when
@@ -739,7 +741,7 @@ cls_negate(re_parser_t *q, uint64_t bm[4], agre_cpsetb_t *cps)
     bm[2] = bm[3] = 0;                    /* UTF-8 mode: 0x80.. are not whole characters */
     /* cps holds only >= 0x80; adding the ASCII block first makes the
      * whole-space complement come back as the >= 0x80 complement. */
-    if (!agre_cpsetb_add(cps, 0, 0x7F) || !agre_cpsetb_complement(cps))
+    if (!agre_cpsetb_add(cps, 0, 0x7F) || !agre_cpsetb_complement_max(cps, q_cp_max(q)))
         re_error(q, "out of memory in char-class");
 }
 
@@ -1852,7 +1854,7 @@ static ire_node_t *parse_atom(re_parser_t *q) {
             if (prop == NULL) {
                 if (!q_chars(q) || !isupper(e)) return n;
                 n->u.cls.bm[2] = n->u.cls.bm[3] = 0;
-                cls_cp_add(q, &cps, 0x80, AGRE_CP_MAX);
+                cls_cp_add(q, &cps, 0x80, q_cp_max(q));
             } else {
                 posix_class_unicode(q, prop, strlen(prop), isupper(e) != 0, &cps);
             }

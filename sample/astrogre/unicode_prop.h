@@ -66,9 +66,13 @@ agre_cpset_contains(const agre_cpset_t *restrict s, uint32_t cp)
 /* Builder.  All of these keep the set sorted and disjoint. */
 void agre_cpsetb_free(agre_cpsetb_t *b);
 bool agre_cpsetb_add(agre_cpsetb_t *b, uint32_t lo, uint32_t hi);
+/* Codes above AGRE_CP_MAX: a multibyte scheme's character code is its bytes (EUC-JP 0x8FABB1). */
+#define AGRE_MB_CP_MAX 0xFFFFFFFEu
+bool agre_cpsetb_add_max(agre_cpsetb_t *b, uint32_t lo, uint32_t hi, uint32_t max);
 bool agre_cpsetb_add_set(agre_cpsetb_t *b, const agre_cpset_t *s);
 /* Complement over [0, AGRE_CP_MAX]. */
 bool agre_cpsetb_complement(agre_cpsetb_t *b);
+bool agre_cpsetb_complement_max(agre_cpsetb_t *b, uint32_t max);   /* over [0, max] */
 /* b &= s */
 void agre_cpsetb_intersect(agre_cpsetb_t *b, const agre_cpset_t *s);
 /* Content hash — feeds the node's structural hash so two uniclass nodes
