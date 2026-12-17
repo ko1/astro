@@ -291,7 +291,7 @@ class IO
   def __io_write_enc_name
     __resolve_enc
     e = @__enc2 || @__enc
-    (e && e != Encoding::BINARY && __transcodable?(e.name)) ? e.name : nil
+    (e && e != Encoding::BINARY && (__transcodable?(e.name) || e == Encoding::UTF_16 || e == Encoding::UTF_32)) ? e.name : nil
   end
   private :__io_write_enc_name
 
@@ -314,6 +314,16 @@ class IO
   # the transcoding write path with the open options' invalid:/undef:/replace: (and
   # String#encode's exceptions when a conversion fails)
   private def __wencode(str, enc)
+    en = enc.to_s                                                # a name String (from the C write path) or an Encoding
+    if en.casecmp?("UTF-16") || en.casecmp?("UTF-32")          # the dummy encodings: a BOM first, then big-endian
+      be = en.casecmp?("UTF-16") ? Encoding::UTF_16BE : Encoding::UTF_32BE
+      out = (@__ecopts ? str.encode(be, **@__ecopts) : str.encode(be)).b
+      unless @__wbom
+        @__wbom = true
+        out = (en.casecmp?("UTF-16") ? "\xFE\xFF" : "\x00\x00\xFE\xFF").b + out
+      end
+      return out
+    end
     if (ac = Encoding::Converter.asciicompat_encoding(enc)) && ac.name.start_with?("stateless-")
       # one econv per IO from the stateless twin: the shift state carries across writes, #close resets it
       @__wconv ||= Encoding::Converter.__open(ac.name, enc.to_s, 0, Encoding::Converter.allocate)
