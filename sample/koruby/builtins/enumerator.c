@@ -448,7 +448,7 @@ static RESULT korb_enum_gen_run_x(CTX *c, korb_value *slots, korb_ref self, korb
         const NODE *const gbody = KORB_PROC_P(gp) ? VAL2PROC(gp)->iseq : NULL;
         if (c->break_blk != NULL && c->break_blk != gbody) return br;
         c->break_blk = NULL;
-        return korb_raise(c, slots + 7, KORB_E_LOCALJUMP, 0, "break from proc-closure");   /* the generator's block has no frame to break out of */
+        return korb_raise_break_lje_pub(c, slots + 7, br.value, 0);   /* the generator's block has no frame to break out of */
     }
     if (UNLIKELY(br.state != KORB_NORMAL && br.state != KORB_BREAK)) return br;
     /* Streaming each (limit -2) wants the generator block's OWN return value —

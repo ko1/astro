@@ -32,6 +32,7 @@ struct kp_frame {
     const pm_constant_id_list_t *locals;
     uint32_t bake_base;
     int32_t saved_chain;
+    uint32_t in_rescue;       /* >0 while lowering a rescue clause of this scope: `retry` is valid only there (CRuby: Invalid retry) */
     uint32_t synth_cnt;       /* synthetic temporaries appended after prism locals (e.g. case subject) */
     bool uses_block;          /* yield / block_given? seen → reserve 2 frame-top cells */
     bool uses_backref;        /* the body can set `$~` (regexp literal / =~ / a matching method
@@ -685,6 +686,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->flink_base = tc->flink_cnt;
     f->saved_chain = tc->chain;
     f->synth_cnt = 0;
+    f->in_rescue = 0;
     f->uses_block = false;
     f->uses_backref = false;
     f->uses_lastline = false;
@@ -1437,7 +1439,9 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
     if (!rc) return ALLOC_node_reraise(tc->na);
     NODE *next = build_rescue_chain(tc, rc->subsequent);   /* later clauses */
 
+    tc->frame->in_rescue++;
     NODE *body = rc->statements ? transduce_statements(tc, rc->statements) : lit_nil(tc);
+    tc->frame->in_rescue--;
     int32_t resc_var = 0;
     uint32_t flags = (uint32_t)kp_line(tc, (const pm_node_t *)rc) << 8;   /* bits 8..: the clause's line (the :rescue event's) */
     if (rc->reference && !PM_NODE_TYPE_P(rc->reference, PM_LOCAL_VARIABLE_TARGET_NODE)) {
@@ -3364,6 +3368,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 tc->pending_lambda_body = false;
                 if (entry->head.kind != &kind_node_entry) return entry;   /* unsupported params → propagate (don't reify a non-entry) */
                 if (is_lam) { entry->head.flags.lambda_lit = 1; tc->c->vm->lambda_lit_any = true; }
+                else korb_block_break_orphan(tc->c, entry);   /* `proc { break }`: this call has returned, so the break raises where it stands */
                 int32_t self_off = -1 - tc->chain;
                 NODE *mk = ALLOC_node_make_proc(tc->na, entry, -tc->chain, self_off, (uint32_t)is_lam, 1u);
                 bake_add(tc, &mk->u.node_make_proc.def_env_off);
@@ -7905,6 +7910,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       }
       case PM_REDO_NODE:  return ALLOC_node_redo(tc->na);      /* re-run the block / loop body */
       case PM_RETRY_NODE:                               /* `retry` in a rescue → re-run the begin body */
+        if (tc->frame->in_rescue == 0 && tc->syntax_err == NULL) {   /* in a block / lambda / def inside the rescue: CRuby's compile error */
+            static char rbuf[256];
+            snprintf(rbuf, sizeof rbuf, "%s:%u: Invalid retry", tc->fname, kp_line(tc, node));
+            tc->syntax_err = rbuf;
+            tc->syntax_error = true;
+        }
         return ALLOC_node_retry(tc->na);
 
       /* ---- calls / def ---- */
@@ -8239,7 +8250,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_rescue_modifier_node_t *rm = (const pm_rescue_modifier_node_t *)node;
         NODE *body = transduce(tc, rm->expression);
         NODE *cls = KP_CONST(tc, korb_intern(tc->c->vm, "StandardError", 13), 0, INT32_MIN, INT32_MIN, 0);
+        tc->frame->in_rescue++;
         NODE *resc = transduce(tc, rm->rescue_expression);
+        tc->frame->in_rescue--;
         NODE *rescues = ALLOC_node_resbody(tc->na, cls, resc, ALLOC_node_reraise(tc->na), 0, (uint32_t)kp_line(tc, node) << 8, -tc->chain);  /* catch StandardError; the :rescue line */
         bake_add(tc, &rescues->u.node_resbody.base_off);   /* base_off: this frame's own base (backtrace), as build_rescue_chain */
         return ALLOC_node_begin(tc->na, body, rescues, lit_nil(tc), lit_nil(tc), 1u);

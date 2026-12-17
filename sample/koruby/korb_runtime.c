@@ -9009,6 +9009,8 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
      * lexical set (korb_class_def_method). */
     if (UNLIKELY(KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->refined_copy))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "cannot define a method from a refined Proc");
+    if (UNLIKELY(KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->brk_orphan && VAL2PROC(slots[1])->iseq != NULL))
+        VAL2PROC(slots[1])->iseq->head.flags.thread_body = 0;   /* a method body: its `break` ends the call like a lambda's (the proc keeps the old way) */
     if (KORB_PROC_P(slots[1]) && VAL2PROC(slots[1])->refine_set != KORB_NIL) CHECK(korb_dm_note_refinements(c, slots + 2, slots[1]));
     korb_check_basic_op_redef(c, slots[0], mid);
     korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
@@ -17783,6 +17785,12 @@ korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, ko
     if (r.state == KORB_BREAK && korb_break_owned(c, blk, def_env)) return RESULT_OK(r.value);
     if (r.state == KORB_NORMAL) return RESULT_OK(KORB_UNDEF);
     return r;
+}
+void korb_block_break_orphan(CTX *c, NODE *const b) {
+    if (b != NULL && b != KORB_BLK_CPROC && b->head.kind == &kind_node_entry && !b->head.flags.thread_body) {
+        b->head.flags.thread_body = 1;
+        c->vm->thread_body_any = true;
+    }
 }
 RESULT korb_raise_break_lje_pub(CTX *c, korb_value *slots, korb_value value, uint32_t line) {
     const RESULT r = korb_raise_break_lje(c, slots, value);

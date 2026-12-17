@@ -2727,13 +2727,15 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             /* block-arg def_env arrives tagged (base|1); korb_make_proc wants the raw base. */
             RESULT pr = korb_block_to_proc(c, slots, block, def_env, captured_self);
             if (LIKELY(pr.state == KORB_NORMAL) && KORB_PROC_P(pr.value) && !VAL2PROC(pr.value)->is_lambda)
-                VAL2PROC(pr.value)->brk_orphan = 1;             /* its break target, Proc.new, has returned */
+            { VAL2PROC(pr.value)->brk_orphan = 1;             /* its break target, Proc.new, has returned */
+              korb_block_break_orphan(c, block); }
             return pr;
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_ENUMERATOR) && block != NULL) {   /* Enumerator.new([size]) { |y| ... } — deferred generator */
             if (UNLIKELY(argc > 1)) return korb_raise_argc(c, slots, argc, 0, 1);
             if (argc >= 1) CHECK(korb_enum_size_arg(c, slots, &slots[-(korb_sword_t)argc]));
             slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, captured_self));
+            if (def_env != KORB_BLK_FWD) korb_block_break_orphan(c, block);   /* the generator's own `break` raises where it stands */
             const korb_value gsize = (argc >= 1) ? slots[-(korb_sword_t)argc] : KORB_NIL;   /* optional leading size arg — re-read after proc alloc (may be a heap callable) */
             return korb_enum_gen_new(c, slots + 1, slots[0], gsize);   /* store the block + known/callable size; terminals drive it (bounded) */
         }
