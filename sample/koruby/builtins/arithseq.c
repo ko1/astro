@@ -77,7 +77,7 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
         return RESULT_OK(KORB_REF_GET(dst));
     }
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
-        return korb_aseq_generic(c, slots, self, "__generic_to_a", 0, KORB_NIL);   /* begin + i*step, in Ruby */
+        return korb_aseq_generic(c, slots, self, KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv) ? "__generic_to_a" : "__u_to_a", 0, KORB_NIL);   /* no Float: CRuby's arith_seq_each runs the operands' own operators (Complex#div is missing) */
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
@@ -238,6 +238,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
     if (want_n) {
+        if (UNLIKELY(KORB_SLICE_LEN(a) > 1)) { KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1); }
         CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size");
     }
@@ -255,7 +256,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_aseq_nilbegin(c, slots, limv, stepv);
     }
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
-        return korb_aseq_generic(c, slots, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
+        return korb_aseq_generic(c, slots, self, KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv) ? "__generic_first" : "__u_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     if (UNLIKELY(!use_float && (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))))
         return korb_aseq_generic(c, slots, self, "__u_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL);
@@ -289,6 +290,11 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     if (!want_n) {   /* first → element or nil */
         const KorbArray *d = VAL2ARY(KORB_REF_GET(dst));
+        if (use_float && d->len) {   /* CRuby's arith_seq_first returns the begin itself (an Integer begin stays Integer); re-read: the allocations may have moved it */
+            korb_value b2, l2, s2; bool e2;
+            korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &b2, &l2, &s2, &e2);
+            return RESULT_OK(b2);
+        }
         return RESULT_OK(d->len ? korb_ary_ptr(d)[0] : KORB_NIL);
     }
     return RESULT_OK(KORB_REF_GET(dst));

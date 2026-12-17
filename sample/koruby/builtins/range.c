@@ -2201,8 +2201,13 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
             const bool flo = KORB_FLOAT_P(sv) || KORB_FLOAT_P(rng->rbegin);
             if (flo) {
                 double dbeg, dstep;
-                if (!korb_num_to_d(rng->rbegin, &dbeg) || !korb_num_to_d(sv, &dstep))
-                    return korb_raise_no_int(c, slots, sv);
+                if (!korb_num_to_d(rng->rbegin, &dbeg) || !korb_num_to_d(sv, &dstep)) {
+                    /* cold; CRuby yields the begin first, then begin + step (Float#+) fails */
+                    slots[0] = rng->rbegin; slots[1] = sv;
+                    const RESULT yr = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, captured_self);
+                    if (UNLIKELY(yr.state != KORB_NORMAL)) return yr;
+                    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, slots[1]));
+                }
                 if (UNLIKELY(dstep == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
                 {                                     /* either direction, forever */
                     for (long i = 0; ; i++) {         /* count-based: no float-error accumulation */
