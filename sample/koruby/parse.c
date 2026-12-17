@@ -3368,7 +3368,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 tc->pending_lambda_body = false;
                 if (entry->head.kind != &kind_node_entry) return entry;   /* unsupported params → propagate (don't reify a non-entry) */
                 if (is_lam) { entry->head.flags.lambda_lit = 1; tc->c->vm->lambda_lit_any = true; }
-                else korb_block_break_orphan(tc->c, entry);   /* `proc { break }`: this call has returned, so the break raises where it stands */
+                else korb_block_break_orphan(tc->c, entry, KORB_NIL);   /* `proc { break }`: this call has returned, so the break raises where it stands */
                 int32_t self_off = -1 - tc->chain;
                 NODE *mk = ALLOC_node_make_proc(tc->na, entry, -tc->chain, self_off, (uint32_t)is_lam, 1u);
                 bake_add(tc, &mk->u.node_make_proc.def_env_off);
@@ -6281,7 +6281,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             /* node_begin runs the ensure body at slots+2 (two slots reserved to
              * root the in-flight value and a throw's tag across the ensure's GC), so bake its
              * offsets at chain+2 to match. */
+            const uint32_t saved_in_rescue = tc->frame->in_rescue;
+            tc->frame->in_rescue = 0;   /* an ensure clause is its own iseq in CRuby: `retry` there is Invalid retry */
             ensure_b = WITH_CHAIN(tc, 2, en->statements ? transduce_statements(tc, en->statements) : lit_nil(tc));
+            tc->frame->in_rescue = saved_in_rescue;
             flags |= 2u;
         }
         return ALLOC_node_begin(tc->na, body, rescues, ensure_b, else_b, flags);

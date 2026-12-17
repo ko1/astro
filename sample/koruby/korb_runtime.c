@@ -17786,7 +17786,8 @@ korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, ko
     if (r.state == KORB_NORMAL) return RESULT_OK(KORB_UNDEF);
     return r;
 }
-void korb_block_break_orphan(CTX *c, NODE *const b) {
+void korb_block_break_orphan(CTX *c, NODE *const b, const korb_value cself) {
+    if (KORB_PROC_P(cself) && VAL2PROC(cself)->iseq == b) return;   /* `&b` forwarded: the literal was written at a call that is still running */
     if (b != NULL && b != KORB_BLK_CPROC && b->head.kind == &kind_node_entry && !b->head.flags.thread_body) {
         b->head.flags.thread_body = 1;
         c->vm->thread_body_any = true;

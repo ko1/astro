@@ -3774,7 +3774,7 @@ static RESULT korb_m_kernel_makeproc(CTX *c, korb_value *slots, korb_ref self, k
         c->vm->lambda_lit_any = true;
     }
     RESULT r = korb_make_proc(c, slots, block, denv, KORB_CSELF_VAL(cself), is_lambda);
-    if (LIKELY(r.state == KORB_NORMAL) && !is_lambda && KORB_PROC_P(r.value)) { VAL2PROC(r.value)->brk_orphan = 1; korb_block_break_orphan(c, block); }
+    if (LIKELY(r.state == KORB_NORMAL) && !is_lambda && KORB_PROC_P(r.value)) VAL2PROC(r.value)->brk_orphan = 1;
     return r;
 }
 static RESULT korb_m_kernel_lambda(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_m_kernel_makeproc(c, slots, self, a, block, def_env, cself, 1); }
