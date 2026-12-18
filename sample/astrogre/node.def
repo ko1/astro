@@ -439,11 +439,12 @@ node_grep_search_ac(CTX * restrict c, NODE * restrict n, NODE *body, void *ac, u
         c->rep_top = NULL;
         return EVAL_ARG(c, body);
     }
+    void *const tbl = n->u.node_grep_search_ac.ac;   /* the SD bakes a void * operand as NULL */
     const uint8_t *hay = c->str;
     size_t pos = c->pos;
     int32_t state = 0;
     size_t match_start;
-    while (astrogre_ac_scan(ac, hay, c->str_len, &pos, &state, &match_start)) {
+    while (astrogre_ac_scan(tbl, hay, c->str_len, &pos, &state, &match_start)) {
         c->pos = match_start;
         agre_clear_valid(c);
         c->rep_top = NULL;

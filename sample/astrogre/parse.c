@@ -4559,7 +4559,9 @@ astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
      * inner nodes' dispatchers were locked in at allocation time).  This
      * pattern's nodes now live on p->nodes (per-pattern ownership); the
      * global registry still holds the shared singletons. */
-    for (size_t i = 0; i < p->n_nodes; i++) astro_cs_load(p->nodes[i], NULL);
+    size_t hits = 0;
+    for (size_t i = 0; i < p->n_nodes; i++) hits += astro_cs_load(p->nodes[i], NULL);
+    if (verbose) fprintf(stderr, "astrogre: cs_load hit=%zu/%zu\n", hits, p->n_nodes);
     astrogre_reload_all_dispatchers();
     astrogre_g_building = NULL;
     return true;
