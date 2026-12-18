@@ -1755,11 +1755,11 @@ static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     struct korb_vm *const vm = c->vm;
     const korb_value st = korb_const_get(vm, vm->name_struct), dt = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
     const korb_value encc = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));   /* no allocator: Class#allocate raises below */
-    const bool plain = !k->is_singleton && !k->is_module && korb_builtin_base_class(vm, cls) == KORB_C_OBJECT &&
-        !(KORB_CLASS_P(encc) && korb_class_le(cls, encc)) &&
+    const bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
+    const bool plain = !k->is_singleton && !k->is_module && korb_builtin_base_class(vm, cls) == KORB_C_OBJECT && !noalloc &&
         korb_class_exc_etype(vm, cls) < 0 && !korb_class_le(cls, korb_const_get(vm, vm->name_module)) &&
         !(KORB_CLASS_P(st) && korb_class_le(cls, st)) && !(KORB_CLASS_P(dt) && korb_class_le(cls, dt));
-    k->alloc_plain = plain ? 1 : 2;
+    k->alloc_plain = plain ? 1 : noalloc ? 3 : 2;
     return plain;
 }
 static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
