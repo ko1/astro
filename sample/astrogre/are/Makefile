@@ -25,7 +25,7 @@ CFLAGS = -I$(ENGINE_DIR) -I$(RUNTIME_DIR) -I$(ARE_DIR) \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
          -Wno-unused-but-set-variable $(NARAKU_CFLAGS)
 
-LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
+LDFLAGS = -rdynamic -Wl,--build-id=sha1   # -rdynamic: the dlopen'd SDs resolve the engine from the binary; the build-id stamps code_store/
 LIBS    = -ldl
 
 # Source set.  The engine sources are pulled from the parent dir so

@@ -904,6 +904,24 @@ astro_cs_check_version(uint64_t current)
     }
 }
 
+bool
+astro_cs_store_version_matches(const char *store_dir, uint64_t version)
+{
+    if (version == 0) return false;
+    const char *const store_env = getenv("ASTRO_CS_STORE_DIR");
+    if (store_env && store_env[0]) store_dir = store_env;
+    if (!store_dir) return false;
+    char dir[ASTRO_CS_DIR_MAX], path[ASTRO_CS_PATH_MAX];
+    astro_cs_resolve_dir(dir, ASTRO_CS_DIR_MAX, store_dir);
+    astro_cs_path(path, sizeof(path), dir, "version");
+    FILE *const fp = fopen(path, "r");
+    if (!fp) return false;
+    uint64_t saved = 0;
+    if (fscanf(fp, "%" SCNx64, &saved) != 1) saved = 0;
+    fclose(fp);
+    return saved == astro_cs_effective_version(version);
+}
+
 void
 astro_cs_init(const char *store_dir, const char *src_dir, uint64_t version)
 {

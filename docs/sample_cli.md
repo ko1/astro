@@ -449,7 +449,7 @@ including the run convention.
 | aforth | ⏳ pending | remove `-c`/`--aot-compile`, `--no-compile`, `--dump-ast`, `-q`, `-h`/`--help`. |
 | arawk | ⏳ pending | remove `-c`/`--aot` + `--aot-compile`, `--plain`/`-i`, `--ccs`, `--dump-ast` (keep `-f file`). |
 | arcel | ⏳ pending | remove `--no-compile`, `--compile`. |
-| astrogre | ⏳ pending | `--aot`, `-q`, `-e`, `-V`/`--version` (the `are` CLI uses these). |
+| astrogre | ✅ `are` (2026-12-18) | `--plain` / `--aot-compile [--run]` / `--compiled-only` / `--build OUT [--aot-compile]` with the meanings above; `--pg-compile` is refused.  Parsed by `are`'s own option loop, not `astro_build_extract_flags`: grep's `-v` (invert) / `-h` (no filename) / `-q` keep their grep meaning, and options taking a value (`-e PAT`, `-j N`, …) stop the framework's scan.  The default auto-load reads `code_store/` only when its version is this binary's GNU build-id, and a search never clears a store. |
 | nuq | ⏳ pending | `--no-compile`; mostly jq-style flags otherwise. |
 
 `--compiled-only` wiring: framework flag `bcfg.compiled_only`

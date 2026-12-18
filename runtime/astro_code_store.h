@@ -22,6 +22,9 @@ bool astro_ld_call_reset(const void *ret, uintptr_t host);
 // version: cache version (e.g., mtime of host binary). 0 to skip version check.
 //          If changed from stored version, code store is cleared and rebuilt.
 void astro_cs_init(const char *store_dir, const char *src_dir, uint64_t version);
+// Read-only: does store_dir (or $ASTRO_CS_STORE_DIR) hold a store stamped with version?  Unlike astro_cs_init,
+// never clears a mismatched store; false for version 0 or no store.
+bool astro_cs_store_version_matches(const char *store_dir, uint64_t version);
 
 // Look up specialized code for node's hash in code store.
 // If found, replaces the node's dispatcher and returns true.
