@@ -1363,7 +1363,7 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         if (k->is_singleton && (!strcmp(nm, "new") || !strcmp(nm, "allocate"))) return RESULT_OK(KORB_NIL);
         char cnm[256]; korb_class_desc_into(c, selfv, cnm, sizeof cnm);
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",
-                               nm, k->is_module ? "module" : "class", cnm);
+                               korb_sym_msg_name(c->vm, mid), k->is_module ? "module" : "class", cnm);
         if (LIKELY(KORB_EXC_P(ne.value))) {                    /* NameError#name */
             slots[0] = ne.value;
             korb_exc_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(mid));
@@ -1496,7 +1496,7 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
             src = korb_class_find_method(korb_builtin_class_obj(c->vm, KORB_C_OBJECT), mid, &mdef);
         if (UNLIKELY(src == NULL)) {
             char cnm[256]; korb_class_desc_into(c, slots[0], cnm, sizeof cnm);   /* "#<Module:0x…>" when anonymous */
-            return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for module '%s'", korb_sym_name(c->vm, mid), cnm);
+            return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for module '%s'", korb_sym_msg_name(c->vm, mid), cnm);
         }
         const struct korb_method tmp = *src;                  /* snapshot before any slot-array grow */
         struct korb_method *sm = korb_class_method_slot(c->vm, VAL2CLASS(slots[1]), mid);   /* singleton = public copy */
@@ -1575,7 +1575,7 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self
           if (KORB_CLASS_P(att)) { char an[200]; korb_class_desc_into(c, att, an, sizeof an); snprintf(cnm, sizeof cnm, "#<Class:%s>", an); }
           else korb_class_desc_into(c, slots[0], cnm, sizeof cnm); }
         return korb_raise(c, slots + 2, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
-                          korb_sym_name(c->vm, mid), cnm);
+                          korb_sym_msg_name(c->vm, mid), cnm);
     }
     korb_caches_flush(c->vm);                                /* invalidate call caches */
     return RESULT_OK(KORB_REF_GET(self));
@@ -1696,7 +1696,7 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
         if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
-            RESULT er = korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", nm);
+            RESULT er = korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", korb_sym_msg_name(vm, SYM2ID(sym)));
             if (er.state == KORB_RAISE && KORB_EXC_P(er.value)) {   /* #name is the offending name, #receiver the module */
                 slots[2] = er.value;
                 korb_name_error_where(c, slots + 3, &slots[2], SYM2ID(sym), slots[0]);
@@ -3053,7 +3053,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
             }
         if (!found) {
             char cnm[256]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
-            return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_name(c->vm, mid), cnm);
+            return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_msg_name(c->vm, mid), cnm);
         }
         korb_caches_flush(c->vm);
         if (UNLIKELY(c->vm->vis_clone_cnt != 0)) korb_vis_clones_resync(c->vm, mid);   /* a clone of it falls back to the next one up */
@@ -3113,7 +3113,7 @@ korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, con
             if (!on_object && !intrinsic)
             {   char cnm[256]; korb_undef_class_desc(c, cls, cnm, sizeof cnm);
                 return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",
-                                  korb_sym_name(c->vm, mid), k->is_module ? "module" : "class", cnm); }
+                                  korb_sym_msg_name(c->vm, mid), k->is_module ? "module" : "class", cnm); }
         }
         slots[0] = cls;                              /* the warning is Ruby code (Warning#warn): root the class */
         korb_warn_serious_link(c, slots + 1, mid, true, link);   /* undef_method: at its caller */

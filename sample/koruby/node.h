@@ -1264,6 +1264,7 @@ size_t korb_const_redef_msg(CTX *c, uint32_t name_sym, korb_value owner, const c
 void korb_const_reg_loc(struct korb_vm *vm, uint32_t name_sym, korb_value owner, uint32_t file_sym, uint32_t line);
 bool korb_const_get_loc(const struct korb_vm *vm, uint32_t name_sym, korb_value owner, uint32_t *file_sym, uint32_t *line);
 const char *korb_sym_name(const struct korb_vm *vm, uint32_t id);
+const char *korb_sym_msg_name(struct korb_vm *vm, uint32_t id);   /* korb_sym_name for a message: NUL shown as \x00 */
 
 /* printing (no GC allocation — writes directly to fp) */
 void korb_fprint_to_s(CTX *c, FILE *fp, korb_value v);

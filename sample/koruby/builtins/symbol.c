@@ -83,7 +83,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
     if (UNLIKELY(!SYMBOL_P(name)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "method name must be a Symbol but %s is given", korb_coerce_name(c, name));
     char nmbuf[256];   /* copy the method name: korb_recv_desc may dispatch #name → GC → move a String arg */
-    if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_name(c->vm, SYM2ID(name)));
+    if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_msg_name(c->vm, SYM2ID(name)));
     else if (KORB_STRING_P(name)) snprintf(nmbuf, sizeof nmbuf, "%.*s", (int)VAL2STR(name)->len, korb_str_ptr(VAL2STR(name)));
     else                      snprintf(nmbuf, sizeof nmbuf, "(unknown)");
     const char *const nm = nmbuf;
@@ -254,7 +254,7 @@ static RESULT korb_ivar_name_arg(CTX *c, korb_value *slots, korb_value name, kor
  * and #receiver (self) attached. */
 static RESULT korb_raise_bad_ivar_name(CTX *c, korb_value *slots, korb_value self, korb_value orig_name, uint32_t sym_id) {
     slots[0] = self; slots[1] = orig_name;
-    RESULT ne = korb_raise(c, slots + 2, KORB_E_NAME, 0, "'%s' is not allowed as an instance variable name", korb_sym_name(c->vm, sym_id));
+    RESULT ne = korb_raise(c, slots + 2, KORB_E_NAME, 0, "'%s' is not allowed as an instance variable name", korb_sym_msg_name(c->vm, sym_id));
     if (LIKELY(KORB_EXC_P(ne.value))) {
         slots[2] = ne.value;
         korb_ref eref = KORB_REF_AT(&slots[2]);
@@ -465,7 +465,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value *slots, korb_ref self, korb_s
          * rooted self cell, not from a C local read before it */
         char cnm[192]; korb_meth_err_owner(c, KORB_REF_GET(self), cnm, sizeof cnm);
         const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                                     korb_sym_name(c->vm, mid), cnm);
+                                     korb_sym_msg_name(c->vm, mid), cnm);
         return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
     }
     RESULT r = korb_method_new(c, slots, KORB_REF_GET(self), mid);   /* self re-read (coercion may GC) */
@@ -497,7 +497,7 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
             /* the probe ran Ruby: name the class from the rooted self cell */
             char cnm[192]; korb_meth_err_owner(c, KORB_REF_GET(self), cnm, sizeof cnm);
             const RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                                         korb_sym_name(c->vm, mid), cnm);
+                                         korb_sym_msg_name(c->vm, mid), cnm);
             return korb_name_err_with(c, slots, ne, ID2SYM(mid), korb_dispatch_class(c, KORB_REF_GET(self)));
         }
     }
@@ -1793,7 +1793,7 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
             snprintf(cnm, sizeof cnm, "#<refinement:%s@%s>", tn, on);
         }
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_name(c->vm, mid),
+                          korb_sym_msg_name(c->vm, mid),
                           (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_module) ? "module" : "class", cnm);
         return korb_name_err_with(c, slots, ne, ID2SYM(mid), KORB_REF_GET(self));   /* #name = the missing method, #receiver = the class */
     }

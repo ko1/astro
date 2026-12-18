@@ -1721,11 +1721,22 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * elements are compared by hash first, and #eql? only when hashes match, like
  * CRuby's st_table), else the intrinsic value hash. */
 static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *out) {
-    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v)) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
+    /* an Array subclass instance whose #hash / #eql? are Array's hashes as a plain Array; one that redefines them is sent #hash */
+    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v) && !(KORB_ARRAY_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) && !korb_ary_sub_plain_key_p(c, v))) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
     slots[0] = v;
     const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (FIXNUM_P(r.value)) *out = (uint64_t)FIX2LONG(r.value);
+    if (FIXNUM_P(r.value)) {
+        *out = (uint64_t)FIX2LONG(r.value);
+        /* an Array whose #hash answers Array#hash of its plain elements takes a plain Array's hash (the content hash),
+         * so it meets a plain [..] in the table (korb_hash_find_ctx_h does the same) */
+        if (UNLIKELY(KORB_ARRAY_P(slots[0])) && korb_ary_elems_plain_p(slots[0])) {
+            slots[1] = r.value;
+            const RESULT ar = korb_m_obj_hash(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+            if (ar.value == slots[1]) *out = korb_value_hash(slots[0]);
+        }
+    }
     else if (KORB_BIGNUM_P(r.value)) *out = (uint64_t)korb_mp_get_ui(VAL2BIG(r.value)->z);
     else {   /* CRuby: rb_to_int on the result (a Float truncates, a String / nil is a TypeError) */
         const RESULT cr = korb_hash_result_int(c, slots + 1, r.value);

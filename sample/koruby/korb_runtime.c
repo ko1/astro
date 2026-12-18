@@ -3181,8 +3181,19 @@ static RESULT korb_hash_result_int(CTX *c, korb_value *slots, const korb_value v
  * the rooted Hash (re-read each step since eql? may GC).  On a dispatch error
  * *out_err carries it (result -1). */
 static RESULT korb_m_ary_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
+static bool korb_ary_sub_plain_key_d(CTX *c, const korb_value key, int depth);
+/* every element compares in C, a nested Array subclass whose #hash / #eql? are Array's counting as plain (depth-bounded) */
+static bool korb_ary_sub_elems_plain_p(CTX *c, const korb_value ary, const int depth) {
+    const KorbArray *const a = VAL2ARY(ary);
+    for (uint32_t i = 0; i < a->len; i++) {
+        const korb_value e = korb_ary_ptr(a)[i];
+        if (!korb_eq_needs_send(e)) continue;
+        if (depth >= 4 || !KORB_ARRAY_P(e) || !korb_ary_sub_plain_key_d(c, e, depth + 1)) return false;
+    }
+    return true;
+}
 /* an Array subclass instance whose #hash / #eql? are still Array's and whose elements C compares: a plain Array key */
-static bool korb_ary_sub_plain_key_p(CTX *c, const korb_value key) {
+static bool korb_ary_sub_plain_key_d(CTX *c, const korb_value key, const int depth) {
     if (!KORB_ARRAY_P(key)) return false;
     const korb_value cls = korb_dispatch_class(c, key);
     if (!KORB_CLASS_P(cls)) return false;
@@ -3191,10 +3202,9 @@ static bool korb_ary_sub_plain_key_p(CTX *c, const korb_value key) {
     if (mh == NULL || mh->kind != KORB_METHOD_CFUNC || mh->rfn != korb_m_obj_hash) return false;
     const struct korb_method *const me = korb_mcache_find(c->vm, cls, c->vm->mid_eql, &def);
     if (me == NULL || me->kind != KORB_METHOD_CFUNC || me->rfn != korb_m_ary_eql) return false;
-    const KorbArray *const a = VAL2ARY(key);
-    for (uint32_t i = 0; i < a->len; i++) if (korb_eq_needs_send(korb_ary_ptr(a)[i])) return false;
-    return true;
+    return korb_ary_sub_elems_plain_p(c, key, depth);
 }
+static bool korb_ary_sub_plain_key_p(CTX *c, const korb_value key) { return korb_ary_sub_plain_key_d(c, key, 0); }
 /* every element of Array `a` compares in C (Array#hash of it dispatches nothing) */
 static bool korb_ary_elems_plain_p(const korb_value a) {
     const KorbArray *const x = VAL2ARY(a);
@@ -8804,7 +8814,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         char kn[192];
         if (VAL2CLASS(klass)->name_sym) korb_class_qname_into(c, klass, kn, sizeof kn); else korb_desc_inspect(c, klass, kn, sizeof kn);
         return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_name(c->vm, oldm), VAL2CLASS(klass)->is_module ? "module" : "class", kn);
+                          korb_sym_msg_name(c->vm, oldm), VAL2CLASS(klass)->is_module ? "module" : "class", kn);
     }
     if (UNLIKELY(VAL2CLASS(klass)->prepended != KORB_NIL) && KORB_CLASS_P(src->owner)) {
         slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */
@@ -8961,7 +8971,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
             if (KORB_CLASS_P(objc)) src = korb_class_find_method(objc, mo->mid, NULL);
         }
         if (UNLIKELY(src == NULL))
-            return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method '%s'", korb_sym_name(c->vm, mo->mid));
+            return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method '%s'", korb_sym_msg_name(c->vm, mo->mid));
         /* the constraint is against the *defining* module, not the class the
          * (Unbound)Method was retrieved from: `Object.instance_method(:x)` on a
          * Kernel method is module-owned and binds anywhere (CRuby #owner). */
@@ -15391,6 +15401,28 @@ korb_sym_name(const struct korb_vm *vm, uint32_t id)
     return id < vm->sym_cnt ? vm->sym_names[id] : "?";
 }
 
+/* A "%s" of the name stops at an embedded NUL: the name carries KORB_NUL_MARK there and korb_vraise turns it into the NUL
+ * (CRuby's message holds it).  Rare, so the marked name is interned. */
+#define KORB_NUL_MARK "\x01\x7f\x01"
+const char *
+korb_sym_msg_name(struct korb_vm *vm, const uint32_t id)
+{
+    if (UNLIKELY(id >= vm->sym_cnt)) return "?";
+    const char *const n = vm->sym_names[id];
+    const uint32_t len = vm->sym_lens[id];
+    if (LIKELY(strlen(n) == len)) return n;
+    char *const buf = malloc((size_t)len * 4 + 1);
+    if (!buf) return n;
+    size_t o = 0;
+    for (uint32_t i = 0; i < len; i++) {
+        if (n[i] == '\0') { memcpy(buf + o, KORB_NUL_MARK, 3); o += 3; }
+        else buf[o++] = n[i];
+    }
+    const uint32_t eid = korb_intern_enc(vm, buf, o, vm->sym_encs[id]);
+    free(buf);
+    return vm->sym_names[eid];
+}
+
 /* ---------------------------------------------------------------------------
  * Method table.
  * ------------------------------------------------------------------------- */
@@ -16749,7 +16781,18 @@ korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_v
 
     korb_ref msg = SLOTS_PUSH(slots, KORB_NIL);
     {
-        const RESULT sr = korb_str_new(c, slots, buf, (uint32_t)strlen(buf));
+        size_t blen = strlen(buf);
+        bool has_nul = false;
+        if (UNLIKELY(memchr(buf, 1, blen) != NULL)) {   /* korb_sym_msg_name's marks become NULs */
+            size_t o = 0;
+            for (size_t i = 0; i < blen; ) {
+                if (i + 3 <= blen && memcmp(buf + i, KORB_NUL_MARK, 3) == 0) { buf[o++] = '\0'; i += 3; has_nul = true; }
+                else buf[o++] = buf[i++];
+            }
+            blen = o;
+        }
+        const RESULT sr = korb_str_new(c, slots, buf, (uint32_t)blen);
+        if (has_nul && sr.state == KORB_NORMAL && korb_str_ascii_only_p(c->vm, sr.value)) KORB_STR_ENC_SET(sr.value, KORB_ENC_USASCII);   /* an ASCII message is US-ASCII (p shows \x00) */
         if (buf != sbuf) free(buf);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         KORB_REF_SET(msg, sr.value);
