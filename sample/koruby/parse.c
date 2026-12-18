@@ -8165,6 +8165,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, cpw->target->name);
         uint32_t owner_name = tc->frame->class_name_sym;
         const pm_node_t *const parent = cpw->target->parent;
+        if (parent == NULL) owner_name = korb_intern(tc->c->vm, "Object", 6);   /* `::X = v` is Object's, wherever it is written */
         /* `A::B = v` with a bare `A`: A is read like any constant (lexical scope,
          * then ancestors) and B set on it.  A flat by-name owner would pick
          * whichever `A` was defined first (dry-types gives every
@@ -8203,7 +8204,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_OR_WRITE_NODE: {   /* `A::B ||= v` (static owner) */
         const pm_constant_path_or_write_node_t *ow = (const pm_constant_path_or_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, ow->target->name), owner;
-        if (!const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (ow->target->parent != NULL || !const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             if (ow->target->parent == NULL) return kp_unsupported(tc, node, "::CONST ||= at top level");
             return kp_dyn_const_opassign(tc, node, ow->target->parent, name, ow->value, true);
         }
@@ -8222,7 +8223,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_AND_WRITE_NODE: {  /* `A::B &&= v` (static owner) — read raises if undefined */
         const pm_constant_path_and_write_node_t *aw = (const pm_constant_path_and_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, aw->target->name), owner;
-        if (!const_path_static_owner(tc, aw->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (aw->target->parent != NULL || !const_path_static_owner(tc, aw->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             if (aw->target->parent == NULL) return kp_unsupported(tc, node, "::CONST &&= at top level");
             return kp_dyn_const_opassign(tc, node, aw->target->parent, name, aw->value, false);
         }
@@ -8235,7 +8236,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: {  /* `A::B op= v` (static owner) → A::B = A::B op v */
         const pm_constant_path_operator_write_node_t *ow = (const pm_constant_path_operator_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, ow->target->name), owner;
-        if (!const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (ow->target->parent != NULL || !const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             /* Dynamic module part: evaluate it ONCE into a synth local, then
              * mod.const_set(:N, mod.const_get(:N) op v). */
             if (ow->target->parent == NULL) return kp_unsupported(tc, node, "::CONST op= at top level");

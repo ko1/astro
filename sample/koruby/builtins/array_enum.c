@@ -1721,7 +1721,8 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
  * elements are compared by hash first, and #eql? only when hashes match, like
  * CRuby's st_table), else the intrinsic value hash. */
 static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *out) {
-    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v)) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
+    /* an Array subclass instance whose #hash / #eql? are Array's hashes as a plain Array; one that redefines them is sent #hash */
+    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v) && !(KORB_ARRAY_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) && !korb_ary_sub_plain_key_p(c, v))) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
     slots[0] = v;
     const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;

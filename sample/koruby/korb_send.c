@@ -1909,9 +1909,9 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
     const bool vcall = site != NULL && site->head.flags.is_vcall;
     RESULT nmr = vcall
         ? korb_raise(c, slots + 1, KORB_E_NAME, line,
-                     "undefined local variable or method '%s' for %s", korb_sym_name(vm, mid), rd2)
+                     "undefined local variable or method '%s' for %s", korb_sym_msg_name(vm, mid), rd2)
         : korb_raise(c, slots + 1, KORB_E_NOMETHOD, line,
-                     "undefined method '%s' for %s", korb_sym_name(vm, mid), rd2);
+                     "undefined method '%s' for %s", korb_sym_msg_name(vm, mid), rd2);
     if (LIKELY(KORB_EXC_P(nmr.value))) {
         slots[1] = nmr.value;
         korb_ref eref = KORB_REF_AT(&slots[1]);
@@ -2179,7 +2179,7 @@ korb_raise_refined_undef(CTX *c, korb_value *slots, korb_value recv, uint32_t mi
     char rd[256];
     slots[0] = recv;
     const char *const desc = korb_nomethod_recv_desc(c, slots + 1, slots[0], rd, sizeof rd);
-    return korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "undefined method '%s' for %s", korb_sym_name(c->vm, mid), desc);
+    return korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "undefined method '%s' for %s", korb_sym_msg_name(c->vm, mid), desc);
 }
 
 /* ====================================================================================================
@@ -3444,7 +3444,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         if (KORB_CLASS_P(meta)) m2 = korb_find_method_c(vm, meta, mid, &dc);
         if (!m2) { dc = KORB_NIL; m2 = korb_mcache_find(vm, self, mid, &dc); }
         if (m2) return korb_dispatch_method(c, slots, m2, mid, line, argc, dc, block, def_env, captured_self, true);
-        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for module Kernel", korb_sym_name(vm, mid));
+        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for module Kernel", korb_sym_msg_name(vm, mid));
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
         /* CRuby's opt_new gave way; `Class.new` is a C singleton method there, always traced */
@@ -3499,7 +3499,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         const char *const rd = korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf, sizeof rdbuf);
         RESULT r = korb_raise(c, slots + 1, KORB_E_NOMETHOD, line,
                               "undefined method '%s' for %s",
-                              korb_sym_name(vm, mid), rd);
+                              korb_sym_msg_name(vm, mid), rd);
         if (LIKELY(KORB_EXC_P(r.value))) {                 /* attach #name / #receiver metadata */
             slots[1] = r.value;
             korb_ref eref = KORB_REF_AT(&slots[1]);
