@@ -325,6 +325,40 @@ Why ripgrep is ahead where it is — what we know and what is a guess:
   is a backtracking engine.  AOT halves the gap but does not change the
   algorithm.  The size of each part is not measured.
 
+### Shift_JIS / EUC-JP files (`--encoding`)
+
+Measured 2026-12-18 on sp4 the same way (are at 4d50e2daf, 11 runs,
+median [min–max] ms, one core).  The 50 MB Japanese text above,
+converted with `iconv` to Shift_JIS and to EUC-JP (34 MB each).  are
+runs with `--encoding=sjis` / `--encoding=euc-jp` and the pattern in
+UTF-8; ripgrep with `-E sjis` / `-E euc-jp` (it decodes the file to
+UTF-8 and searches that); GNU grep with the pattern converted and
+`LC_ALL=ja_JP.SJIS` / `ja_JP.EUC-JP` (locales built with `localedef`
+into a private `LOCPATH`; sp4 has no Japanese locale installed).
+GNU grep -E has no `\p{Han}`.  Every row's `-c` count was equal for
+are, ripgrep and GNU grep, and the AOT output equal to `--plain`.
+
+| pattern | GNU grep | ripgrep -E | are | are AOT |
+|---|---:|---:|---:|---:|
+| sjis `資料` | 123.3 [122.6–124.2] | 74.9 [74.2–77.3] | **64.7 [64.3–65.5]** | 77.1 [76.7–82.9] |
+| sjis `会議\|資料\|確認` | 263.9 [262.0–269.0] | 121.5 [119.9–126.6] | 102.7 [100.5–106.8] | **92.8 [92.0–100.8]** |
+| sjis `[ァ-ン]+` | 691.1 [685.5–708.7] | 95.3 [94.9–96.2] | **71.6 [70.8–83.1]** | 78.7 [78.3–81.8] |
+| sjis `\p{Han}+` | – | 143.5 [140.8–149.1] | 103.1 [102.5–111.7] | **98.5 [97.8–113.3]** |
+| sjis `-i ａｂｃ` | 151.9 [149.4–156.1] | 84.9 [84.3–87.2] | **69.5 [69.3–75.4]** | 83.4 [82.9–84.9] |
+| euc `資料` | 118.7 [117.0–123.9] | 69.0 [68.6–71.5] | 66.9 [66.4–69.2] | **59.5 [59.0–65.5]** |
+| euc `会議\|資料\|確認` | 249.5 [248.2–253.1] | 117.6 [116.4–124.0] | 101.6 [100.5–112.8] | **89.3 [87.7–99.8]** |
+| euc `[ァ-ン]+` | 706.3 [701.9–731.4] | 89.7 [88.9–92.2] | 70.1 [69.5–71.8] | **65.1 [64.5–66.7]** |
+| euc `\p{Han}+` | – | 138.8 [136.8–145.1] | 103.6 [102.5–108.7] | **96.3 [95.7–101.4]** |
+| euc `-i ａｂｃ` | 147.9 [147.0–150.9] | 79.8 [79.3–80.3] | 71.7 [70.4–77.2] | **65.0 [64.7–66.5]** |
+
+are (the better of its two columns) is the fastest on all ten rows:
+1.2–1.5× ahead of ripgrep and 1.9–10.9× ahead of GNU grep.  ripgrep
+pays for decoding the whole file to UTF-8 first; that is from its
+documentation, and the size of that part was not measured.  Under
+EUC-JP, AOT helps every row (1.08–1.14×).  Under Shift_JIS it is slower than
+the interpreter on three rows (`資料` 64.7 → 77.1, `[ァ-ン]+` 71.6 →
+78.7, `-i ａｂｃ` 69.5 → 83.4); why is not known yet.
+
 ### Tree walk (`bench/tree_bench.rb`)
 
 `-c -t c`, `-j 4` for are; ripgrep with its default thread count
