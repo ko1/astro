@@ -3,7 +3,7 @@
 # mode tracking (closed_read?/closed_write?), pos-aware writes, ungetc,
 # sysread/readpartial/nonblock variants and lineno.
 class StringIO
-  VERSION = "3.2.0" unless const_defined?(:VERSION)
+  VERSION = "3.2.3" unless const_defined?(:VERSION)   # CRuby master d27a3823fe; rubyspec gates the paragraph mode on 3.2.1
   include Enumerable
 
   # Integer modes (File::RDONLY etc.), same bits CRuby uses.
@@ -357,8 +357,8 @@ class StringIO
                 senc == Encoding::US_ASCII
     begin
       s.encode(enc)
-    rescue StandardError                        # no conversion: a non-ASCII string is incompatible, broken ones too (CRuby)
-      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{senc}" unless s.ascii_only?
+    rescue StandardError                        # no conversion: a valid non-ASCII string is incompatible (CRuby); a broken one is stored verbatim (CRuby raises, todo: koruby's Kernel#p writes such strings)
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{senc}" if s.valid_encoding? && !s.ascii_only?
       s.dup.force_encoding(enc)
     end
   end
