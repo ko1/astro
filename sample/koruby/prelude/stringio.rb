@@ -14,6 +14,7 @@ class StringIO
   MODE_TRUNC__  = 512
 
   def initialize(*args, **opts)
+    raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..2)" if args.length > 2
     no_string = args.empty?
     string = no_string ? +"" : args[0]
     mode = args.length > 1 ? args[1] : nil
@@ -24,8 +25,15 @@ class StringIO
       string = Kernel.__string_value(string)
     end
     @__buf = string
-    mode = opts[:mode] if mode.nil? && opts.key?(:mode)   # StringIO.new(str, mode: "r")
+    if mode.nil? && opts.key?(:mode)                      # StringIO.new(str, mode: "r")
+      mode = opts[:mode]
+      if mode.is_a?(String)                               # CRuby master ignores every encoding spelling when the mode is a keyword
+        mode = mode.sub(/:.*\z/m, "").delete("bt")
+        opts = opts.reject { |k, _| k == :encoding || k == :external_encoding || k == :internal_encoding || k == :binmode || k == :textmode }
+      end
+    end
     truncate_int = false
+    mode = mode.to_i if mode.is_a?(Float)                 # NUM2INT truncates
     if mode.is_a?(Integer)                                # File::RDONLY / WRONLY | TRUNC / ...
       acc = mode & 3
       m = acc == MODE_WRONLY__ ? "w" : acc == MODE_RDWR__ ? "r+" : "r"
@@ -117,7 +125,7 @@ class StringIO
     def syswrite(*a) = @__null ? 0 : super
     def write_nonblock(*a, **k) = @__null ? 0 : super
     def string = @__null ? nil : super
-    def external_encoding = @__null ? nil : super
+    def external_encoding = @__null ? @__enc : super   # nil until binmode / set_encoding gives one
     def truncate(n) = @__null ? (__to_int(n) < 0 ? raise(Errno::EINVAL, "negative length") : false) : super
     def string=(s)
       r = super
@@ -133,6 +141,21 @@ class StringIO
 
   # CRuby's StringIO#inspect is the bare Object#to_s form (never the buffer).
   def inspect = to_s
+
+  def initialize_copy(orig)
+    return self if equal?(orig)
+    __check_frozen
+    unless orig.is_a?(StringIO)                  # rb_convert_type(orig, "StringIO", "to_strio")
+      raise TypeError, "can't convert #{orig.nil? ? "nil" : Kernel.__cname(orig)} into StringIO" unless orig.respond_to?(:to_strio)
+      orig = orig.to_strio
+      raise TypeError, "can't convert to StringIO (#to_strio gives #{orig.class})" unless orig.is_a?(StringIO)
+    end
+    # share the other's state (CRuby copies the pointer to it): the string, mode flags and [pos, lineno]
+    %i[@__buf @__null @__enc @__st @__closed_read @__closed_write @__readable @__writable @__append @__w0 @int_mode__].each do |iv|
+      instance_variable_set(iv, orig.instance_variable_get(iv)) if orig.instance_variable_defined?(iv)
+    end
+    self
+  end
 
   def string; @__buf; end
   def string=(s)
@@ -159,7 +182,7 @@ class StringIO
   end
   alias tell pos
   def rewind; __check_frozen; @__st[0] = 0; @__st[1] = 0; 0; end
-  def eof?;    __check_readable; @__st[0] >= @__buf.bytesize; end
+  def eof?;    __check_readable_mode; @__st[0] >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__st[1]; end
   def lineno=(n)
@@ -208,11 +231,12 @@ class StringIO
 
   def reopen(*args)
     __check_frozen
+    raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..2)" if args.length > 2
     other = args.empty? ? +"" : args[0]
     mode = args.length > 1 ? args[1] : nil
     # one non-String argument is converted with #to_strio, never #to_str (CRuby)
     if !other.is_a?(StringIO) && !other.is_a?(String) && mode.nil?
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(other)} into String" unless other.respond_to?(:to_strio)
+      raise TypeError, "can't convert #{Kernel.__cname(other)} into StringIO" unless other.respond_to?(:to_strio)
       other = other.to_strio
       unless other.is_a?(StringIO)
         raise TypeError, "can't convert to StringIO (#to_strio gives #{other.class})"
@@ -258,6 +282,10 @@ class StringIO
 
   # the state itself, not #closed_read? / #closed_write?: a subclass may undef those (fakefs)
   def __check_readable
+    __check_frozen                      # a frozen StringIO cannot read either (CRuby master); #eof? / #pread only look at the mode
+    raise IOError, "not opened for reading" if !@__readable || @__closed_read
+  end
+  def __check_readable_mode
     raise IOError, "not opened for reading" if !@__readable || @__closed_read
   end
   def __check_frozen
@@ -268,13 +296,14 @@ class StringIO
     raise IOError, "not opened for writing" if !@__writable || @__closed_write
     raise IOError, "not modifiable string" if @__buf.frozen?   # the string was frozen after the StringIO was made
   end
-  private :__check_readable, :__check_writable, :__check_frozen
+  private :__check_readable, :__check_readable_mode, :__check_writable, :__check_frozen
 
   def seek(amount, whence = 0)
     __check_frozen
     raise IOError, "closed stream" if closed?
     amount = __to_int(amount)
-    whence = __to_int(whence)
+    raise RangeError, "bignum too big to convert into 'long'" if amount >= 2**63 || amount < -2**63
+    whence = whence.nil? ? 0 : (whence.is_a?(Symbol) && {SET: 0, CUR: 1, END: 2}[whence]) || __to_int(whence)   # :SET / :CUR / :END
     raise Errno::EINVAL, "invalid whence" unless (0..2).cover?(whence)
     np = case whence
          when 1 then @__st[0] + amount
@@ -328,7 +357,8 @@ class StringIO
                 senc == Encoding::US_ASCII
     begin
       s.encode(enc)
-    rescue StandardError
+    rescue StandardError                        # no conversion: a non-ASCII string is incompatible, broken ones too (CRuby)
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{senc}" unless s.ascii_only?
       s.dup.force_encoding(enc)
     end
   end
@@ -473,7 +503,7 @@ class StringIO
   # ---- reading --------------------------------------------------------------
   # pread(maxlen, offset, outbuf = nil): read at offset without moving the position (binary)
   def pread(maxlen, offset, outbuf = nil)
-    __check_readable
+    __check_readable_mode
     maxlen = __to_int(maxlen)
     offset = __to_int(offset)
     outbuf = __to_str(outbuf) unless outbuf.nil?
@@ -508,7 +538,10 @@ class StringIO
       r.force_encoding(@__enc) if @__enc && r.encoding != @__enc   # a frozen buffer keeps its own label
     end
     @__st[0] += r.bytesize
-    outbuf ? __fill_buf(outbuf, r) : r
+    return r unless outbuf
+    __fill_buf(outbuf, r)
+    outbuf.force_encoding(r.encoding) if length.nil?   # read(nil, buf) relabels buf with the io's encoding (CRuby)
+    outbuf
   end
 
   # sysread / readpartial / read_nonblock share this body and read through __strio_read:
@@ -593,6 +626,7 @@ class StringIO
 
   def ungetc(ch)
     __check_readable
+    raise IOError, "not modifiable string" if @__buf.frozen?
     return nil if ch.nil?
     if ch.is_a?(Integer)                            # a codepoint of the string's encoding (rb_enc_uint_chr's messages)
       raise RangeError, "integer #{ch} too big to convert to 'int'" if ch > 0x7fffffff
@@ -601,11 +635,16 @@ class StringIO
       s = cp.__send__(:__mbcput, @__buf.encoding) || (cp < 0x100 ? cp.chr : cp.chr(@__buf.encoding))   # rb_enc_mbcput's bytes; no rule: Integer#chr
     else
       s = __to_str(ch)
+      enc = @__enc || @__buf.encoding            # converted to the io's encoding when it can be (CRuby)
+      if s.encoding != enc && enc != Encoding::BINARY
+        s = (s.encode(enc) rescue s)
+      end
     end
     __unget_bytes(s)
   end
   def ungetbyte(b)
     __check_readable
+    raise IOError, "not modifiable string" if @__buf.frozen?
     return nil if b.nil?
     __unget_bytes(b.is_a?(Integer) ? (b & 0xff).chr(Encoding::BINARY) : __to_str(b))
   end
@@ -655,6 +694,7 @@ class StringIO
 
   private def __getline(sep, limit, chomp)
     __check_readable
+    return nil if @__null && limit == 0               # the null device has no line, not even an empty one (CRuby)
     return (+"").force_encoding(@__enc || @__buf.encoding) if limit == 0   # no line is read: lineno stays (CRuby)
     return nil if eof?
     if sep.nil?
@@ -665,20 +705,20 @@ class StringIO
       rest = @__buf.byteslice(@__st[0], @__buf.bytesize - @__st[0])
       rest = __limit_cut(rest, limit) if limit        # CRuby clips the window to limit before skipping the leading newlines
       rest = rest.b                                   # bytewise (memchr), also in UTF-16 / UTF-32
-      lead = rest[/\A\n*/].length                    # leading blank lines are skipped
-      body = rest[lead..]
-      return nil if body.empty?                       # only blank lines left: no paragraph, and the position stays (CRuby)
-      i = body.index("\n\n")
-      if i
-        stop = i + 2
-        stop += 1 while body[stop] == "\n"           # the paragraph keeps every separator newline
-        line = body[0, stop]
-      else
-        line = body
+      n = rest.bytesize
+      lead = 0
+      lead += 1 while lead < n && rest.getbyte(lead) == 10   # leading "\n"s are skipped, not "\r\n" (CRuby master)
+      if lead == n                                    # only blank lines left: no paragraph, the position moves past them (also past limit)
+        @__st[0] += 1 while @__st[0] < @__buf.bytesize && @__buf.getbyte(@__st[0]) == 10
+        return nil
       end
-      line.force_encoding(@__buf.encoding)
-      line = __limit_cut(line, limit) if limit
+      i = rest.index("\n\n", lead)
+      line = rest.byteslice(lead, i ? i + 2 - lead : n - lead)
       @__st[0] += lead + line.bytesize
+      @__st[0] += 1 while @__st[0] < @__buf.bytesize && @__buf.getbyte(@__st[0]) == 10   # the extra newlines are read but not returned
+      para_chomped = chomp && line.end_with?("\n\n") ? line.byteslice(0, line.bytesize - 2) : line   # chomp drops the "\n\n" only
+      line.force_encoding(@__buf.encoding)
+      para_chomped.force_encoding(@__buf.encoding)
     else
       i = __byte_find(@__buf, sep, @__st[0])              # bytewise, like CRuby's strio_getline (UTF-16 at an odd offset)
       stop = i ? i + sep.bytesize : @__buf.bytesize
@@ -690,9 +730,15 @@ class StringIO
     @__st[1] += 1
     line.force_encoding(@__enc) if @__enc && line.encoding != @__enc   # the io's encoding labels what it returns, not the buffer's
     return line unless chomp
-    return (line.getbyte(-1) == 10 && line.getbyte(-2) == 10 ? line.chomp("") : line) if sep == ""   # paragraph mode: only a blank-line terminator goes
+    if sep == ""                                    # paragraph mode
+      para_chomped.force_encoding(@__enc) if @__enc && para_chomped.encoding != @__enc
+      return para_chomped
+    end
     return line if sep.nil?                         # a slurp read has no separator to chomp (CRuby)
-    return line.chomp if sep == "\n"
+    if sep.bytesize == 1                            # one-byte separator: a "\r" before it goes too (CRuby)
+      return line unless has_sep
+      return line.byteslice(0, line.bytesize - (line.bytesize >= 2 && line.getbyte(-2) == 13 ? 2 : 1))
+    end
     has_sep ? line.byteslice(0, line.bytesize - sep.bytesize) : line.delete_suffix(sep)
   end
 
