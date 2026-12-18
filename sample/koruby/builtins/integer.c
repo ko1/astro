@@ -321,7 +321,7 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
             const RESULT ip = korb_int_pow(c, slots, selfv, VAL2RAT(ev)->num, 0);
             if (UNLIKELY(ip.state != KORB_NORMAL)) return ip;
             slots[0] = ip.value;                       /* root across the allocation; ev is stale after a GC, re-read it */
-            if (KORB_INTEGER_P(slots[0])) return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), korb_rat_new_v(c, slots + 1, slots[0], LONG2FIX(1)));   /* n → (n/1) */
+            if (KORB_INTEGER_P(slots[0])) { const RESULT rr = korb_rat_new_v(c, slots + 1, slots[0], LONG2FIX(1)); return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), rr); }   /* n → (n/1); src read after the allocation */
             return korb_rat_keep_class_v(c, KORB_SLICE_GET(a, 0), ip);   /* already Rational (neg exp) */
         }
         if (selfv == LONG2FIX(0) || selfv == LONG2FIX(1)) {   /* CRuby nurat_expt: 0 / 1 stay exact */
