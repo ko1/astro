@@ -1467,6 +1467,7 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
         slots[1] = LONG2FIX(n);                                   /* #to_int is called once */
         return korb_m_ary_each_slice(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1), block, def_env, cself);
     }
+    if (block == NULL) return korb_enum_live(c, slots, KORB_REF_GET(self), "each_slice", a);   /* each { } answers the range (CRuby) */
     slots[0] = UNWRAP(korb_ary_new(c, slots, 0));                 /* array of slices */
     korb_ref out = KORB_REF_AT(&slots[0]);
     for (korb_sword_t i = lo; i < hi; i += n) {
@@ -1475,10 +1476,6 @@ static RESULT korb_m_range_each_slice(CTX *c, korb_value *slots, korb_ref self, 
         for (korb_sword_t j = 0; j < n && i + j < hi; j++)
             CHECK(korb_ary_push_val(c, slots + 2, slice, LONG2FIX(i + j)));
         CHECK(korb_ary_push_val(c, slots + 2, out, KORB_REF_GET(slice)));
-    }
-    if (block == NULL) {
-        slots[1] = UNWRAP(korb_enum_desc_args(c, slots + 1, KORB_REF_GET(self), "each_slice", a));
-        return korb_enum_new(c, slots + 2, KORB_REF_GET(out), slots[1]);
     }
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(out))->len; i++) {
         korb_value sl = korb_ary_ptr(VAL2ARY(KORB_REF_GET(out)))[i];

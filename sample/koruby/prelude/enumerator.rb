@@ -604,6 +604,7 @@ class Enumerator::Lazy
           y << r
         end
       end
+      nil
     end
   end
   alias collect_concat flat_map
@@ -656,12 +657,22 @@ class Enumerator::Lazy
       src.each do |*__vs|
         x = __vs.size <= 1 ? __vs[0] : __vs
         k = b.call(x)
-        if !started then cur = [x]; key = k; started = true
+        if k.nil? || k == :_separator   # drops the element and closes the chunk
+          y << [key, cur] if started
+          started = false
+        elsif k == :_alone              # a chunk of its own
+          y << [key, cur] if started
+          y << [:_alone, [x]]
+          started = false
+        elsif k.is_a?(Symbol) && k.start_with?("_")
+          raise RuntimeError, "symbols beginning with an underscore are reserved"
+        elsif !started then cur = [x]; key = k; started = true
         elsif k == key then cur << x
         else y << [key, cur]; cur = [x]; key = k
         end
       end
       y << [key, cur] if started
+      nil   # a derived lazy's #each { } gives nil (CRuby)
     end
   end
 
@@ -679,6 +690,7 @@ class Enumerator::Lazy
         prev = x
       end
       y << cur if started
+      nil
     end
   end
 
@@ -696,6 +708,7 @@ class Enumerator::Lazy
         prev = x
       end
       y << cur if started
+      nil
     end
   end
 
@@ -713,6 +726,7 @@ class Enumerator::Lazy
         end
       end
       y << cur unless cur.nil?
+      nil
     end
   end
 
@@ -729,6 +743,7 @@ class Enumerator::Lazy
         if b ? b.call(x) : pat[0] === x then y << cur; cur = nil end
       end
       y << cur unless cur.nil?
+      nil
     end
   end
 
@@ -762,6 +777,7 @@ class Enumerator::Lazy
         y << row
         i += 1
       end
+      nil
     end
     b ? z.map(&b) : z
   end
