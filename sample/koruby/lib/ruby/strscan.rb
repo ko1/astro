@@ -75,7 +75,7 @@ class StringScanner
 
   # integer_at(specifier, base = 10): self[specifier] parsed like rb_int_parse_cstr (nil when there are no digits)
   def integer_at(specifier, base = 10)
-    base = base.to_int unless base.is_a?(Integer)
+    base = Kernel.__to_int(base)
     str = self[specifier] or return nil
     return nil if str.empty?
     v = str.to_i(base)
@@ -532,6 +532,7 @@ class StringScanner
     head = @pos > 5 ? "..." + @string.byteslice(@pos - 5, 5) : @string.byteslice(0, @pos)
     "#<StringScanner #{@pos}/#{len} #{head.b.dump} @ #{tail.b.dump}>"
   end
+  private_constant :UNINIT, :UninitValue, :Regs, :G_CACHE, :FAST
 end
 
 ScanError = StringScanner::Error unless defined?(ScanError)
