@@ -121,7 +121,9 @@ Walking options:
 Other:
   --color=never|always|auto       (default auto via isatty)
   --engine=astrogre|onigmo        backend selection (default astrogre)
-  --encoding=utf-8|ascii          regex encoding (default utf-8)
+  --encoding=ENC                  utf-8 (default), ascii, sjis (shift_jis), windows-31j
+                                  (cp932), euc-jp: the files' encoding; patterns are typed
+                                  in UTF-8 and converted to it
   -V, --version                   print version
       --help                      print help
 
@@ -133,6 +135,21 @@ Compiled code (the ASTro sample CLI, docs/sample_cli.md):
   --build OUT [--aot-compile]     write OUT, an executable with the options and patterns built
                                   in (with --aot-compile: their baked code too); OUT [PATH...]
 ```
+
+### Shift_JIS / EUC-JP files (`--encoding`)
+
+```
+are --encoding=sjis '資料|会議' docs/          # Shift_JIS (also shift_jis); windows-31j / cp932
+are --encoding=euc-jp -i 'ａｂｃ' old_logs/     # EUC-JP
+```
+
+Like `rg -E sjis`, the pattern is typed in UTF-8 (the terminal) and
+converted to the files' encoding; ASCII stays as typed, so regex syntax
+is unchanged.  A character the encoding cannot write exits 2.  Matching
+follows Ruby's `Regexp` in that encoding (`\w` is ASCII-only there,
+`\p{Han}`, `/i` with full-width letters), never starts inside a
+character (a Shift_JIS second byte may be `A` or `\`), and the printed
+lines are the files' bytes, not converted.
 
 ### Baked patterns (`--aot-compile`)
 
