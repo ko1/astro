@@ -7692,6 +7692,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         if (PM_NODE_TYPE_P(v, PM_CALL_NODE)) {                           /* method call */
             const pm_call_node_t *cn = (const pm_call_node_t *)v;
+            /* a call with a literal block is "expression" whatever the receiver / method / args are (CRuby) */
+            if (cn->block != NULL && PM_NODE_TYPE_P(cn->block, PM_BLOCK_NODE))
+                return ALLOC_node_defined(tc->na, 5, 0, 0, INT32_MIN);
             if (cn->receiver != NULL) {                                  /* recv.meth: eval recv, check it responds */
                 /* `self.meth` too: a private one is nil, a protected one "method" (CRuby 4.1) */
                 NODE *recv = transduce(tc, cn->receiver);
@@ -7752,6 +7755,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return _d;
         }
         if (PM_NODE_TYPE_P(v, PM_SUPER_NODE) || PM_NODE_TYPE_P(v, PM_FORWARDING_SUPER_NODE)) {
+            {   /* `super { }` is "expression", as for any call with a literal block */
+                const pm_node_t *const sblk = PM_NODE_TYPE_P(v, PM_SUPER_NODE) ? ((const pm_super_node_t *)v)->block : (const pm_node_t *)((const pm_forwarding_super_node_t *)v)->block;
+                if (sblk != NULL && PM_NODE_TYPE_P(sblk, PM_BLOCK_NODE)) return ALLOC_node_defined(tc->na, 5, 0, 0, INT32_MIN);
+            }
             /* "super" iff the enclosing method has an MRO successor.  The frame's
              * self and entry cell are read at the same offsets node_super_fwd uses. */
             uint32_t m_mid = tc->frame->method_mid;
