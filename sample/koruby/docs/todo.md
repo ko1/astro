@@ -539,8 +539,9 @@
 - [P2][L][推定] **RubyVM::InstructionSequence#to_a に命令列が無い**: koruby の ISeq は構文検査と #eval だけ。to_a の命令列には、Method / Proc の ISeq に限って、本体の静的な Regexp リテラルを
   `[:putobject, re]` として入れる（2026-10-26、net-imap の test_regexps の 45 本）。syntax_tree の Index の ISeqBackend は
   defineclass などの命令を辿るので、index_test の 22 本は空のまま。YARV の命令列は作らない方針。（10/25）
-- [P2][S] **Kernel#eval(str, binding) の既定の名前 "(eval at FILE:LINE)" が binding を取った行になる**: CRuby は eval の呼び出しの行。Binding#eval は 12/06 に直した（korb_m_bind_eval）。korb_eval_binding_core の名前の既定は binding の src 位置のまま。（12/06 todoR）
+- [x] [P2][S] **Kernel#eval(str, binding) の既定の名前 "(eval at FILE:LINE)" が binding を取った行になる**: CRuby は eval の呼び出しの行。Binding#eval は 12/06 に直した（korb_m_bind_eval）。korb_eval_binding_core の名前の既定は binding の src 位置のまま。（12/06 todoR） **【2026-12-18 sv32b】直した**: korb_bi_eval が (str, binding) の 2 引数のとき呼び出しの位置（korb_caller_pos）から名前を作って渡す（TOPLEVEL_BINDING の "(eval)" も "(eval at F:N)" に）。回帰 rubyharness t/hand/eval_binding_name_1218.rb。
 - [P2][S] **env の無いトップレベルの binding で eval したブロックの binding に外の変数が出ない**
+  【2026-12-18 sv32b 所見】korb_proc_binding_tbl（builtins/symbol.c）は env 鎖の KorbEnv の locals だけから表を作る。env の無い binding の名前は eval フレームの自前の局所変数として写されるので、元の binding の名前を eval の env / フレームへ持たせる変更（eval の frame 構造）が要り S では済まないと見て未着手。
   12/06 todoR の切り分け: 再現するのは「まだ呼んでいない lambda の Proc#binding」だけ（`->(){ items }` を作って .binding、TOPLEVEL_BINDING / env 無し）。
   呼んだ後や中で `binding` を取る形は CRuby と一致。Proc#binding は korb_proc_binding_tbl で env 鎖の eval レベルの名前を eval_locals（その string の parse が持つ局所変数 = 参照した名前だけ）から取るので、
   string が触れていない外の名前（l, b, r）が入らない。直すには eval フレームに元の binding の名前を持たせる必要（slot の無い名前は値を読めない）。未着手。: eval の文字列の中で作った lambda の binding に、その文字列の局所変数は 10/27 から出る（identity に vm->eval_locals の番号）。

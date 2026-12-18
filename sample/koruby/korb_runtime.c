@@ -26979,8 +26979,21 @@ static RESULT korb_bi_eval_bn(CTX *c, korb_value *slots, korb_slice args) { retu
 static RESULT
 korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1)))
+    if (KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1))) {
+        if (KORB_SLICE_LEN(args) == 2) {            /* the default file names the CALL's line, not the binding's (CRuby) */
+            uint32_t fs = 0, ln = 0;
+            char buf[512];
+            if (korb_caller_pos(c, args.p - 3, &fs, &ln) && fs != 0) {
+                const int len = snprintf(buf, sizeof buf, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
+                if (len > 0 && (size_t)len < sizeof buf) {
+                    korb_value *const w = (korb_value *)(uintptr_t)args.p;
+                    w[2] = UNWRAP(korb_str_new(c, w + 3, buf, (uint32_t)len));
+                    return korb_bi_eval_body(c, w + 3, KORB_SLICE_MAKE(w, 3));
+                }
+            }
+        }
         return korb_bi_eval_body(c, slots, args);   /* an explicit Binding shares its scope's set (CRuby) */
+    }
     korb_refine_push(c);
     const RESULT r = korb_bi_eval_body(c, slots, args);
     korb_refine_pop(c);
