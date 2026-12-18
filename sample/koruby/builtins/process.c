@@ -1438,8 +1438,8 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
     if (got < 0) return RESULT_OK(KORB_NIL);
     CHECK(korb_status_make(c, slots, pid, raw));
     if (cerr != 0) {                                                            /* never ran */
-        if (plan.exception) {   /* rb_f_system names a redirect's file, but the command for chdir / pgroup / rlimit / gid / uid */
-            const bool by_cmd = fail_at == 1 || fail_at == -2 || fail_at == -3 || fail_at == -5 || fail_at == -6;
+        if (plan.exception) {   /* rb_f_system names a redirect's file, but the command for chdir / dup2 / pgroup / rlimit / gid / uid */
+            const bool by_cmd = fail_at == 1 || fail_at == -1 || fail_at == -2 || fail_at == -3 || fail_at == -5 || fail_at == -6;
             return korb_raise_errno(c, slots, cerr, NULL, by_cmd ? korb_spawn_file(&plan) : korb_spawn_fail_name(&plan, fail_at));
         }
         return RESULT_OK(KORB_NIL);
