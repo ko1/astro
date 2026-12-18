@@ -237,17 +237,16 @@ class Enumerator
         # throw, not StopIteration, so a rescue around the yield would not see it either)
         begin
           cur = @__blk.call(nil)
-        rescue StopIteration
-          return self
+        rescue StopIteration => e
+          return e.result
         end
       else
         cur = @__args[0]
       end
-      loop do
+      loop do   # CRuby's producer_each returns the StopIteration's #result
         b.call(cur)
         cur = @__blk.call(cur)
       end
-      self
     end
 
     def instance_variables = []
