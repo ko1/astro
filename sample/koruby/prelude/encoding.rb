@@ -2381,8 +2381,8 @@ module UnicodeNormalize; end
 
 # CRuby undefines Encoding's allocator: an Encoding cannot be copied (`e.dup`, `e.clone` raise)
 class Encoding
-  # Kernel#dup / #clone reach this through initialize_copy (also via Kernel.instance_method(:dup).bind_call)
-  private def initialize_copy(_) = raise(TypeError, "allocator undefined for Encoding")
+  def dup = raise(TypeError, "allocator undefined for Encoding")
+  def clone(freeze: nil) = raise(TypeError, "allocator undefined for Encoding")
   # Marshal writes only the name, and loading finds the one Encoding (CRuby's enc_dump / enc_load)
   def _dump(_limit) = name.encode(Encoding::US_ASCII)
   def self._load(str) = Encoding.find(str)
