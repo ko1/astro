@@ -2097,7 +2097,7 @@ struct korb_vm {
     uint32_t deprconst_cnt, deprconst_capa;
     uint32_t str_enc_names[KORB_STR_ENC_MAX];
     uint8_t str_enc_sb[KORB_STR_ENC_MAX];   /* [i] != 0: index i is a single-byte encoding (byte == character) */
-    uint8_t str_enc_trans[KORB_STR_ENC_MAX];   /* [i] != 0: korb_enc_trans_tab[[i] - 1] is index i's byte table */
+    uint8_t str_enc_mb[KORB_STR_ENC_MAX];      /* index i's multi-byte rules (builtins/enc_mb.h korb_mb_t), 0 = none */
     /* The OS boundary (ENV, readdir): bytes arrive in `enc_locale` and are
      * converted to `enc_internal` (UINT32_MAX = Encoding.default_internal is
      * nil).  Kept here rather than read back from the prelude's class variables

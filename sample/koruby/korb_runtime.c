@@ -27,6 +27,7 @@
 #include "korb_runtime.h"
 #include "precise_gc/gc.h"
 #include "prism.h"     /* builtins/prism_bridge.c: serialize API だけ使う */
+#include "builtins/enc_mb.h"   /* String の多バイト文字: astrogre の scheme */
 
 /* Frame-push headroom: covers in-frame expression staging without a per-node
  * check.  Deeper-than-slack staging without an intervening call lands on the
@@ -2274,8 +2275,7 @@ static inline uint32_t korb_7bit_prefix(const unsigned char *const p, const uint
 /* The String's coderange, computed once and kept in capa_enc until a write drops it (CRuby's rb_enc_str_coderange).
  * An ASCII-incompatible encoding is not cached: its 7-bit bytes are not ASCII characters. */
 static uint32_t korb_utf8_count_cr(const char *b, uint32_t nbytes, uint32_t *cr);   /* fwd (builtins/string.c) */
-static const signed char (*korb_enc_trans_of(const struct korb_vm *vm, uint32_t enc))[256];   /* fwd (builtins/string.c) */
-static bool korb_enc_trans_valid(const signed char (*trans)[256], const unsigned char *restrict p, uint32_t n);   /* fwd (builtins/string.c) */
+static korb_mb_t korb_enc_mb_of(const struct korb_vm *vm, uint32_t enc);   /* fwd (builtins/string.c) */
 static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) {
     KorbString *const s = VAL2STR(sv);
     const uint32_t known = KORB_STR_CR(s);
@@ -2288,8 +2288,8 @@ static uint32_t korb_str_cr_scan(const struct korb_vm *vm, const korb_value sv) 
     if (a != s->len) {
         if (enc == KORB_ENC_UTF8) { (void)korb_utf8_count_cr((const char *)p + a, s->len - a, &cr); if (cr == KORB_STR_CR_7BIT) cr = KORB_STR_CR_VALID; }
         else {   /* CRuby's byte structure where koruby has its table, as valid_encoding? and the regexp entry judge */
-            const signed char (*const tr)[256] = korb_enc_trans_of(vm, enc);
-            const bool ok = tr != NULL ? korb_enc_trans_valid(tr, p + a, s->len - a)
+            const korb_mb_t tr = korb_enc_mb_of(vm, enc);
+            const bool ok = tr != 0 ? korb_mb_valid(tr, p + a, s->len - a)
                                        : korb_enc_bytes_valid(vm, enc, (const char *)p + a, s->len - a);
             cr = ok ? KORB_STR_CR_VALID : KORB_STR_CR_BROKEN;
         }
@@ -21906,9 +21906,9 @@ korb_enc_inspect_char(const struct korb_vm *const vm, const uint32_t enc, const 
     if (KORB_ENC_SB(vm, enc)) { *cp = p[0]; return 1; }   /* byte == character == codepoint */
     struct korb_tc tc;
     if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc) || tc.kind == KTC_ISO2022JP) {
-        const signed char (*const tr)[256] = unicode ? NULL : korb_enc_trans_by_name(korb_enc_name_of(vm, enc));
-        if (tr != NULL) {                             /* no converter (GB18030 …), but the byte structure is known */
-            const int32_t sl = korb_enc_trans_len(tr, p, 0, len);
+        const korb_mb_t tr = unicode ? 0 : korb_mb_by_name(korb_enc_name_of(vm, enc));
+        if (tr != 0) {                             /* no converter (GB18030 …), but the byte structure is known */
+            const int32_t sl = korb_mb_len(tr, p, 0, len);
             if (sl <= 0) return 0;
             uint32_t v = 0; for (int32_t i = 0; i < sl; i++) v = (v << 8) | p[i];
             *cp = v; return (uint32_t)sl;
@@ -21918,8 +21918,8 @@ korb_enc_inspect_char(const struct korb_vm *const vm, const uint32_t enc, const 
     uint32_t u = 0;
     uint32_t n = korb_tc_decode(&tc, p, len, &u);
     if (n == 0 && !unicode) {                         /* well-formed but unmapped: still one character (CRuby \x{81C6}) */
-        const signed char (*const tr)[256] = korb_enc_trans_by_name(korb_enc_name_of(vm, enc));
-        const int32_t sl = tr != NULL ? korb_enc_trans_len(tr, p, 0, len) : 0;
+        const korb_mb_t tr = korb_mb_by_name(korb_enc_name_of(vm, enc));
+        const int32_t sl = tr != 0 ? korb_mb_len(tr, p, 0, len) : 0;
         if (sl > 0) n = (uint32_t)sl;
     }
     if (n == 0) return 0;

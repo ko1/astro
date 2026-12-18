@@ -1069,8 +1069,8 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                         cnbytes = 0;
                         for (int sh = 24; sh >= 0; sh -= 8) { const int b = (int)((cp >> sh) & 0xFF); if (b || cnbytes || sh == 0) enc[cnbytes++] = (char)b; }
                         cbytes = enc;
-                        const signed char (*const tr)[256] = korb_enc_trans_of(c->vm, fenc);   /* Shift_JIS 0xC2 is one (kana) character */
-                        if (tr != NULL ? korb_enc_trans_len(tr, (const unsigned char *)enc, 0, (uint32_t)cnbytes) != cnbytes : (cp >= 0x80 && cp <= 0xFF)) {
+                        const korb_mb_t tr = korb_enc_mb_of(c->vm, fenc);   /* Shift_JIS 0xC2 is one (kana) character */
+                        if (tr != 0 ? korb_mb_len(tr, (const unsigned char *)enc, 0, (uint32_t)cnbytes) != cnbytes : (cp >= 0x80 && cp <= 0xFF)) {
                             coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid character"); has_coerce_err = true; err = true; break;
                         }
                     }
@@ -2401,12 +2401,12 @@ static RESULT korb_m_str_ord(CTX *c, korb_value *slots, korb_ref self, korb_slic
      * bytes read big-endian for the legacy charsets (EUC-JP "あ" is 0xA4A2), and
      * the Unicode scalar for the UTF-16/32 families. */
     if (UNLIKELY(KORB_ENC_NEEDS_HOOK(c->vm, enc)) && korb_enc_char_steppable(c->vm, enc)) {
-        const signed char (*const trans)[256] = korb_enc_trans_of(c->vm, enc);
-        if (trans != NULL && korb_enc_trans_len(trans, d, 0, s->len) <= 0)
+        const korb_mb_t trans = korb_enc_mb_of(c->vm, enc);
+        if (trans != 0 && korb_mb_len(trans, d, 0, s->len) <= 0)
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         uint32_t cl = 0;
         const uint32_t cp = korb_enc_codepoint_at(c->vm, enc, d, 0, s->len, &cl);
-        if (trans == NULL && UNLIKELY(!korb_enc_bytes_valid(c->vm, enc, (const char *)d, cl)))   /* rb_enc_codepoint_len: the first character must be a whole one */
+        if (trans == 0 && UNLIKELY(!korb_enc_bytes_valid(c->vm, enc, (const char *)d, cl)))   /* rb_enc_codepoint_len: the first character must be a whole one */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
         return RESULT_OK(LONG2FIX((korb_sword_t)cp));
     }

@@ -47,7 +47,7 @@ static uint32_t korb_re_name_enc(const struct korb_vm *const vm, const korb_valu
 }
 /* rb_reg_preprocess's checks (re.c) without its rewrite.  Character length of
  * p[0..n) in enc: > 0 found, 0 needs more bytes, -1 invalid. */
-static int korb_re_pp_mbclen(const uint32_t enc, const signed char (*const trans)[256],
+static int korb_re_pp_mbclen(const uint32_t enc, const korb_mb_t trans,
                              const unsigned char *const restrict p, const size_t n)
 {
     if (n == 0) return 0;
@@ -65,14 +65,8 @@ static int korb_re_pp_mbclen(const uint32_t enc, const signed char (*const trans
         }
         return l;
     }
-    if (trans == NULL) return 1;                          /* single-byte */
-    int s = 0;
-    for (size_t k = 0; k < n; k++) {
-        s = trans[s][p[k]];
-        if (s == -1) return (int)k + 1;
-        if (s == -2) return -1;
-    }
-    return 0;
+    if (trans == 0) return 1;                          /* single-byte */
+    return korb_mb_precise(trans, p, (uint32_t)n);
 }
 
 /* re.c read_escaped_byte: one `\x..` / `\NNN` / `\c` / `\C-` / `\M-` byte, or -1 with *err. */
@@ -178,7 +172,7 @@ const char *korb_re_preprocess_check_ex(const struct korb_vm *const vm, const ch
 {
     *fixed = UINT32_MAX;
     if (!korb_enc_ascii_compat_idx(vm, enc)) { *fixed = enc; return NULL; }
-    const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
+    const korb_mb_t trans = korb_enc_mb_of(vm, enc);
     const unsigned char *p = (const unsigned char *)bytes, *const end = p + len;
     const char *err = NULL;
     int in_class = 0;
@@ -479,8 +473,8 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
                               const uint32_t n, const bool want_back, korb_re_wide_buf *const restrict out)
 {
     out->u8 = NULL; out->back = NULL; out->len = 0;
-    const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
-    if (trans == NULL) {
+    const korb_mb_t trans = korb_enc_mb_of(vm, enc);
+    if (trans == 0) {
         struct korb_tc st;
         if (!korb_re_sb_table(vm, enc, &st)) return false;
         char *const u8 = malloc((size_t)n * 4 + 1);
@@ -504,7 +498,7 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
     if (u8 == NULL || (want_back && back == NULL)) { free(u8); free(back); return false; }
     uint32_t w = 0, i = 0;
     while (i < n) {
-        const int32_t l = korb_enc_trans_len(trans, p, i, n);
+        const int32_t l = korb_mb_len(trans, p, i, n);
         if (l <= 0) { free(u8); free(back); return false; }
         uint32_t cp;
         if (l == 1 && p[i] < 0x80) cp = p[i];
@@ -526,10 +520,10 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
  * into its UTF-8 form (Onigmo reads them as one character). */
 static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_t enc, korb_re_wide_buf *const restrict pw)
 {
-    const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
+    const korb_mb_t trans = korb_enc_mb_of(vm, enc);
     if (memmem(pw->u8, pw->len, "\\x", 2) == NULL) return true;
     struct korb_tc st;
-    if (trans == NULL) {                                 /* single-byte: each `\xHH` >= 0x80 is that byte's character */
+    if (trans == 0) {                                 /* single-byte: each `\xHH` >= 0x80 is that byte's character */
         if (!korb_re_sb_table(vm, enc, &st)) return true;
         const char *const src = pw->u8;
         const uint32_t n = pw->len;
@@ -571,7 +565,7 @@ static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_
         if (nb == 0) { out[w++] = src[i++]; out[w++] = src[i++]; continue; }
         uint32_t k = 0;
         while (k < nb) {
-            const int32_t l = b[k] < 0x80 ? 1 : korb_enc_trans_len(trans, b, k, nb);
+            const int32_t l = b[k] < 0x80 ? 1 : korb_mb_len(trans, b, k, nb);
             uint32_t cp;
             if (l > 1 && have_tc && korb_tc_decode(&tc, b + k, (size_t)l, &cp) == (uint32_t)l && cp >= 0x80) {
                 char u[4];
@@ -660,7 +654,7 @@ static uint32_t korb_re_wide_unit(const struct korb_vm *const vm, const korb_val
         if (u) return u;
     } else if (!korb_str_bytes_ascii(src)) return 0;
     if (senc >= KORB_ENC_OTHER_MIN && !KORB_ENC_SB(vm, senc) && korb_enc_ascii_compat_idx(vm, senc) &&
-        korb_enc_trans_of(vm, senc) != NULL) return 1;
+        korb_enc_mb_of(vm, senc) != 0) return 1;
     struct korb_tc st;
     return korb_re_sb_table(vm, senc, &st) ? 1 : 0;
 }
@@ -697,8 +691,8 @@ static inline uint32_t korb_re_char_len(const struct korb_vm *const vm, const ui
     bool be = false;
     const uint32_t unit = korb_re_enc_unit(vm, enc, &be);
     if (unit == 0) {
-        const signed char (*const trans)[256] = korb_enc_trans_of(vm, enc);
-        if (trans && korb_enc_ascii_compat_idx(vm, enc)) { const int32_t l = korb_enc_trans_len(trans, p, i, n); return l > 0 ? (uint32_t)l : 1; }
+        const korb_mb_t trans = korb_enc_mb_of(vm, enc);
+        if (trans && korb_enc_ascii_compat_idx(vm, enc)) { const int32_t l = korb_mb_len(trans, p, i, n); return l > 0 ? (uint32_t)l : 1; }
         const uint32_t l = korb_utf8_seq_len(p, i, n); return l ? l : 1;   /* as before */
     }
     if (i + unit > n) return n - i;
@@ -3202,7 +3196,7 @@ static __attribute__((noinline)) int korb_re_valid_wide(const struct korb_vm *co
          * (EUC-JP's "\xA3\xE1" read as UTF-8 swallowed the ")" after it) */
         struct korb_tc st;
         if (!korb_enc_ascii_compat_idx(vm, enc) || korb_str_bytes_ascii(src) ||
-            (KORB_ENC_SB(vm, enc) ? !korb_re_sb_table(vm, enc, &st) : korb_enc_trans_of(vm, enc) == NULL)) return 2;
+            (KORB_ENC_SB(vm, enc) ? !korb_re_sb_table(vm, enc, &st) : korb_enc_mb_of(vm, enc) == 0)) return 2;
         if (!korb_re_mb_decode(vm, enc, (const unsigned char *)korb_str_ptr(ps), ps->len, false, &pw)) return -1;
         if (!korb_re_mb_hex_escapes(vm, enc, &pw)) { free(pw.u8); return -1; }
         const bool ok = vf.fn(pw.u8, pw.len, flags);
