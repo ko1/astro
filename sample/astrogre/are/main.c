@@ -42,7 +42,7 @@
  *   --include=GLOB / --exclude=GLOB extra basename filters
  *   --color=never|always|auto       (default auto via isatty)
  *   --engine=astrogre|onigmo        backend select (default astrogre)
- *   --encoding=utf-8|ascii          regex encoding (default utf-8)
+ *   --encoding=utf-8|ascii|sjis|windows-31j|euc-jp   files' encoding (patterns typed in UTF-8)
  *   --plain / --aot-compile [--run] / --compiled-only / --build OUT   (docs/sample_cli.md)
  *   -j N                            parallel workers (default: NCPU)
  *   -V / --version                  print version and exit
@@ -72,6 +72,7 @@
 #include <fnmatch.h>
 #include <ctype.h>
 #include <time.h>
+#include <iconv.h>
 #include "node.h"
 #include "context.h"
 #include "parse.h"
@@ -156,6 +157,8 @@ typedef struct grep_opt {
     bool no_ignore;             /* --no-ignore: disable .gitignore filtering */
     int  color_mode;            /* 0 never, 1 always, 2 auto */
     bool ascii_8bit;            /* --encoding=ascii (default = utf-8) */
+    int  mbenc;                 /* --encoding=sjis|windows-31j|euc-jp: agre_mbenc_t, else -1 */
+    const char *iconv_to;       /* iconv name the UTF-8 patterns are converted to (with mbenc) */
 
     /* -t LANG / -T LANG: file-type filter via the table in types.[ch].
      * `included` are positive selectors (file must match at least one);
@@ -451,8 +454,95 @@ wrap_line(const char *pat, bool fixed)
     return out;
 }
 
+/* The command line is UTF-8; under --encoding=sjis etc. the pattern's non-ASCII runs are converted to the
+ * documents' encoding (ASCII stays as typed, so regex syntax and `\\` survive Shift_JIS's yen mapping).
+ * NULL (with a message) if a character has no such encoding, or converts to an ASCII byte. */
+static char *
+are_pattern_to_enc(const grep_opt_t *const go, const char *const pat)
+{
+    const size_t len = strlen(pat);
+    char *const out = malloc(len * 2 + 1);   /* UTF-8 (>= 2 bytes per non-ASCII char) never grows past 3/2 */
+    if (!out) return NULL;
+    iconv_t cd = iconv_open(go->iconv_to, "UTF-8");
+    if (cd == (iconv_t)-1) { perror("are: iconv_open"); free(out); return NULL; }
+    size_t o = 0;
+    for (size_t i = 0; i < len; ) {
+        if ((unsigned char)pat[i] < 0x80) { out[o++] = pat[i++]; continue; }
+        size_t j = i;
+        while (j < len && (unsigned char)pat[j] >= 0x80) j++;
+        char *in = (char *)pat + i, *op = out + o;
+        size_t inl = j - i, outl = len * 2 - o;
+        const size_t o0 = o;
+        if (iconv(cd, &in, &inl, &op, &outl) == (size_t)-1 || iconv(cd, NULL, NULL, &op, &outl) == (size_t)-1) {
+            fprintf(stderr, "are: the pattern has a character that %s cannot represent: %s\n", go->iconv_to, pat);
+            iconv_close(cd); free(out); return NULL;
+        }
+        o = (size_t)(op - out);
+        for (size_t k = o0; k < o; ) {   /* each converted character must stay multibyte or kana, never ASCII */
+            const unsigned char b = (unsigned char)out[k];
+            if (b < 0x80) {
+                fprintf(stderr, "are: the pattern has a character that %s writes as ASCII: %s\n", go->iconv_to, pat);
+                iconv_close(cd); free(out); return NULL;
+            }
+            if (go->mbenc == AGRE_MBENC_EUC_JP) k += b == 0x8F ? 3 : 2;
+            else                                k += (b >= 0xA1 && b <= 0xDF) ? 1 : 2;
+        }
+        i = j;
+    }
+    iconv_close(cd);
+    out[o] = '\0';
+    return out;
+}
+
+/* -F under Shift_JIS / EUC-JP: the literal as a regex (astrogre_parse_fixed_scheme has no /i tables), escaping
+ * only at character heads (a Shift_JIS second byte may be `\\` or `|`). */
+static char *
+agre_mb_escape(const char *const pat, const size_t len, const int mbenc, size_t *const out_len)
+{
+    char *const out = malloc(len * 2 + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < len; ) {
+        const unsigned char b = (unsigned char)pat[i];
+        size_t n = 1;
+        if (mbenc == AGRE_MBENC_EUC_JP) n = b == 0x8F ? 3 : b >= 0x8E ? 2 : 1;
+        else if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) n = 2;
+        if (n > len - i) n = len - i;
+        if (n == 1 && strchr(".*+?()[]{}|^$\\#- ", b) && b) out[o++] = '\\';
+        memcpy(out + o, pat + i, n);
+        o += n; i += n;
+    }
+    out[o] = '\0';
+    *out_len = o;
+    return out;
+}
+
+static backend_pattern_t *compile_pattern_utf(grep_opt_t *go, const char *pat, const char *shown);
+
 static backend_pattern_t *
 compile_pattern(grep_opt_t *go, const char *pat)
+{
+    if (go->mbenc < 0) return compile_pattern_utf(go, pat, pat);
+    char *conv = are_pattern_to_enc(go, pat);
+    if (!conv) return NULL;
+    if (!go->fixed_string) {
+        backend_pattern_t *const bp = compile_pattern_utf(go, conv, pat);
+        free(conv);
+        return bp;
+    }
+    size_t elen;
+    char *const esc = agre_mb_escape(conv, strlen(conv), go->mbenc, &elen);
+    free(conv);
+    if (!esc) return NULL;
+    go->fixed_string = false;
+    backend_pattern_t *const bp = compile_pattern_utf(go, esc, pat);
+    go->fixed_string = true;
+    free(esc);
+    return bp;
+}
+
+static backend_pattern_t *
+compile_pattern_utf(grep_opt_t *go, const char *pat, const char *const shown)
 {
     backend_flags_t f = {
         .case_insensitive = go->ignore_case,
@@ -460,6 +550,7 @@ compile_pattern(grep_opt_t *go, const char *pat)
         .extended         = false,
         .fixed_string     = go->fixed_string,
         .ascii_8bit       = go->ascii_8bit,
+        .mbenc            = go->mbenc,
     };
     char *wrapped = NULL;
     const char *use_pat = pat;
@@ -484,7 +575,7 @@ compile_pattern(grep_opt_t *go, const char *pat)
     backend_pattern_t *bp = go->backend->compile(use_pat, strlen(use_pat), f);
     if (!bp) {
         const char *const why = astrogre_last_error();   /* the library no longer prints it */
-        fprintf(stderr, "are: failed to compile pattern: %s%s%s\n", pat, why ? " - " : "", why ? why : "");
+        fprintf(stderr, "are: failed to compile pattern: %s%s%s\n", shown, why ? " - " : "", why ? why : "");
         if (wrapped) free(wrapped);
         return NULL;
     }
@@ -1415,7 +1506,9 @@ usage(void)
         "Other:\n"
         "  --color=never|always|auto       (default auto via isatty)\n"
         "  --engine=astrogre|onigmo        backend selection (default astrogre)\n"
-        "  --encoding=utf-8|ascii          regex encoding (default utf-8)\n"
+        "  --encoding=ENC                  utf-8 (default), ascii, sjis (shift_jis), windows-31j\n"
+        "                                  (cp932), euc-jp: the files' encoding; patterns are typed\n"
+        "                                  in UTF-8 and converted to it\n"
         "\n"
         "Compiled code (the ASTro sample CLI, docs/sample_cli.md):\n"
         "  (default)                       use code_store/ if this are binary baked it\n"
@@ -1659,6 +1752,7 @@ main(int argc, char *argv[])
 
     grep_opt_t go = {0};
     go.color_mode  = 2;        /* auto */
+    go.mbenc       = -1;
     go.backend     = &backend_astrogre_ops;
     go.recursive   = true;     /* `are` defaults: descend dirs */
 
@@ -1748,10 +1842,19 @@ main(int argc, char *argv[])
                   || strcmp(val, "UTF-8") == 0) {
                 go.ascii_8bit = false;
             }
+            else if (strcasecmp(val, "sjis") == 0 || strcasecmp(val, "shift_jis") == 0 || strcasecmp(val, "shift-jis") == 0) {
+                go.mbenc = AGRE_MBENC_SHIFT_JIS; go.iconv_to = "SHIFT_JIS";
+            }
+            else if (strcasecmp(val, "windows-31j") == 0 || strcasecmp(val, "cp932") == 0) {
+                go.mbenc = AGRE_MBENC_WINDOWS_31J; go.iconv_to = "CP932";
+            }
+            else if (strcasecmp(val, "euc-jp") == 0 || strcasecmp(val, "eucjp") == 0) {
+                go.mbenc = AGRE_MBENC_EUC_JP; go.iconv_to = "EUC-JP";
+            }
             else {
                 fprintf(stderr,
                         "are: --encoding: unknown value '%s' "
-                        "(supported: ascii, utf-8)\n", val);
+                        "(supported: ascii, utf-8, sjis, windows-31j, euc-jp)\n", val);
                 return 2;
             }
             argi++; continue;
@@ -1861,6 +1964,11 @@ main(int argc, char *argv[])
         }
         fprintf(stderr, "are: unknown option %s\n", a);
         usage(); return 2;
+    }
+
+    if (go.mbenc >= 0 && go.backend != &backend_astrogre_ops) {
+        fprintf(stderr, "are: --encoding=%s needs --engine=astrogre\n", go.iconv_to);
+        return 2;
     }
 
     /* If no -e patterns given, the next positional is the pattern. */

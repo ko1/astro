@@ -287,5 +287,54 @@ Dir.mktmpdir("are_cs") do |d|
   end
 end
 
+# ----------------------------------------------------------------------
+# 5. Shift_JIS / Windows-31J / EUC-JP documents (--encoding): the pattern is typed in UTF-8.  The ground truth is
+#    Ruby's Regexp in that encoding (the printed lines must be the document's bytes); ripgrep -E (RG=path) is
+#    compared too, except for \w, which Ruby keeps ASCII-only outside Unicode.  Run plain and with --aot-compile.
+# ----------------------------------------------------------------------
+puts "== Shift_JIS / EUC-JP" if VERBOSE
+RG = ENV["RG"]
+JA_LINES = ["ア", "アア", "AB", "ｶﾅ abc", "日本語_word1", "漢字テスト", "ＡＢＣ ａｂｃ", "表示", "会議の資料",
+            "あい", "ソフト\\x", "△印", "plain ascii", "ﾃｽﾄ半角", "ポイント|x"]
+JA_CASES = [   # [pattern, -i?, compare with rg?]  "A" / "Aア" / "△" / "\\x" land inside a character in some lines
+  ["A", false, true], ["A", true, true], ["Aア", false, true], ["△", false, true], ["\\\\x", false, true],
+  ["\\w+", false, false], ["\\p{Han}+", false, true], ["ａｂｃ", true, true], ["abc", true, true],
+  ["[ァ-ン]+", false, true], ["資料|印", false, true], ["ﾃｽﾄ", false, true], ["^表", false, true], ["ト$", false, true],
+  ["Aア", false, true, :F], ["△", false, true, :F], ["\\x", false, true, :F], ["ｶﾅ", true, true, :F],
+  ["abc", false, true, :W], ["ascii", false, true, :FW], ["表示", false, true, :X],
+]
+Dir.mktmpdir("are_ja") do |d|
+  [["sjis", "Shift_JIS", "sjis"], ["windows-31j", "Windows-31J", "sjis"], ["euc-jp", "EUC-JP", "euc-jp"]].each do |opt, enc, rgenc|
+    file = File.join(d, "#{opt}.txt")
+    lines = JA_LINES.map { |l| l.encode(enc) }
+    File.binwrite(file, lines.map { |l| l.b + "\n" }.join)
+    [[], ["--aot-compile", "--run"]].each do |mode|
+      JA_CASES.each do |pat, ci, cmp_rg, fixed|
+        name = "#{opt} #{mode.join(" ")} #{fixed ? "-F " : ""}/#{pat}/#{ci ? "i" : ""}"
+        src = pat.encode(enc)
+        src = Regexp.escape(src) if fixed.to_s.include?("F")
+        src = "\\b(?:#{src})\\b".encode(enc) if fixed.to_s.include?("W")
+        src = "\\A(?:#{src})\\z".encode(enc) if fixed == :X
+        re = Regexp.new(src, ci ? Regexp::IGNORECASE : 0)
+        want = lines.select { |l| re.match?(l) }.map { |l| l.b + "\n" }.join
+        fl = ["-j", "1", "-h", "--encoding=#{opt}", "--color=never", *(ci ? ["-i"] : []), *fixed.to_s.chars.map { "-#{_1 == "W" ? "w" : _1 == "X" ? "x" : _1}" }]
+        out, err, st = Open3.capture3(ARE, *mode, *fl, "-e", pat, file, chdir: d)
+        if out.b == want.b && st.exitstatus == (want.empty? ? 1 : 0)
+          C.ok!(name)
+        else
+          C.fail!(name, "exit=#{st.exitstatus} got=#{out.b.inspect} want=#{want.b.inspect} #{err}")
+        end
+        next unless RG && cmp_rg
+        rout, = Open3.capture3(RG, "-c", "-E", rgenc, *(ci ? ["-i"] : []), *fixed.to_s.chars.map { "-#{_1 == "W" ? "w" : _1 == "X" ? "x" : _1}" }, "-e", pat, file)
+        n = out.b.count("\n")
+        rout.to_i == n ? C.ok!("#{name} vs rg") : C.fail!("#{name} vs rg", "are=#{n} rg=#{rout.to_i}")
+      end
+    end
+  end
+  # a character the encoding cannot write: exit 2
+  _, _, st = Open3.capture3(ARE, "--encoding=euc-jp", "-e", "😀", File.join(d, "euc-jp.txt"))
+  st.exitstatus == 2 ? C.ok!("unconvertible pattern exits 2") : C.fail!("unconvertible pattern exits 2", "exit=#{st.exitstatus}")
+end
+
 FileUtils.rm_f(corpus_file)
 exit(C.report ? 0 : 1)

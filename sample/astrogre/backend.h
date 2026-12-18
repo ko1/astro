@@ -32,6 +32,7 @@ typedef struct backend_flags {
     bool extended;
     bool fixed_string;   /* -F */
     bool ascii_8bit;     /* --encoding=ascii.  Default (false) = UTF-8. */
+    int  mbenc;          /* agre_mbenc_t of --encoding=sjis|windows-31j|euc-jp, -1: none (the pattern is already in it) */
 } backend_flags_t;
 
 /* Backend ops table — populated per implementation, picked at runtime. */

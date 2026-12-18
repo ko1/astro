@@ -40,9 +40,15 @@ agre_compile(const char *pat, size_t len, backend_flags_t f)
     if (f.extended)         flags |= PR_FLAGS_EXTENDED;
     if (f.ascii_8bit)       flags |= PR_FLAGS_ASCII_8BIT;
 
-    astrogre_pattern *p = f.fixed_string
-        ? astrogre_parse_fixed(pat, len, flags)
-        : astrogre_parse(pat, len, flags);
+    astrogre_pattern *p;
+    if (f.mbenc >= 0) {
+        const agre_scheme_t sch = f.mbenc == AGRE_MBENC_EUC_JP ? NK_SCHEME_EUC_JP : NK_SCHEME_SHIFT_JIS;
+        /* -F arrives escaped (are's compile_pattern): astrogre_parse_fixed_scheme has no /i tables */
+        p = astrogre_parse_enc(pat, len, flags, sch, (agre_mbenc_t)f.mbenc);
+    }
+    else {
+        p = f.fixed_string ? astrogre_parse_fixed(pat, len, flags) : astrogre_parse(pat, len, flags);
+    }
     if (!p) return NULL;
 
     backend_pattern_t *bp = (backend_pattern_t *)calloc(1, sizeof(*bp));
