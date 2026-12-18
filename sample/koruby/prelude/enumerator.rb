@@ -542,6 +542,7 @@ class Enumerator::Lazy
   # `obj.lazy.each(*args)`: obj's #each with those arguments (CRuby appends them to the source call)
   def each(*extra, &blk)
     return @__lazy_src_enum.each(&blk) if blk && extra.empty? && defined?(@__lazy_src_enum)   # `3.times.lazy.each {}` is 3 (the source's own return)
+    raise ArgumentError, "wrong number of arguments (given #{extra.size}, expected 0)" if !extra.empty? && defined?(@__lazy_builtin)   # Array / Hash#each take none (Enumerable#to_a(1) comes here)
     return super if extra.empty? || !defined?(@__lazy_src)
     src = @__lazy_src
     e = Enumerator.new { |y| src.each(*extra) { |*vs| y.yield(*vs) } }
@@ -630,7 +631,6 @@ class Enumerator::Lazy
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" if !args.empty? && defined?(@__lazy_builtin)   # Array / Hash / Range#each take none
     __force(*args)
   end
-  def to_a(*args) = args.empty? ? super() : force(*args)
   def lazy = self
 
   # Operations koruby's C op-chain does not model are built as generator-backed
