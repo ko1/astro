@@ -221,119 +221,122 @@ the only grep front-end now.  Three dev flags
 
 ## Performance
 
-Two distinct workloads, two different stories.  All numbers are
-ms / best-of-3, on a 118 MB C-source corpus or `/usr/include`
-respectively.  Output goes to a regular file, never `/dev/null` —
-GNU grep `fstat`s stdout and short-circuits to first-match-and-exit
-when it sees `/dev/null`, which would skew the comparison wildly.
-See [`../docs/perf.md`](../docs/perf.md) for the full discussion
-and reproduction instructions.
+Measured 2026-12-18 on sp4 (AMD Ryzen 9 8945HS, Linux 7.0, gcc 15.2),
+are at e7ac1487e, ripgrep 14.1.1 (official musl build), GNU grep 3.12,
+`LC_ALL=C.UTF-8`.  Each cell is **median [min–max] ms over 11 runs**;
+bold = the fastest median of the row.  Output goes to a regular file,
+never `/dev/null` (GNU grep short-circuits on `/dev/null`).  Method,
+scripts and raw TSVs:
+`~/ruby/src/trials/2026-12-18-are-rebench/` (README.md there).
 
-### Single-file scan (`bench/grep_bench.rb`)
+Columns: `are` = `are --plain` (interpreter only); `are AOT` = the
+pattern baked once with `are --aot-compile` (not timed), then timed
+searches that load it, run with `--compiled-only` so a run that failed
+to bind would exit 2 instead of being timed on the interpreter.
+Before timing, each row checked that the bake exits 0, that the AOT
+output is byte-identical to `--plain`, and that `-c` counts equal
+ripgrep's and grep's.
 
-`are` shares the engine with `astrogre`, so single-file numbers
-track the engine directly.  Numbers below are **ms / best-of-7**
-on a 118 MB C-source corpus, single core (`taskset -c 4`), output
-to a regular file.  Bold cell = row minimum (the fastest tool on
-that pattern).  The `+AOT cached` column reports the warm-cache
-time only; the cold path adds a one-shot `cc` compile of ≈ 400 ms
-(steady-state thereafter).
+### Single file (`bench/grep_bench.rb`)
 
-| pattern                          | are -j1 | are +AOT cached | ripgrep | GNU grep |
-|----------------------------------|--------:|----------------:|--------:|---------:|
-| `/static/`                       | **38**  | **38**          | 41      | 76       |
-| `/specialized_dispatcher/`       | **19**  | 22              | 20      | 34       |
-| `/^static/` anchored             | 75      | 78              | **38**  | 66       |
-| `/VALUE/i`                       | 80      | 71              | **55**  | 97       |
-| `/static\|extern\|inline/`       | 392     | 119             | **58**  | 185      |
-| 12-way alt (AC prefilter)        | 379     | 378             | **133** | 257      |
-| `/[0-9]{4,}/`                    | 363     | 136             | **54**  | 86       |
-| `/[a-z_]+_[a-z]+\(/`             | 1824    | 632             | **204** | 2211     |
-| `-c /static/`                    | **23**  | 23              | 28      | 63       |
+118 MB C-source corpus (`bench/corpus_big.txt`) for the first nine
+rows; a 50 MB generated UTF-8 Japanese text for the `ja-` rows.  One
+core (`taskset -c 2`), `-j 1` for are and ripgrep.  GNU grep has no
+`\p{Han}` and rejects `[ァ-ン]` in C.UTF-8 (`Invalid collation
+character`), so those two cells are empty.
 
-Honest row count: **`are` 3 wins · `rg` 6 wins · `grep` 0 wins** on
-this set of 9 patterns.  For ad-hoc grep-style usage on a single
-file, **`rg` is still the better default tool.**  The cases where
-`are` does win are all in the literal / count family where the
-engine has a specialised SIMD path.
+| pattern | GNU grep | ripgrep | are | are AOT |
+|---|---:|---:|---:|---:|
+| `static` | 60.3 [57.4–61.1] | 26.6 [26.3–26.9] | **25.1 [24.9–25.2]** | 25.5 [24.7–35.7] |
+| `specialized_dispatcher` | 24.0 [23.9–27.6] | **7.6 [7.6–7.7]** | 8.5 [8.5–8.6] | 8.6 [8.5–8.9] |
+| `^static` | 52.0 [50.8–52.6] | **24.1 [23.9–26.6]** | 53.1 [52.9–58.5] | 52.0 [51.7–53.1] |
+| `-i VALUE` | 73.0 [72.2–73.3] | **39.9 [39.6–40.8]** | 58.5 [58.0–64.4] | 51.3 [50.3–52.2] |
+| `static\|extern\|inline` | 142.7 [141.6–145.7] | **41.8 [41.8–42.4]** | 235.1 [234.6–243.3] | 112.9 [111.5–113.1] |
+| 12-literal alternation | 201.9 [200.9–205.1] | **105.0 [104.6–111.9]** | 302.3 [300.9–305.1] | 295.6 [294.3–302.0] |
+| `[0-9]{4,}` | 61.2 [61.0–66.3] | **35.5 [35.3–35.8]** | 224.1 [223.7–233.6] | 102.2 [101.8–108.4] |
+| `[a-z_]+_[a-z]+\(` | 1402.9 [1394.5–1419.1] | **159.9 [158.3–161.4]** | 840.2 [835.0–849.4] | 460.7 [459.2–470.6] |
+| `-c static` | 47.3 [47.1–50.7] | 13.6 [13.5–13.7] | 10.1 [10.1–10.2] | **9.8 [9.6–10.2]** |
+| ja `資料` | 93.2 [90.6–96.2] | **35.4 [35.2–38.0]** | 37.0 [36.5–43.4] | 37.7 [37.2–39.7] |
+| ja `会議\|資料\|確認` | 212.2 [211.6–218.1] | **82.0 [81.8–88.0]** | 106.0 [105.0–110.7] | 83.9 [83.2–93.6] |
+| ja `[ァ-ン]+` | – | 54.5 [54.2–58.7] | 57.9 [57.4–64.6] | **52.0 [51.6–54.5]** |
+| ja `\p{Han}+` | – | **103.0 [101.7–109.2]** | 128.8 [125.3–134.1] | 126.5 [125.8–130.5] |
+| ja `-i ａｂｃ` | 107.0 [105.8–112.5] | **44.4 [44.2–46.6]** | 53.8 [52.9–56.4] | 48.1 [47.6–50.8] |
 
-Where `are` wins outright:
+Row by row:
 
-- **`-c /static/`** (count): `are` 23 ms vs `rg` 28 ms vs `grep`
-  63 ms.  The `node_grep_count_lines_lit` path is a single
-  specialised dispatcher that does SIMD scan + line-skip + count
-  in one tight loop.
-- **`/static/` default print**: `are` 38 ms vs `rg` 41 ms vs
-  `grep` 76 ms.  Same SIMD scanner plus an inlined emit-line
-  action.  AOT cached gives no extra speed-up here because the
-  scan path is already a single SD; `dlopen` adds nothing.
-- **`/specialized_dispatcher/`**: 19 ms vs `rg` 20 ms — long
-  literal, tight `memmem`, ahead by a hair.
+- **are is fastest** on `static` (25.1 vs ripgrep 26.6), `-c static`
+  (9.8 vs 13.6) and ja `[ァ-ン]+` (AOT 52.0 vs 54.5).  The ranges of
+  `static` and ja `[ァ-ン]+` are close to ripgrep's (within ~2 ms).
+- **About even with ripgrep** (ranges overlap): ja `会議|資料|確認`
+  (AOT 83.9 vs 82.0).  Within ~1–2 ms but behind:
+  `specialized_dispatcher`, ja `資料`.
+- **ripgrep is faster** on the other rows: `^static` (2.2×),
+  `-i VALUE` (1.3× over AOT), `static|extern|inline` (2.7×),
+  12-literal (2.8×), `[0-9]{4,}` (2.9×), `[a-z_]+_[a-z]+\(` (2.9×),
+  ja `\p{Han}+` (1.2×), ja `-i ａｂｃ` (1.1×).
+- **GNU grep beats are** on the 12-literal alternation (202 vs 296)
+  and `[0-9]{4,}` (61 vs 102); are beats GNU grep on every other row.
 
-Where AOT helps (`are -j1` → `are +AOT cached`):
+What AOT changes (`are` → `are AOT`, same table): 2.1× on
+`static|extern|inline`, 2.2× on `[0-9]{4,}`, 1.8× on
+`[a-z_]+_[a-z]+\(`, 1.26× on ja `会議|資料|確認`, 1.14× on `-i VALUE`;
+nothing on the literal rows, `^static` and the 12-literal alternation
+(those already run one engine routine: the SIMD literal scan, or the
+Aho-Corasick prefilter in C, which AOT does not touch).  Loading the
+baked code costs ≤ 1 ms per run (`static`: 25.1 vs 25.5 median;
+`specialized_dispatcher`: 8.5 vs 8.6).
 
-| pattern                 | interp  | AOT      | speed-up |
-|-------------------------|--------:|---------:|---------:|
-| `static\|extern\|inline`| 392 ms  | 119 ms   | **3.3×** |
-| `[a-z_]+_[a-z]+\(`      | 1824 ms | 632 ms   | **2.9×** |
-| `[0-9]{4,}`             | 363 ms  | 136 ms   | **2.7×** |
-| `VALUE/i`               | 80 ms   | 71 ms    | 1.1×     |
+Before 2026-12-18 the AOT path was `are --aot`, which re-ran the bake
+step on every run (it rewrote the SD sources and ran `make` on
+`code_store/`, which `strace` shows as `sh`/`make`/`cc` processes):
+≈ 30–40 ms per run on a 5 MB file where the search itself took 4 ms.
+The old table's "AOT cached" column therefore carried that cost; the
+common CLI's default auto-load does not run `make`.
 
-AOT has a small constant cost (≈ 2–4 ms for `dlopen` + dispatcher
-swap) that's a wash on the already-fast literal cases.  Worth
-turning on when (a) the body chain has substantial work to fold
-(alt-of-LIT, greedy class-rep) **and** (b) the same pattern is
-being re-used many times — `--aot` caches per-pattern in
-`code_store/`, so ad-hoc one-off greps with a fresh pattern each
-time pay the cold compile each time and never reach the cached
-column.
+Why ripgrep is ahead where it is — what we know and what is a guess:
 
-Where ripgrep wins (and what would close the gap):
-
-- **Anchored / `/i` / class-rep / alt-3**: rg's literal-prefix
-  prefilter plus lazy DFA beats AOT by 1.4–2× even after our SD
-  speed-up.
-- **`/[a-z_]+_[a-z]+\(/`**: rg lazy DFA at 204 ms; we're at 632 ms
-  with AOT (3× gap).  This is the biggest engine gap among the
-  AOT-favourable rows and it's structural — only a DFA-based path
-  closes it further.
-- **Multi-literal alt (12-way)**: rg's Aho-Corasick + Teddy SIMD
-  is 2–3× faster per byte than ours.  Pure engine work, tracked
-  in [`../docs/todo.md`](../docs/todo.md).
+- The 12-literal alternation: AOT gives nothing here (302 → 296), so
+  the time is in the Aho-Corasick scan written in C, not in the
+  specialised code.  ripgrep uses Teddy (SIMD multi-literal search) for
+  small literal sets — that ripgrep's design does this is from its
+  documentation, not measured here.
+- `^static`: are takes twice its `static` time (53 vs 25) while ripgrep
+  takes the same (24 vs 27).  Our guess: are does not start the anchored
+  search from the literal's SIMD scan.  Not checked with a profile.
+- `[0-9]{4,}`, `[a-z_]+_[a-z]+\(`, `static|extern|inline`, `-i`: ripgrep's
+  engine is a lazy DFA with literal prefilters (documented design); ours
+  is a backtracking engine.  AOT halves the gap but does not change the
+  algorithm.  The size of each part is not measured.
 
 ### Tree walk (`bench/tree_bench.rb`)
 
-Recursive search with `.gitignore`-aware filtering.  This is what
-day-to-day code grep actually looks like.
+`-c -t c`, `-j 4` for are; ripgrep with its default thread count
+(sp4 has 16 CPUs, so ripgrep may use more threads than are's 4); GNU
+grep `-r --include`.  `/usr/include` on sp4, and the astro repository at
+e7ac1487e (tracked files only).  The outputs of the tree rows were
+not compared between tools.
 
-| pattern              | tree           | are -j4 | ripgrep | grep -r |
-|----------------------|----------------|--------:|--------:|--------:|
-| `/CONFIG/`           | /usr/include   | 45      | **17**  | 76      |
-| `PROT_READ\|PROT_W…` | /usr/include   | 41      | **18**  | 93      |
-| 12-lit alt (AC)      | /usr/include   | 94      | **18**  | 144     |
-| `/verbose_mark/`     | astro tree     | 106     | **31**  | 474     |
+| pattern | tree | are -j4 | are AOT -j4 | ripgrep | grep -r |
+|---|---|---:|---:|---:|---:|
+| `CONFIG` | /usr/include | 15.0 [14.6–164.9] | 15.0 [14.1–16.4] | **8.8 [8.7–9.8]** | 30.8 [30.5–31.8] |
+| `PROT_READ\|PROT_WRITE\|MAP_PRIVATE` | /usr/include | 13.7 [13.1–14.3] | 14.0 [13.6–15.1] | **8.9 [7.7–9.9]** | 37.8 [36.7–38.7] |
+| 12-literal alternation | /usr/include | 25.7 [25.3–26.0] | 15.6 [15.3–16.5] | **9.4 [8.5–12.3]** | 55.3 [55.1–56.2] |
+| `verbose_mark` | astro repo | 7.5 [7.3–8.1] | 7.7 [7.5–8.2] | **6.6 [5.8–7.8]** | 15.2 [14.5–15.6] |
 
-(ms / best-of-5, `-j 4` for `are`, `-t c` for all three.)
-
-`are` consistently beats `grep -r` by 2–5× on tree walk thanks to
-`.gitignore` filtering, parallel file scanning (`-j 4` here), and
-the read-fast-path for small files.  But ripgrep wins by 2–5×
-back, with two reasons stacked:
-
-1. **Parallel directory walking.**  rg's `ignore` crate parallelises
-   the walk itself; our walker is single-threaded producer + N
-   worker scanners.  The producer becomes the bottleneck on big
-   trees with many small files.
-2. **Algorithmic prefilter (engine).**  Same single-file gap shows
-   up here too: rg's Aho-Corasick + Teddy on multi-literal cases.
+ripgrep is fastest on all four rows (1.1–1.7× over the better are
+column); are beats `grep -r` on all four (2–3.5×).  AOT helps the
+12-literal row in the tree (25.7 → 15.6) although it did not in the
+single file; why is not known.  One `CONFIG` run took 165 ms (an
+outlier in 11; the median is 15.0).
 
 ## Why use `are` over `rg` or `ag`?
 
-Honest version: **for plain `-c` and default-print on a single
-file you probably won't notice a difference vs ripgrep — `are`
-already wins those rows.**  For tree walks on a large repo, `rg`
-is still the king (typically 2–5× ahead) and that won't change
-without the parallel-walker and Teddy work.
+Honest version (2026-12-18 numbers above): on a single file `are`
+is ahead of ripgrep only on a plain literal, `-c` of a literal and
+one Japanese class, and within ~2 ms on a few literal rows; ripgrep
+is 1.1–2.9× ahead on the rest.  On the tree walks ripgrep is
+1.1–1.7× ahead on every row.  For ad-hoc searching, `rg` is still
+the better default.
 
 Where `are` is the right tool:
 
