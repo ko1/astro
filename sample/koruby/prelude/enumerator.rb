@@ -588,8 +588,9 @@ class Enumerator::Lazy
     # CRuby flattens an Array, and anything that answers BOTH #each and #force
     # (i.e. another lazy); everything else is one element.
     __lazy_gen(nil, [__callee__]) do |y|
-      each do |x|
-        r = y.__send__(:__multi?, x) ? blk.call(*x) : blk.call(x)   # a packed [v, i] (with_index) reaches the block spread (CRuby)
+      each do |*vs|
+        x = vs[0]
+        r = vs.size > 1 ? blk.call(*vs) : y.__send__(:__multi?, x) ? blk.call(*x) : blk.call(x)   # a multi-value yield reaches the block spread; a packed [v, i] (with_index) reaches the block spread (CRuby)
         # koruby registers the lazy ops on Enumerator itself, so a PLAIN
         # Enumerator answers #force too — CRuby's duck test would wrongly
         # flatten it (the spec keeps `each_char` elements whole).
@@ -625,7 +626,11 @@ class Enumerator::Lazy
   end
   def grep(pattern, &blk) = super(pattern, &blk)
   def grep_v(pattern, &blk) = super(pattern, &blk)
-  def force(*args) = __force(*args)   # args go to each (CRuby: lazy_to_a passes them on)
+  def force(*args)   # args go to each (CRuby: lazy_to_a passes them on)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" if !args.empty? && defined?(@__lazy_builtin)   # Array / Hash / Range#each take none
+    __force(*args)
+  end
+  def to_a(*args) = args.empty? ? super() : force(*args)
   def lazy = self
 
   # Operations koruby's C op-chain does not model are built as generator-backed
@@ -822,13 +827,11 @@ class Enumerator::Lazy
   # the block sees each pair and the value passes through unchanged
   def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)
   private def __lazy_with_index(name, offset, &b)
-    off = offset.nil? ? 0 : __wi_offset(offset)
-    big = off >= 2**63 || off < -2**63   # Lazy takes NUM2LONG at the first element (an empty source never converts)
+    off = offset.nil? ? 0 : offset   # CRuby keeps the raw offset for the first pair and converts (NUM2LONG) only to count on
     src = self
     __lazy_gen(-> { src.size }, [name, offset]) do |y|
       i = off
       src.each do |*vs|
-        raise RangeError, "bignum too big to convert into 'long'" if big
         v = vs.size <= 1 ? vs[0] : vs
         if b
           b.call(v, i)
@@ -836,7 +839,9 @@ class Enumerator::Lazy
         else
           y.__send__(:__packed, v, i)   # CRuby's packed memo: a 2-param lambda downstream takes it apart, #each sees [v, i]
         end
-        i += 1
+        n = __wi_offset(i)
+        raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
+        i = n + 1
       end
       nil   # a derived lazy's #each { } gives nil (CRuby), not the source's value
     end
@@ -844,7 +849,7 @@ class Enumerator::Lazy
   def each_with_index(&b)   # chained as each_with_index(0) (#inspect); with a block it is eager and returns what #each returns (CRuby)
     return __lazy_with_index(:each_with_index, 0) unless b
     i = 0
-    each { |*vs| b.call(vs.size <= 1 ? vs[0] : vs, i); i += 1 }
+    each { |*vs| r = b.call(vs.size <= 1 ? vs[0] : vs, i); i += 1; r }   # the block's value goes back to the source's each (CRuby), not the counter
   end
 
   def cycle(n = nil, &b)
@@ -1260,5 +1265,21 @@ class Enumerator::ArithmeticSequence
      filter filter_map find_all find_index flat_map grep grep_v group_by lazy map minmax partition reject
      select take_while tally uniq zip].each do |m|
     define_method(m, Enumerable.instance_method(m))
+  end
+end
+
+# Array / Hash#lazy are C (Range#lazy re-enters through Enumerator#lazy: not covered): mark the base lazy so Lazy#force(*args) / #each(*args) reject
+# arguments like the source's #each (CRuby), and a Hash's lazy.each { } answers the Hash.
+[Array, Hash].each do |k|
+  k.class_eval do
+    alias_method :__lazy_c, :lazy
+    private :__lazy_c
+    def lazy
+      l = __lazy_c
+      l.instance_variable_set(:@__lazy_src, self)
+      l.instance_variable_set(:@__lazy_builtin, true)
+      l.instance_variable_set(:@__lazy_src_enum, self) if is_a?(Hash)
+      l
+    end
   end
 end
