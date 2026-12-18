@@ -1363,25 +1363,7 @@ static RESULT korb_m_md_match_length(CTX *c, korb_value *slots, korb_ref self, k
     const KorbString *g = VAL2STR(slots[0]);
     return RESULT_OK(LONG2FIX((long)korb_enc_charcount(c->vm, KORB_STR_ENC(slots[0]), korb_str_ptr(g), g->len)));
 }
-/* Ruby 4.1: `md.integer_at(n)` is `md[n]&.to_i`, except that a capture with no
- * digits to parse answers nil rather than 0 (rb_int_parse_cstr semantics). */
-static bool korb_md_int_parsable(const char *const restrict d, const uint32_t len, int base) {
-    uint32_t i = 0;
-    while (i < len && korb_is_ws((unsigned char)d[i])) i++;
-    if (i < len && (d[i] == '+' || d[i] == '-')) i++;
-    if (i + 1 < len && d[i] == '0') {                  /* the base-prefix rule String#to_i uses */
-        const char p = d[i + 1] | 0x20;
-        const int pb = p == 'x' ? 16 : p == 'b' ? 2 : p == 'o' ? 8 : p == 'd' ? 10 : 0;
-        if (pb && (base == 0 || base == pb)) { base = pb; i += 2; }
-        else if (base == 0) base = 8;
-    }
-    if (base == 0) base = 10;
-    if (i >= len) return false;
-    const char ch = d[i];
-    const int dig = (ch >= '0' && ch <= '9') ? ch - '0'
-                  : ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') ? (ch | 0x20) - 'a' + 10 : 99;
-    return dig < base || i > 0;                        /* CRuby: a bad digit after space/sign/prefix is 0, with nothing consumed it is nil */
-}
+/* Ruby 4.1: `md.integer_at(n)` is `md[n]&.to_i`; a capture without digits is 0 (CRuby 86e40fc881, Bug #22422). */
 static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t argc = KORB_SLICE_LEN(a);
     if (UNLIKELY(argc < 1 || argc > 2))
@@ -1421,10 +1403,6 @@ static RESULT korb_m_md_integer_at(CTX *c, korb_value *slots, korb_ref self, kor
     }
     slots[0] = UNWRAP(korb_md_group(c, slots, KORB_REF_GET(self), (int)nth));
     if (slots[0] == KORB_NIL) return RESULT_OK(KORB_NIL);
-    {
-        const KorbString *const s = VAL2STR(slots[0]);
-        if (!korb_md_int_parsable(korb_str_ptr(s), s->len, (int)base)) return RESULT_OK(KORB_NIL);
-    }
     slots[1] = LONG2FIX(base);
     return korb_m_str_to_i(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1));
 }
