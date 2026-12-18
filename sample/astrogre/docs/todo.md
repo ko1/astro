@@ -5,6 +5,9 @@
 
 ## 性能 — 次の一手
 
+- [ ] **Shift_JIS で AOT が interp より遅い行がある（2026-12-18 f10、sp4、4d50e2daf）**: `are --encoding=sjis` の 50 万行の文書で、`資料` 64.7 → 77.1 ms、
+  `[ァ-ン]+` 71.6 → 78.7、`-i ａｂｃ` 69.5 → 83.4（11 回の median）。EUC-JP の同じ行は AOT で 1.08〜1.14× 速い。原因は未調査（perf で SD と interp の
+  走査の形を比べる）。数字は are/README.md の Shift_JIS / EUC-JP の表、trials/2026-12-18-are-rebench。
 - [ ] **tests/regex_test.rb が 4 GB の上限で OOM で止まる（2026-12-18 f10、master 15c025717 でも同じ）**: `systemd-run -p MemoryMax=4G` の下で起動 3.7 秒で
   kernel の OOM killer に止められる（rc 143、出力は Ruby の警告 3 行だけ）。どのケースが食うかは未調査。mb_test.rb（interp・AOT）と tests/run.rb は通る。
 - [x] **`are --build OUT [option] PATTERN...`（2026-12-18 user の依頼、f10 が担当）**: パターンを焼き込んだ単体の実行ファイルを作る（koruby の --build に倣う、main.c 1848 行あたり・astro_emit_ast_c_program_params）。パターンの AST と SD を静的にリンクし、code_store と dlopen を使わない。
