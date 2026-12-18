@@ -43,8 +43,7 @@
  *   --color=never|always|auto       (default auto via isatty)
  *   --engine=astrogre|onigmo        backend select (default astrogre)
  *   --encoding=utf-8|ascii          regex encoding (default utf-8)
- *   --aot                           AOT-specialise patterns to code_store/
- *   --build OUT                     executable with the patterns baked in (OUT [PATH...])
+ *   --plain / --aot-compile [--run] / --compiled-only / --build OUT   (docs/sample_cli.md)
  *   -j N                            parallel workers (default: NCPU)
  *   -V / --version                  print version and exit
  *
@@ -86,8 +85,10 @@
 /* Baked by `are --build`: the options and the "-e PATTERN" pairs; the run appends "--" and its own paths. */
 extern const char *const are_embed_args[];
 extern const int are_embed_nargs;
+extern const int are_embed_compiled;   /* 1: --build --aot-compile, every pattern must bind */
 #else
 #include "astro_build.h"
+#include <link.h>
 #endif
 
 /* `--verbose` phase timing.  Marks the framework-init, parse, AOT
@@ -126,6 +127,7 @@ typedef enum {
     CS_MODE_DEFAULT = 0,    /* try cs_load on each pattern; otherwise interp */
     CS_MODE_AOT_COMPILE,    /* cs_compile + cs_build + cs_reload + cs_load */
     CS_MODE_PLAIN,          /* skip the code store entirely */
+    CS_MODE_COMPILED_ONLY,  /* load code_store/ and require every pattern to bind, else exit 2 */
 } cs_mode_t;
 
 typedef struct grep_opt {
@@ -198,6 +200,8 @@ typedef struct grep_opt {
     const backend_ops_t *backend;
 
     const char *build_out;      /* --build OUT */
+    bool aot_compile;           /* --aot-compile: bake into code_store/ (with --build: into OUT) */
+    bool run;                   /* --run: search after --aot-compile */
 } grep_opt_t;
 
 static void
@@ -1412,9 +1416,14 @@ usage(void)
         "  --color=never|always|auto       (default auto via isatty)\n"
         "  --engine=astrogre|onigmo        backend selection (default astrogre)\n"
         "  --encoding=utf-8|ascii          regex encoding (default utf-8)\n"
-        "  --aot                           AOT-specialise patterns to code_store/\n"
-        "  --build OUT                     write OUT: an executable with the patterns and their\n"
-        "                                  specialised code built in (`OUT [PATH...]`)\n"
+        "\n"
+        "Compiled code (the ASTro sample CLI, docs/sample_cli.md):\n"
+        "  (default)                       use code_store/ if this are binary baked it\n"
+        "  --plain                         never use code_store/\n"
+        "  --aot-compile [--run]           bake the patterns into code_store/; search only with --run\n"
+        "  --compiled-only                 search only if every pattern binds to baked code, else exit 2\n"
+        "  --build OUT [--aot-compile]     write OUT, an executable with the options and patterns built\n"
+        "                                  in (with --aot-compile: their baked code too); OUT [PATH...]\n"
         "  -V, --version                   print version and exit\n"
         "      --help                      print this help and exit\n"
         "\n"
@@ -1426,6 +1435,38 @@ usage(void)
 
 #ifndef ARE_EMBED
 #include "astro_build.c"
+
+static int
+are_build_id_cb(struct dl_phdr_info *const info, size_t size, void *const out)
+{
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *const ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_NOTE) continue;
+        const char *p = (const char *)(info->dlpi_addr + ph->p_vaddr);
+        const char *const end = p + ph->p_memsz;
+        while (p + sizeof(ElfW(Nhdr)) <= end) {
+            const ElfW(Nhdr) *const nh = (const ElfW(Nhdr) *)p;
+            const char *const desc = p + sizeof(*nh) + ((nh->n_namesz + 3) & ~3u);
+            if (nh->n_type == NT_GNU_BUILD_ID && nh->n_descsz >= 8 && desc + nh->n_descsz <= end) {
+                memcpy(out, desc, sizeof(uint64_t));
+                return 1;
+            }
+            p = desc + ((nh->n_descsz + 3) & ~3u);
+        }
+    }
+    return 1;   /* the first object is the executable */
+}
+
+/* The code-store version: the executable's GNU build-id (a hash of the linked image), so a store another build
+ * baked never matches and is neither loaded nor, by a search, cleared.  0 (no build-id): never auto-load. */
+static uint64_t
+are_store_version(void)
+{
+    uint64_t v = 0;
+    dl_iterate_phdr(are_build_id_cb, &v);
+    return v;
+}
 
 /* Write s as a C string literal; octal escapes keep any byte (a pattern may hold any but NUL). */
 static void
@@ -1440,15 +1481,15 @@ emit_c_string(FILE *const fp, const char *s)
     fputc('"', fp);
 }
 
-/* `are --build OUT [option...] PATTERN...`: bake the patterns' SDs, then link them with libare_embed.a (are compiled
- * without the code store: ARE_EMBED, ASTRO_CS_NO_DLOPEN) and a table naming them, into OUT.  OUT re-parses the
- * baked options and patterns at startup and binds every entry from the table, or exits 2. */
+/* `are --build OUT [--aot-compile] [option...] PATTERN...`: link libare_embed.a (are compiled without the code store:
+ * ARE_EMBED, ASTRO_CS_NO_DLOPEN) with the options and patterns, into OUT.  With --aot-compile, also the patterns' SDs
+ * and a table naming them: OUT then binds every entry from the table at startup, or exits 2. */
 static int
 are_do_build(const grep_opt_t *const go, backend_pattern_t *const *const bps, const int opt_end,
              char *const argv[], const bool *const drop)
 {
-    if (!go->backend->aot_emit) {
-        fprintf(stderr, "are: --build: the %s engine has no specialised code\n", go->backend->name);
+    if (go->aot_compile && !go->backend->aot_emit) {
+        fprintf(stderr, "are: --build --aot-compile: the %s engine has no specialised code\n", go->backend->name);
         return 2;
     }
     char lib[PATH_MAX + 32];
@@ -1467,17 +1508,20 @@ are_do_build(const grep_opt_t *const go, backend_pattern_t *const *const bps, co
     }
 
     astro_build_begin_aot_session();
-    for (int i = 0; i < go->n_patterns; i++) go->backend->aot_emit(bps[i], go->cs_verbose);
+    if (go->aot_compile) {
+        for (int i = 0; i < go->n_patterns; i++) go->backend->aot_emit(bps[i], go->cs_verbose);
 #ifndef AGRE_NARAKU_INC
 #define AGRE_NARAKU_INC "."
 #endif
-    astro_cs_build_objs("-I" AGRE_NARAKU_INC);
+        astro_cs_build_objs("-I" AGRE_NARAKU_INC);
+    }
 
     const char *const store_env = getenv("ASTRO_CS_STORE_DIR");
     const char *const store = store_env && store_env[0] ? store_env : "code_store";
-    const uint32_t n_sd = astro_cs_compile_log_size();
+    const uint32_t n_sd = go->aot_compile ? astro_cs_compile_log_size() : 0;
     const char **const objs = calloc(n_sd + 2, sizeof(*objs));
     char embed_c[PATH_MAX];
+    if (!go->aot_compile) mkdir(store, 0755);   /* no bake made it */
     snprintf(embed_c, sizeof(embed_c), "%s/_are_embed.c", store);
     FILE *const fp = fopen(embed_c, "w");
     if (!objs || !fp) { perror(embed_c); return 2; }
@@ -1499,21 +1543,22 @@ are_do_build(const grep_opt_t *const go, backend_pattern_t *const *const bps, co
         objs[no++] = strdup(o);
         fprintf(fp, "extern void %s(void);\n", name);
     }
-    if (no == 0) {
+    if (go->aot_compile && no == 0) {
         fprintf(stderr, "are: --build: no specialised code was produced\n");
         fclose(fp);
         return 2;
     }
     objs[no++] = lib;
+    fprintf(fp, "const int are_embed_compiled = %d;\n", go->aot_compile ? 1 : 0);
     fprintf(fp, "static const struct { const char *name; are_sd_fn fn; } are_sd_table[] = {\n");
     for (uint32_t i = 0; i + 1 < no; i++) {
         const char *const base = strrchr(objs[i], '/') + 1;
         fprintf(fp, "    { \"%.*s\", (are_sd_fn)%.*s },\n",
                 (int)(strlen(base) - 2), base, (int)(strlen(base) - 2), base);
     }
-    fprintf(fp, "};\n"
+    fprintf(fp, "    { 0, 0 }\n};\n"
                 "are_sd_fn astro_cs_static_sd_lookup(const char *sym)\n{\n"
-                "    for (size_t i = 0; i < sizeof(are_sd_table) / sizeof(are_sd_table[0]); i++)\n"
+                "    for (size_t i = 0; are_sd_table[i].name; i++)\n"
                 "        if (strcmp(are_sd_table[i].name, sym) == 0) return are_sd_table[i].fn;\n"
                 "    return 0;\n}\n"
                 "uint32_t astro_cs_static_sd_count(void) { return %uU; }\n", no - 1);
@@ -1601,16 +1646,11 @@ main(int argc, char *argv[])
             if (slash) { *slash = '\0'; setenv("ASTRO_CS_SRC_DIR", p, 1); }
         }
     }
+    OPTION.cs_init_by_host = true;   /* the store is opened below, once the mode is known */
 #endif
     INIT();
     verbose_mark("after INIT()");
-    /* Bypass the code-store auto-load by default.  Otherwise an
-     * `are` invoked from a directory that happens to contain a
-     * stale `code_store/all.so` (e.g. a leftover from a previous
-     * `--aot` run or a different build) will dlopen it and dispatch
-     * patterns through dispatchers that no longer match the
-     * current binary's NODE layout — segfaults that take an hour
-     * to track down.  `--aot` opts back into the cache. */
+    /* Patterns compile on the interpreter; the store's code is bound afterwards (aot_bind), when used. */
 #ifdef ARE_EMBED
     OPTION.no_compiled_code = false;   /* nodes bind to the linked SD table as they are allocated */
 #else
@@ -1623,7 +1663,7 @@ main(int argc, char *argv[])
     go.recursive   = true;     /* `are` defaults: descend dirs */
 
     int argi = 1;
-    /* option slots `--build` does not re-pass to the executable: --build / --aot / -e / -f (patterns go as -e) */
+    /* option slots `--build` does not re-pass to the executable: the mode flags, -e / -f (patterns go as -e) */
     bool *const drop = calloc((size_t)argc + 2, sizeof(bool));
     if (!drop) return 2;
     int opt_end = argc;
@@ -1716,10 +1756,13 @@ main(int argc, char *argv[])
             }
             argi++; continue;
         }
-        if (strcmp(a, "--aot") == 0) {
-            go.cs_mode = CS_MODE_AOT_COMPILE;
-            drop[argi] = true;
-            argi++; continue;
+        if (strcmp(a, "--aot-compile") == 0) { go.aot_compile = true; drop[argi] = true; argi++; continue; }
+        if (strcmp(a, "--run") == 0) { go.run = true; drop[argi] = true; argi++; continue; }
+        if (strcmp(a, "--plain") == 0) { go.cs_mode = CS_MODE_PLAIN; drop[argi] = true; argi++; continue; }
+        if (strcmp(a, "--compiled-only") == 0) { go.cs_mode = CS_MODE_COMPILED_ONLY; drop[argi] = true; argi++; continue; }
+        if (strcmp(a, "--pg-compile") == 0) {
+            fprintf(stderr, "are: --pg-compile is not supported (use --aot-compile)\n");
+            return 2;
         }
         /* dev / debug flags (intentionally absent from --help). */
         if (strcmp(a, "--verbose") == 0) {
@@ -1746,7 +1789,7 @@ main(int argc, char *argv[])
         }
         if (strcmp(a, "-C") == 0) {
             /* `are` keeps -C as the GNU `--context=NUM` form (no AOT
-             * collision; AOT is the long-form `--aot`). */
+             * collision; AOT is the long-form `--aot-compile`). */
             if (argi + 1 >= argc) { usage(); return 2; }
             const long n = strtol(argv[argi + 1], NULL, 10);
             go.before_context = n;
@@ -1836,30 +1879,72 @@ main(int argc, char *argv[])
     }
     verbose_mark("after pattern compile");
 
-    /* AOT-compile each pattern via the backend.  Onigmo's
-     * `.aot_compile` slot is NULL → silent skip.  Re-enable the
-     * code-store load so the freshly-compiled SDs actually get
-     * picked up. */
 #ifdef ARE_EMBED
-    for (int i = 0; i < go.n_patterns; i++) {
+    for (int i = 0; are_embed_compiled && i < go.n_patterns; i++) {
         if (!go.backend->aot_bind || !go.backend->aot_bind(bps[i], go.cs_verbose)) {
             fprintf(stderr, "are: the built-in specialised code does not match pattern %d (rebuild with are --build)\n", i + 1);
             return 2;
         }
     }
 #else
-    if (go.build_out) return are_do_build(&go, bps, opt_end, argv, drop);
-#endif
-    if (go.cs_mode == CS_MODE_AOT_COMPILE && go.backend->aot_compile) {
+    if (go.cs_mode == CS_MODE_PLAIN && go.aot_compile) {
+        fprintf(stderr, "are: --plain and --aot-compile are mutually exclusive\n");
+        return 2;
+    }
+    if (go.build_out) {
+        if (go.run || go.cs_mode != CS_MODE_DEFAULT) {
+            fprintf(stderr, "are: --build takes --aot-compile only (not --run, --plain, --compiled-only)\n");
+            return 2;
+        }
+        if (go.aot_compile) astrogre_cs_init(are_store_version());
+        return are_do_build(&go, bps, opt_end, argv, drop);
+    }
+    const uint64_t store_version = are_store_version();
+    if (go.aot_compile) {
+        if (!go.backend->aot_compile) {
+            fprintf(stderr, "are: --aot-compile: the %s engine has no specialised code\n", go.backend->name);
+            return 2;
+        }
+        astrogre_cs_init(store_version);   /* clears a store another build made */
         OPTION.no_compiled_code = false;
         for (int i = 0; i < go.n_patterns; i++) {
             if (!go.backend->aot_compile(bps[i], go.cs_verbose)) {
-                fprintf(stderr, "are: --aot: the code store failed to build or load\n");
+                fprintf(stderr, "are: --aot-compile: the code store failed to build or load\n");
                 return 2;
             }
         }
         verbose_mark("after AOT compile");
+        for (int i = 0; go.cs_mode == CS_MODE_COMPILED_ONLY && i < go.n_patterns; i++) {
+            if (!go.backend->aot_bind || !go.backend->aot_bind(bps[i], go.cs_verbose)) {
+                fprintf(stderr, "are: --compiled-only: pattern %d has no baked code\n", i + 1);
+                return 2;
+            }
+        }
+        if (!go.run && go.cs_mode != CS_MODE_COMPILED_ONLY) return 0;
     }
+    else if (go.cs_mode != CS_MODE_PLAIN && go.backend->aot_bind) {
+        /* A store is used only when this binary stamped it; otherwise it is left alone (a search never clears it). */
+        if (astro_cs_store_version_matches("code_store", store_version)) {
+            astrogre_cs_init(store_version);
+            OPTION.no_compiled_code = false;
+            for (int i = 0; i < go.n_patterns; i++) {
+                if (!go.backend->aot_bind(bps[i], go.cs_verbose) && go.cs_mode == CS_MODE_COMPILED_ONLY) {
+                    fprintf(stderr, "are: --compiled-only: pattern %d has no baked code (bake it with --aot-compile)\n", i + 1);
+                    return 2;
+                }
+            }
+            verbose_mark("after code store load");
+        }
+        else if (go.cs_mode == CS_MODE_COMPILED_ONLY) {
+            fprintf(stderr, "are: --compiled-only: code_store/ was not baked by this are (bake it with --aot-compile)\n");
+            return 2;
+        }
+    }
+    else if (go.cs_mode == CS_MODE_COMPILED_ONLY) {
+        fprintf(stderr, "are: --compiled-only: the %s engine has no specialised code\n", go.backend->name);
+        return 2;
+    }
+#endif
 
     grep_state_t st = {0};
     st.go  = &go;

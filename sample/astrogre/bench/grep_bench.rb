@@ -127,14 +127,14 @@ def run_pattern(label, pattern, *extra)
   best_of "are +onigmo",     label, pattern,
           [$are, "-j", "1", "--engine=onigmo", *extra, "-e", pattern, $corpus]
   best_of "are aot/first",   label, pattern,
-          [$are, "-j", "1", "--aot", *extra, "-e", pattern, $corpus],
+          [$are, "-j", "1", "--aot-compile", "--run", *extra, "-e", pattern, $corpus],
           clear_cs: true
-  # Warm the cache once before timing the cached path.
+  # Bake once; the timed runs auto-load the store (--compiled-only: fail rather than time the interpreter).
   Process.wait Process.spawn(
-    $are, "-j", "1", "--aot", *extra, "-e", pattern, $corpus,
+    $are, "-j", "1", "--aot-compile", *extra, "-e", pattern,
     out: OUT, err: "/dev/null")
   best_of "are aot/cached",  label, pattern,
-          [$are, "-j", "1", "--aot", *extra, "-e", pattern, $corpus]
+          [$are, "-j", "1", "--compiled-only", *extra, "-e", pattern, $corpus]
 end
 
 $are      = ARE

@@ -246,5 +246,46 @@ RUBY_CASES.each_with_index do |(pat, yes_inputs, no_inputs), i|
   end
 end
 
+# ----------------------------------------------------------------------
+# 4. Compiled code (docs/sample_cli.md): --plain, --aot-compile [--run], the default auto-load, --compiled-only,
+#    a store another build stamped, --build OUT [--aot-compile].  Each output must equal --plain's.
+# ----------------------------------------------------------------------
+puts "== compiled code modes" if VERBOSE
+Dir.mktmpdir("are_cs") do |d|
+  are = ->(*a) { Open3.capture3(ARE, "-j", "1", *a, chdir: d) }
+  chk = ->(name, cond, msg = "") { cond ? C.ok!(name) : C.fail!(name, msg) }
+  pat = "static|return"
+  plain, _, pst = are.("--plain", "-n", "-e", pat, corpus_file)
+  o, _, st = are.("--aot-compile", "-n", "-e", pat)
+  ver = File.join(d, "code_store", "version")
+  chk.("--aot-compile bakes without searching", st.exitstatus == 0 && o.empty? && File.exist?(ver), "exit=#{st.exitstatus} out=#{o.bytesize}")
+  o, _, st = are.("-n", "-e", pat, corpus_file)
+  chk.("default run loads the store", st.exitstatus == pst.exitstatus && o == plain)
+  o, e, st = are.("--compiled-only", "-n", "-e", pat, corpus_file)
+  chk.("--compiled-only on a baked pattern", st.exitstatus == pst.exitstatus && o == plain, e)
+  _, _, st = are.("--compiled-only", "-n", "-e", "never_baked_xyz", corpus_file)
+  chk.("--compiled-only on an unbaked pattern exits 2", st.exitstatus == 2, "exit=#{st.exitstatus}")
+  o, _, st = are.("--aot-compile", "--run", "-n", "-e", "inline", corpus_file)
+  ref, _, rst = are.("--plain", "-n", "-e", "inline", corpus_file)
+  chk.("--aot-compile --run searches", st.exitstatus == rst.exitstatus && o == ref)
+  File.write(ver, "1234\n")   # a store another build stamped
+  o, _, st = are.("-n", "-e", pat, corpus_file)
+  chk.("a store of another build is not used", st.exitstatus == pst.exitstatus && o == plain)
+  chk.("a store of another build is not cleared by a search", File.read(ver) == "1234\n" && File.exist?(File.join(d, "code_store", "all.so")))
+  _, _, st = are.("--compiled-only", "-n", "-e", pat, corpus_file)
+  chk.("--compiled-only on a store of another build exits 2", st.exitstatus == 2, "exit=#{st.exitstatus}")
+  [%w[--pg-compile], %w[--plain --aot-compile], %w[--build x --run]].each do |fl|
+    _, _, st = are.(*fl, "-e", pat, corpus_file)
+    chk.("#{fl.join(" ")} exits 2", st.exitstatus == 2, "exit=#{st.exitstatus}")
+  end
+  [[], ["--aot-compile"]].each do |fl|
+    exe = File.join(d, "built")
+    FileUtils.rm_f(exe)
+    _, e, st = are.("--build", exe, *fl, "-n", "-e", pat)
+    o, _, st2 = Open3.capture3(exe, corpus_file, chdir: d) if st.exitstatus == 0
+    chk.("--build #{fl.join(" ")}", st.exitstatus == 0 && st2&.exitstatus == pst.exitstatus && o == plain, e)
+  end
+end
+
 FileUtils.rm_f(corpus_file)
 exit(C.report ? 0 : 1)

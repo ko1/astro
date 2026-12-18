@@ -64,7 +64,7 @@ To get back grep-like behaviour: `--no-recursive`, `--hidden`, `-a`
 | Onigmo extensions (cond / recursion / atomic / `\g<name>`) | - | - | - | - | ✓ |
 | Engine                       | DFA  | NFA + Onigmo MatchCache | NFA (PCRE) | hybrid lazy DFA + NFA fallback | NFA backtracking + Onigmo MatchCache + SIMD prefilter |
 | ReDoS-safe by default ¹      | ✓ (BRE/ERE) · - under `-P` | ✓ | - | ✓ default · - under `-P` | partial ² |
-| AOT specialisation cache     |  -   | -  | -  | -  | ✓ (`--aot`) |
+| AOT specialisation cache     |  -   | -  | -  | -  | ✓ (`--aot-compile`) |
 | Embeddable as C library      |  -   | -  | -  | -  | ✓ (`astrogre.h`) |
 
 ¹ "ReDoS-safe" = pathological patterns (e.g. `(a+)+b`) cannot push a
@@ -121,24 +121,48 @@ Walking options:
 Other:
   --color=never|always|auto       (default auto via isatty)
   --engine=astrogre|onigmo        backend selection (default astrogre)
-  --aot                           AOT-specialise patterns to code_store/
-  --build OUT                     write OUT: an executable with the patterns and their
-                                  specialised code built in (`OUT [PATH...]`)
+  --encoding=utf-8|ascii          regex encoding (default utf-8)
   -V, --version                   print version
       --help                      print help
+
+Compiled code (the ASTro sample CLI, docs/sample_cli.md):
+  (default)                       use code_store/ if this are binary baked it
+  --plain                         never use code_store/
+  --aot-compile [--run]           bake the patterns into code_store/; search only with --run
+  --compiled-only                 search only if every pattern binds to baked code, else exit 2
+  --build OUT [--aot-compile]     write OUT, an executable with the options and patterns built
+                                  in (with --aot-compile: their baked code too); OUT [PATH...]
 ```
+
+### Baked patterns (`--aot-compile`)
+
+```
+are --aot-compile -e 'TODO|FIXME'     # bake into ./code_store (no search)
+are -e 'TODO|FIXME' src/              # later searches use the baked code
+are --compiled-only -e 'TODO|FIXME' src/   # ... or exit 2 if it is not baked
+```
+
+`code_store/` is stamped with the `are` binary's GNU build-id.  A
+search uses the store only when the stamp is its own; a store another
+build made (whose code may not fit this binary) is neither loaded nor
+cleared by a search — the next `--aot-compile` clears and rebakes it.
+`--plain` never opens the store.  Bake with the options the search
+will use: `-i`, `-w`, `-x`, `-F` and `-c` change the nodes a pattern
+turns into, and a node with no baked code runs on the interpreter.
 
 ## Patterns built into an executable (`--build`)
 
 ```
-are --build ./find_todo -n -t c -e 'TODO|FIXME'   # bake once
-./find_todo src/                                  # searches with those options only
+are --build ./find_todo --aot-compile -n -t c -e 'TODO|FIXME'   # once
+./find_todo src/                          # searches with those options only
 ```
 
-`--build OUT` takes the usual options and patterns, specialises the
-patterns as `--aot` does, and links the specialised code (SDs) with
-`are/libare_embed.a` (are compiled without the code store) into OUT.
-OUT takes only paths.  At startup it parses the baked patterns again
+`--build OUT` takes the usual options and patterns and links them
+with `are/libare_embed.a` (are compiled without the code store) into
+OUT; with `--aot-compile` it also bakes the patterns as
+`--aot-compile` does and links the specialised code (SDs) in.
+OUT takes only paths.  Without `--aot-compile`, OUT searches on the
+interpreter.  With it, at startup OUTparses the baked patterns again
 and binds every node to the SD of the same hash from a table linked
 into it; it never opens `code_store/` and never calls `dlopen`.  If an
 entry of a pattern finds no SD (OUT linked against a different
@@ -321,8 +345,9 @@ Where `are` is the right tool:
    mitigation on the eligible pattern subset — all on by default,
    no flag needed.  See the *ReDoS-safe by default* row in the
    feature table above for the cache-ineligible constructs.
-2. **AOT pattern specialisation.**  `--aot` writes per-pattern
-   specialised C to `code_store/` and links it back in.  For a
+2. **AOT pattern specialisation.**  `--aot-compile` writes per-pattern
+   specialised C to `code_store/` and links it back in; later
+   searches load it (or `--build` links it into an executable).  For a
    pattern you grep with hundreds of times (CI scripts, editor
    integration), the per-invocation match loop becomes a tight,
    pattern-shape-aware basic block.  Nobody else in the grep family

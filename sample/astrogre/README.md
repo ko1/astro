@@ -34,10 +34,12 @@ comparison.
 - Backend abstraction: `--engine=astrogre` (default) or
   `--engine=onigmo` (build with `WITH_ONIGMO=1`).
 - `--encoding=utf-8|ascii` selects regex encoding (default UTF-8).
-- AOT specialization: `are --aot` writes
-  `code_store/c/SD_<hash>.c`, builds `all.so`, and patches every
-  node's dispatcher.  Subsequent runs auto-load the cached build
-  via `astro_cs_load`.
+- AOT specialization (the common CLI, `docs/sample_cli.md`): `are --aot-compile`
+  writes `code_store/c/SD_<hash>.c`, builds `all.so`, and patches every
+  node's dispatcher (add `--run` to search in the same run).  Later runs
+  auto-load the store when this `are` binary stamped it (its build-id);
+  `--plain` never reads it, `--compiled-only` exits 2 unless every
+  pattern binds to baked code.
 - The for-each-start-position search loop is itself a node
   (`node_grep_search`), so the specializer fuses the loop AND the
   inlined regex chain into one SD function — the in-engine bench
@@ -120,7 +122,8 @@ make WITH_ONIGMO=1
 ./are/are -n -i 'pattern' src/                    # recursive by default
 ./are/are -F 'literal_str' src/
 ./are/are --engine=onigmo --color=always 'pat' file.txt
-./are/are --aot 'pat' file.txt                    # AOT-specialise pattern
+./are/are --aot-compile 'pat'                     # AOT-bake the pattern (no search)
+./are/are 'pat' file.txt                          # later runs use the baked code
 ./are/are --encoding=ascii '\xff+' binary.bin
 
 # Engine-level (no grep CLI in the loop)
@@ -168,7 +171,7 @@ embedder can compile and free many patterns safely.
 ```sh
 make lib                                     # → libastrogre.so
 cc app.c -I sample/astrogre -L sample/astrogre -lastrogre
-./are/are --aot --cs-verbose -e foo file.txt
+./are/are --aot-compile --run --cs-verbose -e foo file.txt
 ```
 
 ## Layout

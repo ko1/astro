@@ -13,7 +13,7 @@ CFLAGS = -I. -I$(RUNTIME_DIR) $(optflags) -ggdb3 -Wall \
          -mavx2 \
          -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
          -Wno-unused-but-set-variable $(NARAKU_CFLAGS)
-LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot resolve the engine's symbols from the binary
+LDFLAGS = -rdynamic   # the SDs dlopen'd by --aot-compile resolve the engine's symbols from the binary
 LIBS = -ldl
 
 # Engine sources shared by the runner binaries.  No grep CLI in here —

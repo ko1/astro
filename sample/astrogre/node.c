@@ -124,16 +124,12 @@ code_repo_add(const char *name, NODE *body, bool force)
 
 /* --- INIT --- */
 
+#ifndef ASTROGRE_NO_CODE_STORE
+/* astro_cs_init on ./code_store with the source dir of this binary.  `are` calls it itself, once it
+ * knows whether to bake, auto-load or not touch the store (OPTION.cs_init_by_host). */
 void
-INIT(void)
+astrogre_cs_init(uint64_t version)
 {
-    /* astro_cs_build invokes `make` via system().  The default cc on
-     * many distros is a ccache wrapper which falls over when the cache
-     * dir is read-only (sandboxed builds, CI, …).  Disable ccache for
-     * the whole process so make's compiler probe and its child cc both
-     * see it; harmless when ccache isn't present. */
-    setenv("CCACHE_DISABLE", "1", 0);
-
     /* Resolve the source directory (where node.h lives) once at INIT.
      * Using "." would tie cs_compile to the cwd of the *invoking shell*,
      * which breaks when the user runs astrogre from a different
@@ -155,9 +151,22 @@ INIT(void)
             src_dir[sizeof(src_dir) - 1] = '\0';
         }
     }
+    astro_cs_init("code_store", src_dir, version);
+}
+#endif
+
+
+void
+INIT(void)
+{
+    /* astro_cs_build invokes `make` via system().  The default cc on
+     * many distros is a ccache wrapper which falls over when the cache
+     * dir is read-only (sandboxed builds, CI, …).  Disable ccache for
+     * the whole process so make's compiler probe and its child cc both
+     * see it; harmless when ccache isn't present. */
+    setenv("CCACHE_DISABLE", "1", 0);
+
 #ifndef ASTROGRE_NO_CODE_STORE   /* are --build executables: SDs come from a linked table, never from disk */
-    astro_cs_init("code_store", src_dir, 0);
-#else
-    (void)src_dir;
+    if (!OPTION.cs_init_by_host) astrogre_cs_init(0);
 #endif
 }

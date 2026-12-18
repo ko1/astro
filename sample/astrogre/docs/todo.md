@@ -5,9 +5,13 @@
 
 ## 性能 — 次の一手
 
-- [ ] **`are --build OUT [option] PATTERN...`（2026-12-18 user の依頼、f10 が担当）**: パターンを焼き込んだ単体の実行ファイルを作る（koruby の --build に倣う、main.c 1848 行あたり・astro_emit_ast_c_program_params）。パターンの AST と SD を静的にリンクし、code_store と dlopen を使わない。
+- [ ] **tests/regex_test.rb が 4 GB の上限で OOM で止まる（2026-12-18 f10、master 15c025717 でも同じ）**: `systemd-run -p MemoryMax=4G` の下で起動 3.7 秒で
+  kernel の OOM killer に止められる（rc 143、出力は Ruby の警告 3 行だけ）。どのケースが食うかは未調査。mb_test.rb（interp・AOT）と tests/run.rb は通る。
+- [x] **`are --build OUT [option] PATTERN...`（2026-12-18 user の依頼、f10 が担当）**: パターンを焼き込んだ単体の実行ファイルを作る（koruby の --build に倣う、main.c 1848 行あたり・astro_emit_ast_c_program_params）。パターンの AST と SD を静的にリンクし、code_store と dlopen を使わない。
   門番: OUT の出力が `are --aot` と同じ（mb_test の主なパターン・grep_bench のパターン）、作れなければ exit 0 にしない、OUT が code_store を読まない（strace）。
   koruby の罠（perf.md 171・200 行、done.md 1565・4433 行: intern の順番・cstr の NUL・作らずに exit 0）を見る。are の測り直し（trials/2026-12-18-are-rebench）の後に始める。
+  → 2026-12-18 2235d1477（merge 15c025717）で入れた。同じ日に共通の CLI に揃えた（branch are-cli: `--aot` を `--aot-compile [--run]` に、`--build OUT [--aot-compile]`、
+  既定の自動読み込みは build-id の照合つき、`--plain`・`--compiled-only`）。門番は trials/2026-12-18-are-rebench/src/build_check.rb と tests/run.rb の 4 節。
 - [x] **master の AOT が焼けない（`are --aot` も同じ。2026-12-17 koruby の PGO の調べで発見）**: 焼きが失敗して interp のまま走る（静かに失敗するので interp 同士の比較になる）。
   原因は 3 つ: SD の前置きが `aho_corasick.h` を読まない、`agre_timeout_ns` と `agre_backref_ci_len` が hidden。
   → 2026-12-17 に 731b88614（merge 2c6b01e6b）で直した。焼けないときは失敗として返す。

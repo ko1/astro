@@ -270,9 +270,11 @@ struct astrogre_option {
     bool quiet;
     bool dump_ast;
     bool cs_verbose;
+    bool cs_init_by_host;   /* INIT leaves astro_cs_init to the host (are: astrogre_cs_init) */
 };
 
 extern struct astrogre_option OPTION;
+void astrogre_cs_init(uint64_t version);
 
 /* Bit flags for node_action_emit_match_line's `opts` operand.  Defined
  * here (not just in node.def) so the CLI driver in main.c can build
