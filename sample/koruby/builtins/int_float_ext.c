@@ -597,6 +597,14 @@ static bool korb_copy_hook_user_p(CTX *c, const korb_value v, const uint32_t hoo
     if (ic == NULL || ic->kind != KORB_METHOD_CFUNC) return ic != NULL;
     return !(ic->rfn == korb_m_str_replace || ic->rfn == korb_m_ary_replace || ic->rfn == korb_m_hash_replace);
 }
+/* Kernel#dup / clone of a class with no allocator: CRuby's rb_obj_alloc raises (also through bind_call). */
+static __attribute__((noinline, cold)) RESULT
+korb_raise_noalloc(CTX *const c, korb_value *const slots, const korb_value cls)
+{
+    char cnm[192];
+    korb_class_qname_into(c, cls, cnm, sizeof cnm);
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", cnm);
+}
 static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint32_t hook_mid, const korb_value *hook_kw) {
     bool klass_done = false;   /* the copy's class was set before its hook ran */
     bool fin_done = false;   /* finalizers copied (korb_copy_hook does it before the hook) */
@@ -820,6 +828,11 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         RESULT icr = korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done);
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (KORB_OBJECT_P(v)) {                         /* user object → fresh instance, shallow-copy ivars */
+        const korb_value rk0 = korb_obj_real_klass(v);
+        if (UNLIKELY(KORB_CLASS_P(rk0) && VAL2CLASS(rk0)->alloc_plain != 1)) {   /* once per class: 3 = no allocator (Encoding) */
+            (void)korb_class_alloc_plain(c, rk0);
+            if (UNLIKELY(VAL2CLASS(rk0)->alloc_plain == 3)) return korb_raise_noalloc(c, slots, rk0);
+        }
         /* a C extension's T_DATA: a fresh one from the class's allocator (CRuby's rb_obj_alloc) */
         slots[1] = UNWRAP(korb_obj_new(c, slots + 1, korb_obj_real_klass(v)));   /* a T_DATA's class allocator runs inside */
         korb_ref dst = KORB_REF_AT(&slots[1]);
@@ -862,6 +875,8 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));   /* before the hook, which may read them */
         gen_done = true;
         CHECK(korb_copy_hook(c, slots, self, hook_mid, hook_kw, &fin_done));
+    } else if (UNLIKELY(AROH_IS_GC_OBJECT(v) && (KORB_ARITHSEQ_P(v) || KORB_THREAD_P(v)))) {   /* no allocator (CRuby): not a copy of self */
+        return korb_raise_noalloc(c, slots, korb_class_obj_of(c, v));
     } else {
         return RESULT_OK(v);   /* immediate / no special copy */
     }

@@ -57,8 +57,7 @@ class Thread
   def self.ignore_deadlock; @__ignore_deadlock; end
   def self.ignore_deadlock=(v); __ignore_deadlock_set(v); @__ignore_deadlock = v; end
   # CRuby: a Thread is not copyable
-  def dup = ::Kernel.raise(TypeError, "allocator undefined for Thread")   # not Thread#raise
-  def clone(freeze: nil) = ::Kernel.raise(TypeError, "allocator undefined for Thread")
+  # (Kernel#dup / clone raise TypeError "allocator undefined" in C: korb_obj_copy_impl)
   def self.exit; current.kill; end        # 明示定義 (無いと explicit-recv quirk で Kernel#exit に落ちる)
   def self.kill(th)
     raise TypeError, "wrong argument type #{Kernel.__cname(th)} (expected VM/thread)" unless th.is_a?(Thread)

@@ -300,6 +300,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_REF_GET(dst));
 }
 static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     {   /* an all-Integer sequence: CRuby's closed form (no walk: (1..2**62).step(2).last is instant) */
         korb_value b0, l0, s0; bool e0;
         korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &b0, &l0, &s0, &e0);
