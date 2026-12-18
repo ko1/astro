@@ -1053,7 +1053,11 @@ __attribute__((cold, noinline)) static RESULT korb_m_enum_to_a_args(CTX *c, korb
     const KorbEnumerator *const e = SELF_ENUM;
     if (e->mode == 0)                                   /* a builtin's own each takes no arguments (CRuby hands them to it) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
-    if (e->lazy) {                 /* Lazy: only a bare `enum.lazy` hands them on to enum's each */
+    if (e->lazy) {
+        if ((e->head.flags & KORB_FL_HAS_IVARS) &&   /* Array / Hash / Range#lazy base: marked by the prelude, its #each takes no arguments */
+            KORB_TRUTHY(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__lazy_builtin", 15)))))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+        /* Lazy: only a bare `enum.lazy` hands them on to enum's each */
         const bool bare = (e->ops == KORB_NIL || (KORB_ARRAY_P(e->ops) && VAL2ARY(e->ops)->len == 0)) &&
                           (e->head.flags & KORB_FL_HAS_IVARS);
         const korb_value origin = bare ? korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "__lazy_origin", 13))) : KORB_NIL;

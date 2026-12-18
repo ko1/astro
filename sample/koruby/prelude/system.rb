@@ -2846,8 +2846,10 @@ class Regexp
       src = re.source
     elsif re.is_a?(String)
       src = re
+    elsif !re.nil? && !re.equal?(true) && !re.equal?(false) && re.respond_to?(:to_str)
+      src = re.to_str
     else
-      return false
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(re)} into String"   # StringValue (CRuby)
     end
     return false if src.match?(/\\[0-9]|\\k<|\\g<|\(\?~/)
     !__lookahead_captures?(src)
@@ -3509,7 +3511,7 @@ class << ENV
   end
   alias merge! update
   def rehash = nil
-  def first(n = nil) = n.nil? ? to_a.first : to_a.first(n)
+  def first(*a) = a.empty? ? to_a.first : to_a.first(*a)   # first(nil) is a TypeError (Enumerable#first)
   def any?(&b) = b ? to_h.any?(&b) : !empty?
   def none?(&b) = to_h.none?(&b)
   def all?(&b) = to_h.all?(&b)
