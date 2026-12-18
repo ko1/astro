@@ -357,8 +357,8 @@ class StringIO
                 senc == Encoding::US_ASCII
     begin
       s.encode(enc)
-    rescue StandardError                        # no conversion: a valid non-ASCII string is incompatible (CRuby), a broken one is stored verbatim
-      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{senc}" if s.valid_encoding? && !s.ascii_only?
+    rescue StandardError                        # no conversion: a non-ASCII string is incompatible, broken ones too (CRuby)
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{senc}" unless s.ascii_only?
       s.dup.force_encoding(enc)
     end
   end
@@ -708,8 +708,8 @@ class StringIO
       n = rest.bytesize
       lead = 0
       lead += 1 while lead < n && rest.getbyte(lead) == 10   # leading "\n"s are skipped, not "\r\n" (CRuby master)
-      if lead == n                                    # only blank lines left: no paragraph, the position moves past them
-        @__st[0] += n
+      if lead == n                                    # only blank lines left: no paragraph, the position moves past them (also past limit)
+        @__st[0] += 1 while @__st[0] < @__buf.bytesize && @__buf.getbyte(@__st[0]) == 10
         return nil
       end
       i = rest.index("\n\n", lead)
