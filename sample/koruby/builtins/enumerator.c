@@ -1821,6 +1821,11 @@ static RESULT korb_m_enum_started_p(CTX *c, korb_value *slots, korb_ref self, ko
     (void)c;(void)slots;(void)a;
     return RESULT_OK(SELF_ENUM->cursor > 0 ? KORB_TRUE : KORB_FALSE);
 }
+/* __enum_uninit?: allocate-d, never initialized (Enumerator#initialize_copy) */
+static RESULT korb_m_enum_uninit_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c;(void)slots;(void)a;
+    return RESULT_OK(KORB_ENUM_UNINIT_P(KORB_REF_GET(self)) ? KORB_TRUE : KORB_FALSE);
+}
 /* __enum_cursor: how many elements the C external iteration has handed out (Enumerator#feed replays them) */
 static RESULT korb_m_enum_cursor(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c;(void)slots;(void)a;
