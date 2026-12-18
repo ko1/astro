@@ -2141,21 +2141,44 @@ korb_req_kw_suffix(const struct korb_vm *const vm, const struct korb_kw_info *co
     }
 }
 
+/* Keywords past the 64-bit `present` mask (j >= 64; only count > 64 methods/blocks): their "given" bits live in
+ * a C-local uint64_t[KORB_KW_HI_WORDS], filled once (cold) before any default runs; no slot marker. */
+#define KORB_KW_HI_WORDS 8u
+#define KORB_KW_HI_MAX (KORB_KW_HI_WORDS * 64u)
+#define KORB_KW_HI_GET(hi, j) (((hi)[((j) - 64u) >> 6] >> (((j) - 64u) & 63u)) & 1u)
+
+static __attribute__((noinline)) void
+korb_kw_hi_from_hash(const struct korb_kw_info *const kw, const korb_value kwhash, uint64_t *const hi)
+{
+    memset(hi, 0, KORB_KW_HI_WORDS * sizeof hi[0]);
+    for (uint32_t j = 64; j < kw->count && j - 64 < KORB_KW_HI_MAX; j++)
+        if (kwhash != KORB_NIL && korb_hash_find(VAL2HASH(kwhash), ID2SYM(kw->entries[j].mid)) >= 0) hi[(j - 64) >> 6] |= 1ull << ((j - 64) & 63);
+}
+
+static __attribute__((noinline)) void
+korb_kw_hi_from_syms(const struct korb_kw_info *const kw, const uint32_t *const kw_syms, const uint32_t kw_argc, uint64_t *const hi)
+{
+    memset(hi, 0, KORB_KW_HI_WORDS * sizeof hi[0]);
+    for (uint32_t j = 64; j < kw->count && j - 64 < KORB_KW_HI_MAX; j++)
+        for (uint32_t p = 0; p < kw_argc; p++)
+            if (kw_syms[p] == kw->entries[j].mid) { hi[(j - 64) >> 6] |= 1ull << ((j - 64) & 63); break; }
+}
+
 /* CRuby names every unbound required keyword at once: "missing keywords: :a, :b". */
 static RESULT
 korb_raise_missing_kw(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
-                      uint32_t line, const struct korb_kw_info *kw, uint64_t present)
+                      uint32_t line, const struct korb_kw_info *kw, uint64_t present, const uint64_t *const hi)
 {
     char buf[512];
     uint32_t n = 0;
     for (uint32_t j = 0; j < kw->count; j++) {
-        if ((j < 64 && (present & (1ull << j))) || kw->entries[j].deflt) continue;
+        if ((j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) || kw->entries[j].deflt) continue;
         n++;
     }
     int off = snprintf(buf, sizeof buf, "missing keyword%s:", n > 1 ? "s" : "");
     bool first = true;
     for (uint32_t j = 0; j < kw->count && off > 0 && (size_t)off < sizeof buf; j++) {
-        if ((j < 64 && (present & (1ull << j))) || kw->entries[j].deflt) continue;
+        if ((j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) || kw->entries[j].deflt) continue;
         off += snprintf(buf + off, sizeof buf - (size_t)off, "%s :%s", first ? "" : ",",
                         korb_sym_name(c->vm, kw->entries[j].mid));
         first = false;
@@ -11402,7 +11425,7 @@ korb_eval_param_default(CTX *c, NODE *dflt, korb_value *restrict cursor)
 /* CRuby assigns a keyword's literal default (`k: 3`, `k: :s`, not a String) before any default
  * expression runs, so `a: eval("k")` sees it.  `skip`: the keywords given (bit j). */
 static inline void
-korb_kw_static_fill(const struct korb_kw_info *const kw, korb_value *const base, const uint64_t skip)
+korb_kw_static_fill(const struct korb_kw_info *const kw, korb_value *const base, const uint64_t skip, const uint64_t *const hi)
 {
     if (LIKELY(kw->mixed_defaults == 1)) return;
     if (kw->mixed_defaults == 0) {                       /* worked out once per parameter list */
@@ -11413,7 +11436,7 @@ korb_kw_static_fill(const struct korb_kw_info *const kw, korb_value *const base,
         if (kw->mixed_defaults == 1) return;
     }
     for (uint32_t j = 0; j < kw->count; j++) {
-        if (j < 64 && (skip & (1ull << j))) continue;
+        if (j < 64 ? (skip & (1ull << j)) != 0 : (hi != NULL && KORB_KW_HI_GET(hi, j))) continue;
         const NODE *const d = kw->entries[j].deflt;
         if (d != NULL && d->head.kind == &kind_node_lit) base[kw->entries[j].slot] = d->u.node_lit.v;
     }
@@ -18872,11 +18895,14 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         }
         /* errors before any default runs, missing over unknown (as for methods) */
         /* CRuby raises these in the block's own frame, at the line it starts */
-        for (uint32_t j = 0; j < kw->count; j++)
-            if (!(j < 64 && (present & (1ull << j))) && !kw->entries[j].deflt) {
-                const RESULT kr = korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present);
+        uint64_t hi[KORB_KW_HI_WORDS];                  /* count > 64 only (korb_kw_hi_from_hash fills it) */
+        for (uint32_t j = 0; j < kw->count; j++) {
+            if (!(j < 64 ? (present & (1ull << j)) != 0 : ((j == 64 ? (void)korb_kw_hi_from_hash(kw, kwhash, hi) : (void)0), KORB_KW_HI_GET(hi, j))) && !kw->entries[j].deflt) {
+                if (UNLIKELY(kw->count > 64)) korb_kw_hi_from_hash(kw, kwhash, hi);
+                const RESULT kr = korb_raise_missing_kw(c, bf + 1 + blocals, NULL, 0, 0, kw, present, hi);
                 return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
             }
+        }
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
             char ukb[512];
             const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
@@ -18885,8 +18911,9 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                 return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
             }
         }
+        if (UNLIKELY(kw->count > 64)) korb_kw_static_fill(kw, bf + 1, present, hi);   /* CRuby: the literal defaults are visible to the others' defaults */
         for (uint32_t j = 0; j < kw->count; j++) {      /* pass 2: defaults */
-            if (j < 64 && (present & (1ull << j))) continue;
+            if (j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) continue;
             RESULT dr = (*kw->entries[j].deflt->head.dispatcher)(c, kw->entries[j].deflt, kcur);
             if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
             bf[1 + kw->entries[j].slot] = dr.value;
