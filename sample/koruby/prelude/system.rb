@@ -518,7 +518,8 @@ module Process
     GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
     TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
     CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID, TIMES_BASED_CLOCK_MONOTONIC: CLOCK_MONOTONIC,
-    CLOCK_REALTIME: CLOCK_REALTIME, CLOCK_MONOTONIC: CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,   # CRuby also takes these names as Symbols
+    CLOCK_REALTIME: CLOCK_REALTIME, CLOCK_MONOTONIC: CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID: CLOCK_PROCESS_CPUTIME_ID,
+    CLOCK_THREAD_CPUTIME_ID: CLOCK_THREAD_CPUTIME_ID,   # CRuby also takes these names as Symbols
   }.freeze
   private_constant :CLOCK_EMULATIONS__
   CLOCK_IDS__ = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11].freeze   # what clock_gettime(2) accepts on Linux
@@ -577,22 +578,26 @@ module Process
   def self.getrlimit(resource) = __getrlimit(__as_rlimit_int(resource))
   def self.setrlimit(resource, soft, hard = nil)
     r = __as_rlimit_int(resource)
-    s = __as_rlimit_int(soft)
-    __setrlimit(r, s, hard.nil? ? s : __as_rlimit_int(hard))
+    s = __as_rlimit_int(soft, true)
+    __setrlimit(r, s, hard.nil? ? s : __as_rlimit_int(hard, true))
   end
 
-  def self.__as_rlimit_int(v)
+  RLIMIT_NAMES__ = %w[AS CORE CPU DATA FSIZE MEMLOCK MSGQUEUE NICE NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK].freeze
+
+  # value false: a resource (rlimit_resource_type, the bare name "CORE"); true: a limit
+  # (rlimit_resource_value: INFINITY / SAVED_MAX / SAVED_CUR, all RLIM_INFINITY on Linux).
+  # CRuby asks anything else for #to_str first, and only then for #to_int.
+  def self.__as_rlimit_int(v, value = false)
     return v if v.is_a?(Integer)
-    # A Symbol/String names a resource (:CORE / "CORE") or a special limit value
-    # (:INFINITY).  __rlimit_table keys are "RLIMIT_CORE", "INFINITY", …
-    # CRuby asks anything else for #to_str first, and only then for #to_int.
     v = String.try_convert(v) || v unless v.is_a?(Symbol) || v.is_a?(String)
     if v.is_a?(Symbol) || v.is_a?(String)
       key = v.to_s
       tbl = __rlimit_table
-      return tbl[key] if tbl.key?(key)
-      rk = "RLIMIT_#{key}"
-      return tbl[rk] if tbl.key?(rk)
+      if value
+        return tbl["INFINITY"] if key == "INFINITY" || key == "SAVED_MAX" || key == "SAVED_CUR"
+        raise ArgumentError, "invalid resource value: #{key}"
+      end
+      return tbl["RLIMIT_#{key}"] if RLIMIT_NAMES__.include?(key) && tbl.key?("RLIMIT_#{key}")
       raise ArgumentError, "invalid resource name: #{key}"
     end
     raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v == true ? 'true' : v == false ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)
@@ -698,6 +703,8 @@ module Process
     def self.setrgid(v) = __set_reid(1, v, -1)
     def self.setreuid(r, e) = __set_reid(0, r, e)
     def self.setregid(r, e) = __set_reid(1, r, e)
+    def self.setresuid(r, e, s) = __set_resid(0, r, e, s)
+    def self.setresgid(r, e, s) = __set_resid(1, r, e, s)
     def self.issetugid = false
   end
 
@@ -2638,6 +2645,11 @@ end
 class Dir
   include Enumerable            # CRuby: Dir is Enumerable over #each
   def self.home(user = nil)
+    unless user.nil? || user.is_a?(String)
+      raise TypeError, "no implicit conversion of #{user.equal?(true) ? 'true' : user.equal?(false) ? 'false' : user.class} into String" unless user.respond_to?(:to_str)
+      user = user.to_str
+    end
+    raise ArgumentError, "string contains null byte" if user&.include?("\0")
     # a fresh, unfrozen String (ENV[] may hand back a frozen one)
     if user.nil? || user == ""
       h = ENV["HOME"]
@@ -2802,7 +2814,12 @@ module Process
   def self.groups; __getgroups; end
   def self.groups=(v); __setgroups(v); end
   def self.maxgroups; @__maxgroups || 65536; end
-  def self.maxgroups=(v); @__maxgroups = Kernel.__num2int(v); v; end
+  def self.maxgroups=(v)
+    n = Kernel.__num2int(v)
+    raise ArgumentError, "maxgroups #{n} should be positive" if n <= 0
+    @__maxgroups = n
+    v
+  end
   def self.initgroups(user, group)
     u = user.is_a?(::String) ? user : (::String.try_convert(user) || raise(::TypeError, "no implicit conversion of #{user.nil? ? 'nil' : user == true ? 'true' : user == false ? 'false' : user.class} into String"))
     if group.is_a?(::Integer)   # NUM2GIDT: the range checks and their wording (rb_num2ulong, then the 32-bit check)
