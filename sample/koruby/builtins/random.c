@@ -161,6 +161,8 @@ static size_t korb_os_random(char *const buf, const size_t n) {
 static RESULT korb_rand_len_arg(CTX *c, korb_value *slots, korb_slice a, korb_sword_t *const n) {
     if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (LIKELY(korb_to_index(KORB_SLICE_GET(a, 0), n))) return RESULT_OK(KORB_NIL);
+    if (KORB_FLOAT_P(KORB_SLICE_GET(a, 0)) && !isfinite(korb_float_val(KORB_SLICE_GET(a, 0))))
+        return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(korb_float_val(KORB_SLICE_GET(a, 0))) ? "NaN" : (korb_float_val(KORB_SLICE_GET(a, 0)) < 0 ? "-Infinity" : "Infinity"));
     korb_value nv = KORB_SLICE_GET(a, 0);
     CHECK(korb_coerce_to_int(c, slots, &nv));
     if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
@@ -472,6 +474,10 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
             slots[1] = arg;
             RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (UNLIKELY(!KORB_INTEGER_P(ir.value))) {   /* CRuby: rb_check_to_int's conversion failure */
+                const char *const on = korb_coerce_name(c, slots[1]);   /* slots[1] still holds the receiver (GC-safe) */
+                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir.value));
+            }
             arg = ir.value;
         }
         slots[1] = arg;
@@ -509,8 +515,11 @@ static RESULT korb_m_random_init(CTX *c, korb_value *slots, korb_ref self, korb_
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
         const RESULT ir = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        if (UNLIKELY(!FIXNUM_P(ir.value) && !KORB_BIGNUM_P(ir.value)))
+        if (UNLIKELY(!FIXNUM_P(ir.value) && !KORB_BIGNUM_P(ir.value))) {
+            if (mid == korb_intern_lit(c->vm, "to_int", 6))   /* CRuby: rb_to_int's conversion failure */
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir.value));
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
+        }
         seed = ir.value;
     }
     if (seed == KORB_NIL) {                                   /* 128 bits of entropy; #seed reports them */
