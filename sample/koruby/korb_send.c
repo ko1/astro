@@ -4205,7 +4205,7 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     /* fill missing optional params by evaluating their defaults in method scope
      * (cursor = body cursor; defaults may reference earlier params + self). */
     RESULT opt_err = RESULT_OK(KORB_NIL);
-    if (kw != NULL && avail < opt_params_cnt) korb_kw_static_fill(kw, base, 0);   /* the given ones overwrite these below */
+    if (kw != NULL && avail < opt_params_cnt) korb_kw_static_fill(kw, base, 0, NULL);   /* the given ones overwrite these below */
     for (uint32_t pi = avail; pi < opt_params_cnt; pi++) {   /* optionals past the provided front get defaults */
         NODE *const dflt = opt_defaults[pi - opt_req_cnt];
         RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
@@ -4223,21 +4223,24 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         for (uint32_t j = 0; j < kw->count; j++) {                  /* pass 1: present keywords (no alloc) */
             int32_t idx = (kwhash != KORB_NIL) ? korb_hash_find(VAL2HASH(kwhash), ID2SYM(kw->entries[j].mid)) : -1;
             if (idx >= 0) { base[kw->entries[j].slot] = korb_hash_pairs(VAL2HASH(kwhash))[2*idx+1]; if (j < 64) present |= (1ull << j); }
-            else if (UNLIKELY(j >= 64)) base[kw->entries[j].slot] = KORB_UNDEF;
         }
         /* CRuby settles the argument ERRORS before running any default: a missing
          * required keyword wins over an unknown one, and neither lets a default's
          * side effect happen first.  Doing the scans here also keeps `kwhash` off
          * the far side of the dispatches below, where it would go stale. */
-        for (uint32_t j = 0; j < kw->count; j++)                    /* missing required */
-            if (!(j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GIVEN(kw, base, j)) && !kw->entries[j].deflt)
-                return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, base);
+        uint64_t hi[KORB_KW_HI_WORDS];                              /* count > 64 only (korb_kw_hi_from_hash fills it) */
+        for (uint32_t j = 0; j < kw->count; j++) {                  /* missing required */
+            if (!(j < 64 ? (present & (1ull << j)) != 0 : ((j == 64 ? (void)korb_kw_hi_from_hash(kw, kwhash, hi) : (void)0), KORB_KW_HI_GET(hi, j))) && !kw->entries[j].deflt) {
+                if (UNLIKELY(kw->count > 64)) korb_kw_hi_from_hash(kw, kwhash, hi);
+                return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, hi);
+            }
+        }
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL &&          /* no **rest: every key must be declared */
             (kw->count > 64 || (uint32_t)__builtin_popcountll(present) != VAL2HASH(kwhash)->len))   /* all found: none unknown */
             CHECK(korb_check_unknown_kw(c, slots, m, mid, line, kwhash, kw));
-        korb_kw_static_fill(kw, base, present);
+        korb_kw_static_fill(kw, base, present, hi);
         for (uint32_t j = 0; j < kw->count; j++) {                  /* pass 2: defaults (kwhash is done with) */
-            if (j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GIVEN(kw, base, j)) continue;
+            if (j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) continue;
             RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
             if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
             base[kw->entries[j].slot] = dr.value;
@@ -4494,13 +4497,13 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
             else { ok = false; break; }
         }
         if (LIKELY(ok && p == kw_argc)) {
-            if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, ~gaps);
+            if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, ~gaps, NULL);
             for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {   /* optional positional defaults */
                 const RESULT dr = korb_eval_param_default(c, m->opt_defaults[pi - m->req_cnt], base + locals_cnt);
                 if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
                 base[pi] = dr.value;
             }
-            korb_kw_static_fill(kw, base, ~gaps);
+            korb_kw_static_fill(kw, base, ~gaps, NULL);
             for (uint32_t j = 0; j < kw->count; j++) {
                 if (!(gaps & (1ull << j))) continue;
                 const RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
@@ -4528,13 +4531,11 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
     }
     /* CRuby settles the argument ERRORS before any default runs, and a missing
      * required keyword wins over an unknown one. */
+    uint64_t hi[KORB_KW_HI_WORDS];                          /* count > 64 only (korb_kw_hi_from_syms fills it) */
     for (uint32_t j = 0; j < kw->count; j++) {
-        if (UNLIKELY(j >= 64)) {   /* count > 64 only: binds the absent hi slots to KORB_UNDEF (KORB_KW_HI_GIVEN) */
-            if (j == 64) korb_kw_hi_mark_syms(kw, base, kw_syms, kw_argc);
-            if (!KORB_KW_HI_GIVEN(kw, base, j) && !kw->entries[j].deflt) return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, base);
-        } else if (!(present & (1ull << j)) && !kw->entries[j].deflt) {
-            if (UNLIKELY(kw->count > 64)) korb_kw_hi_mark_syms(kw, base, kw_syms, kw_argc);   /* so the error lists the hi ones too */
-            return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, base);
+        if (!(j < 64 ? (present & (1ull << j)) != 0 : ((j == 64 ? (void)korb_kw_hi_from_syms(kw, kw_syms, kw_argc, hi) : (void)0), KORB_KW_HI_GET(hi, j))) && !kw->entries[j].deflt) {
+            if (UNLIKELY(kw->count > 64)) korb_kw_hi_from_syms(kw, kw_syms, kw_argc, hi);
+            return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, hi);
         }
     }
     for (uint32_t p = 0; p < kw_argc; p++) {                /* unknown keywords (no **rest here) */
@@ -4555,16 +4556,16 @@ korb_invoke_kw_simple_body(CTX *c, korb_value *slots, struct korb_method *m, uin
     }
   kw_bound:
     /* optional positional defaults (after the provided positionals) */
-    if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, present);
+    if (pos_argc < (uint32_t)m->params_cnt) korb_kw_static_fill(kw, base, present, hi);
     for (uint32_t pi = pos_argc; pi < (uint32_t)m->params_cnt; pi++) {
         NODE *const dflt = m->opt_defaults[pi - m->req_cnt];
         RESULT dr = korb_eval_param_default(c, dflt, base + locals_cnt);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
         base[pi] = dr.value;
     }
-    korb_kw_static_fill(kw, base, present);
+    korb_kw_static_fill(kw, base, present, hi);
     for (uint32_t j = 0; j < kw->count; j++) {               /* keyword defaults */
-        if (j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GIVEN(kw, base, j)) continue;
+        if (j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) continue;
         RESULT dr = korb_eval_param_default(c, kw->entries[j].deflt, base + locals_cnt);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return korb_param_default_exit(c, base, locals_cnt, dr, line, mid, m);
         base[kw->entries[j].slot] = dr.value;
