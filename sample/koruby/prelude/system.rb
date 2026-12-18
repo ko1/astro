@@ -2114,10 +2114,10 @@ module Process
       freeze
     end
 
-    def pid = @pid
-    def to_i = @raw
+    def pid = @pid || 0
+    def to_i = @raw || 0
     def to_s                                  # CRuby's pst_message
-      s = +"pid #{@pid}"
+      s = +"pid #{pid}"
       sig_desc = ->(n) { (nm = Signal.signame(n)) ? "SIG#{nm} (signal #{n})" : "signal #{n}" }
       s << " stopped #{sig_desc.(stopsig)}" if stopped?
       s << " #{sig_desc.(termsig)}" if signaled?
@@ -2126,14 +2126,14 @@ module Process
       s
     end
     def inspect = @raw.nil? ? "#<Process::Status: uninitialized>" : "#<Process::Status: #{to_s}>"
-    def exited? = (@raw & 0x7f) == 0
-    def exitstatus = exited? ? ((@raw >> 8) & 0xff) : nil
-    def signaled? = !stopped? && (@raw & 0x7f) != 0
-    def termsig = signaled? ? (@raw & 0x7f) : nil
-    def stopped? = (@raw & 0xff) == 0x7f
-    def stopsig = stopped? ? ((@raw >> 8) & 0xff) : nil
+    def exited? = ((@raw || 0) & 0x7f) == 0
+    def exitstatus = exited? ? (((@raw || 0) >> 8) & 0xff) : nil
+    def signaled? = !stopped? && ((@raw || 0) & 0x7f) != 0
+    def termsig = signaled? ? ((@raw || 0) & 0x7f) : nil
+    def stopped? = ((@raw || 0) & 0xff) == 0x7f
+    def stopsig = stopped? ? (((@raw || 0) >> 8) & 0xff) : nil
     def success? = exited? ? exitstatus == 0 : nil
-    def coredump? = signaled? && (@raw & 0x80) != 0
+    def coredump? = signaled? && ((@raw || 0) & 0x80) != 0
     def ==(other) = other.is_a?(Status) ? to_i == other.to_i : to_i == other
   end
 

@@ -25873,9 +25873,10 @@ bad:
      * non-zero imaginary part is that method's RangeError (nil under
      * exception: false), not a Complex quotient. */
     if (n == 1 && KORB_COMPLEX_P(nv)) {
-        if (!exc) return RESULT_OK(KORB_NIL);
         slots[0] = nv;
-        return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
+        const RESULT tr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
+        if (!exc && UNLIKELY(tr.state != KORB_NORMAL)) return RESULT_OK(KORB_NIL);   /* Complex(1, 0) still converts */
+        return tr;
     }
     /* A Complex operand (either position) is handled by Complex arithmetic:
      * Rational(3, Complex(2,0)) is 3/2, and a non-real denominator yields a
