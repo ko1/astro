@@ -958,8 +958,8 @@ static bool korb_spawn_priv_setup(const struct korb_spawn_plan *const p, int *co
     if (p->pgroup >= 0 && setpgid(0, p->pgroup) != 0) { if (fail_at != NULL) *fail_at = -2; return false; }
     if (p->umask_val >= 0) umask((mode_t)p->umask_val);
     /* raw syscalls: glibc's setuid would signal every thread to follow, and a vfork child shares them with us */
-    if (p->gid >= 0 && syscall(SYS_setgid, (gid_t)p->gid) != 0) return false;
-    if (p->uid >= 0 && syscall(SYS_setuid, (uid_t)p->uid) != 0) return false;
+    if (p->gid >= 0 && syscall(SYS_setgid, (gid_t)p->gid) != 0) { if (fail_at != NULL) *fail_at = -5; return false; }
+    if (p->uid >= 0 && syscall(SYS_setuid, (uid_t)p->uid) != 0) { if (fail_at != NULL) *fail_at = -6; return false; }
     for (uint32_t r = 0; r < p->nrlim; r++) {
         const struct rlimit rl = { p->rlim[r].cur, p->rlim[r].max };
         if (setrlimit(p->rlim[r].res, &rl) != 0) { if (fail_at != NULL) *fail_at = -3; return false; }
@@ -1314,6 +1314,8 @@ static const char *korb_spawn_fail_name(const struct korb_spawn_plan *const p, c
     if (at == -4) return "fcntl(F_GETFD)";
     if (at == -2) return "setpgid";
     if (at == -3) return "setrlimit";
+    if (at == -5) return "setgid";
+    if (at == -6) return "setuid";
     if (at >= 2 && (uint32_t)(at - 2) < p->nredir) return p->redir[at - 2].path;
     return korb_spawn_file(p);
 }
@@ -1436,7 +1438,7 @@ static RESULT korb_m_kernel_system(CTX *c, korb_value *slots, korb_ref self, kor
     if (got < 0) return RESULT_OK(KORB_NIL);
     CHECK(korb_status_make(c, slots, pid, raw));
     if (cerr != 0) {                                                            /* never ran */
-        if (plan.exception) return korb_raise_errno(c, slots, cerr, NULL, korb_spawn_fail_name(&plan, fail_at));
+        if (plan.exception) return korb_raise_errno(c, slots, cerr, NULL, plan.use_shell ? plan.argv[2] : plan.argv[0]);   /* rb_f_system names the command, not the step */
         return RESULT_OK(KORB_NIL);
     }
     if (plan.exception && !(WIFEXITED(raw) && WEXITSTATUS(raw) == 0)) {
