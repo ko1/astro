@@ -182,6 +182,8 @@ bool astrogre_pattern_pure_literal(astrogre_pattern *p,
  * Called once per unique-hash pattern in --aot-compile mode.  Idempotent —
  * repeated calls with the same hash hit the dedup. */
 bool astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose);   /* false: the SDs did not build or load */
+void astrogre_pattern_aot_emit(astrogre_pattern *p, bool verbose);      /* the SD sources only (are --build) */
+bool astrogre_pattern_aot_bind(astrogre_pattern *p, bool verbose);      /* false: an entry has no SD */
 
 /* Count the matching lines of a pure-literal pattern in [str, str+len).
  * Returns -1 if the pattern doesn't qualify (not pure-literal-shaped, or

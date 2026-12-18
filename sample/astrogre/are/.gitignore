@@ -1,2 +1,4 @@
 are
 *.o
+libare_embed.a
+embed/

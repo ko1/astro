@@ -4492,10 +4492,12 @@ astrogre_pattern_print_lines(astrogre_pattern *p, const char *str, size_t len,
     return c->count_result;
 }
 
-bool
-astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
+/* Write the SD sources of every entry of p into the code store (astro_cs_compile).  The count_lines variant of a
+ * pure-literal pattern is built here so it is among them. */
+void
+astrogre_pattern_aot_emit(astrogre_pattern *p, bool verbose)
 {
-    if (!p || !p->root) return true;
+    if (!p || !p->root) return;
     if (verbose) {
         fprintf(stderr, "astrogre: cs_compile h=%016lx /%s/\n",
                 (unsigned long)HASH(p->root), p->pat ? p->pat : "");
@@ -4546,23 +4548,33 @@ astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
             astro_cs_compile(p->count_lines_root, NULL);
         }
     }
+    astrogre_g_building = NULL;
+}
 
+/* Swap the dispatchers of p's nodes to the SDs the process can see (all.so or a static table).  True iff every
+ * entry got one. */
+bool
+astrogre_pattern_aot_bind(astrogre_pattern *p, bool verbose)
+{
+    if (!p || !p->root) return true;
+    size_t hits = 0;
+    for (size_t i = 0; i < p->n_nodes; i++) hits += astro_cs_load(p->nodes[i], NULL);
+    astrogre_reload_all_dispatchers();
+    if (verbose) fprintf(stderr, "astrogre: cs_load hit=%zu/%zu\n", hits, p->n_nodes);
+    for (int i = 0; i < p->n_entries; i++) if (!p->entries[i]->head.flags.is_specialized) return false;
+    return true;
+}
+
+bool
+astrogre_pattern_aot_compile(astrogre_pattern *p, bool verbose)
+{
+    if (!p || !p->root) return true;
+    astrogre_pattern_aot_emit(p, verbose);
 #ifndef AGRE_NARAKU_INC
 #define AGRE_NARAKU_INC "."
 #endif
-    if (!astro_cs_build_ok("-I" AGRE_NARAKU_INC) || !astro_cs_reload_ok()) {
-        astrogre_g_building = NULL;
-        return false;
-    }
-    /* Re-resolve every node so this very run picks up the freshly-baked
-     * SDs (otherwise only the *next* invocation benefits, since the
-     * inner nodes' dispatchers were locked in at allocation time).  This
-     * pattern's nodes now live on p->nodes (per-pattern ownership); the
-     * global registry still holds the shared singletons. */
-    size_t hits = 0;
-    for (size_t i = 0; i < p->n_nodes; i++) hits += astro_cs_load(p->nodes[i], NULL);
-    if (verbose) fprintf(stderr, "astrogre: cs_load hit=%zu/%zu\n", hits, p->n_nodes);
-    astrogre_reload_all_dispatchers();
-    astrogre_g_building = NULL;
+    /* Bind right away so this very run uses the SDs (the inner nodes' dispatchers were fixed at allocation). */
+    if (!astro_cs_build_ok("-I" AGRE_NARAKU_INC) || !astro_cs_reload_ok()) return false;
+    (void)astrogre_pattern_aot_bind(p, verbose);
     return true;
 }
