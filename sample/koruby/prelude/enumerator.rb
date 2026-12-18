@@ -757,7 +757,7 @@ class Enumerator::Lazy
     end
     lists = others.map { |o| o.is_a?(Array) ? o : (o.respond_to?(:to_ary) ? o.to_ary : nil) }
     src = self
-    z = __lazy_gen(-> { src.size }, [:zip, *others]) do |y|   # asked when wanted: #size may have to run the source
+    z = __lazy_gen(-> { src.size }, [:zip, *others.each_index.map { |k| lists[k] || others[k] }]) do |y|   # #inspect shows a to_ary result, as CRuby's converted args   # asked when wanted: #size may have to run the source
       iters = others.each_with_index.map { |o, k| lists[k] ? nil : o.to_enum(:each) }
       i = 0
       src.each do |*__vs|

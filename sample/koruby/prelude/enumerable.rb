@@ -363,7 +363,7 @@ module Enumerable
     self
   end
   def partition(&blk); return __to_enum_sized(:partition) unless blk; a = []; b = []; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; if blk.call(e); a << e; else; b << e; end }; [a, b]; end
-  def group_by; return __to_enum_sized(:group_by) unless block_given?; h = {}; __each_el { |x| k = yield(x); h[k] = [] unless h.key?(k); h[k] << x }; h; end
+  def group_by; return __to_enum_sized(:group_by) unless block_given?; h = {}; each { |*a| x = a.size <= 1 ? a[0] : a; k = a.empty? ? yield : yield(x); h[k] = [] unless h.key?(k); h[k] << x; nil }; h; end   # CRuby: a no-value yield calls the block with no args
   def tally(*args); h = args.empty? ? {} : [].tally(*args); __each_el { |x| h[x] = (h.key?(x) ? h[x] : 0) + 1 }; h; end   # [].tally checks the argument as CRuby does, before #each
   # CRuby yields [key, elements] pairs from an Enumerator whose #size is nil.
   def chunk(&blk)
@@ -385,7 +385,7 @@ module Enumerable
         if k == :_alone
           y << cur if cur
           cur = [k, [x]]; f = true; lastk = nil
-        elsif f || k != lastk
+        elsif f || !(lastk.equal?(k) || lastk == k)   # rb_equal: identical objects (the same NaN) are equal
           y << cur if cur
           cur = [k, [x]]; f = false; lastk = k
         else
@@ -527,7 +527,7 @@ module Enumerable
   def filter_map(&blk); return __to_enum_sized(:filter_map) unless blk; r = []; each { |*ar| v = blk.call(*ar); r << v if v }; r; end
   alias collect_concat flat_map
   def reverse_each(*args); return __to_enum_sized(:reverse_each, *args) unless block_given?; a = []; each(*args) { |*x| a << (x.size <= 1 ? x[0] : x) }; a.reverse.each { |x| yield x }; self; end
-  def uniq; seen = {}; r = []; __each_el { |x| k = block_given? ? yield(x) : x; unless seen.key?(k); seen[k] = true; r << x; end }; r; end
+  def uniq; seen = {}; r = []; each { |*a| x = a.size <= 1 ? a[0] : a; k = block_given? ? yield(*a) : x; unless seen.key?(k); seen[k] = true; r << x; end; nil }; r; end   # CRuby: the block gets the yielded values spread (rb_yield_values2)
   def each_entry(*args, &blk)
     return __to_enum_sized(:each_entry, *args) unless blk
     if __fb_spread?(blk)

@@ -1750,6 +1750,9 @@ static RESULT korb_m_range_flat_map(CTX *c, korb_value *slots, korb_ref self, ko
         korb_value iv = LONG2FIX(i);
         RESULT r = korb_block_yield(c, slots + 1, block, def_env, &iv, 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        slots[1] = r.value;
+        CHECK(korb_flat_map_to_ary(c, slots + 2));
+        r.value = slots[1];
         if (KORB_ARRAY_P(r.value)) {                 /* one level of flattening */
             slots[1] = r.value;
             uint32_t sublen = VAL2ARY(slots[1])->len;
