@@ -499,6 +499,7 @@ class Range
   # lazyenum_size is Range#size (a Float / beginless range raises TypeError there); the C paths only know Fixnum bounds
   def lazy
     l = __lazy_c
+    l.instance_variable_set(:@__lazy_builtin, true) if instance_of?(Range) && l.class == Enumerator::Lazy   # Range#each takes no arguments: force / to_a(1) raise (CRuby)
     b = self.begin; e = self.end
     unless b.is_a?(Integer) && b.bit_length < 62 && (e.nil? || (e.is_a?(Integer) && e.bit_length < 62))
       src = self
