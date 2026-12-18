@@ -617,6 +617,10 @@ CRuby の `rb_include_module` / `rb_prepend_module` の後半（モジュール�
 - 観察側: 鎖の更新を「リストに足した後・vis_clone の再同期（MRO を作る）の前」に移した（その一瞬の差を食い違いとして記録していた）。食い違いの記録に `via`（鎖の中の各モジュールの今の鎖）を付けた。`-DKORB_NO_CHAIN_TEST`（make CPPFLAGS_EXTRA=）で鎖を作らない build を作れる（費用の測定用）。
 - 結果と測り方は trials/2026-11-25-koruby-mro-chain-stage1/README.md。t/hand/mro_chain_big_1125.rb（130 個を超える鎖・Array が伸びる側）。
 
+## 2026-12-18 に入れたもの: MRO の iclass 鎖 段 2（MRO を鎖から作る、mro2）
+
+korb_linearize_mro_d が、クラスごとの自分の鎖（korb_chain_note / 段 4 の伝播で保つ iclass の run、head marker は除く）+ 上のクラスの（キャッシュ済み）MRO をそのまま並べる。dedup は無し（include 時に上にあるものは入れていない）。結果: `class S5b < S5a; include T1; end; class S5a; include T1; end` の S5b.ancestors が [S5b, T1, S5a, T1, Object]（CRuby と一致）。cov_vis70 の不一致 38 → 1（別件）。旧い作り方は korb_linearize_mro_old（uncached、cold）に残し、KORUBY_MRO_CHAIN_CHECK=<path> は「旧 MRO（一覧の展開）と鎖の MRO の違い」を記録する。探索（method cache・dispatcher・flat_find）は変えていない: 変えたのは MRO キャッシュを作る所だけ。t/hand/mro_stage2_1218.rb。
+
 ## 2026-11-25 に入れたもの: MRO の iclass 鎖 段 1（観察のみ。ideas/idea/koruby-mro-iclass-chain.md）
 
 `KorbClass.chain`（GC が辿る Array）と `chain_origin` を足した。中身は CRuby の klass から superclass までの iclass の並びをモジュールの値で持ったもの（prepend した順の先頭 → 自分（chain_origin）→ include した順）。`korb_include_apply`（include / extend / append_features / prepend_features の入口）と prepend の既定経路で、CRuby の `do_include_modules_at` と同じ手順（include は origin から search_super、prepend は class の head から origin の手前まで。c_seen / superclass_seen の規則、モジュール自身の鎖を `RCLASS_SUPER` を辿るのと同じに 1 つずつ入れる）で更新する。dup / clone した class・singleton は鎖も写し、自分の項目を写し先に置き換える。新しい Array を先に確保してから編集するので、編集の間は alloc しない。GC の辿り（context.h の KORB_OBJ_CLASS の edge の一覧）に chain を足した（足し忘れると test_module の iclass_memory_leak が SEGV する）。後から既存の includer に足す伝播（段 4）は入れていない。探索・ancestors・super は何も変えていない。

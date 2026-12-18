@@ -12495,6 +12495,7 @@ korb_chk_name(struct korb_vm *vm, const korb_value v, korb_value *anon, int *nan
     if (k == *nanon && *nanon < 64) anon[(*nanon)++] = v;
     snprintf(out, outsz, "anon#%d%s", k, KORB_CLASS_P(v) && VAL2CLASS(v)->is_singleton ? "(singleton)" : "");
 }
+static int korb_linearize_mro_old(const korb_value klass, korb_value *restrict buf, const int max0);   /* fwd */
 static void __attribute__((noinline, cold))   /* its 8KB buffer must never join the MRO builder's frame (sstack_rescue_mro) */
 korb_mro_chain_check(struct korb_vm *vm, const korb_value klass, const korb_value *mro, const int n)
 {
@@ -12505,19 +12506,14 @@ korb_mro_chain_check(struct korb_vm *vm, const korb_value klass, const korb_valu
     }
     if (vm->mro_chk_state != 2) return;
     korb_value cw[KORB_MRO_MAX];
-    int cn = 0;
-    for (korb_value s = klass; KORB_CLASS_P(s) && cn < KORB_MRO_MAX; s = VAL2CLASS(s)->superclass) {
-        uint32_t m, o; korb_value cell[2];
-        const korb_value *const e = korb_chain_of(s, &m, &o, cell);
-        for (uint32_t i = 0; i < m && cn < KORB_MRO_MAX; i++) if (!KORB_CHAIN_IS_MARK(e[2 * i])) cw[cn++] = e[2 * i];
-    }
+    const int cn = korb_linearize_mro_old(klass, cw, KORB_MRO_MAX);   /* stage 2: the MRO is the chains; this is what the lists gave before */
     if (cn == n && memcmp(cw, mro, sizeof(korb_value) * (size_t)n) == 0) return;
     /* the record, with addresses left out so equal differences hash alike */
     char *rec = NULL; size_t rsz = 0;
     FILE *const ms = open_memstream(&rec, &rsz);
     if (ms == NULL) return;
     char nm[256]; korb_value anon[64]; int nanon = 0;
-    const struct { const char *label; const korb_value *v; int n; } lists[2] = { { "chain", cw, cn }, { "mro  ", mro, n } };
+    const struct { const char *label; const korb_value *v; int n; } lists[2] = { { "old  ", cw, cn }, { "chain", mro, n } };
     korb_chk_name(vm, klass, anon, &nanon, nm, sizeof nm);
     fprintf(ms, "class %s%s\n", nm, VAL2CLASS(klass)->is_module ? " (module)" : VAL2CLASS(klass)->is_singleton ? " (singleton)" : "");
     for (int li = 0; li < 2; li++) {
@@ -12570,51 +12566,67 @@ korb_linearize_mro(korb_value klass, korb_value *buf, int max)
 {
     return korb_linearize_mro_d(klass, buf, max, 0);
 }
+/* the MRO before stage 2 (the include / prepend lists expanded, duplicates dropped), uncached: only KORUBY_MRO_CHAIN_CHECK's "old" side */
+static int __attribute__((noinline, cold))
+korb_linearize_mro_old(const korb_value klass, korb_value *restrict buf, const int max0)
+{
+    uint8_t pre[KORB_MRO_MAX];
+    const int max = max0 > (int)sizeof pre ? (int)sizeof pre : max0;
+    int n = 0;
+    korb_value k = klass;
+    if (KORB_CLASS_P(k)) {
+        n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
+        if (VAL2CLASS(k)->is_singleton)
+            for (int i = 0; i < n; i++) pre[i] = pre[i] || !korb_ext_skipped(VAL2CLASS(k), buf[i]);
+        k = VAL2CLASS(k)->superclass;
+    }
+    for (; KORB_CLASS_P(k) && n < max; k = VAL2CLASS(k)->superclass)
+        n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
+    return korb_mro_dedup(buf, pre, n);
+}
+/* One class's own run of the iclass chain (stage 2: the MRO is the chains, as CRuby's ancestors are), head markers left out. */
+static int
+korb_mro_add_chain(const korb_value k, korb_value *restrict buf, int n, const int max)
+{
+    uint32_t m, o; korb_value cell[2];
+    const korb_value *const e = korb_chain_of(k, &m, &o, cell);
+    for (uint32_t i = 0; i < m && n < max; i++) if (!KORB_CHAIN_IS_MARK(e[2 * i])) buf[n++] = e[2 * i];
+    return n;
+}
 static int
 korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
 {
-    /* cached per class: the dedup is quadratic per segment, and every GC flushes the
-     * method caches whose misses land here (ActiveRecord: 22% of its time) */
+    /* cached per class: every GC flushes the method caches whose misses land here (ActiveRecord: 22% of its time) */
     KorbClass *const kc = KORB_CLASS_P(klass) ? VAL2CLASS(klass) : NULL;
     if (kc && kc->mro_c && kc->mro_ser == kc->vm->mro_serial && (int)kc->mro_n <= max) {
         memcpy(buf, kc->mro_c, sizeof(korb_value) * kc->mro_n);
         return (int)kc->mro_n;
     }
-    uint8_t pre[KORB_MRO_MAX];
-    const int max0 = max;
-    if (max > (int)sizeof pre) max = (int)sizeof pre;
     /* the superclass's MRO is taken from its cache below: fill that first, while buf is still free to be the scratch */
-    const KorbClass *const sk = kc && KORB_CLASS_P(kc->superclass) && depth < 32 && max0 >= KORB_MRO_MAX ? VAL2CLASS(kc->superclass) : NULL;
+    const KorbClass *const sk = kc && KORB_CLASS_P(kc->superclass) && depth < 32 && max >= KORB_MRO_MAX ? VAL2CLASS(kc->superclass) : NULL;
     if (sk && !(sk->mro_c && sk->mro_ser == sk->vm->mro_serial)) (void)korb_linearize_mro_d(kc->superclass, buf, KORB_MRO_MAX, depth + 1);
     int n = 0;
     korb_value k = klass;
     if (KORB_CLASS_P(k)) {
-        n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
-        /* what a singleton class extends stays even when a superclass gains the module later (CRuby skips only at
-         * extend time: mkmf's `extend self` module included into Object as a private copy keeps its public methods);
-         * what was already there at the extend (ext_skip) is deduped like any include */
-        if (VAL2CLASS(k)->is_singleton)
-            for (int i = 0; i < n; i++) pre[i] = pre[i] || !korb_ext_skipped(VAL2CLASS(k), buf[i]);
+        n = korb_mro_add_chain(k, buf, n, max);
         k = VAL2CLASS(k)->superclass;
     }
-    /* the rest is the superclass's own (cached) MRO, already deduped: its entries stay where they are.
+    /* the rest is the superclass's own (cached) MRO: the chains need no dedup (include skipped what was above at include time).
      * A fresh singleton per request re-expanded Rails' whole ancestry (railsbench: 2.3k times an iteration) */
     if (sk && sk->mro_c && sk->mro_ser == sk->vm->mro_serial && n + (int)sk->mro_n < max) {
         memcpy(buf + n, sk->mro_c, sizeof(korb_value) * sk->mro_n);
-        memset(pre + n, 1, sk->mro_n);
         n += (int)sk->mro_n;
         k = KORB_NIL;
     }
     for (; KORB_CLASS_P(k) && n < max; k = VAL2CLASS(k)->superclass)
-        n = korb_linearize_seg(k, buf, pre, n, max, 0, 0);
-    n = korb_mro_dedup(buf, pre, n);
-    if (kc && max0 >= KORB_MRO_MAX && n < max) {   /* a complete answer only */
+        n = korb_mro_add_chain(k, buf, n, max);
+    if (kc && max >= KORB_MRO_MAX && n < max) {   /* a complete answer only */
         korb_value *const nc = realloc(kc->mro_c, sizeof(korb_value) * (size_t)(n ? n : 1));
         if (nc) {
             memcpy(nc, buf, sizeof(korb_value) * (size_t)n);
             kc->mro_c = nc; kc->mro_n = (uint32_t)n; kc->mro_ser = kc->vm->mro_serial;
             KORB_SIDE_WB(kc);
-            if (UNLIKELY(kc->vm->mro_chk_state != 1)) korb_mro_chain_check(kc->vm, klass, buf, n);   /* KORUBY_MRO_CHAIN_CHECK (stage 1 of the iclass chain) */
+            if (UNLIKELY(kc->vm->mro_chk_state != 1)) korb_mro_chain_check(kc->vm, klass, buf, n);   /* KORUBY_MRO_CHAIN_CHECK: against the pre-stage-2 MRO */
         }
     }
     return n;
