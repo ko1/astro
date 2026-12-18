@@ -8,8 +8,12 @@ class Enumerator
       raise LocalJumpError, "no block given" unless blk
       @__blk = blk
     end
-    def yield(*a) = @__blk.call(*a)
+    def yield(*a)
+      raise ArgumentError, "uninitialized yielder" unless @__blk
+      @__blk.call(*a)
+    end
     def <<(v)
+      raise ArgumentError, "uninitialized yielder" unless @__blk
       @__blk.call(v)
       self
     end
@@ -72,6 +76,18 @@ class Enumerator
     end
     private :initialize
 
+    def initialize_copy(other)
+      return self if other.equal?(self)
+      raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+      raise TypeError, "initialize_copy should take same class object" unless other.class == self.class
+      oe = other.instance_variable_get(:@__enums)
+      raise ArgumentError, "uninitialized chain" unless oe
+      @__enums = oe
+      @__pos = -1
+      self
+    end
+    private :initialize_copy
+
     def each(&block)
       return to_enum(:each) { size } unless block
       raise ArgumentError, "uninitialized chain" unless @__enums
@@ -85,6 +101,7 @@ class Enumerator
     # Rewinds the constituents that have actually been iterated, in reverse
     # order, and only those that respond to #rewind.
     def rewind
+      raise ArgumentError, "uninitialized chain" unless @__enums
       while @__pos >= 0 && @__pos < @__enums.size
         e = @__enums[@__pos]
         e.rewind if e.respond_to?(:rewind)
@@ -96,11 +113,13 @@ class Enumerator
     # The sum of the constituents' sizes, short-circuiting on the first nil or
     # infinite one (later constituents are not asked at all).
     def size
+      raise ArgumentError, "uninitialized chain" unless @__enums
       total = 0
       @__enums.each do |e|
         return nil unless e.respond_to?(:size)
         s = e.size
         return s if s.nil? || (s.is_a?(Float) && s.infinite?)
+        return nil unless s.is_a?(Integer)   # 2.5, "a": unknown (CRuby's enum_chain_total_size)
         total += s
       end
       total
@@ -148,6 +167,7 @@ class Enumerator
     end
 
     def rewind
+      raise ArgumentError, "uninitialized product" unless @__enums
       @__enums.each { |e| e.rewind if e.respond_to?(:rewind) }
       self
     end
@@ -155,6 +175,7 @@ class Enumerator
     # The product of the constituents' sizes; nil unless every one of them
     # reports an Integer (or one reports Infinity, which wins).
     def size
+      raise ArgumentError, "uninitialized product" unless @__enums
       sizes = @__enums.map do |e|
         s = e.respond_to?(:size) ? e.size : nil
         return 0 if s == 0                              # an empty factor makes the product empty, infinite or not
@@ -202,6 +223,36 @@ class Enumerator
 end
 
 class Enumerator
+  # What Enumerator.produce enumerates (CRuby's Enumerator::Producer: only #each, no #size).
+  class Producer
+    private def __setup(args, blk)
+      @__args = args
+      @__blk = blk
+    end
+
+    def each(&b)
+      raise ArgumentError, "uninitialized producer" unless @__blk
+      if @__args.empty?
+        # CRuby rescues StopIteration around the first block.call only (a first(n) / take bound is a
+        # throw, not StopIteration, so a rescue around the yield would not see it either)
+        begin
+          cur = @__blk.call(nil)
+        rescue StopIteration => e
+          return e.result
+        end
+      else
+        cur = @__args[0]
+      end
+      loop do   # CRuby's producer_each returns the StopIteration's #result
+        b.call(cur)
+        cur = @__blk.call(cur)
+      end
+    end
+
+    def instance_variables = []
+    private def instance_variables_to_inspect = []
+  end
+
   # Enumerator.produce(initial = nil) { |prev| ... } — an infinite enumerator of
   # initial, f(initial), f(f(initial)), …  With no initial the first value is
   # f(nil).  The block may raise StopIteration to terminate.
@@ -210,23 +261,9 @@ class Enumerator
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1   # rb_scan_args "01"
     size = opts.key?(:size) ? opts.delete(:size) : Float::INFINITY
     raise ArgumentError, "unknown keyword#{'s' if opts.size > 1}: #{opts.keys.map(&:inspect).join(', ')}" unless opts.empty?
-    Enumerator.new(size) do |y|
-      if args.empty?
-        # CRuby rescues StopIteration around the first block.call only (a first(n) / take bound is a
-        # throw, not StopIteration, so a rescue around `y <<` would not see it either)
-        begin
-          cur = block.call(nil)
-        rescue StopIteration
-          next
-        end
-      else
-        cur = args[0]
-      end
-      loop do
-        y << cur
-        cur = block.call(cur)
-      end
-    end
+    pr = Producer.allocate
+    pr.__send__(:__setup, args, block)
+    pr.to_enum(:each) { size.respond_to?(:call) ? size.call : size }
   end
 end
 
@@ -428,10 +465,13 @@ class Enumerator
     end
     def initialize_copy(o)
       super
-      @__proc = o.instance_variable_get(:@__proc)
+      pr = o.instance_variable_get(:@__proc)
+      raise ArgumentError, "uninitialized generator" unless pr
+      @__proc = pr
+      self
     end
     # no block: the generator still runs (it may not yield); a yield then has nothing to call (CRuby's yielder_new)
-    def each(*args, **kw, &blk) = @__proc.call(blk ? Yielder.new(&blk) : Yielder.new { |*| raise LocalJumpError, "no block given" }, *args, **kw)
+    def each(*args, **kw, &blk) = (raise ArgumentError, "uninitialized generator" unless @__proc; @__proc).call(blk ? Yielder.new(&blk) : Yielder.new { |*| raise LocalJumpError, "no block given" }, *args, **kw)
     def instance_variables = []
     private def instance_variables_to_inspect = []
   end
@@ -456,7 +496,9 @@ class Enumerator
     elsif defined?(@__src_recv) then recv, meth, args = @__src_recv, @__src_meth, @__src_args
     else return __inspect_orig
     end
-    s = +"#<#{self.class}: #{recv.inspect}:#{meth}"
+    rs = recv.inspect
+    rs = "#<Enumerator: #{rs}:each>" if recv.instance_of?(Enumerator::Chain)   # CRuby's chain.each_slice(n) is over chain.each
+    s = +"#<#{self.class}: #{rs}:#{meth}"
     if args && !args.empty?
       kw = args.last.is_a?(Hash) && !args.last.empty? && args.last.each_key.all?(Symbol) ? args.last : nil
       parts = (kw ? args[0...-1] : args).map(&:inspect)
@@ -657,17 +699,17 @@ class Enumerator::Lazy
       src.each do |*__vs|
         x = __vs.size <= 1 ? __vs[0] : __vs
         k = b.call(x)
-        if k.nil? || k == :_separator   # drops the element and closes the chunk
+        if k.nil? || :_separator.equal?(k)   # drops the element and closes the chunk
           y << [key, cur] if started
           started = false
-        elsif k == :_alone              # a chunk of its own
+        elsif :_alone.equal?(k)              # a chunk of its own
           y << [key, cur] if started
           y << [:_alone, [x]]
           started = false
         elsif k.is_a?(Symbol) && k.start_with?("_")
           raise RuntimeError, "symbols beginning with an underscore are reserved"
         elsif !started then cur = [x]; key = k; started = true
-        elsif k == key then cur << x
+        elsif key.equal?(k) || key == k then cur << x   # rb_equal(prev, k): the previous key is the receiver
         else y << [key, cur]; cur = [x]; key = k
         end
       end

@@ -378,11 +378,11 @@ module Enumerable
       cur = nil; lastk = nil; f = true   # cur = the open chunk, yielded when the next one starts (an infinite source streams)
       src.__send__(:__each_el) { |x|
         k = blk.call(x)
-        if k.nil? || k == :_separator; (y << cur; cur = nil) if cur; f = true; lastk = nil; next; end
-        if k.is_a?(Symbol) && k.to_s.start_with?("_") && k != :_alone
+        if k.nil? || :_separator.equal?(k); (y << cur; cur = nil) if cur; f = true; lastk = nil; next; end
+        if k.is_a?(Symbol) && k.to_s.start_with?("_") && !:_alone.equal?(k)
           raise RuntimeError, "symbols beginning with an underscore are reserved"
         end
-        if k == :_alone
+        if :_alone.equal?(k)
           y << cur if cur
           cur = [k, [x]]; f = true; lastk = nil
         elsif f || !(lastk.equal?(k) || lastk == k)   # rb_equal: identical objects (the same NaN) are equal
