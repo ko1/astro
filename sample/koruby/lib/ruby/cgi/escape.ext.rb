@@ -25,6 +25,6 @@ class CGI
     alias escape_uri_component escapeURIComponent
     alias unescape_uri_component unescapeURIComponent
   end
-  extend EscapeExt          # before the prepend: koruby's extend skips a module the extended one already prepends
-  Escape.prepend EscapeExt
+  Escape.prepend EscapeExt  # escape.so's order: CGI already extends Escape, so this extend finds EscapeExt in its chain and skips it
+  extend EscapeExt
 end
