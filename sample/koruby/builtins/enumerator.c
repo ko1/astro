@@ -1528,7 +1528,12 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_m_enum_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
-    if (UNLIKELY(block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to call lazy flat_map without a block");
+    if (UNLIKELY(block == NULL)) {
+        if (SELF_ENUM->lazy) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to call lazy flat_map without a block");
+        slots[0] = KORB_REF_GET(self);                          /* eager Enumerator → to_enum(:flat_map) */
+        slots[1] = ID2SYM(korb_intern_lit(c->vm, "flat_map", 8));
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+    }
     if (SELF_ENUM->lazy) {          /* lazy → chain */
         slots[0] = UNWRAP(korb_block_to_proc(c, slots, block, def_env, cself));
         korb_lazy_stage_orphan(slots[0], def_env);

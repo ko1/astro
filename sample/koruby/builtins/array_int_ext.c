@@ -1325,6 +1325,9 @@ static RESULT korb_m_hash_flat_map(CTX *c, korb_value *slots, korb_ref self, kor
         slots[2] = korb_hash_pairs(h)[2*i];                /* key, rooted for the post-yield advance */
         RESULT r = korb_hash_yield(c, slots + 3, block, def_env, captured_self, np, slots[2], korb_hash_pairs(h)[2*i+1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        slots[3] = r.value;
+        CHECK(korb_flat_map_to_ary(c, slots + 4));
+        r.value = slots[3];
         if (KORB_ARRAY_P(r.value)) {                 /* flatten one level */
             slots[1] = r.value;
             uint32_t sublen = VAL2ARY(slots[1])->len;

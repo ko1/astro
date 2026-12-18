@@ -1053,6 +1053,21 @@ static RESULT korb_m_ary_filter_map(CTX *c, korb_value *slots, korb_ref self, ko
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+/* flat_map: a non-Array block result (at slots[-1], rooted) tries #to_ary; nil keeps it.  slots[-1] is updated in place. */
+static RESULT korb_flat_map_to_ary(CTX *c, korb_value *slots) {
+    if (!KORB_ARRAY_P(slots[-1]) && KORB_CONV_CANDIDATE_C(c, slots[-1])) {
+        const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
+        if (korb_responds_to_coerce(c, slots, slots[-1], to_ary)) {   /* an overridden #respond_to? decides */
+            RESULT tr = korb_send_impl(c, slots, to_ary, 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+            if (UNLIKELY(tr.value != KORB_NIL && !KORB_ARRAY_P(tr.value)))
+                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
+                                  korb_coerce_name(c, slots[-1]), korb_coerce_name(c, slots[-1]), korb_coerce_name(c, tr.value));
+            if (KORB_ARRAY_P(tr.value)) slots[-1] = tr.value;
+        }
+    }
+    return RESULT_OK(slots[-1]);
+}
 /* flat_map: map then flatten one level (Array results spliced). */
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
@@ -1072,17 +1087,7 @@ static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb
         RESULT r = korb_yseq_call(c, &ys, &slots[0], 1);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[0] = r.value;                              /* root result */
-        if (!KORB_ARRAY_P(slots[0]) && KORB_CONV_CANDIDATE_C(c, slots[0])) {   /* non-Array result → try #to_ary */
-            const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-            if (korb_responds_to_coerce(c, slots + 1, slots[0], to_ary)) {   /* an overridden #respond_to? decides */
-                RESULT tr = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);   /* recv at slots[0] */
-                if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-                if (UNLIKELY(tr.value != KORB_NIL && !KORB_ARRAY_P(tr.value)))
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
-                                      korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, tr.value));
-                if (KORB_ARRAY_P(tr.value)) slots[0] = tr.value;   /* nil → keep the original element as-is */
-            }
-        }
+        CHECK(korb_flat_map_to_ary(c, slots + 1));
         if (KORB_ARRAY_P(slots[0])) {
             uint32_t m = VAL2ARY(slots[0])->len;
             for (uint32_t j = 0; j < m; j++) {
