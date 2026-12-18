@@ -699,9 +699,9 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         if (used == 0) {
             /* well-formed in the source encoding but with no Unicode mapping: an
              * undefined conversion of the whole character, not invalid bytes (CRuby) */
-            const signed char (*const tr)[256] = korb_enc_trans_by_name(fromb);
+            const korb_mb_t tr = korb_mb_by_name(fromb);
             const int32_t sl = (from->kind == KTC_SB || from->kind == KTC_SB256) ? 1   /* every byte of a single-byte encoding is well-formed */
-                             : tr != NULL ? korb_enc_trans_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
+                             : tr != 0 ? korb_mb_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
             if (sl > 0) {
                 if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
                 korb_tc_put_repl(to, out, dmode, replb, repl_len);
@@ -927,22 +927,16 @@ static int korb_tc_prefix(const struct korb_tc *const tc, const char *const name
       case KTC_SB256: *cp = tc->sb[b]; return 1;
       case KTC_MB: {
         if (p[0] < 0x80) { *cp = p[0]; return 1; }
-        const signed char (*const tr)[256] = korb_enc_trans_by_name(name);
-        if (tr != NULL) {
-            int s = 0;
-            for (size_t i = 0; i < len; i++) {
-                s = tr[s][p[i]];
-                if (s == -2) return -1;
-                if (s == -1) {
-                    if (i + 1 != len) return -1;
-                    uint32_t v = 0;
-                    for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
-                    const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
-                    if (!e) return 2;
-                    *cp = e->cp; return 1;
-                }
-            }
-            return 0;
+        const korb_mb_t tr = korb_mb_by_name(name);
+        if (tr != 0) {
+            const int l = korb_mb_precise(tr, p, (uint32_t)len);
+            if (l == 0) return 0;
+            if (l != (int)len) return -1;
+            uint32_t v = 0;
+            for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
+            const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
+            if (!e) return 2;
+            *cp = e->cp; return 1;
         }
         if (korb_tc_decode(tc, p, len, cp) == len) return 1;
         return len < 4 ? 0 : -1;

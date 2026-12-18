@@ -84,8 +84,6 @@ static RESULT korb_m_int_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KORB_STR_ENC_SET(s, KORB_ENC_USASCII);
     return RESULT_OK(s);
 }
-static const signed char (*korb_enc_trans_by_name(const char *nm))[256];   /* fwd: builtins/string.c */
-static int32_t korb_enc_trans_len(const signed char (*trans)[256], const unsigned char *restrict p, uint32_t i, uint32_t n);   /* fwd */
 /* rb_enc_uint_chr: Onigmo's code_to_mbclen answers "too big" (-> "N out of char range") above these bounds, else the code is "invalid" */
 static bool korb_chr_too_big(const char *restrict ename, uint32_t n) {
     static const char *const utf8s[] = { "UTF-8", "UTF8-MAC", "CESU-8", "UTF8-DoCoMo", "UTF8-KDDI", "UTF8-SoftBank" };
@@ -125,10 +123,10 @@ static RESULT korb_chr_bytes(CTX *c, korb_value *slots, const korb_sword_t n, co
     }
     if (unicode) len = (n >= 0xD800 && n <= 0xDFFF) ? 0 : korb_tc_encode_name(ename, (uint32_t)n, b);   /* a surrogate is no character */
     else if (len == 0) {                          /* no converter (GB18030 3/4-byte, EUC-JP 0x8F…): the byte structure decides */
-        const signed char (*const tr)[256] = korb_enc_trans_by_name(ename);
+        const korb_mb_t tr = korb_mb_by_name(ename);
         uint32_t k = 0;
         for (int sh = 24; sh >= 0; sh -= 8) if (k || (n >> sh) & 0xFF || sh == 0) b[k++] = (unsigned char)((n >> sh) & 0xFF);
-        if (tr != NULL && korb_enc_trans_len(tr, b, 0, k) == (int32_t)k) len = k;
+        if (tr != 0 && korb_mb_len(tr, b, 0, k) == (int32_t)k) len = k;
     }
     if (len == 0) {
         if (korb_chr_too_big(ename, (uint32_t)n)) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld out of char range", (long)n);

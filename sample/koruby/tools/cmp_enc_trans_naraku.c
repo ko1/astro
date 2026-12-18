@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <naraku/scheme.h>
-#include "../builtins/enc_trans.h"
+#include "enc_trans_cruby.h"
 
 enum { V_VALID, V_INVALID, V_INCOMPLETE };
 struct verdict { int kind, len; };
@@ -81,17 +81,17 @@ int
 main(void)
 {
     static const struct { const char *name; const signed char (*t)[256]; nk_scheme_t s; const char *naraku; } pairs[] = {
-        { "shift_jis",  korb_enc_trans_shift_jis,  NK_SCHEME_SHIFT_JIS,  "shift_jis" },
-        { "euc_jp",     korb_enc_trans_euc_jp,     NK_SCHEME_EUC_JP,     "euc_jp" },
-        { "euc_kr",     korb_enc_trans_euc_kr,     NK_SCHEME_EUC_KR,     "euc_kr" },
-        { "euc_tw",     korb_enc_trans_euc_tw,     NK_SCHEME_EUC_TW,     "euc_tw" },
-        { "cp949",      korb_enc_trans_cp949,      NK_SCHEME_CP949,      "cp949" },
-        { "gbk",        korb_enc_trans_gbk,        NK_SCHEME_GBK,        "gbk" },
-        { "gb18030",    korb_enc_trans_gb18030,    NK_SCHEME_GB18030,    "gb18030" },
-        { "big5",       korb_enc_trans_big5,       NK_SCHEME_BIG5,       "big5" },
-        { "big5",       korb_enc_trans_big5,       NK_SCHEME_BIG5_HKSCS, "big5_hkscs" },
-        { "big5",       korb_enc_trans_big5,       NK_SCHEME_BIG5_UAO,   "big5_uao" },
-        { "emacs_mule", korb_enc_trans_emacs_mule, NK_SCHEME_EMACS_MULE, "emacs_mule" },
+        { "shift_jis",  korb_cruby_trans_shift_jis,  NK_SCHEME_SHIFT_JIS,  "shift_jis" },
+        { "euc_jp",     korb_cruby_trans_euc_jp,     NK_SCHEME_EUC_JP,     "euc_jp" },
+        { "euc_kr",     korb_cruby_trans_euc_kr,     NK_SCHEME_EUC_KR,     "euc_kr" },
+        { "euc_tw",     korb_cruby_trans_euc_tw,     NK_SCHEME_EUC_TW,     "euc_tw" },
+        { "cp949",      korb_cruby_trans_cp949,      NK_SCHEME_CP949,      "cp949" },
+        { "gbk",        korb_cruby_trans_gbk,        NK_SCHEME_GBK,        "gbk" },
+        { "gb18030",    korb_cruby_trans_gb18030,    NK_SCHEME_GB18030,    "gb18030" },
+        { "big5",       korb_cruby_trans_big5,       NK_SCHEME_BIG5,       "big5" },
+        { "big5",       korb_cruby_trans_big5,       NK_SCHEME_BIG5_HKSCS, "big5_hkscs" },
+        { "big5",       korb_cruby_trans_big5,       NK_SCHEME_BIG5_UAO,   "big5_uao" },
+        { "emacs_mule", korb_cruby_trans_emacs_mule, NK_SCHEME_EMACS_MULE, "emacs_mule" },
     };
     long total = 0;
     for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) {

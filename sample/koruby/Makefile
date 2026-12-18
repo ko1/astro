@@ -139,7 +139,7 @@ $(PRISM_LIB): $(PRISM_REV_FILE)
 ruby_prism/.done: $(PRISM_LIB) tools/gen_ruby_prism.rb lib/ruby/prism/prism.rb
 	ruby tools/gen_ruby_prism.rb . ruby_prism && touch $@
 
-KORUBY_DEPS = $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_prof.c $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(wildcard iter/*.h) $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
+KORUBY_DEPS = $(NARAKU_SRCS) $(NARAKU_HDRS) $(ASTROGRE)/agre_scheme.h $(PRISM_LIB) .built_gc Makefile $(SRCS) korb_prof.c $(wildcard vendor/mini-gmp/*.[ch]) korb_send.c context.h node.h korb_runtime.h $(wildcard iter/*.h) $(BUILTINS_INCLUDED) $(NODE_GENFILES) \
               $(wildcard $(ASTROGRE)/unicode_*.h) \
               $(GC_COMMON_SRC) $(GC_SRC) $(PRECISE_GC_DIR)/gc.h $(PRECISE_GC_DIR)/gc_types.h \
               $(RUNTIME)/astro_node.c $(RUNTIME)/astro_code_store.c $(RUNTIME)/astro_code_store.h \
@@ -155,6 +155,7 @@ KORUBY_CPPFLAGS = -I. -I./prism/include -I$(RUNTIME) \
 	    -DASTRO_PRISM_INC_DIR='"$(PRISM_INC_ABSPATH)"' \
 	    -DKORB_BIGNUM=$(BIGNUM_NUM) \
 	    -DKORB_BLOP_ENGINE=$(BLOP_NUM) \
+	    -I$(NARAKU_INC) \
 	    -DKORUBY_GC_SRC='"$(RUNTIME_ABSPATH)/precise_gc/gc_$(GC).c"' \
 	    -DGC_THRESHOLD_MIN='(4u*1024u*1024u)' \
 	    $(CPPFLAGS_EXTRA)
@@ -170,7 +171,7 @@ YAML_FLAGS := $(if $(YAML_OK),-DKORB_HAVE_YAML -lyaml,)
 define KORUBY_LINK
 	$(CC) $(KORUBY_CPPFLAGS) $(optflags) -flto=auto -ggdb3 -Wall -Wextra \
 	    -Wno-unused-parameter -rdynamic -fno-plt \
-	    -o $@ $(SRCS) $(1) $(GC_COMMON_SRC) $(GC_SRC) $(PRISM_LIB) -ldl -lm $(BIGNUM_LIBS) -lcrypt $(ZLIB_FLAGS) $(YAML_FLAGS)
+	    -o $@ $(SRCS) $(NARAKU_SRCS) $(1) $(GC_COMMON_SRC) $(GC_SRC) $(PRISM_LIB) -ldl -lm $(BIGNUM_LIBS) -lcrypt $(ZLIB_FLAGS) $(YAML_FLAGS)
 endef
 
 koruby: $(KORUBY_DEPS)
@@ -189,6 +190,13 @@ $(NODE_GENFILES) &: node.def koruby_gen.rb $(LIB)/astrogen.rb
 
 run: koruby
 	./koruby -e 'def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(25)'
+
+# String's characters through astrogre's schemes (builtins/enc_mb.h) against CRuby's tables, every encoding.
+# The binary goes to $TMPDIR, not the tree.
+cmp-mb-scheme: tools/cmp_mb_scheme.c tools/enc_trans_cruby.h builtins/enc_mb.h builtins/enc_trans.h $(ASTROGRE)/agre_scheme.h $(NARAKU_SRCS) $(NARAKU_HDRS)
+	$(CC) -O2 -Wall -Wextra $(NARAKU_CFLAGS) -o $${TMPDIR:-/tmp}/cmp_mb_scheme tools/cmp_mb_scheme.c $(NARAKU_SRCS)
+	$${TMPDIR:-/tmp}/cmp_mb_scheme
+.PHONY: cmp-mb-scheme
 
 # Native-memory leak regression check (mpz limbs, class method tables, ...).
 # Churns leak-prone objects under GC stress in valgrind; asserts the

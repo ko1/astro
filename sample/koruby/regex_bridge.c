@@ -16,7 +16,7 @@
 #include <stdint.h>
 #include "../astrogre/context.h"   /* ASTROGRE_MAX_GROUPS, astrogre_match_t via parse.h */
 #include "../astrogre/parse.h"
-#include <naraku/scheme.h>
+#include "../astrogre/agre_scheme.h"   /* the schemes by astrogre's names: koruby never names naraku's */
 
 /* Match result handed back to koruby (korb_re_match_t's head).  Byte offsets into the whole subject;
  * starts[i]/ends[i] == -1 for a group that did not participate.  room for `cap` groups; a pattern with more gets a
@@ -56,10 +56,10 @@ static struct { uint64_t h; size_t len; unsigned flags, sch; } g_unsup[KRE_UNSUP
 
 /* The encodings astrogre matches in their own bytes: naraku's scheme for the characters, astrogre's tables for \w, \p{},
  * /i (Shift_JIS and Windows-31J share the scheme, not \p{Han}).  Only encodings whose character boundaries agree with
- * koruby's enc_trans.h (tools/cmp_enc_trans_naraku.c: 0 differences) and that astrogre's tests/mb_test.rb covers. */
-static const struct { const char *name; nk_scheme_t sch; agre_mbenc_t mbenc; } kre_encs[] = {
-    { "Shift_JIS", NK_SCHEME_SHIFT_JIS, AGRE_MBENC_SHIFT_JIS }, { "Windows-31J", NK_SCHEME_SHIFT_JIS, AGRE_MBENC_WINDOWS_31J },
-    { "EUC-JP", NK_SCHEME_EUC_JP, AGRE_MBENC_EUC_JP },
+ * CRuby's (tools/cmp_mb_scheme.c: 0 differences) and that astrogre's tests/mb_test.rb covers. */
+static const struct { const char *name; agre_scheme_t sch; agre_mbenc_t mbenc; } kre_encs[] = {
+    { "Shift_JIS", AGRE_SCH_SHIFT_JIS, AGRE_MBENC_SHIFT_JIS }, { "Windows-31J", AGRE_SCH_SHIFT_JIS, AGRE_MBENC_WINDOWS_31J },
+    { "EUC-JP", AGRE_SCH_EUC_JP, AGRE_MBENC_EUC_JP },
 };
 
 /* Compile `pat`/`flags` (or return the cached entry).  NULL on compile error. */
