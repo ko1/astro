@@ -578,13 +578,20 @@ static RESULT korb_m_sock_sendmsg(CTX *c, korb_value *slots, korb_ref self, korb
         i += 16 + (uint32_t)len;
         h = CMSG_NXTHDR(&msg, h);
     }
-    uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);   /* nothing allocates before the send */
-    struct iovec iov; iov.iov_base = (void *)p; iov.iov_len = n;
+    /* copy out of the borrows: msghdr / iovec fields must not hold a raw String pointer (borrow-escape) */
+    uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);
+    char *const data = malloc(n ? n : 1);
+    uint32_t dn = 0; const char *const dp = KORB_STRING_P(dv) ? korb_str_cstr_len(dv, &dn) : NULL;
+    char *const addr = dp ? malloc(dn ? dn : 1) : NULL;
+    if (!data || (dp && !addr)) { free(data); free(addr); free(ctl); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); }
+    memcpy(data, p, n);
+    if (dp) memcpy(addr, dp, dn);
+    struct iovec iov; iov.iov_base = data; iov.iov_len = n;
     msg.msg_iov = &iov; msg.msg_iovlen = 1;
-    if (KORB_STRING_P(dv)) { uint32_t dn; msg.msg_name = (void *)korb_str_cstr_len(dv, &dn); msg.msg_namelen = dn; }
+    if (addr) { msg.msg_name = addr; msg.msg_namelen = dn; }
     const ssize_t w = sendmsg(fd, &msg, fl);
     const int e = errno;
-    free(ctl);
+    free(ctl); free(data); free(addr);
     if (w < 0) return korb_raise_errno(c, slots, e, "sendmsg(2)", NULL);
     return RESULT_OK(LONG2FIX((korb_sword_t)w));
 }
