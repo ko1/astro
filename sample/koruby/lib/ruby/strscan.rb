@@ -12,6 +12,76 @@ class StringScanner
 
   attr_reader :string
 
+  # An allocate-d (never initialized) scanner holds this in @string / @pos / @md instead of nil: any use of them raises
+  # (CRuby: "uninitialized StringScanner object") with no check on the scan paths.  #pos / #string just return it.
+  class UninitValue < BasicObject
+    def method_missing(*) = ::Kernel.raise(::ArgumentError, "uninitialized StringScanner object")
+    def respond_to_missing?(*) = true
+  end
+  UNINIT = UninitValue.new
+
+  def self.allocate
+    o = super
+    o.__send__(:__uninit_set)
+    o
+  end
+  def __uninit_set
+    @string = UNINIT
+    @pos = UNINIT
+    @cpos = nil
+    @prev = 0
+    @md = UNINIT
+    @fixed_anchor = false
+  end
+  private :__uninit_set
+
+  # What dup copies of a match: strscan.c copies the registers (offsets) but not the regexp, so the group names are gone.
+  class Regs
+    def initialize(md, pre)
+      @a = md.to_a
+      @pre = pre
+      @post = md.post_match
+    end
+    def [](i)
+      raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
+      @a[i]
+    end
+    def size = @a.size
+    def captures = @a[1..]
+    def named_captures = {}
+    def pre_match = @pre
+    def post_match = @post
+    def is_a?(c) = c == Regs || c == Object || c == Kernel || c == BasicObject
+  end
+
+  def initialize_copy(orig)
+    return self if equal?(orig)
+    raise TypeError, "wrong argument type #{Kernel.__cname(orig)} (expected StringScanner)" unless StringScanner === orig
+    @string = orig.instance_variable_get(:@string)
+    @pos = orig.instance_variable_get(:@pos)
+    @cpos = orig.instance_variable_get(:@cpos)
+    @prev = orig.instance_variable_get(:@prev)
+    @fixed_anchor = orig.instance_variable_get(:@fixed_anchor)
+    @md_base = orig.instance_variable_get(:@md_base)
+    @venc_size = nil
+    md = orig.instance_variable_get(:@md)
+    if MatchData === md && !md.names.empty?
+      md = Regs.new(md, orig.pre_match)
+      @md_base = 0
+    end
+    @md = md
+    self
+  end
+
+  # integer_at(specifier, base = 10): self[specifier] parsed like rb_int_parse_cstr (nil when there are no digits)
+  def integer_at(specifier, base = 10)
+    base = Kernel.__to_int(base)
+    str = self[specifier] or return nil
+    return nil if str.empty?
+    v = str.to_i(base)
+    v == 0 && !str.match?(/\A\s*[+-]?0/) ? nil : v
+  end
+
   # CRuby's scan pointer counts BYTES, so @pos is a byte offset.  Matching needs
   # a character offset, so @cpos mirrors it and is recomputed lazily (nil) after
   # an operation that can land mid-character.
@@ -38,7 +108,11 @@ class StringScanner
   def fixed_anchor? = @fixed_anchor
 
   def string=(s)
-    @string = s.to_str
+    unless String === s
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(s)} into String" unless s.respond_to?(:to_str)
+      s = s.to_str
+    end
+    @string = s
     @venc_size = nil
     @pos = 0
     @cpos = 0
@@ -68,7 +142,7 @@ class StringScanner
   def rest_size; @string.bytesize - @pos; end
   # reset / terminate / string= / << forget the cached validity: the subject may
   # have been mutated in between (same length included)
-  def reset; @pos = 0; @cpos = 0; @prev = 0; @md = nil; @venc_size = nil; self; end
+  def reset; @string.bytesize; @pos = 0; @cpos = 0; @prev = 0; @md = nil; @venc_size = nil; self; end
   def terminate; @pos = @string.bytesize; @cpos = nil; @md = nil; @venc_size = nil; self; end
   def beginning_of_line?
     @pos == 0 || @string.byteslice(@pos - 1, 1) == "\n"
@@ -303,7 +377,7 @@ class StringScanner
   # #peek counts BYTES (CRuby), so a multibyte character can be cut in half.
   def peek(n)
     n = n.to_int if !n.is_a?(Integer) && n.respond_to?(:to_int)
-    raise TypeError, "no implicit conversion into Integer" unless n.is_a?(Integer)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless n.is_a?(Integer)
     raise ArgumentError, "negative string size (or size too big)" if n < 0
     @string.byteslice(@pos, n) || ""
   end
@@ -428,6 +502,7 @@ class StringScanner
 
   # unscan — undo the last match (CRuby raises when there is none).
   def unscan
+    @string.bytesize                                  # an uninitialized scanner raises here instead of being half-reset below
     raise StringScanner::Error, "unscan failed: previous match record not exist" unless @md
     @pos = @prev
     @cpos = nil
@@ -449,13 +524,15 @@ class StringScanner
 
   # CRuby shows at most 5 bytes on each side of the pointer, String#dump-ed.
   def inspect
+    return "#<StringScanner (uninitialized)>" if UNINIT.equal?(@string)
     return "#<StringScanner fin>" if eos?
     len = @string.bytesize
     tail = len - @pos > 5 ? @string.byteslice(@pos, 5) + "..." : rest
-    return "#<StringScanner #{@pos}/#{len} @ #{tail.dump}>" if @pos == 0
+    return "#<StringScanner #{@pos}/#{len} @ #{tail.b.dump}>" if @pos == 0
     head = @pos > 5 ? "..." + @string.byteslice(@pos - 5, 5) : @string.byteslice(0, @pos)
-    "#<StringScanner #{@pos}/#{len} #{head.dump} @ #{tail.dump}>"
+    "#<StringScanner #{@pos}/#{len} #{head.b.dump} @ #{tail.b.dump}>"
   end
+  private_constant :UNINIT, :UninitValue, :Regs, :G_CACHE, :FAST
 end
 
 ScanError = StringScanner::Error unless defined?(ScanError)
