@@ -3401,16 +3401,26 @@ class Random
       __fmt_float
     end
   end
-  include Formatter
-  extend Formatter
+  Base.include Formatter   # CRuby: Random::Base carries the Formatter (Random < Base < Formatter)
+  Base.extend Formatter
+end
+
+class Random
+  class Base   # the allocator-less root class of Random (CRuby): Base and its other subclasses have no allocator, Random's own does
+    extend(Module.new do   # a module, so Base.singleton_methods(false) stays empty
+      def allocate = self <= Random ? super : raise(TypeError, "allocator undefined for #{self}")
+      def new(*a, **k, &b) = self <= Random ? super : raise(TypeError, "allocator undefined for #{self}")
+    end)
+  end
 end
 
 # Random's class-level RNG functions are public singleton methods in CRuby
 # (Kernel#rand / #srand are private instance methods, so they are not reachable
 # through `Random.rand`).
 class Random
-  private :state   # CRuby: Random#state is private
+  private :state, :left   # CRuby: private
   class << self
+    private :state, :left
     def srand(*args) = Kernel.srand(*args)
     # seed / bytes / new_seed are C (the default generator; new_seed is fresh OS entropy)
     # Like #rand, except that 0 (and a 0.0 max) means "no bound" rather than
@@ -3474,6 +3484,7 @@ class Random
   private_constant :MT_N
 
   def marshal_dump
+    return [0, 0, 0] unless instance_variable_get(:@__mt)   # uninitialized: nothing dumped (the load then says "wrong value")
     w = instance_variable_get(:@__mt).unpack("L*")
     n = 0
     (MT_N - 1).downto(0) { |i| n = (n << 32) | w[i] }
@@ -3484,7 +3495,9 @@ class Random
     raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
     raise TypeError, "wrong argument type #{ary.class} (expected Array)" unless Array === ary
     raise ArgumentError, "wrong dump data" unless (1..3) === ary.size
-    left = ary.size >= 2 ? ary[1] : 1
+    conv = ->(v) { Integer === v ? v : (v.respond_to?(:to_int) ? v.to_int : raise(TypeError, v.nil? ? "no implicit conversion from nil to integer" : "no implicit conversion of #{Kernel.__cname(v)} into Integer")) }   # NUM2ULONG
+    ary = [conv.(ary[0]), *ary[1..]]
+    left = ary.size >= 2 ? conv.(ary[1]) : 1
     raise ArgumentError, "wrong value" if left.to_i > MT_N || left.to_i <= 0   # NUM2ULONG makes a negative huge
     ary = [ary[0], left, ary.size >= 3 ? ary[2] : 0]
     n = ary[0].to_i
@@ -3494,6 +3507,7 @@ class Random
     instance_variable_set(:@__seed, ary[2])
     self
   end
+  private :marshal_dump, :marshal_load   # CRuby: private (Marshal reaches them through rb_funcall)
 end
 
 # ENV — the C side (builtins/env.c) provides the primitives; the Hash-shaped

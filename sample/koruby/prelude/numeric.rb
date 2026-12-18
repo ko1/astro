@@ -20,6 +20,58 @@ end
 # Numeric — generic #coerce for custom Numeric subclasses.  Integer/Float/Rational
 # have their own (C) #coerce; this is the fallback now that Numeric is a real class.
 class Numeric
+  # CRuby num_funcall0 / num_funcall1: rb_exec_recursive(_paired) around the call, so a user Numeric whose
+  # operators call each other ends in a NameError ("R.zero?" / "-R" / "R-R"), not a SystemStackError.
+  # CRuby keeps one list per running method (rb_frame_last_func), so `from` names the Numeric method that
+  # makes the call: #divmod's #div does not see #div's own marks.
+  def self.__rec_list(kind, from)
+    tbls = (Thread.__current[:__num_rec] ||= {})
+    tbls[[kind, from]] ||= {}.compare_by_identity
+  end
+  def self.__rec0(x, func, from)
+    tbl = __rec_list(0, from)
+    if tbl.key?(x)
+      nm = func.to_s
+      msg = if nm.match?(/\A[A-Za-z0-9]/) then "#{x}.#{nm}"
+            elsif nm.size == 2 && nm[1] == "@" then "#{nm[0]}#{x}"
+            else "#{nm}#{x}" end
+      raise NameError.new(msg, func)
+    end
+    tbl[x] = true
+    begin
+      x.__send__(func)
+    ensure
+      tbl.delete(x)
+    end
+  end
+  def self.__rec1(x, func, y, from)
+    tbl = __rec_list(1, from)
+    inner = (tbl[y] ||= {}.compare_by_identity)
+    if inner.key?(x)
+      nm = func.to_s
+      msg = nm.match?(/\A[A-Za-z0-9]/) ? "#{x}.#{nm}(#{y})" : "#{x}#{nm}#{y}"
+      raise NameError.new(msg, func)
+    end
+    inner[x] = true
+    begin
+      x.__send__(func, y)
+    ensure
+      inner.delete(x)
+      tbl.delete(y) if inner.empty?
+    end
+  end
+  def self.__rec_bit(x, func, y)   # num_funcall_bit_1, run from Integer#&|^ (so `func` names the list too)
+    tbl = __rec_list(2, func)
+    inner = (tbl[y] ||= {}.compare_by_identity)
+    raise NameError.new("#{x}#{func}#{y}", func) if inner.key?(x)
+    inner[x] = true
+    begin
+      x.__send__(func, y)
+    ensure
+      inner.delete(x)
+      tbl.delete(y) if inner.empty?
+    end
+  end
   def coerce(other)
     return [other, self] if other.instance_of?(self.class)
     x = Float(self)   # num_coerce: rb_Float(x) of the receiver first, then of the argument
@@ -28,13 +80,13 @@ class Numeric
   # Generic fallbacks for Numeric subclasses (Integer/Float/Rational/Complex have
   # their own C implementations, which take precedence).
   def i = Complex.__send__(:__new_raw, 0, self)                # Numeric#i (Rational and user Numerics; Integer/Float have C ones)
-  def abs; self < 0 ? -self : self; end
+  def abs; self < 0 ? Numeric.__rec0(self, :-@, :abs) : self; end
   alias magnitude abs                     # CRuby: #magnitude is an alias of #abs (same UnboundMethod)
   # CRuby Numeric#-@: 0 - self via #coerce (subtract 2nd from 1st).
   def -@
     r = coerce(0)
     raise TypeError, "coerce must return [x, y]" unless r.is_a?(Array) && r.size == 2
-    r[0] - r[1]
+    Numeric.__rec1(r[0], :-, r[1], :-@)
   end
   def abs2; self * self; end
   # angle: 0 for non-negative reals, PI for negative (Float/Integer have their own)
@@ -49,25 +101,26 @@ class Numeric
   alias conj conjugate
   def real?; true; end                    # Complex overrides
   def zero?; self == 0; end
-  def nonzero?; self.zero? ? nil : self; end
+  def nonzero?; Numeric.__rec0(self, :zero?, :nonzero?) ? nil : self; end
   def negative?; self < 0; end
   def positive?; self > 0; end
   def integer?; false; end
   def numerator; self.to_r.numerator; end       # CRuby: delegates to the Rational form
   def denominator; self.to_r.denominator; end
-  def to_int; self.to_i; end   # a missing #to_i is a NoMethodError (a bare to_i would be a NameError)
+  def to_int; Numeric.__rec0(self, :to_i, :to_int); end   # a missing #to_i is a NoMethodError (a bare to_i would be a NameError)
   def div(other)
     raise ZeroDivisionError, "divided by 0" if 0 == other   # CRuby num_div checks before dispatching #/
-    (self / other).floor
+    Numeric.__rec1(self, :/, other, :div).floor
   end
-  def %(other); self - other * self.div(other); end
+  def %(other); self - other * Numeric.__rec1(self, :div, other, :%); end
   alias modulo %                          # CRuby: #modulo is an alias of #%
   # CRuby num_divmod is [num_div, num_modulo]; #/ is therefore dispatched twice.
   # CRuby's num_divmod is rb_assoc_new(num_div(x, y), num_modulo(x, y)) and gcc evaluates the modulo first:
   # num_modulo is `x - y * x.div(y)` (the subclass's own #% is never called)
   def divmod(other)
-    m = self - other * self.div(other)
-    [self.div(other), m]
+    m = self - other * Numeric.__rec1(self, :div, other, :divmod)
+    raise ZeroDivisionError, "divided by 0" if 0 == other   # num_div, called straight from C: its #/ runs in #divmod's own frame
+    [Numeric.__rec1(self, :/, other, :divmod).floor, m]
   end
   # A Numeric has no identity of its own, so CRuby refuses singleton methods on
   # one (Integer/Float already raise from the C side).
@@ -111,7 +164,7 @@ class Numeric
       raise TypeError, "coerce must return [x, y]" unless pr.is_a?(Array) && pr.size == 2
       a, b = pr
     end
-    z = a % b
+    z = Numeric.__rec1(a, :%, b, :remainder)
     cmp0 = ->(v, op) { v.respond_to?(op) ? v.__send__(op, 0) : raise(ArgumentError, "comparison of #{v.class} with 0 failed: unable to compare with zero") }   # rb_num_negative_int_p
     if z != 0 && ((cmp0.(a, :<) && cmp0.(b, :>)) || (cmp0.(a, :>) && cmp0.(b, :<)))
       return a if b.is_a?(Float) && b.infinite?
@@ -165,8 +218,9 @@ class Numeric
     raise ArgumentError, "step can't be 0" if st == 0
     desc = __step_negative?(st)
     limit = desc ? -Float::INFINITY : Float::INFINITY if limit.nil?
-    if is_a?(Float) || limit.is_a?(Float) || st.is_a?(Float)   # ruby_float_step: NUM2DBL each
-      Float(self); Float(limit); Float(st)
+    if is_a?(Float) || limit.is_a?(Float) || st.is_a?(Float)   # ruby_float_step: NUM2DBL each, then the Float loop (an endless step is a Float one too)
+      Float(self).step(Float(limit), Float(st)) { |x| yield x }
+      return self
     end
     cmp = desc ? :< : :>
     i = self
@@ -206,13 +260,7 @@ class Numeric
       return __arith_seq(self, limit, kw ? st : step_by, kw || !no_st ? 2 : (no_lim ? 0 : 1))
     end
     raise ArgumentError, "step can't be 0" if st == 0
-    i = self
-    if st > 0
-      while limit.nil? || i <= limit; yield i; i += st; end
-    else
-      while limit.nil? || i >= limit; yield i; i += st; end
-    end
-    self
+    __step_generic(limit, st, &block)
   end
 end
 
