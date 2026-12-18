@@ -98,6 +98,7 @@ end
 class Method
   class << self; undef_method :new; end   # made only by #method (CRuby)
   def clone = super()   # no arguments, not even freeze: (CRuby)
+  def box = nil   # the Ruby::Box the method belongs to: koruby has no boxes (CRuby without RUBY_BOX: nil); Method only, UnboundMethod has none
   def source_range = Ruby::SourceRange.__send__(:__build, __source_range_info)
   private :__source_range_info
   def syntax_tree
