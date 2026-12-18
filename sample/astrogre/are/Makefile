@@ -60,7 +60,7 @@ LIBS    += $(ONIGMO_DIR)/build/libonigmo.a
 ARE_DEPS = $(ONIGMO_DIR)/build/libonigmo.a
 endif
 
-all: are
+all: are libare_embed.a
 
 LIBS    += -lpthread
 
@@ -73,12 +73,28 @@ are: $(ARE_SRCS) $(ENG_SRCS) $(NODE_GENFILES) \
      Makefile $(ARE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(ARE_SRCS) $(ENG_SRCS) $(LDFLAGS) $(LIBS)
 
+# libare_embed.a: are without the code store (no dlopen, no code_store/), for the executables `are --build` links:
+# they bind the SDs linked next to it through a generated table.  Built from the same sources as `are` so the
+# node hashes agree.
+EMBED_SRCS = $(ARE_SRCS) $(filter-out $(ENGINE_DIR)/selftest.c,$(ENG_SRCS))
+EMBED_OBJS = $(patsubst %.c,embed/%.o,$(notdir $(EMBED_SRCS)))
+vpath %.c $(sort $(dir $(EMBED_SRCS)))
+embed:
+	mkdir -p embed
+embed/%.o: %.c $(NODE_GENFILES) $(ARE_DIR)/types.h $(ARE_DIR)/ignore.h $(ARE_DIR)/work.h \
+           $(ENGINE_DIR)/node.h $(ENGINE_DIR)/context.h $(ENGINE_DIR)/parse.h $(ENGINE_DIR)/backend.h \
+           $(ENGINE_DIR)/aho_corasick.h Makefile | embed
+	$(CC) $(CFLAGS) -DARE_EMBED -DASTRO_CS_NO_DLOPEN=1 -DASTROGRE_NO_CODE_STORE -c $< -o $@
+libare_embed.a: $(EMBED_OBJS)
+	rm -f $@ && ar rcs $@ $(EMBED_OBJS)
+
 # Codegen + Onigmo: delegate to the parent Makefile so we don't
 # duplicate the codegen rule (any change to node.def re-fires there).
 $(NODE_GENFILES) $(ONIGMO_DIR)/build/libonigmo.a:
 	$(MAKE) -C $(ENGINE_DIR) $(notdir $@)
 
 clean:
-	rm -fv are
+	rm -fv are libare_embed.a
+	rm -rf embed
 
 .PHONY: all clean

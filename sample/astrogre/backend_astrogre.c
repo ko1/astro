@@ -90,6 +90,18 @@ agre_aot_compile(backend_pattern_t *bp, bool verbose)
     return bp == NULL || astrogre_pattern_aot_compile(bp->p, verbose);
 }
 
+static void
+agre_aot_emit(backend_pattern_t *bp, bool verbose)
+{
+    if (bp) astrogre_pattern_aot_emit(bp->p, verbose);
+}
+
+static bool
+agre_aot_bind(backend_pattern_t *bp, bool verbose)
+{
+    return bp == NULL || astrogre_pattern_aot_bind(bp->p, verbose);
+}
+
 static bool
 agre_has_fast_scan(backend_pattern_t *bp)
 {
@@ -103,5 +115,7 @@ const backend_ops_t backend_astrogre_ops = {
     .search_from   = agre_search_from,
     .free          = agre_free,
     .aot_compile   = agre_aot_compile,
+    .aot_emit      = agre_aot_emit,
+    .aot_bind      = agre_aot_bind,
     .has_fast_scan = agre_has_fast_scan,
 };

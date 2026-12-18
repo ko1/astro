@@ -122,9 +122,30 @@ Other:
   --color=never|always|auto       (default auto via isatty)
   --engine=astrogre|onigmo        backend selection (default astrogre)
   --aot                           AOT-specialise patterns to code_store/
+  --build OUT                     write OUT: an executable with the patterns and their
+                                  specialised code built in (`OUT [PATH...]`)
   -V, --version                   print version
       --help                      print help
 ```
+
+## Patterns built into an executable (`--build`)
+
+```
+are --build ./find_todo -n -t c -e 'TODO|FIXME'   # bake once
+./find_todo src/                                  # searches with those options only
+```
+
+`--build OUT` takes the usual options and patterns, specialises the
+patterns as `--aot` does, and links the specialised code (SDs) with
+`are/libare_embed.a` (are compiled without the code store) into OUT.
+OUT takes only paths.  At startup it parses the baked patterns again
+and binds every node to the SD of the same hash from a table linked
+into it; it never opens `code_store/` and never calls `dlopen`.  If an
+entry of a pattern finds no SD (OUT linked against a different
+`libare_embed.a`), OUT exits 2 instead of searching on the
+interpreter.  A failed compile or link makes `are --build` exit 2.
+The C compiler is chosen by `ASTRO_BUILD_OPTS` (`--cc=`, `-O3`,
+`--keep`, `--show-cmd`).
 
 ## Built-in file types
 

@@ -155,5 +155,9 @@ INIT(void)
             src_dir[sizeof(src_dir) - 1] = '\0';
         }
     }
+#ifndef ASTROGRE_NO_CODE_STORE   /* are --build executables: SDs come from a linked table, never from disk */
     astro_cs_init("code_store", src_dir, 0);
+#else
+    (void)src_dir;
+#endif
 }
