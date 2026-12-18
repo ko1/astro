@@ -1726,7 +1726,17 @@ static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *
     slots[0] = v;
     const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0, NULL, NULL, NULL);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (FIXNUM_P(r.value)) *out = (uint64_t)FIX2LONG(r.value);
+    if (FIXNUM_P(r.value)) {
+        *out = (uint64_t)FIX2LONG(r.value);
+        /* an Array whose #hash answers Array#hash of its plain elements takes a plain Array's hash (the content hash),
+         * so it meets a plain [..] in the table (korb_hash_find_ctx_h does the same) */
+        if (UNLIKELY(KORB_ARRAY_P(slots[0])) && korb_ary_elems_plain_p(slots[0])) {
+            slots[1] = r.value;
+            const RESULT ar = korb_m_obj_hash(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+            if (ar.value == slots[1]) *out = korb_value_hash(slots[0]);
+        }
+    }
     else if (KORB_BIGNUM_P(r.value)) *out = (uint64_t)korb_mp_get_ui(VAL2BIG(r.value)->z);
     else {   /* CRuby: rb_to_int on the result (a Float truncates, a String / nil is a TypeError) */
         const RESULT cr = korb_hash_result_int(c, slots + 1, r.value);
