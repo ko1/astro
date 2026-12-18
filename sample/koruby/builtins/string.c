@@ -108,6 +108,13 @@ static const char *const korb_enc_std_names[] = {
     "CP50221", "Windows-1256", "Windows-1255", "TIS-620", "Windows-874", "MacJapanese", "UTF-7", "UTF8-DoCoMo",
     "SJIS-DoCoMo", "UTF8-KDDI", "SJIS-KDDI", "ISO-2022-JP-KDDI", "stateless-ISO-2022-JP-KDDI", "UTF8-SoftBank", "SJIS-SoftBank",
 };
+/* A name already in the registry: registered names are canonical (fixed points of korb_enc_canon_name), so this
+ * answers as the canonical scan would, without its ~170 strcasecmp per call (force_encoding asked on every call). */
+static uint32_t korb_enc_index_registered(const struct korb_vm *const vm, const char *const name) {
+    for (uint32_t i = KORB_ENC_OTHER_MIN; i < KORB_STR_ENC_MAX; i++)
+        if (vm->str_enc_names[i] != 0 && strcasecmp(korb_sym_name(vm, vm->str_enc_names[i]), name) == 0) return i;
+    return UINT32_MAX;
+}
 static const char *korb_enc_canon_name(const char *const name) {
     for (size_t i = 0; i < sizeof korb_enc_alias_tbl / sizeof korb_enc_alias_tbl[0]; i++)
         if (strcasecmp(name, korb_enc_alias_tbl[i].alias) == 0) return korb_enc_alias_tbl[i].real;
@@ -126,6 +133,7 @@ static uint32_t korb_enc_index_for_name(struct korb_vm *vm, const char *name) {
     if (strcasecmp(name, "ASCII-8BIT") == 0 || strcasecmp(name, "BINARY") == 0) return KORB_ENC_BINARY;
     if (strcasecmp(name, "US-ASCII") == 0 || strcasecmp(name, "ASCII") == 0 || strcasecmp(name, "ANSI_X3.4-1968") == 0) return KORB_ENC_USASCII;
     if (strcasecmp(name, "UTF-8") == 0 || strcasecmp(name, "UTF8") == 0) return KORB_ENC_UTF8;
+    { const uint32_t r = korb_enc_index_registered(vm, name); if (r != UINT32_MAX) return r; }
     name = korb_enc_canon_name(name);
     if (strcasecmp(name, "UTF-8") == 0) return KORB_ENC_UTF8;   /* CP65001 */
     const uint32_t sym = korb_intern(vm, name, (uint32_t)strlen(name));
@@ -157,6 +165,7 @@ static uint32_t korb_enc_index_known(const struct korb_vm *vm, const char *name)
     if (strcasecmp(name, "ASCII-8BIT") == 0 || strcasecmp(name, "BINARY") == 0) return KORB_ENC_BINARY;
     if (strcasecmp(name, "US-ASCII") == 0 || strcasecmp(name, "ASCII") == 0 || strcasecmp(name, "ANSI_X3.4-1968") == 0) return KORB_ENC_USASCII;
     if (strcasecmp(name, "UTF-8") == 0) return KORB_ENC_UTF8;   /* "UTF8" is NOT a CRuby alias: let find() reject it */
+    { const uint32_t r = korb_enc_index_registered(vm, name); if (r != UINT32_MAX) return r; }
     name = korb_enc_canon_name(name);
     if (strcasecmp(name, "UTF-8") == 0) return KORB_ENC_UTF8;        /* CP65001 */
     if (strcasecmp(name, "US-ASCII") == 0) return KORB_ENC_USASCII;  /* 646 */
@@ -259,7 +268,9 @@ static RESULT korb_m_str_force_encoding(CTX *c, korb_value *slots, korb_ref self
      * land on the canonical encoding — both answers live in Encoding.find
      * (prelude).  Ask it once per distinct name; a name already in the registry
      * was validated when it got there. */
-    if (UNLIKELY(korb_enc_index_known(c->vm, nbuf) == UINT32_MAX)) {
+    const uint32_t known = korb_enc_index_known(c->vm, nbuf);
+    if (LIKELY(known != UINT32_MAX)) { KORB_STR_ENC_SET(KORB_REF_GET(self), known); return RESULT_OK(KORB_REF_GET(self)); }   /* = korb_enc_index_for_name's answer */
+    {
         const korb_value encm = korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8));
         if (KORB_CLASS_P(encm)) {                     /* nil while the prelude itself is loading */
             slots[0] = encm; slots[1] = enc;
