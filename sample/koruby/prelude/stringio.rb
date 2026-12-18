@@ -25,7 +25,13 @@ class StringIO
       string = Kernel.__string_value(string)
     end
     @__buf = string
-    mode = opts[:mode] if mode.nil? && opts.key?(:mode)   # StringIO.new(str, mode: "r")
+    if mode.nil? && opts.key?(:mode)                      # StringIO.new(str, mode: "r")
+      mode = opts[:mode]
+      if mode.is_a?(String)                               # CRuby master ignores every encoding spelling when the mode is a keyword
+        mode = mode.sub(/:.*\z/m, "").delete("bt")
+        opts = opts.reject { |k, _| k == :encoding || k == :external_encoding || k == :internal_encoding || k == :binmode || k == :textmode }
+      end
+    end
     truncate_int = false
     mode = mode.to_i if mode.is_a?(Float)                 # NUM2INT truncates
     if mode.is_a?(Integer)                                # File::RDONLY / WRONLY | TRUNC / ...
@@ -176,7 +182,7 @@ class StringIO
   end
   alias tell pos
   def rewind; __check_frozen; @__st[0] = 0; @__st[1] = 0; 0; end
-  def eof?;    __check_readable; @__st[0] >= @__buf.bytesize; end
+  def eof?;    __check_readable_mode; @__st[0] >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__st[1]; end
   def lineno=(n)
@@ -276,6 +282,10 @@ class StringIO
 
   # the state itself, not #closed_read? / #closed_write?: a subclass may undef those (fakefs)
   def __check_readable
+    __check_frozen                      # a frozen StringIO cannot read either (CRuby master); #eof? / #pread only look at the mode
+    raise IOError, "not opened for reading" if !@__readable || @__closed_read
+  end
+  def __check_readable_mode
     raise IOError, "not opened for reading" if !@__readable || @__closed_read
   end
   def __check_frozen
@@ -286,14 +296,14 @@ class StringIO
     raise IOError, "not opened for writing" if !@__writable || @__closed_write
     raise IOError, "not modifiable string" if @__buf.frozen?   # the string was frozen after the StringIO was made
   end
-  private :__check_readable, :__check_writable, :__check_frozen
+  private :__check_readable, :__check_readable_mode, :__check_writable, :__check_frozen
 
   def seek(amount, whence = 0)
     __check_frozen
     raise IOError, "closed stream" if closed?
     amount = __to_int(amount)
     raise RangeError, "bignum too big to convert into 'long'" if amount >= 2**63 || amount < -2**63
-    whence = whence.nil? ? 0 : __to_int(whence)
+    whence = whence.nil? ? 0 : (whence.is_a?(Symbol) && {SET: 0, CUR: 1, END: 2}[whence]) || __to_int(whence)   # :SET / :CUR / :END
     raise Errno::EINVAL, "invalid whence" unless (0..2).cover?(whence)
     np = case whence
          when 1 then @__st[0] + amount
@@ -493,7 +503,7 @@ class StringIO
   # ---- reading --------------------------------------------------------------
   # pread(maxlen, offset, outbuf = nil): read at offset without moving the position (binary)
   def pread(maxlen, offset, outbuf = nil)
-    __check_readable
+    __check_readable_mode
     maxlen = __to_int(maxlen)
     offset = __to_int(offset)
     outbuf = __to_str(outbuf) unless outbuf.nil?
@@ -697,26 +707,18 @@ class StringIO
       rest = rest.b                                   # bytewise (memchr), also in UTF-16 / UTF-32
       n = rest.bytesize
       lead = 0
-      lead += 1 while lead < n && rest.getbyte(lead) == 10   # only "\n" is skipped, not "\r\n" (CRuby)
-      return nil if lead == n                         # only blank lines left: no paragraph, and the position stays (CRuby)
-      e = n
-      para_end = nil
-      p = lead
-      while (nl = rest.index("\n", p))
-        p = nl + 1
-        next unless (p < n && rest.getbyte(p) == 10) || (p + 1 < n && rest.getbyte(p) == 13 && rest.getbyte(p + 1) == 10)
-        para_end = p - (p >= 2 && rest.getbyte(p - 2) == 13 ? 2 : 1)
-        while (p < n && rest.getbyte(p) == 10) || (p + 1 < n && rest.getbyte(p) == 13 && rest.getbyte(p + 1) == 10)
-          p += rest.getbyte(p) == 13 ? 2 : 1
-        end
-        e = p
-        break
+      lead += 1 while lead < n && rest.getbyte(lead) == 10   # leading "\n"s are skipped, not "\r\n" (CRuby master)
+      if lead == n                                    # only blank lines left: no paragraph, the position moves past them
+        @__st[0] += n
+        return nil
       end
-      line = rest.byteslice(lead, e - lead)
-      para_chomped = chomp && para_end ? rest.byteslice(lead, para_end - lead) : line   # chomp drops every trailing blank line (CRuby)
+      i = rest.index("\n\n", lead)
+      line = rest.byteslice(lead, i ? i + 2 - lead : n - lead)
+      @__st[0] += lead + line.bytesize
+      @__st[0] += 1 while @__st[0] < @__buf.bytesize && @__buf.getbyte(@__st[0]) == 10   # the extra newlines are read but not returned
+      para_chomped = chomp && line.end_with?("\n\n") ? line.byteslice(0, line.bytesize - 2) : line   # chomp drops the "\n\n" only
       line.force_encoding(@__buf.encoding)
       para_chomped.force_encoding(@__buf.encoding)
-      @__st[0] += e
     else
       i = __byte_find(@__buf, sep, @__st[0])              # bytewise, like CRuby's strio_getline (UTF-16 at an odd offset)
       stop = i ? i + sep.bytesize : @__buf.bytesize
