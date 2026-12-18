@@ -5027,7 +5027,14 @@ korb_bref_returned_home_loc(const CTX *const c, const korb_value *const base)
     (void)c;
     korb_value h = korb_ep_get(base);
     if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == base) h = VAL2ENV(h)->prev;   /* its own env */
-    for (int d = 0; d < 64 && h != 0 && (h & 1u) == 0; d++) {
+    for (int d = 0; d < 64 && h != 0; d++) {
+        if (h & 1u) {   /* a running block between (slice_before's each inside its generator): go on from its frame */
+            const korb_value *const fb = (const korb_value *)(uintptr_t)(h & ~(uintptr_t)1u);
+            if ((korb_id_get(fb) & 7u) != KORB_FID_BLOCK) return NULL;
+            h = korb_ep_get(fb);
+            if (h != 0 && (h & 7u) == 0 && !VAL2ENV(h)->closed && VAL2ENV(h)->loc == fb) h = VAL2ENV(h)->prev;   /* its own env */
+            continue;
+        }
         const KorbEnv *const e = VAL2ENV(h);
         if ((e->id & 7u) == KORB_FID_METHOD) return e->loc;
         h = e->prev;

@@ -415,7 +415,9 @@ module Enumerable
       nil
     end
   end
+  # slicebefore_ii / sliceafter_ii are C: pat === x sets the caller's $~ (CRuby keeps it only if that frame escaped, cruby-oddities #49)
   def slice_before(*pat, &b)
+    __caller_backref()
     raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected #{b ? 0 : 1})" if b ? !pat.empty? : pat.size != 1
     Enumerator.new do |y|
       cur = nil
@@ -425,6 +427,7 @@ module Enumerable
     end
   end
   def slice_after(*pat, &b)
+    __caller_backref()
     raise ArgumentError, "both pattern and block are given" if b && !pat.empty?
     raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if !b && pat.size != 1
     Enumerator.new do |y|
