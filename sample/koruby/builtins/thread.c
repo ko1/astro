@@ -1723,9 +1723,13 @@ korb_m_thread_keys(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     const RESULT r = korb_thread_hkeys(c, slots, korb_thread_tls_slot(c, KORB_REF_GET(self)));
     if (UNLIKELY(r.state != KORB_NORMAL) || !KORB_ARRAY_P(r.value)) return r;
     KorbArray *const ka = VAL2ARY(r.value);                 /* hide the prelude's autoload bookkeeping key (immediates: no write barrier) */
-    const korb_value hidden = ID2SYM(korb_intern_lit(c->vm, "__autoload_paths", 16));
+    const korb_value hidden[4] = { ID2SYM(korb_intern_lit(c->vm, "__autoload_paths", 16)), ID2SYM(korb_intern_lit(c->vm, "__num_rec", 9)),
+                                   ID2SYM(korb_intern_lit(c->vm, "__enum_inspect", 14)), ID2SYM(korb_intern_lit(c->vm, "__flo_quo", 9)) };   /* the prelude's own bookkeeping */
     uint32_t w = 0;
-    for (uint32_t i = 0; i < ka->len; i++) if (korb_ary_ptr(ka)[i] != hidden) korb_ary_ptr(ka)[w++] = korb_ary_ptr(ka)[i];
+    for (uint32_t i = 0; i < ka->len; i++) {
+        const korb_value k = korb_ary_ptr(ka)[i];
+        if (k != hidden[0] && k != hidden[1] && k != hidden[2] && k != hidden[3]) korb_ary_ptr(ka)[w++] = k;
+    }
     ka->len = w;
     return r;
 }

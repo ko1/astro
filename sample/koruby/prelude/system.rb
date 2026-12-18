@@ -3406,9 +3406,11 @@ class Random
 end
 
 class Random
-  class Base   # the allocator-less root class of Random (CRuby)
-    def self.allocate = equal?(Random::Base) ? raise(TypeError, "allocator undefined for Random::Base") : super
-    def self.new(*a, **k, &b) = equal?(Random::Base) ? raise(TypeError, "allocator undefined for Random::Base") : super
+  class Base   # the allocator-less root class of Random (CRuby): Base and its other subclasses have no allocator, Random's own does
+    extend(Module.new do   # a module, so Base.singleton_methods(false) stays empty
+      def allocate = self <= Random ? super : raise(TypeError, "allocator undefined for #{self}")
+      def new(*a, **k, &b) = self <= Random ? super : raise(TypeError, "allocator undefined for #{self}")
+    end)
   end
 end
 
@@ -3482,7 +3484,7 @@ class Random
   private_constant :MT_N
 
   def marshal_dump
-    seed   # an uninitialized Random seeds itself first
+    return [0, 0, 0] unless instance_variable_get(:@__mt)   # uninitialized: nothing dumped (the load then says "wrong value")
     w = instance_variable_get(:@__mt).unpack("L*")
     n = 0
     (MT_N - 1).downto(0) { |i| n = (n << 32) | w[i] }

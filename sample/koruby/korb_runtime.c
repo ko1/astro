@@ -21124,11 +21124,12 @@ korb_register_core_methods(CTX *c)
       korb_class_def_cfn(c, tsing, "__check_ints", korb_m_thread_s_check_ints, 0);   /* 非 blocking な配送点 */
       korb_class_def_cfn(c, tsing, "__signal_defer", korb_m_thread_s_signal_defer, 1); }   /* シグナル例外も handle_interrupt で延期 */
     korb_def_cmethod(c, KORB_C_RANDOM, "initialize", korb_m_random_init, -1);
-    korb_def_cmethod(c, KORB_C_RANDOM, "rand", korb_m_random_rand, -1);
-    korb_def_cmethod(c, KORB_C_RANDOM, "seed", korb_m_random_seed, 0);
+    { const korb_value rbase = VAL2CLASS(korb_builtin_class_obj(c->vm, KORB_C_RANDOM))->superclass;   /* Random::Base owns rand / seed / bytes (CRuby) */
+      korb_class_def_cfn(c, rbase, "rand", korb_m_random_rand, -1);
+      korb_class_def_cfn(c, rbase, "seed", korb_m_random_seed, 0);
+      korb_class_def_cfn(c, rbase, "bytes", korb_m_random_bytes, 1); }
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "urandom", korb_m_random_urandom, 1);   /* Random.urandom class method */
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "rand", korb_m_random_s_rand, -1);
-    korb_def_cmethod(c, KORB_C_RANDOM, "bytes", korb_m_random_bytes, 1);      /* instance: MT-derived, seed-reproducible */
     korb_def_cmethod(c, KORB_C_RANDOM, "state", korb_m_random_state, 0);
     korb_def_cmethod(c, KORB_C_RANDOM, "left", korb_m_random_left, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "state", korb_m_random_state, 0);
