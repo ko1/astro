@@ -280,7 +280,7 @@ static korb_sword_t korb_rand_below(KorbMT *st, uintptr_t n) {
     }
     return (korb_sword_t)v;
 }
-static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value rng_owner, korb_slice a);   /* fwd */
+static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value rng_owner, korb_slice a, bool strict);   /* fwd */
 /* After a call that may collect: the state of Random `owner` again (it lives in a movable String; nil = the default
  * generator, which does not move and keeps `st`). */
 #define KORB_RNG_REFIND(c_, slots_, owner_, st_) do { \
@@ -349,7 +349,7 @@ static RESULT korb_rand_core_x(CTX *c, korb_value *slots, KorbMT *st, korb_value
         if (KORB_BIGNUM_P(arg0)) return korb_rand_below_big(c, slots, st, VAL2BIG(arg0)->z);
         if (KORB_RANGE_P(arg0)) {                  /* an empty/reversed Range is an ArgumentError here */
             slots[0] = arg0;                       /* root: the message below allocates nothing, but the call may */
-            const RESULT rr = korb_rand_core(c, slots + 1, st, rng_owner, a);
+            const RESULT rr = korb_rand_core(c, slots + 1, st, rng_owner, a, true);
             if (UNLIKELY(rr.state != KORB_NORMAL) || rr.value != KORB_NIL) return rr;
             const RESULT tr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);   /* the bounds' own #to_s (Date) */
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
@@ -363,13 +363,13 @@ static RESULT korb_rand_core_x(CTX *c, korb_value *slots, KorbMT *st, korb_value
             return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "invalid argument - %s", rb);
         }
     }
-    return korb_rand_core(c, slots, st, rng_owner, a);
+    return korb_rand_core(c, slots, st, rng_owner, a, strict);
 }
 /* `rng_owner` is the Random object whose state `st` points INTO (nil for the
  * default generator, which is vm-owned and never moves).  Every path that can
  * dispatch Ruby has to re-resolve `st` through it afterwards: the state lives in
  * a String's payload and a moving GC relocates it. */
-static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value rng_owner, korb_slice a) {
+static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value rng_owner, korb_slice a, bool strict) {
     if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)
         return korb_float_new(c, slots, korb_mt_real(st));
     korb_value arg = KORB_SLICE_GET(a, 0);
@@ -403,6 +403,10 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
                 return korb_raise_errno(c, slots, EDOM, NULL, NULL);
             if (dhi == dlo) return korb_float_new(c, slots, dlo);   /* zero width: no draw at all (CRuby) */
             const double r = excl ? korb_mt_real(st) : korb_mt_real_closed(st);
+            if (UNLIKELY(isinf(dhi - dlo))) {   /* the width overflows: CRuby draws over the halves (rand_range) */
+                const double hmin = dlo / 2.0, hmax = dhi / 2.0;
+                return korb_float_new(c, slots, (r - 0.5) * (hmax - hmin) * 2 + (hmax + hmin));
+            }
             return korb_float_new(c, slots, r * (dhi - dlo) + dlo);
         }
         /* Everything else (Rational, Bignum, Date, Time, a Comparable of one's
@@ -443,7 +447,8 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
             slots[3] = br.value;
         } else {
             double dspan;
-            if (!korb_num_to_d(slots[2], &dspan)) return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "bad value for range");
+            if (!korb_num_to_d(slots[2], &dspan)) return RESULT_OK(KORB_NIL);   /* a non-numeric span: the caller's "invalid argument - a..b" */
+            if (UNLIKELY(isnan(dspan))) return korb_raise_errno(c, slots + 3, EDOM, NULL, NULL);   /* CRuby's domain_error() */
             if (dspan < 0 || (dspan == 0 && excl)) return RESULT_OK(KORB_NIL);
             const double r = excl ? korb_mt_real(st) : korb_mt_real_closed(st);
             const RESULT fr = korb_float_new(c, slots + 3, r * dspan);
@@ -474,6 +479,16 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
             slots[1] = arg;
             RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (UNLIKELY(strict && ir.value == KORB_NIL)) {   /* Random#rand: a nil #to_int is "no conversion", then check_random_number's NUM2LONG asks again and the draw is false */
+                slots[1] = arg;
+                const RESULT ir2 = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+                if (UNLIKELY(ir2.state != KORB_NORMAL)) return ir2;
+                if (UNLIKELY(!KORB_INTEGER_P(ir2.value))) {
+                    const char *const on = korb_coerce_name(c, slots[1]);
+                    return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir2.value));
+                }
+                return RESULT_OK(KORB_FALSE);
+            }
             if (UNLIKELY(!KORB_INTEGER_P(ir.value))) {   /* CRuby: rb_check_to_int's conversion failure */
                 const char *const on = korb_coerce_name(c, slots[1]);   /* slots[1] still holds the receiver (GC-safe) */
                 return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir.value));
@@ -535,8 +550,15 @@ static RESULT korb_m_random_init(CTX *c, korb_value *slots, korb_ref self, korb_
     CHECK(korb_ivar_set(c, slots + 1, self, korb_mt_sym(c->vm), slots[0]));
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* CRuby's rand_start: an allocated-but-never-initialized Random seeds itself on first use */
+static RESULT korb_rng_lazy(CTX *const c, korb_value *const slots, const korb_ref self) {
+    const korb_value o = KORB_REF_GET(self);
+    if (KORB_CLASS_P(o) || korb_rng_of(c, o) != NULL) return RESULT_OK(KORB_NIL);
+    return korb_m_random_init(c, slots, self, KORB_SLICE_MAKE(slots, 0));
+}
 static RESULT korb_m_random_rand(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
+    CHECK(korb_rng_lazy(c, slots, self));
     KorbMT *const st = korb_rng_of(c, KORB_REF_GET(self));
     if (UNLIKELY(st == NULL)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "uninitialized Random");
     return korb_rand_core_x(c, slots, st, KORB_REF_GET(self), a, true);
@@ -552,7 +574,8 @@ static RESULT korb_m_random_s_seed(CTX *c, korb_value *slots, korb_ref self, kor
     (void)self; (void)a; return korb_default_rng_seed(c, slots);
 }
 static RESULT korb_m_random_seed(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots; (void)a;
+    (void)a;
+    CHECK(korb_rng_lazy(c, slots, self));
     return RESULT_OK(korb_ivar_get(c, KORB_REF_GET(self), korb_seed_sym(c->vm)));
 }
 
@@ -563,6 +586,7 @@ static RESULT korb_m_random_bytes(CTX *c, korb_value *slots, korb_ref self, korb
     korb_sword_t n = 0;
     CHECK(korb_rand_len_arg(c, slots, a, &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
+    CHECK(korb_rng_lazy(c, slots, self));
     KorbMT *const st = KORB_CLASS_P(KORB_REF_GET(self)) ? korb_default_rng(c->vm)   /* Random.bytes */
                                                         : korb_rng_of(c, KORB_REF_GET(self));
     if (UNLIKELY(st == NULL)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "uninitialized Random");
@@ -583,11 +607,21 @@ static RESULT korb_m_random_bytes(CTX *c, korb_value *slots, korb_ref self, korb
  * specs use it for.  A 624-word mixdown is enough to distinguish them. */
 static RESULT korb_m_random_state(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
-    const KorbMT *const st = korb_rng_of(c, KORB_REF_GET(self));
+    CHECK(korb_rng_lazy(c, slots, self));
+    const KorbMT *const st = KORB_CLASS_P(KORB_REF_GET(self)) ? korb_default_rng(c->vm) : korb_rng_of(c, KORB_REF_GET(self));   /* Random.state: the default generator */
     if (UNLIKELY(st == NULL)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "uninitialized Random");
     uint64_t h = 1469598103934665603ULL ^ st->mti;
     for (uint32_t i = 0; i < 624; i++) { h ^= st->mt[i]; h *= 1099511628211ULL; }
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 3)));   /* >>3 keeps it FIXABLE */
+}
+
+/* Random#left: the words not yet consumed since the last twist (the count #marshal_dump carries) */
+static RESULT korb_m_random_left(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    CHECK(korb_rng_lazy(c, slots, self));
+    const KorbMT *const st = KORB_CLASS_P(KORB_REF_GET(self)) ? korb_default_rng(c->vm) : korb_rng_of(c, KORB_REF_GET(self));
+    if (UNLIKELY(st == NULL)) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "uninitialized Random");
+    return RESULT_OK(LONG2FIX((korb_sword_t)(625 - st->mti)));
 }
 
 /* Random.new_seed — a fresh arbitrary seed, independent of Kernel#srand. */
@@ -614,9 +648,9 @@ static RESULT korb_bi_rand(CTX *c, korb_value *slots, korb_slice a) {
         const RESULT ir = korb_m_flt_to_i(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));   /* not a send: Float#to_i may be reopened */
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         slots[0] = ir.value == LONG2FIX(0) ? KORB_NIL : ir.value;   /* 0 → a Float in [0, 1) */
-        return korb_rand_core(c, slots + 1, korb_default_rng(c->vm), KORB_NIL, KORB_SLICE_MAKE(slots, 1));
+        return korb_rand_core(c, slots + 1, korb_default_rng(c->vm), KORB_NIL, KORB_SLICE_MAKE(slots, 1), false);
     }
-    return korb_rand_core(c, slots, korb_default_rng(c->vm), KORB_NIL, a);
+    return korb_rand_core(c, slots, korb_default_rng(c->vm), KORB_NIL, a, false);
 }
 static RESULT korb_bi_srand(CTX *c, korb_value *slots, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);

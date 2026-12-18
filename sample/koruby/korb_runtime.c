@@ -13555,6 +13555,17 @@ korb_init_builtin_classes(CTX *c, korb_value *slots)
         korb_value k = korb_const_get(vm, vm->class_name[num_in[i]]);
         if (KORB_CLASS_P(k)) ARO_STORE(c, VAL2CLASS(k), (korb_value *)(uintptr_t)&VAL2CLASS(k)->superclass, num);   /* superclass = Numeric */
     }
+    {   /* Random < Random::Base < Object (CRuby): Base is the allocator-less root that Random::Formatter hangs from */
+        const uint32_t bs = korb_intern_lit(vm, "Base", 4);
+        const korb_value rnd = korb_builtin_class_obj(vm, KORB_C_RANDOM);
+        slots[0] = rnd;
+        slots[1] = korb_class_new(c, slots + 2, bs, korb_builtin_class_obj(vm, KORB_C_OBJECT)).value;
+        ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->enclosing, slots[0]);
+        ARO_STORE(c, VAL2CLASS(slots[1]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[1])->lex_parent, slots[0]);
+        VAL2CLASS(slots[1])->lex_name = bs;
+        korb_const_define_owned(c, bs, slots[1], slots[0]);
+        ARO_STORE(c, VAL2CLASS(slots[0]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[0])->superclass, slots[1]);
+    }
     static const int comp_in[] = { KORB_C_STRING, KORB_C_SYMBOL };   /* numerics inherit Comparable via Numeric */
     for (size_t i = 0; i < sizeof(comp_in)/sizeof(comp_in[0]); i++) {
         slots[0] = korb_const_get(vm, comp_sym);
@@ -14988,6 +14999,10 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     if (UNLIKELY(op[0] != '\0' && op[1] == '\0' && (op[0] == '&' || op[0] == '|' || op[0] == '^'))) {   /* rb_num_coerce_bit: rb_check_funcall, then coerce_failed on the original operands */
         const bool has = korb_check_funcall_respond_to(c, slots + 3, &slots[1], opid);
         if (!has) return korb_raise(c, slots, KORB_E_TYPE, line, "%s can't be coerced into Integer", korb_coerce_fail_name(c, *rhs));
+        /* rb_exec_recursive_paired around the call: a #& that coerces back ends in a NameError ("R&R") */
+        slots[3] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7));
+        slots[4] = slots[1]; slots[5] = ID2SYM(opid); slots[6] = slots[2];
+        return korb_send_impl(c, slots + 7, korb_intern_lit(c->vm, "__rec_bit", 9), line, 3, NULL, NULL, NULL);
     }
     return korb_send_impl(c, slots + 3, opid, line, 1, NULL, NULL, NULL);
 }
@@ -21115,6 +21130,9 @@ korb_register_core_methods(CTX *c)
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "rand", korb_m_random_s_rand, -1);
     korb_def_cmethod(c, KORB_C_RANDOM, "bytes", korb_m_random_bytes, 1);      /* instance: MT-derived, seed-reproducible */
     korb_def_cmethod(c, KORB_C_RANDOM, "state", korb_m_random_state, 0);
+    korb_def_cmethod(c, KORB_C_RANDOM, "left", korb_m_random_left, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "state", korb_m_random_state, 0);
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "left", korb_m_random_left, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "new_seed", korb_m_random_new_seed, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "seed", korb_m_random_s_seed, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_RANDOM), "bytes", korb_m_random_bytes, 1);
