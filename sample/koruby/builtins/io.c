@@ -44,7 +44,7 @@ typedef struct KorbIORep {
     char    *uraw; uint32_t uraw_len, uraw_capa, uraw_out;   /* univ: the raw bytes rbuf[0..uraw_out) was converted from (binmode puts back the unread rest) */
     uint8_t  uraw_skip;              /* the nl_skip that conversion started with */
     uint32_t ugend, ugorig;          /* univ: after #ungetc, rbuf[ugend..) is the converted text from index ugorig on (rbuf[..ugend) is pushed back; 0, 0 = none) */
-    char    *wbuf; uint32_t wlen, wcapa;         /* write-behind: wlen bytes pending */
+    char    *wbuf; uint32_t wpos, wlen, wcapa;   /* pending output: wbuf[wpos...wlen] */
     struct korb_io_rconv *rconv;     /* ext→int on read: rbuf then holds converted text (CRuby's cbuf); NULL = none */
     uint8_t  popen_duplex;           /* an "r+" IO.popen over a socketpair: the child closing with input unread is EOF, not ECONNRESET */
     uint8_t  wr_shut;                /* popen_duplex: #close_write was called on this IO */
@@ -365,32 +365,29 @@ static RESULT korb_io_fifo_wait(CTX *c, korb_value *slots, KorbIORep *const rep)
 static bool korb_io_flush_rep_p(CTX *c, korb_value *slots, KorbIORep *const rep, RESULT *perr) {
     if (rep->fd == KORB_IO_FD_MEM) return true;
     if (UNLIKELY(rep->fd < 0)) return false;
-    uint32_t off = 0;
-    while (off < rep->wlen) {
-        const ssize_t w = write(rep->fd, rep->wbuf + off, rep->wlen - off);
+    while (rep->wpos < rep->wlen) {
+        const ssize_t w = write(rep->fd, rep->wbuf + rep->wpos, rep->wlen - rep->wpos);
         if (w < 0) {
             if (errno == EINTR) continue;
             if (korb_io_would_block(errno) && rep->nonblk && c != NULL) {
                 const RESULT pr = korb_io_park(c, slots, rep, POLLOUT);   /* may GC */
                 if (UNLIKELY(pr.state != KORB_NORMAL)) {
                     if (perr) *perr = pr;
-                    /* keep the untransferred tail so a retry can still send it */
-                    memmove(rep->wbuf, rep->wbuf + off, rep->wlen - off);
-                    rep->wlen -= off;
                     return false;
                 }
+                if (UNLIKELY(rep->fd < 0)) { errno = EBADF; return false; }
                 continue;
             }
             /* A vanished reader keeps the bytes: nothing can ever be emitted
                out of order, and #close must still report the EPIPE (CRuby).
                Any other failure drops them, or a retry would reorder output.
                A sync stream never buffers in CRuby, so it has nothing left. */
-            if (errno != EPIPE || rep->sync) rep->wlen = 0;
+            if (errno != EPIPE || rep->sync) rep->wpos = rep->wlen = 0;
             return false;
         }
-        off += (uint32_t)w;
+        rep->wpos += (uint32_t)w;                       /* another writer may drain the buffer while we park */
     }
-    rep->wlen = 0;
+    rep->wpos = rep->wlen = 0;
     return true;
 }
 /* non-parking shorthand for the paths that cannot suspend */
@@ -422,15 +419,25 @@ static bool korb_io_wr_p(CTX *c, korb_value *slots, KorbIORep *const rep, const 
     }
     const bool parks = rep->nonblk && c != NULL;
     if (rep->fd == KORB_IO_FD_MEM || parks) {            /* capture, or copy-then-drain */
+        if (rep->wlen + n > rep->wcapa) {
+            if (rep->wpos > 0) {
+                rep->wlen -= rep->wpos;
+                memmove(rep->wbuf, rep->wbuf + rep->wpos, rep->wlen);
+                rep->wpos = 0;
+            }
+            if (rep->wlen + n > rep->wcapa && !korb_io_wbuf_grow(rep, (uint32_t)(rep->wlen + n))) return false;
+        }
         const uint32_t old = rep->wlen;
-        if (rep->wlen + n > rep->wcapa && !korb_io_wbuf_grow(rep, (uint32_t)(rep->wlen + n))) return false;
         memcpy(rep->wbuf + rep->wlen, p, n);
         rep->wlen += (uint32_t)n;                        /* `p` is dead from here on */
         if (rep->fd == KORB_IO_FD_MEM) return true;
-        if (!(rep->sync || rep->wlen >= KORB_IO_BUFSZ || korb_io_tty_p(rep))) return true;
+        if (!(rep->sync || rep->wlen - rep->wpos >= KORB_IO_BUFSZ || korb_io_tty_p(rep))) return true;
         if (korb_io_flush_rep_p(c, slots, rep, perr)) return true;
         /* CRuby writes a bulk run directly, so an EPIPE leaves it out of the buffer #close re-flushes */
-        if (errno == EPIPE && n >= KORB_IO_BUFSZ && rep->wlen > old) rep->wlen = old;
+        if ((!perr || perr->state == KORB_NORMAL) && errno == EPIPE && n >= KORB_IO_BUFSZ && rep->wlen == old + n) {
+            if (rep->wpos < old) rep->wlen = old;
+            else rep->wpos = rep->wlen = 0;
+        }
         return false;
     }
     /* A bulk write goes straight to the descriptor: copying it through the
@@ -769,7 +776,7 @@ static RESULT korb_io_wr_checked(CTX *c, korb_value *slots, KorbIORep *const rep
        a write that fails for any other reason has always been silent          \
        here, and turning those into raises changes unrelated paths. */          \
     if (UNLIKELY(!wok__ && errno != 0)) {   /* any failed write raises (CRuby); a dropped one lost data */ \
-        (rep_)->wlen = 0;    /* a direct write keeps nothing; only #flush's buffered bytes stay */ \
+        (rep_)->wpos = (rep_)->wlen = 0;                                          \
         return korb_raise_write_errno((c_), (slots_), (rep_), errno);          \
     }                                                                          \
 } while (0)
@@ -857,9 +864,9 @@ static off_t korb_io_tell_rep(KorbIORep *const rep) {
             back += ec < 0 ? out.len : rep->rlen - rep->rpos;
             free(out.b);
         }
-        return at - (off_t)back + (off_t)rep->wlen;
+        return at - (off_t)back + (off_t)(rep->wlen - rep->wpos);
     }
-    return at - korb_io_unread_back(rep) + (off_t)rep->wlen;
+    return at - korb_io_unread_back(rep) + (off_t)(rep->wlen - rep->wpos);
 }
 
 static off_t korb_io_seek_rep(KorbIORep *const rep, off_t off, int whence) {
@@ -894,7 +901,7 @@ static int korb_io_close_rep_fd(struct korb_vm *const vm, KorbIORep *const rep, 
     rep->fd = -1;
     free(rep->rbuf); rep->rbuf = NULL; rep->rcapa = rep->rpos = rep->rlen = 0;
     free(rep->uraw); rep->uraw = NULL; rep->uraw_len = rep->uraw_capa = rep->uraw_out = 0;
-    free(rep->wbuf); rep->wbuf = NULL; rep->wcapa = rep->wlen = 0;
+    free(rep->wbuf); rep->wbuf = NULL; rep->wcapa = rep->wpos = rep->wlen = 0;
     korb_io_rconv_free(rep);
     rep->eof = 0;
     return err;
@@ -1298,14 +1305,28 @@ static RESULT korb_m_io_s_pipe(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
     slots[0] = KORB_REF_GET(self);                       /* IO class (root) */
-    if (UNLIKELY(korb_sub_overrides_init_p(c, slots[0], korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2))))) {
+    const korb_value base = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+    const uint32_t init = c->vm->mid_initialize;
+    if (UNLIKELY(korb_class_find_method(slots[0], init, NULL) != korb_class_find_method(base, init, NULL))) {
         /* a subclass's own #initialize runs for each end (allocate + initialize, never .new: CRuby) */
+        slots[1] = slots[2] = KORB_NIL;
         for (int e = 0; e < 2; e++) {
             slots[3] = slots[0];
-            slots[1 + e] = UNWRAP(korb_send(c, slots + 4, korb_intern_lit(c->vm, "allocate", 8), 0, 0));
-            slots[3] = slots[1 + e]; slots[4] = LONG2FIX(fds[e]);
-            slots[5] = LONG2FIX(e == 0 ? O_RDONLY : O_WRONLY);   /* the open(2) flags, not "r" / "w" (CRuby) */
-            CHECK(korb_send(c, slots + 6, korb_intern_lit(c->vm, "initialize", 10), 0, 2));
+            RESULT r = korb_send(c, slots + 4, korb_intern_lit(c->vm, "allocate", 8), 0, 0);
+            if (r.state == KORB_NORMAL) {
+                slots[1 + e] = slots[3] = r.value;
+                slots[4] = LONG2FIX(fds[e]);
+                slots[5] = LONG2FIX(e == 0 ? O_RDONLY : O_WRONLY);
+                r = korb_send(c, slots + 6, init, 0, 2);
+            }
+            if (UNLIKELY(r.state != KORB_NORMAL)) {
+                for (int i = 0; i < 2; i++) {
+                    KorbIORep *const end = korb_io_rep(c, slots[1 + i]);
+                    if (end && end->fd == fds[i]) (void)korb_io_close_rep_fd(c->vm, end, false);
+                    else if (!end || i >= e) (void)close(fds[i]);
+                }
+                return r;
+            }
         }
     } else {
         slots[1] = UNWRAP(korb_io_make(c, slots + 2, slots[0], fds[0], 1));   /* r (read) */
@@ -1516,7 +1537,8 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
     const char *const wenc = xcode ? korb_enc_name_of(c->vm, (uint32_t)wenc_idx) : NULL;
     const int nl = korb_io_write_newline(c, KORB_REF_GET(self), rep);
     /* a stateful target keeps one converter across writes (CRuby's writeconv_asciicompat), so every string goes there */
-    const bool stateful = wenc && (strncasecmp(wenc, "ISO-2022-JP", 11) == 0 || strncasecmp(wenc, "CP5022", 6) == 0
+    const bool stateful = wenc && (!korb_enc_ascii_compat_idx(c->vm, (uint32_t)wenc_idx) ||
+                           strncasecmp(wenc, "ISO-2022-JP", 11) == 0 || strncasecmp(wenc, "CP5022", 6) == 0
                            || strcasecmp(wenc, "UTF-16") == 0 || strcasecmp(wenc, "UTF-32") == 0);   /* BOM state: via __wencode */
     size_t nb = 0;
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
@@ -2188,44 +2210,34 @@ static bool korb_io_duplex_other_writer(const struct korb_vm *const vm, const Ko
 static RESULT korb_io_close_half(CTX *c, korb_value *slots, korb_ref self, int keep_bit, const char *what) {
     const int rw = korb_io_rw(c, KORB_REF_GET(self));
     const int drop_bit = (keep_bit == 1) ? 2 : 1;
-    if ((rw & 1) && (rw & 2)) {
-        /* close_read / close_write on a read-write stream: only a duplex one (a
-         * socket, or a popen'd "r+" child) may half-close (CRuby). */
-        const KorbIORep *const rep0 = korb_io_rep(c, KORB_REF_GET(self));
-        int sty; socklen_t stl = sizeof sty;
-        const bool sock = rep0 && rep0->fd >= 0 && getsockopt(rep0->fd, SOL_SOCKET, SO_TYPE, &sty, &stl) == 0;
-        if (!sock && !FIXNUM_P(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)))))
-            return korb_raise(c, slots, KORB_E_IOERROR, 0, "closing non-duplex IO for %s", what);
-    }
-    if (!(rw & drop_bit)) {
-        /* Already dropped (or never had it).  A closed stream is an error; on a
-         * socket (always duplex) a repeat is a no-op; a plain one-way stream is
-         * "non-duplex". */
-        const KorbIORep *const rep0 = korb_io_rep(c, KORB_REF_GET(self));
-        if (!korb_io_open_p(rep0)) return RESULT_OK(KORB_NIL);   /* already closed: nil, no IOError (CRuby 2.3+) */
-        if (rw == 0) return RESULT_OK(KORB_NIL);
-        int sty0; socklen_t stl0 = sizeof sty0;
-        if (getsockopt(rep0->fd, SOL_SOCKET, SO_TYPE, &sty0, &stl0) == 0) return RESULT_OK(KORB_NIL);
-        if (FIXNUM_P(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)))))
-            return RESULT_OK(KORB_NIL);                                /* a popen pipe is duplex in CRuby: the missing half is a no-op */
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (korb_io_uninit_p(c, KORB_REF_GET(self))) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
+    if (!korb_io_open_p(rep) || rw == 0) return RESULT_OK(KORB_NIL);
+    struct stat st;
+    if (rep->fd >= 0 && fstat(rep->fd, &st) != 0)
+        return korb_raise_errno(c, slots, errno, NULL, rep->path);
+    const bool sock = rep->fd >= 0 && S_ISSOCK(st.st_mode);
+    const bool popen = FIXNUM_P(korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9))));
+    if (!sock && !popen && (rw == 3 || !(rw & drop_bit)))
         return korb_raise(c, slots, KORB_E_IOERROR, 0, "closing non-duplex IO for %s", what);
-    }
-    {
-        KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-        if (korb_io_open_p(rep)) {
-            if (drop_bit == 2) (void)korb_io_flush_rep(rep);   /* flush pending output first */
-            /* On a socket (a duplex IO.popen, a socketpair, …) closing one
-             * direction must reach the peer, or the other end never sees EOF. */
-            int sty; socklen_t stl = sizeof sty;
-            const bool shared = drop_bit == 2 && rep->popen_duplex && korb_io_duplex_other_writer(c->vm, rep);
-            if (drop_bit == 2) rep->wr_shut = 1;
-            if (!shared && getsockopt(rep->fd, SOL_SOCKET, SO_TYPE, &sty, &stl) == 0)
-                (void)shutdown(rep->fd, drop_bit == 2 ? SHUT_WR : SHUT_RD);
+    int flush_error = 0;
+    if (sock) {
+        if (!(rw & drop_bit) && rep->popen_duplex) return RESULT_OK(KORB_NIL);
+        if (drop_bit == 2 && (rw & 2) && !korb_io_flush_rep(rep)) {
+            flush_error = errno;
+            if (!rep->popen_duplex) return korb_raise_write_errno(c, slots, rep, flush_error);
+            rep->wpos = rep->wlen = 0;
         }
+        const bool shared = drop_bit == 2 && rep->popen_duplex && korb_io_duplex_other_writer(c->vm, rep);
+        if (!shared && shutdown(rep->fd, drop_bit == 2 ? SHUT_WR : SHUT_RD) < 0 && !rep->popen_duplex)
+            return korb_raise_errno(c, slots, errno, NULL, rep->path);
+        if (drop_bit == 2) rep->wr_shut = 1;
     }
+    if (!(rw & drop_bit)) return RESULT_OK(KORB_NIL);
     const int left = rw & ~drop_bit;
     CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_mode_mid(c)), LONG2FIX(left)));
     if (left == 0) return korb_m_io_close(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
+    if (flush_error) return korb_raise_write_errno(c, slots, rep, flush_error);
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_io_close_read(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -2246,39 +2258,43 @@ static RESULT korb_m_io_close(CTX *c, korb_value *slots, korb_ref self, korb_sli
             /* A popen'd stream needs pclose so the child is reaped; keep its
                exit status for $? the way IO.popen's caller expects. */
             const korb_value pidv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__io_pid", 9)));
+            RESULT finish = RESULT_OK(KORB_NIL);
             if (korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__wconv", 8))) != KORB_NIL) {
-                slots[0] = KORB_REF_GET(self);         /* the stateful converter's reset sequence ("\e(B") */
-                const RESULT fr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "__wfinish", 9), 0, 0);
-                if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-                if (KORB_STRING_P(fr.value) && VAL2STR(fr.value)->len > 0) {
-                    slots[1] = fr.value; size_t fnb = 0;
-                    CHECK(korb_io_emit(c, slots + 2, slots[1], rep, &fnb));
+                slots[1] = KORB_REF_GET(self);
+                finish = korb_send(c, slots + 2, korb_intern_lit(c->vm, "__wfinish", 9), 0, 0);
+                if (finish.state == KORB_NORMAL && KORB_STRING_P(finish.value) && VAL2STR(finish.value)->len > 0) {
+                    slots[1] = finish.value;
+                    size_t fnb = 0;
+                    finish = korb_io_emit(c, slots + 2, slots[1], rep, &fnb);
                 }
             }
+            slots[0] = finish.value;
             errno = 0;
-            if (rep->sync) rep->wlen = 0;          /* sync mode: what is left was written before it, abandoned (CRuby 4.1) */
+            if (rep->sync) rep->wpos = rep->wlen = 0;   /* sync mode: what is left was written before it, abandoned (CRuby 4.1) */
             const int fe = korb_io_flush_rep(rep) ? 0 : errno;   /* the pending bytes' write error, raised after the close */
             /* autoclose = false leaves the descriptor open for whoever else holds it */
             const korb_value acv = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)));
             if (rep->popen_duplex && !rep->wr_shut && acv != KORB_FALSE && !korb_io_duplex_other_writer(c->vm, rep))
                 (void)shutdown(rep->fd, SHUT_WR);  /* the last writer: a dup that only half-closed keeps the socket open */
             const int ce = korb_io_close_rep_fd(c->vm, rep, acv == KORB_FALSE);
-            if (fe != 0) return korb_raise_write_errno_f(c, slots, rep, fe, "fptr_finalize_flush");
-            if (UNLIKELY(ce)) return korb_raise_errno(c, slots, ce, rep->path ? "fptr_finalize_flush" : NULL, rep->path);   /* the path outlives the fd */
             if (FIXNUM_P(pidv)) {          /* popen'd: reap the child and publish $? */
                 int raw = 0; pid_t got;
-                CHECK(korb_waitpid_park(c, slots, (pid_t)FIX2LONG(pidv), 0, &raw, &got));
+                CHECK(korb_waitpid_park(c, slots + 1, (pid_t)FIX2LONG(pidv), 0, &raw, &got));
                 if (got > 0) {
-                    slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));
-                    if (slots[0] != KORB_NIL) {
-                        slots[1] = LONG2FIX(got);
-                        slots[2] = LONG2FIX(raw);
-                        const RESULT sr = korb_send(c, slots + 3, korb_intern_lit(c->vm, "__mkstatus", 10), 0, 2);
+                    slots[1] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Process", 7));
+                    if (slots[1] != KORB_NIL) {
+                        slots[2] = LONG2FIX(got);
+                        slots[3] = LONG2FIX(raw);
+                        const RESULT sr = korb_send(c, slots + 4, korb_intern_lit(c->vm, "__mkstatus", 10), 0, 2);
                         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
                         korb_const_define(c, korb_intern_lit(c->vm, "$?", 2), sr.value);
                     }
                 }
             }
+            if (UNLIKELY(finish.state != KORB_NORMAL)) { finish.value = slots[0]; return finish; }
+            if (fe != 0 && !(fe == EPIPE && rep->popen_duplex && !rep->wr_shut))
+                return korb_raise_write_errno_f(c, slots, rep, fe, "fptr_finalize_flush");
+            if (UNLIKELY(ce)) return korb_raise_errno(c, slots, ce, rep->path ? "fptr_finalize_flush" : NULL, rep->path);
         }
     }
     return RESULT_OK(KORB_NIL);
@@ -2361,6 +2377,10 @@ static RESULT korb_m_io_getc(CTX *c, korb_value *slots, korb_ref self, korb_slic
     const uint32_t benc = korb_io_byte_enc(c, slots, self, korb_io_rep(c, KORB_REF_GET(self)));
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));   /* after the sends above */
     RESULT gerr = RESULT_OK(KORB_NIL);
+    if (rep->popen_duplex && rep->wpos < rep->wlen && !korb_io_flush_rep_p(c, slots, rep, &gerr)) {
+        if (gerr.state != KORB_NORMAL) return gerr;
+        return korb_raise_write_errno(c, slots, rep, errno);
+    }
     const int b0 = korb_io_getb_text_p(c, slots, rep, &gerr);   /* cbuf below is a C local: safe across a park */
     if (UNLIKELY(gerr.state != KORB_NORMAL)) return gerr;
     if (b0 < 0) return RESULT_OK(KORB_NIL);
@@ -2490,8 +2510,7 @@ static RESULT korb_io_sync_common(CTX *c, korb_value *slots, korb_ref self, cons
 static RESULT korb_m_io_fsync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; return korb_io_sync_common(c, slots, self, false); }
 static RESULT korb_m_io_fdatasync(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)a; return korb_io_sync_common(c, slots, self, true); }
 
-/* IO#advise(advice, offset = 0, len = 0) — posix_fadvise; the advice symbols
- * follow CRuby's names.  Advice is advisory: unknown offsets never raise. */
+/* IO#advise(advice, offset = 0, len = 0) — posix_fadvise. */
 static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 3);   /* before the closed check (CRuby) */
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
@@ -2524,8 +2543,17 @@ static RESULT korb_m_io_advise(CTX *c, korb_value *slots, korb_ref self, korb_sl
         } else CHECK(korb_io_arg_int(c, slots, v, &n));
         if (i == 1) off = (off_t)n; else len = (off_t)n;
     }
-    if (korb_io_rep(c, KORB_REF_GET(self))->fd >= 0)   /* re-fetch: #to_int may have GC'd */
-        (void)posix_fadvise(korb_io_rep(c, KORB_REF_GET(self))->fd, off, len, adv);
+    const KorbIORep *const current = korb_io_rep(c, KORB_REF_GET(self));
+    if (!korb_io_open_p(current)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
+    if (current->fd >= 0) {
+        const int err = posix_fadvise(current->fd, off, len, adv);
+        if (err && err != ENOSYS) {
+            char where[PATH_MAX + 96];
+            snprintf(where, sizeof where, "%s (%jd, %jd, %s)", current->path ? current->path : "",
+                     (intmax_t)off, (intmax_t)len, nm);
+            return korb_raise_errno(c, slots, err, NULL, where);
+        }
+    }
     return RESULT_OK(KORB_NIL);
 }
 
@@ -2590,7 +2618,9 @@ static RESULT korb_m_io_rewind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     (void)a;
     KORB_IO_NEED_OPEN(c, slots, self);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
-    if (rep) { (void)korb_io_seek_rep(rep, 0, SEEK_SET); rep->lineno = 0; }   /* #lineno restarts */
+    if (korb_io_seek_rep(rep, 0, SEEK_SET) < 0)
+        return korb_raise_errno(c, slots, errno, NULL, rep->path);
+    rep->lineno = 0;
     return RESULT_OK(LONG2FIX(0));
 }
 /* IO#each_char { |ch| } — yield each UTF-8 character (of the rest); no block → Enumerator. */
@@ -2860,6 +2890,12 @@ static RESULT korb_m_io_readable_p(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK((korb_io_rw(c, KORB_REF_GET(self)) & 1) ? KORB_TRUE : KORB_FALSE);
 }
 
+static RESULT korb_m_io_tied_writer_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    return RESULT_OK(rep && rep->popen_duplex && korb_io_rw(c, KORB_REF_GET(self)) == 3
+                     ? KORB_TRUE : KORB_FALSE);
+}
+
 /* A Ruby mode string ("r", "w+", "ab", …) → open(2) flags.  false = not a mode
  * string koruby understands. */
 static bool korb_io_mode_to_flags(const char *mode, int *out) {
@@ -2988,6 +3024,16 @@ static void korb_io_cur_fmode_str(CTX *c, const korb_value io, const int fd, cha
     korb_io_fmode_str(ms, korb_io_rw_by_fd(c, io, fd), out);
 }
 
+static RESULT korb_io_clear_writeconv(CTX *c, korb_value *slots, korb_ref self) {
+    static const char *const ivars[] = { "@__wconv", "@__wxconv", "@__wbom" };
+    for (size_t i = 0; i < sizeof ivars / sizeof ivars[0]; i++) {
+        const korb_value id = ID2SYM(korb_intern_lit(c->vm, ivars[i], (uint32_t)strlen(ivars[i])));
+        if (korb_ivar_get(c, KORB_REF_GET(self), id) != KORB_NIL)
+            CHECK(korb_ivar_set(c, slots, self, id, KORB_NIL));
+    }
+    return RESULT_OK(KORB_NIL);
+}
+
 /* IO#reopen(path, mode) / IO#reopen(io) — make this stream refer to another
  * file or descriptor, keeping the same IO object identity. */
 static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -3064,6 +3110,7 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
             close(nfd);
         }
         korb_io_drop_rbuf(rep);
+        CHECK(korb_io_clear_writeconv(c, slots + 1, self));
         rep->univ = korb_mode_univ(mode);
         korb_io_rep_set_path(rep, path);
         if (rep->fd > 2) (void)fcntl(rep->fd, F_SETFD, FD_CLOEXEC);   /* fd 0/1/2 must survive exec: `STDOUT.reopen path` then system() */
@@ -3129,6 +3176,7 @@ static RESULT korb_m_io_reopen(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (dup2(other->fd, rep->fd) < 0) return korb_raise_errno(c, slots, errno, "dup2", "");
     if (ooff >= 0 && (off_t)opend <= ooff) (void)lseek(rep->fd, ooff - (off_t)opend, SEEK_SET);
     korb_io_drop_rbuf(rep);
+    CHECK(korb_io_clear_writeconv(c, slots + 1, self));
     if (other->path != NULL) korb_io_rep_set_path(rep, other->path);   /* CRuby takes the other's path (a pipe has none: the name stays) */
     rep->sync = other->sync;                             /* CRuby copies the donor's mode, FMODE_SYNC included */
     if (rep->fd > 2) (void)fcntl(rep->fd, F_SETFD, FD_CLOEXEC);   /* non-STDIO only: fd 0/1/2 must survive exec */
@@ -4585,6 +4633,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__io_enc_reset", enc_reset, 0);
     IOM("__io_bom_encoding", set_enc_by_bom, 0);
     IOM("__io_writable?", writable_p, 0);   IOM("__io_readable?", readable_p, 0);
+    IOM("__io_tied_writer?", tied_writer_p, 0);
     IOM("reopen", reopen, -1);       IOM("pid", pid, 0);
     IOM("dup", dup, 0);              IOM("clone", clone, -1);
     IOM("__init_fd", init_fd, -1);

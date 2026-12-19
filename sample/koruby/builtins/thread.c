@@ -2380,6 +2380,12 @@ korb_m_io_s_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     ssize_t ready = 0;
     { RESULT r = korb_blop_poll_wait(c, slots, pf, total, buffered ? 0.0 : tmo, &ready);
       if (UNLIKELY(r.state != KORB_NORMAL)) { if (pf != pbuf) free(pf); return r; } }
+    for (nfds_t i = 0; i < total; i++) {
+        if (UNLIKELY(pf[i].revents & POLLNVAL)) {
+            if (pf != pbuf) free(pf);
+            return korb_raise_errno(c, slots, EBADF, NULL, NULL);
+        }
+    }
     for (uint32_t i = 0; buffered && i < cnt[0]; i++) {      /* no GC since the count above */
         const KorbIORep *const rep = korb_io_rep(c, korb_ary_ptr(VAL2ARY(KORB_SLICE_GET(a, 0)))[i]);
         if (rep && rep->rpos < rep->rlen && !(pf[i].revents & POLLIN)) { pf[i].revents |= POLLIN; ready++; }

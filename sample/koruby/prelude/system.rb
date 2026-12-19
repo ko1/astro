@@ -1420,7 +1420,13 @@ class ARGFClass
   def pos=(n); file.pos = n; end
   def seek(amount, whence = IO::SEEK_SET); file.seek(amount, whence); end
 
-  def binmode; @binmode = true; @current.binmode if @current && !@current.closed?; self; end
+  def binmode
+    @binmode = true
+    io = file
+    return io.binmode if io.equal?($stdin) && !io.is_a?(IO)
+    io.binmode if io && !io.closed?
+    self
+  end
   def binmode?; @binmode; end
 
   def set_encoding(*args); file.set_encoding(*args); self; end

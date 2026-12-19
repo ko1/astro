@@ -30,7 +30,7 @@ class Ractor
     private :__init_default
     def send(obj, move: false)
       raise ClosedError, "The port was already closed" if @q.closed?
-      @q << Ractor.__copy_arg(obj)
+      @q << Ractor.__copy_arg(obj, move: move)
       self
     end
     alias << send
@@ -54,13 +54,6 @@ class Ractor
 
   def self.new(*args, name: nil, &blk)
     raise ArgumentError, "must be called with a block" unless blk
-    unless @__warned                                  # once, even when $VERBOSE = nil silenced it (CRuby)
-      @__warned = true
-      if !$VERBOSE.nil? && Warning[:experimental]
-        loc = caller_locations(1, 1)&.first
-        Warning.warn("#{loc&.path}:#{loc&.lineno}: warning: Ractor API is experimental and may change in future versions of Ruby.\n", category: :experimental)
-      end
-    end
     raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.nil? || name.is_a?(String)
     case __proc_isolation(blk)                        # what CRuby's rb_proc_isolate refuses
     when :outer then raise IsolationError, "can not isolate a Proc because it accesses outer variables."
@@ -71,9 +64,9 @@ class Ractor
     r
   end
 
-  def self.__copy_arg(obj)
+  def self.__copy_arg(obj, move: false)
     return obj if shareable?(obj)
-    raise Error, "can not copy #{obj.class} object." unless __copyable?(obj, {}.compare_by_identity)
+    raise Error, "can not copy #{obj.class} object." unless __copyable?(obj, {}.compare_by_identity, move)
     __deep_copy(obj)
   end
 
@@ -107,15 +100,22 @@ class Ractor
     end
   end
 
-  # what CRuby's deep copy refuses: an unshareable Proc anywhere inside (it names the outermost object)
-  def self.__copyable?(obj, seen)
+  # A failed copy names the outermost object, even when a nested object is refused.
+  def self.__copyable?(obj, seen, move)
     case obj
     when nil, true, false, Integer, Float, Symbol, Module, Ractor, Ractor::Port then return true
     end
     return true if seen.key?(obj)
     seen[obj] = true
+    if obj.is_a?(IO)
+      if move
+        raise Error, "can not move an IO tied to a writer IO" if obj.__send__(:__io_tied_writer?)
+      elsif !obj.respond_to?(:marshal_dump, true) && !obj.respond_to?(:_dump, true)
+        return false
+      end
+    end
     return false if obj.is_a?(Proc) && !shareable?(obj)
-    __refs(obj).all? { |o| __copyable?(o, seen) }
+    __refs(obj).all? { |o| __copyable?(o, seen, move) }
   end
 
   def self.main

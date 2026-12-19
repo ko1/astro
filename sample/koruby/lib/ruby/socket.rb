@@ -222,12 +222,10 @@ class BasicSocket < IO
   end
 
   def close_read
-    raise IOError, "closed stream" if closed?
-    super
+    __sock_close_half(false)
   end
   def close_write
-    raise IOError, "closed stream" if closed?
-    super
+    __sock_close_half(true)
   end
 
   # recvfrom → [data, sender_address].  The blocking form parks and retries;

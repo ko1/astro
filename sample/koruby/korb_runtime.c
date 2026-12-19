@@ -25569,7 +25569,7 @@ korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const c
                 char nm[192];
                 const bool sing = VAL2CLASS(korb_dispatch_class(c, slots[0]))->is_singleton;
                 if (sing) korb_desc_inspect(c, slots[0], nm, sizeof nm);
-                else korb_class_qname_into(c, korb_class_obj_of(c, slots[0]), nm, sizeof nm);
+                else korb_class_desc_into(c, korb_class_obj_of(c, slots[0]), nm, sizeof nm);
                 c->vm->warn_category = "deprecated";
                 CHECK(korb_warn_caller_r(c, slots + 1, link, "%s%cwrite is outdated interface which accepts just one argument", nm, sing ? '.' : '#'));
             }

@@ -749,6 +749,21 @@ static RESULT korb_m_sock_shutdown(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(LONG2FIX(0));
 }
 
+static RESULT korb_m_sock_close_half(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_NEED_OPEN(c, slots, self);
+    const bool writing = KORB_TRUTHY(KORB_SLICE_GET(a, 0));
+    const int rw = korb_io_rw(c, KORB_REF_GET(self));
+    if (writing) {
+        if (!(rw & 1)) return korb_m_io_close(c, slots, self, a);
+        CHECK(korb_m_io_flush(c, slots, self, a));
+    }
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    (void)shutdown(rep->fd, writing ? SHUT_WR : SHUT_RD);
+    if (!writing && !(rw & 2)) return korb_m_io_close(c, slots, self, a);
+    CHECK(korb_ivar_set(c, slots, self, ID2SYM(korb_io_mode_mid(c)), LONG2FIX(rw & (writing ? 1 : 2))));
+    return RESULT_OK(KORB_NIL);
+}
+
 /* __sock_recv(fd, maxlen, flags) → String ("" at EOF) */
 static RESULT korb_m_sock_recv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
@@ -1868,6 +1883,7 @@ void korb_init_socket(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__sock_setopt",      korb_m_sock_setopt,       4);
     korb_class_def_cfn(c, obj, "__sock_getopt",      korb_m_sock_getopt,       3);
     korb_class_def_cfn(c, obj, "__sock_shutdown",    korb_m_sock_shutdown,    -1);
+    korb_class_def_cfn(c, obj, "__sock_close_half",  korb_m_sock_close_half,   1);
     korb_class_def_cfn(c, obj, "__sock_recv",        korb_m_sock_recv,        -1);
     korb_class_def_cfn(c, obj, "__sock_send",        korb_m_sock_send,        -1);
     korb_class_def_cfn(c, obj, "__sock_pair",        korb_m_sock_pair,        -1);
