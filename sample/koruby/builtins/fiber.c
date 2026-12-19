@@ -922,10 +922,31 @@ korb_m_fiber_alive(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     return RESULT_OK(VAL2FIBER(KORB_REF_GET(self))->rep->fstate != 3 ? KORB_TRUE : KORB_FALSE);
 }
 
+static RESULT
+korb_m_fiber_s_set_scheduler(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    static const char *const required[] = { "block", "unblock", "kernel_sleep", "io_wait", "fiber_interrupt" };
+    slots[0] = KORB_SLICE_GET(a, 0);
+    if (slots[0] != KORB_NIL) {
+        const uint32_t respond_to = korb_intern_lit(c->vm, "respond_to?", 11);
+        for (size_t i = 0; i < sizeof required / sizeof required[0]; i++) {
+            const char *const name = required[i];
+            slots[1] = slots[0];
+            slots[2] = ID2SYM(korb_intern(c->vm, name, (uint32_t)strlen(name)));
+            const korb_value responds = UNWRAP(korb_send(c, slots + 3, respond_to, 0, 1));
+            if (!KORB_TRUTHY(responds))
+                return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "Scheduler must implement #%s", name);
+        }
+    }
+    slots[1] = slots[0];
+    slots[0] = KORB_REF_GET(self);
+    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__set_scheduler", 15), 0, 1);
+}
+
 /* Fiber#inspect / #to_s — "#<Fiber:0xADDR file:line (status)>" (CRuby's shape).
  * The location is the block's, which is what CRuby shows. */
 static RESULT
-korb_m_fiber_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+korb_m_fiber_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
 {
     (void)a;
     const korb_value fv = KORB_REF_GET(self);

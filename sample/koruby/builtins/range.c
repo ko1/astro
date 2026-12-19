@@ -2275,6 +2275,19 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
         /* a Bignum step over String/Symbol goes through #+ too (CRuby: TypeError / NoMethodError) */
         if (block != NULL && bg != KORB_NIL && !all_num && !(FIXNUM_P(sv) && (KORB_STRING_P(bg) || SYMBOL_P(bg)))) {   /* #succ stepping is String/Symbol only */
             const bool excl = rng->exclude_end;       /* value copy — safe across GC */
+            if (rng->rend == KORB_NIL && KORB_FLOAT_P(sv)) {
+                const double unit = korb_float_val(sv);
+                double beg;
+                if (korb_num2dbl_conv(bg, &beg)) {
+                    const double end = unit < 0 ? -INFINITY : INFINITY;
+                    const korb_sword_t count = korb_float_step_n(beg, end, unit, excl);
+                    for (korb_sword_t i = 0; i < count; i++) {
+                        slots[0] = UNWRAP(korb_float_new(c, slots + 1, korb_float_step_at(beg, end, unit, i, false)));
+                        CHECK(korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, captured_self));
+                    }
+                    return RESULT_OK(KORB_REF_GET(self));
+                }
+            }
             const uint32_t mid_plus = korb_intern_lit(c->vm, "+", 1);
             slots[0] = bg;                            /* v    — all rooted (moving GC): the range,   */
             slots[1] = sv;                            /* step   its end, v, step, next may all move   */

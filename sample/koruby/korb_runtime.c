@@ -21030,8 +21030,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_FIBER, "transfer", korb_m_fiber_transfer, -1);
     korb_def_cmethod(c, KORB_C_FIBER, "kill", korb_m_fiber_kill, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "alive?", korb_m_fiber_alive, 0);
-    korb_def_cmethod(c, KORB_C_FIBER, "inspect", korb_m_fiber_inspect, 0);
-    korb_def_cmethod(c, KORB_C_FIBER, "to_s", korb_m_fiber_inspect, 0);
+    korb_def_cmethod(c, KORB_C_FIBER, "to_s", korb_m_fiber_to_s, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage", korb_m_fiber_storage, 0);
     korb_def_cmethod(c, KORB_C_FIBER, "storage=", korb_m_fiber_storage_set, 1);
     korb_def_cmethod_blk(c, KORB_C_FIBER, "initialize", korb_m_fiber_initialize, -1);
@@ -21045,6 +21044,7 @@ korb_register_core_methods(CTX *c)
         korb_def_classfunc(c, c->slots, fib, "[]",        korb_m_fiber_s_aref,        1);
         korb_def_classfunc(c, c->slots, fib, "[]=",       korb_m_fiber_s_aset,        2);
         korb_def_classfunc(c, c->slots, fib, "blocking?", korb_m_fiber_s_blocking_p,  0);
+        korb_def_classfunc(c, c->slots, fib, "set_scheduler", korb_m_fiber_s_set_scheduler, 1);
         #undef fib
     }
     korb_def_cmethod(c, KORB_C_FIBER, "blocking?", korb_m_fiber_blocking_p, 0);

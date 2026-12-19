@@ -76,8 +76,11 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
         }
         return RESULT_OK(KORB_REF_GET(dst));
     }
-    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
-        return korb_aseq_generic(c, slots, self, KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv) ? "__generic_to_a" : "__u_to_a", 0, KORB_NIL);   /* no Float: CRuby's arith_seq_each runs the operands' own operators (Complex#div is missing) */
+    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv))) {
+        /* arith_seq_each skips ruby_float_step for a Complex step. */
+        const bool float_step = !KORB_COMPLEX_P(stepv) && (KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv));
+        return korb_aseq_generic(c, slots, self, float_step ? "__generic_to_a" : "__u_to_a", 0, KORB_NIL);
+    }
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
@@ -307,6 +310,8 @@ static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (UNLIKELY(l0 == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless arithmetic sequence");
         if ((KORB_INTEGER_P(b0) || KORB_FLOAT_P(b0) || KORB_RATIONAL_P(b0)) && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0) || KORB_RATIONAL_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0) || KORB_RATIONAL_P(s0)) && s0 != LONG2FIX(0))   /* CRuby has one generic closed form */
             return korb_aseq_generic(c, slots, self, "__int_last", KORB_SLICE_LEN(a) >= 1 ? 1 : 0, KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL);
+        if (KORB_COMPLEX_P(b0) || KORB_COMPLEX_P(l0) || KORB_COMPLEX_P(s0))
+            return korb_aseq_generic(c, slots, self, "__u_last", KORB_SLICE_LEN(a), KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_NIL);
     }
     slots[0] = UNWRAP(korb_aseq_to_array(c, slots, self));
     if (KORB_SLICE_LEN(a) >= 1) {                      /* last(n): an Array, as Array#last(n) */
