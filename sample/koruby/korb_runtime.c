@@ -2121,25 +2121,33 @@ korb_num_arith(CTX *c, korb_value *slots, korb_value l, korb_value rhs, int op, 
     return korb_float_new(c, slots, r);
 }
 
-/* CRuby appends a method's REQUIRED keywords to a positional arity error:
- * "(given 2, expected 1; required keyword: k)".  Writes "" when there are none. */
-static void
-korb_req_kw_suffix(const struct korb_vm *const vm, const struct korb_kw_info *const kw,
-                   char *const buf, const size_t n)
+/* CRuby appends required keyword names to a positional arity error. */
+static char *
+korb_req_kw_suffix(const struct korb_vm *const vm, const struct korb_kw_info *const kw)
 {
-    buf[0] = '\0';
-    if (kw == NULL) return;
+    if (kw == NULL) return NULL;
     uint32_t cnt = 0;
     for (uint32_t j = 0; j < kw->count; j++) if (kw->entries[j].deflt == NULL) cnt++;
-    if (cnt == 0) return;
-    int off = snprintf(buf, n, "; required keyword%s:", cnt > 1 ? "s" : "");
-    bool first = true;
-    for (uint32_t j = 0; j < kw->count && off > 0 && (size_t)off < n; j++) {
+    if (cnt == 0) return NULL;
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *const stream = open_memstream(&buf, &len);
+    if (!stream) abort();
+    fprintf(stream, "; required keyword%s:", cnt > 1 ? "s" : "");
+    for (uint32_t j = 0; j < kw->count; j++) {
         if (kw->entries[j].deflt != NULL) continue;
-        off += snprintf(buf + off, n - (size_t)off, "%s %s", first ? "" : ",",
-                        korb_sym_name(vm, kw->entries[j].mid));
-        first = false;
+        fprintf(stream, " %s%s", korb_sym_name(vm, kw->entries[j].mid), --cnt ? "," : "");
     }
+    if (fclose(stream) != 0) abort();
+    return buf;
+}
+
+static void
+korb_format_expected_arity(char *buf, size_t size, bool rest, uint32_t min, uint32_t max)
+{
+    if (rest) snprintf(buf, size, "%u+", min);
+    else if (min == max) snprintf(buf, size, "%u", min);
+    else snprintf(buf, size, "%u..%u", min, max);
 }
 
 /* Keywords past the 64-bit `present` mask (j >= 64; only count > 64 methods/blocks): their "given" bits live in
@@ -2165,28 +2173,35 @@ korb_kw_hi_from_syms(const struct korb_kw_info *const kw, const uint32_t *const 
             if (kw_syms[p] == kw->entries[j].mid) { hi[(j - 64) >> 6] |= 1ull << ((j - 64) & 63); break; }
 }
 
+static RESULT
+korb_raise_kw_list(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
+                   const char *kind, uint32_t count, char *list)
+{
+    const char *const plural = count > 1 ? "s" : "";
+    const RESULT r = m != NULL
+        ? korb_raise_arity(c, slots, m, mid, line, "%s keyword%s: %s", kind, plural, list)
+        : korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s keyword%s: %s", kind, plural, list);
+    free(list);
+    return r;
+}
+
 /* CRuby names every unbound required keyword at once: "missing keywords: :a, :b". */
 static RESULT
 korb_raise_missing_kw(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
                       uint32_t line, const struct korb_kw_info *kw, uint64_t present, const uint64_t *const hi)
 {
-    char buf[512];
+    char *list = NULL;
+    size_t len = 0;
+    FILE *const stream = open_memstream(&list, &len);
+    if (!stream) abort();
     uint32_t n = 0;
     for (uint32_t j = 0; j < kw->count; j++) {
         if ((j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) || kw->entries[j].deflt) continue;
-        n++;
+        if (n++) fputs(", ", stream);
+        korb_fprint_inspect(c, stream, ID2SYM(kw->entries[j].mid));
     }
-    int off = snprintf(buf, sizeof buf, "missing keyword%s:", n > 1 ? "s" : "");
-    bool first = true;
-    for (uint32_t j = 0; j < kw->count && off > 0 && (size_t)off < sizeof buf; j++) {
-        if ((j < 64 ? (present & (1ull << j)) != 0 : KORB_KW_HI_GET(hi, j)) || kw->entries[j].deflt) continue;
-        off += snprintf(buf + off, sizeof buf - (size_t)off, "%s :%s", first ? "" : ",",
-                        korb_sym_name(c->vm, kw->entries[j].mid));
-        first = false;
-    }
-    /* Named like any other binding error: the callee's `def` is the top frame. */
-    return m != NULL ? korb_raise_arity(c, slots, m, mid, line, "%s", buf)
-                     : korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", buf);
+    if (fclose(stream) != 0) abort();
+    return korb_raise_kw_list(c, slots, m, mid, line, "missing", n, list);
 }
 
 /* count <= 64 (no hi bits): a 7-argument call, so the hot callers reserve no more outgoing-argument space than before hi existed */
@@ -2197,34 +2212,26 @@ korb_raise_missing_kw_lo(CTX *c, korb_value *slots, const struct korb_method *m,
     return korb_raise_missing_kw(c, slots, m, mid, line, kw, present, NULL);
 }
 
-/* Undeclared keys of a kwargs Hash bound to params without **rest; CRuby names
- * them all at once: "unknown keywords: :a, :b".  Writes the list into buf and
- * returns how many there are (0 = none). */
-static uint32_t
-korb_unknown_kw_list(CTX *c, const KorbHash *kh, const struct korb_kw_info *kw, char *buf, size_t bsz)
+static __attribute__((noinline, cold)) RESULT
+korb_raise_unknown_kw_hash(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid,
+                           uint32_t line, const KorbHash *kh, const struct korb_kw_info *kw, uint32_t first)
 {
-    int off = 0; uint32_t n = 0;
-    buf[0] = '\0';
-    for (uint32_t i = 0; i < kh->len; i++) {
+    char *list = NULL;
+    size_t len = 0;
+    FILE *const stream = open_memstream(&list, &len);
+    if (!stream) abort();
+    uint32_t n = 0;
+    for (uint32_t i = first; i < kh->len; i++) {
         const korb_value key = korb_hash_pairs(kh)[2 * i];
         bool declared = false;
         for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
         if (declared) continue;
-        if (off < (int)bsz - 1) {
-            const char *const sep = n ? ", " : "";
-            if (SYMBOL_P(key))
-                off += snprintf(buf + off, bsz - off, "%s%s", sep, KORB_INSPECT_TMP(c, key));
-            else if (KORB_STRING_P(key))                    /* a String key is reported quoted (CRuby) */
-                off += snprintf(buf + off, bsz - off, "%s\"%.*s\"", sep,
-                                (int)VAL2STR(key)->len, korb_str_ptr(VAL2STR(key)));
-            else if (FIXNUM_P(key))
-                off += snprintf(buf + off, bsz - off, "%s%lld", sep, (long long)FIX2LONG(key));
-            else
-                off += snprintf(buf + off, bsz - off, "%s%s", sep, korb_coerce_name(c, key));
-        }
-        n++;
+        if (n++) fputs(", ", stream);
+        if (SYMBOL_P(key) || KORB_STRING_P(key) || FIXNUM_P(key)) korb_fprint_inspect(c, stream, key);
+        else fputs(korb_coerce_name(c, key), stream);
     }
-    return n;
+    if (fclose(stream) != 0) abort();
+    return korb_raise_kw_list(c, slots, m, mid, line, "unknown", n, list);
 }
 
 /* ---- string encoding negotiation ---------------------------------------- */
@@ -13993,8 +14000,10 @@ korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, si
     const korb_value sing = KORB_OBJECT_P(v) ? korb_own_singleton_class(c->vm, v) : KORB_NIL;
     if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
         const korb_value cls = korb_obj_real_klass(v);
-        if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym) {
-            char nm[192]; korb_class_qname_into(c, cls, nm, sizeof nm);
+        if (KORB_CLASS_P(cls)) {
+            char nm[192];
+            if (VAL2CLASS(cls)->temp_name_sym) korb_class_qname_into(c, cls, nm, sizeof nm);
+            else korb_class_desc_into(c, cls, nm, sizeof nm);
             snprintf(buf, sz, "#<%s:0x%016zx>", nm, korb_inspect_addr(c, v));
             return buf;
         }
@@ -16898,12 +16907,10 @@ RESULT
 korb_raise_arity(CTX *c, korb_value *const slots, const struct korb_method *const m,
                  const uint32_t mid, const uint32_t line, const char *const fmt, ...)
 {
-    char buf[192];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    const RESULT r = korb_vraise(c, slots, KORB_E_ARGUMENT, line, KORB_NIL, fmt, ap);
     va_end(ap);
-    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", buf);
     if (LIKELY(KORB_EXC_P(r.value))) {
         /* The callee's frame never ran, but CRuby still blames it: the top of the
          * backtrace is the `def` line, not the call site (the line korb_raise
@@ -18147,16 +18154,14 @@ static __attribute__((noinline, cold, format(printf, 7, 8))) RESULT
 korb_block_arity_raise(CTX *const c, NODE *const block, korb_value *const bf, const korb_value prev,
                        const korb_value *const cb, const uint32_t blocals, const char *const fmt, ...)
 {
-    char buf[160];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
     bf[-3] = (korb_value)(uintptr_t)block | KORB_FID_BLOCK;
     bf[-1] = prev;
     bf[-2] = korb_block_flink(c, block, prev, bf - 2, cb);
     for (uint32_t i = 0; i < blocals; i++) bf[1 + i] = KORB_NIL;    /* the cursor sits above them: no stale cells */
-    const RESULT r = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "%s", buf);
+    va_list ap;
+    va_start(ap, fmt);
+    const RESULT r = korb_vraise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, KORB_NIL, fmt, ap);
+    va_end(ap);
     if (LIKELY(KORB_EXC_P(r.value))) {
         uint32_t fsym, dline;
         if (korb_get_srcloc(c->vm, block, &fsym, &dline)) VAL2EXC(r.value)->line = dline;
@@ -18615,12 +18620,9 @@ korb_kw_bind_wide_block(CTX *const c, NODE *const block, korb_value *const bf, c
         }
     }
     if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
-        char ukb[512];
-        const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
-        if (UNLIKELY(ukn != 0)) {
-            const RESULT kr = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+        const RESULT kr = korb_check_unknown_kw(c, bf + 1 + blocals, NULL, 0, 0, kwhash, kw);
+        if (UNLIKELY(kr.state != KORB_NORMAL))
             return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);
-        }
     }
     korb_kw_static_fill(kw, bf + 1, present, hi);   /* CRuby: the literal defaults are visible to the others' defaults */
     for (uint32_t j = 0; j < kw->count; j++) {      /* pass 2: defaults */
@@ -18721,11 +18723,14 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
         const uint32_t lo = variable ? korb_entry_req_cnt(block) + npost : pc;   /* required front + required post */
         if (UNLIKELY(argc < lo || (!has_rest && argc > pc))) {
             const korb_value prev = fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env;
-            char rk[256];
-            korb_req_kw_suffix(c->vm, kw, rk, sizeof rk);
-            if (has_rest)   return korb_block_arity_raise(c, block, bf, prev, cb, blocals, "wrong number of arguments (given %u, expected %u+%s)", argc, lo, rk);
-            if (lo == pc)   return korb_block_arity_raise(c, block, bf, prev, cb, blocals, "wrong number of arguments (given %u, expected %u%s)", argc, pc, rk);
-            return korb_block_arity_raise(c, block, bf, prev, cb, blocals, "wrong number of arguments (given %u, expected %u..%u%s)", argc, lo, pc, rk);
+            char exp[32];
+            korb_format_expected_arity(exp, sizeof exp, has_rest, lo, pc);
+            char *const rk = korb_req_kw_suffix(c->vm, kw);
+            const RESULT r = korb_block_arity_raise(c, block, bf, prev, cb, blocals,
+                                                   "wrong number of arguments (given %u, expected %s%s)",
+                                                   argc, exp, rk ? rk : "");
+            free(rk);
+            return r;
         }
     }
     /* A block that takes more than one positional param auto-splats a single
@@ -18968,12 +18973,9 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             }
         }
         if (kw->kwrest_slot == -1 && kwhash != KORB_NIL) {
-            char ukb[512];
-            const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
-            if (UNLIKELY(ukn != 0)) {
-                const RESULT kr = korb_raise(c, bf + 1 + blocals, KORB_E_ARGUMENT, 0, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+            const RESULT kr = korb_check_unknown_kw(c, bf + 1 + blocals, NULL, 0, 0, kwhash, kw);
+            if (UNLIKELY(kr.state != KORB_NORMAL))
                 return korb_block_unrun_frame(c, block, bf, bf[-1], cb, kr);   /* the header's EP: the GC kept it current */
-            }
         }
         for (uint32_t j = 0; j < kw->count; j++) {      /* pass 2: defaults */
             if (present & (1ull << j)) continue;

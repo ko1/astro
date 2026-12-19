@@ -4694,12 +4694,13 @@ korb_dm_call_check(CTX *const c, korb_value *const slots, const NODE *const iseq
     const bool variable = (iseq->u.node_entry.opt_defaults != NULL) || has_rest;
     const uint32_t req = variable ? iseq->u.node_entry.req_cnt + iseq->u.node_entry.post_cnt : pc;   /* posts are required too */
     if (UNLIKELY(npos < req || (!has_rest && npos > pc))) {
-        char exp[32], rk[256];
-        if (has_rest)       snprintf(exp, sizeof exp, "%u+", req);
-        else if (req == pc) snprintf(exp, sizeof exp, "%u", req);
-        else                snprintf(exp, sizeof exp, "%u..%u", req, pc);
-        korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)iseq->u.node_entry.kw_info, rk, sizeof rk);
-        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected %s%s)", npos, exp, rk);
+        char exp[32];
+        korb_format_expected_arity(exp, sizeof exp, has_rest, req, pc);
+        char *const rk = korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)iseq->u.node_entry.kw_info);
+        const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, line,
+                                   "wrong number of arguments (given %u, expected %s%s)", npos, exp, rk ? rk : "");
+        free(rk);
+        return r;
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -4710,16 +4711,13 @@ static __attribute__((noinline, cold)) RESULT
 korb_raise_arity_count(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
                        const struct korb_kw_info *kw, uint32_t pos_argc, uint32_t min_pos, uint32_t max_pos)
 {
-    char rk[256];
-    korb_req_kw_suffix(c->vm, kw, rk, sizeof rk);
-    if (m->rest_slot >= 0)
-        return korb_raise_arity(c, slots, m, mid, line,
-                                "wrong number of arguments (given %u, expected %u+%s)", pos_argc, min_pos, rk);
-    if (min_pos == max_pos)
-        return korb_raise_arity(c, slots, m, mid, line,
-                                "wrong number of arguments (given %u, expected %u%s)", pos_argc, max_pos, rk);
-    return korb_raise_arity(c, slots, m, mid, line,
-                            "wrong number of arguments (given %u, expected %u..%u%s)", pos_argc, min_pos, max_pos, rk);
+    char exp[32];
+    korb_format_expected_arity(exp, sizeof exp, m->rest_slot >= 0, min_pos, max_pos);
+    char *const rk = korb_req_kw_suffix(c->vm, kw);
+    const RESULT r = korb_raise_arity(c, slots, m, mid, line,
+                                     "wrong number of arguments (given %u, expected %s%s)", pos_argc, exp, rk ? rk : "");
+    free(rk);
+    return r;
 }
 
 
@@ -4727,10 +4725,14 @@ static __attribute__((noinline)) RESULT
 korb_check_unknown_kw(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
                       korb_value kwhash, const struct korb_kw_info *kw)
 {
-    char ukb[512];
-    const uint32_t ukn = korb_unknown_kw_list(c, VAL2HASH(kwhash), kw, ukb, sizeof ukb);
-    if (UNLIKELY(ukn != 0))
-        return korb_raise_arity(c, slots, m, mid, line, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+    const KorbHash *const kh = VAL2HASH(kwhash);
+    for (uint32_t i = 0; i < kh->len; i++) {
+        const korb_value key = korb_hash_pairs(kh)[2 * i];
+        bool declared = false;
+        for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
+        if (UNLIKELY(!declared))
+            return korb_raise_unknown_kw_hash(c, slots, m, mid, line, kh, kw, i);
+    }
     return RESULT_OK(KORB_NIL);
 }
 
@@ -4739,16 +4741,20 @@ static __attribute__((noinline, cold)) RESULT
 korb_raise_unknown_kw_syms(CTX *c, korb_value *slots, const struct korb_method *m, uint32_t mid, uint32_t line,
                            const struct korb_kw_info *kw, const uint32_t *kw_syms, uint32_t kw_argc)
 {
-    char ukb[512]; int uko = 0; uint32_t ukn = 0;
+    char *list = NULL;
+    size_t len = 0;
+    FILE *const stream = open_memstream(&list, &len);
+    if (!stream) abort();
+    uint32_t ukn = 0;
     for (uint32_t p = 0; p < kw_argc; p++) {
         bool declared = false;
         for (uint32_t j = 0; j < kw->count; j++) if (kw_syms[p] == kw->entries[j].mid) { declared = true; break; }
         if (declared) continue;
-        if (uko < (int)sizeof ukb - 1)
-            uko += snprintf(ukb + uko, sizeof ukb - uko, "%s%s", ukn ? ", " : "", KORB_INSPECT_TMP(c, ID2SYM(kw_syms[p])));
-        ukn++;
+        if (ukn++) fputs(", ", stream);
+        korb_fprint_inspect(c, stream, ID2SYM(kw_syms[p]));
     }
-    return korb_raise_arity(c, slots, m, mid, line, "unknown keyword%s: %s", ukn > 1 ? "s" : "", ukb);
+    if (fclose(stream) != 0) abort();
+    return korb_raise_kw_list(c, slots, m, mid, line, "unknown", ukn, list);
 }
 
 /* ====================================================================================================

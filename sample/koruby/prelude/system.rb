@@ -3403,7 +3403,13 @@ end
 # lib/random/formatter.rb reopens it and adds hex / alphanumeric / uuid.
 class Random
   module Formatter
-    def random_number(n = 0) = __fmt_rand(n, false)
+    def random_number(n = 0)
+      if Random === self || (Class === self && self <= Random)
+        n = Random.__rn_conv(n)
+        return Random.__rn_default?(n) ? rand : rand(n)
+      end
+      __fmt_rand(n, false)
+    end
     def rand(n = 0) = __fmt_rand(n, true)
 
     # CRuby random_real + int_pair_to_real_exclusive: two LE uint32 words a, b -> (a>>5, b>>6) as 26 + 27 bits
@@ -3505,9 +3511,6 @@ class Random
     private :state, :left
     def srand(*args) = Kernel.srand(*args)
     # seed / bytes / new_seed are C (the default generator; new_seed is fresh OS entropy)
-    # Like #rand, except that 0 (and a 0.0 max) means "no bound" rather than
-    # "the whole Float range is out" — Random::Formatter's entry point.
-    def random_number(n = 0) = (n = Random.__rn_conv(n); Random.__rn_default?(n) ? rand : rand(n))   # an unusable bound gives a Float (CRuby)
   end
 
   # an object with to_int (that gives an Integer) is that Integer; a Range of non-numbers is invalid (CRuby rand_range)
@@ -3535,8 +3538,6 @@ class Random
     else raise ArgumentError, "invalid argument - #{n}"
     end
   end
-
-  def random_number(n = 0) = (n = Random.__rn_conv(n); Random.__rn_default?(n) ? rand : rand(n))
 
   # the state blob is the copy's own: a shallow ivar copy would make both draw from one generator
   def initialize_copy(orig)
