@@ -1303,8 +1303,14 @@ class ARGFClass
   end
   private :__next_file
 
-  # what Kernel#gets reads: ARGF once it reads files, else $stdin (whatever it is now)
-  def __kernel_io = (@argv.empty? && (@input.current.nil? || @input.name == "-")) ? $stdin : self
+  # An explicit "-" must reach ARGF#gets so EOF advances the selection.
+  def __kernel_io
+    if @argv.empty? && (@input.current.nil? || (@input.name == "-" && @input.selection != :current))
+      $stdin
+    else
+      self
+    end
+  end
   private :__kernel_io
 
   # the -i suffix in effect: the global ARGF follows $-i
@@ -1435,13 +1441,12 @@ class ARGFClass
     result
   end
 
-  private def __tell(method)
+  def pos
     raise ArgumentError, "no stream to tell" unless __next_file
     io = @input.current
-    __generic_input? ? io.public_send(method) : IO.instance_method(:tell).bind_call(io)
+    __generic_input? ? io.public_send(__callee__) : IO.instance_method(:tell).bind_call(io)
   end
-  def pos = __tell(:pos)
-  def tell = __tell(:tell)
+  alias_method :tell, :pos
 
   def pos=(n)
     raise ArgumentError, "no stream to set position" unless __next_file
