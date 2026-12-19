@@ -718,6 +718,8 @@ class IO
             buffered = IO.instance_method(:__copy_buffered).bind_call(src_io)
             buffered = [buffered, copy_length].min if copy_length
             if buffered > 0
+              # Unread the destination before draining the source's buffer.
+              IO.instance_method(:__copy_flush).bind_call(dst_io, true)
               data = src_io.readpartial(buffered, "".b)
               dst_io.write(data)
               copied = data.bytesize

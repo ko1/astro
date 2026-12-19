@@ -31,7 +31,7 @@ typedef struct KorbIORep {
     uint8_t  univ;                   /* universal newline on read ("rt", newline: :universal): text readers see \r\n / \r as \n */
     uint8_t  nl_skip;                /* univ: the last converted chunk ended in a \r, so a leading \n is dropped */
     uint8_t  line_rd;                /* the last read was by line: its read-ahead is what CRuby keeps buffered */
-    uint8_t  noseek;                 /* lseek gave ESPIPE: a write keeps the read-ahead (CRuby FMODE_DUPLEX) */
+    uint8_t  noseek;                 /* duplex stream or lseek gave ESPIPE */
     int8_t   wnl;                    /* memo of the write decorator (korb_io_write_newline); -1 = not read yet */
     int      slow_fd1;               /* fd + 1 that `slow` was worked out for; 0 = not yet */
     int32_t  lineno;                 /* IO#lineno: lines handed out by #gets (a C int in CRuby: may be set negative) */
@@ -403,20 +403,31 @@ static bool korb_io_wbuf_grow(KorbIORep *const rep, uint32_t need) {
     return true;
 }
 
+static inline bool korb_io_tty_p(KorbIORep *rep);
+static void korb_io_unconvert_rest(KorbIORep *const rep);
+/* Write where the reader is, using raw byte offsets. */
+static inline void korb_io_unread(KorbIORep *const rep, const bool discard_rbuf) {
+    if (UNLIKELY(rep->rpos < rep->rlen) && !rep->noseek && rep->fd >= 0 && (!rep->univ || (korb_io_unconvert_rest(rep), rep->cvt == 0))) {
+        if (lseek(rep->fd, -(off_t)(rep->rlen - rep->rpos), SEEK_CUR) < 0) {
+            if (errno == ESPIPE) {
+                rep->noseek = 1;
+                if (discard_rbuf && (rep->popen_duplex || korb_io_tty_p(rep))) return;
+            }
+            if (!discard_rbuf) return;
+        }
+        rep->rpos = rep->rlen = rep->cvt = 0;
+    }
+}
+
 /* Buffer n bytes for output.
  *
  * `p` typically points into a String, so it must not be read across a park: a
  * GC there would move it.  For a stream that can park we therefore take the
  * whole run into the rep's buffer first and only then drain, so every park
  * happens with no borrowed pointer live. */
-static inline bool korb_io_tty_p(KorbIORep *rep);
-static void korb_io_unconvert_rest(KorbIORep *const rep);
 static bool korb_io_wr_p(CTX *c, korb_value *slots, KorbIORep *const rep, const char *p, size_t n, RESULT *perr) {
     if (UNLIKELY(!korb_io_open_p(rep))) return false;
-    if (UNLIKELY(rep->rpos < rep->rlen) && !rep->noseek && rep->fd >= 0 && (!rep->univ || (korb_io_unconvert_rest(rep), rep->cvt == 0))) {   /* io_unread: write where the reader is (a text stream gets its raw bytes back first) */
-        if (lseek(rep->fd, -(off_t)(rep->rlen - rep->rpos), SEEK_CUR) >= 0) rep->rpos = rep->rlen = rep->cvt = 0;
-        else if (errno == ESPIPE) rep->noseek = 1;
-    }
+    korb_io_unread(rep, false);
     const bool parks = rep->nonblk && c != NULL;
     if (rep->fd == KORB_IO_FD_MEM || parks) {            /* capture, or copy-then-drain */
         if (rep->wlen + n > rep->wcapa) {
@@ -2337,11 +2348,14 @@ static RESULT korb_m_io_flush(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_REF_GET(self));
 }
 
+/* IO#__copy_flush(unread_only = false) */
 static RESULT korb_m_io_copy_flush(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_IO_NEED_OPEN(c, slots, self);
     KORB_IO_NEED_WRITE(c, slots, self);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    korb_io_unread(rep, true);
     RESULT err = RESULT_OK(KORB_NIL);
+    if (KORB_SLICE_LEN(a) && KORB_TRUTHY(KORB_SLICE_GET(a, 0))) return err;
     if (korb_io_flush_rep_p(c, slots, rep, &err)) return err;
     if (err.state != KORB_NORMAL) return err;
     return korb_raise(c, slots, KORB_E_IOERROR, 0, "flush failed");
@@ -3314,6 +3328,7 @@ static RESULT korb_m_io_dup(CTX *c, korb_value *slots, korb_ref self, korb_slice
     const uint8_t univ = rep->univ;
     slots[0] = UNWRAP(korb_io_make(c, slots, korb_class_obj_of(c, KORB_REF_GET(self)), fd, rw));
     korb_io_rep(c, slots[0])->univ = univ;
+    korb_io_rep(c, slots[0])->noseek = korb_io_rep(c, KORB_REF_GET(self))->noseek;
     korb_io_rep(c, slots[0])->popen_duplex = korb_io_rep(c, KORB_REF_GET(self))->popen_duplex;   /* re-read: the make may move reps */
     {   /* the user's ivars too (an IO is a plain object with shapes); its own fp / mode ivars stay the copy's */
         const bool obj = KORB_OBJECT_P(KORB_REF_GET(self));
@@ -3594,6 +3609,7 @@ static RESULT korb_m_io_init_fd(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode");
     if (fcntl(fd, F_GETFD) < 0) return korb_raise_errno(c, slots, errno, "", "");
     const uint32_t idx = korb_io_register(c->vm, fd, false);
+    c->vm->io_reps[idx]->noseek = 1; /* BasicSocket starts in FMODE_DUPLEX. */
     /* A socket is the case where blocking really costs: it can stay unreadable
        for as long as the peer likes.  Detect it from the descriptor rather than
        from the class, so IO.new(socket_fd) benefits too. */
@@ -4674,7 +4690,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__tty_echo_p", tty_echo_p, 0);  IOM("__tty_winsize", tty_winsize, -1);
     IOM("__tty_ttyname", tty_ttyname, 0);  IOM("__fionread", fionread, 0);
     IOM("flush", flush, 0);      IOM("eof?", eof_p, 0);     IOM("eof", eof_p, 0);
-    IOM("__copy_flush", copy_flush, 0);
+    IOM("__copy_flush", copy_flush, -1);
     IOM("__copy_buffered", copy_buffered, 0);
     IOM("__copy_write", copy_write, 1);
     IOM("sync", sync, 0);        IOM("sync=", sync_set, 1);
