@@ -41,6 +41,7 @@ class IO
   CLOSED_P__ = instance_method(:closed?)
   private_constant :CLOSED_P__
   private :__io_uninit?
+  private :__io_tied_writer?
 
   # CRuby: "#<File:/path>", "#<IO:fd 3>", "#<IO:<STDOUT>>", " (closed)" suffix.
   def inspect
@@ -284,6 +285,7 @@ class IO
     else
       __enc_pair(ext, int, Encoding.default_external, int_none ? nil : Encoding.default_internal)
     end
+    @__wconv = @__wxconv = @__wbom = nil
     self
   end
 
@@ -327,10 +329,11 @@ class IO
       end
       return out
     end
-    if (ac = Encoding::Converter.asciicompat_encoding(enc)) && ac.name.start_with?("stateless-")
-      # one econv per IO from the stateless twin: the shift state carries across writes, #close resets it
-      @__wconv ||= Encoding::Converter.__open(ac.name, enc.to_s, 0, Encoding::Converter.allocate)
-      s = @__ecopts ? str.encode(ac, **@__ecopts) : str.encode(ac)
+    if (ac = Encoding::Converter.asciicompat_encoding(enc))
+      # Keep shifts and partial input across writes so close can finish the conversion.
+      opts = @__ecopts || {}
+      @__wconv ||= Encoding::Converter.new(ac, en, **opts)
+      s = str.encode(ac, **opts)
       return @__wconv.convert(s) if @__wconv
     end
     @__ecopts ? str.encode(enc, **@__ecopts) : str.encode(enc)
@@ -830,6 +833,8 @@ class IO
     @__enc_done = true
     @__enc = Encoding::BINARY
     @__enc2 = nil
+    @__wconv = @__wxconv = @__wbom = nil
+    __io_enc_reset
     self
   end
 end
