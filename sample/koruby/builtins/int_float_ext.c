@@ -834,7 +834,9 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             if (UNLIKELY(VAL2CLASS(rk0)->alloc_plain == 3)) return korb_raise_noalloc(c, slots, rk0);
         }
         /* a C extension's T_DATA: a fresh one from the class's allocator (CRuby's rb_obj_alloc) */
-        slots[1] = UNWRAP(korb_obj_new(c, slots + 1, korb_obj_real_klass(v)));   /* a T_DATA's class allocator runs inside */
+        const korb_value copy_class = KORB_OBJ_MAIN_P(v) && hook_kw == NULL
+            ? korb_builtin_class_obj(c->vm, KORB_C_OBJECT) : rk0;
+        slots[1] = UNWRAP(korb_obj_new(c, slots + 1, copy_class));
         korb_ref dst = KORB_REF_AT(&slots[1]);
         const uint32_t sid0 = VAL2OBJ(KORB_REF_GET(self))->shape_id;   /* re-read self (obj_new GC'd; `v` is stale) */
         const uint32_t nv = c->vm->shapes[sid0].ivar_count;
