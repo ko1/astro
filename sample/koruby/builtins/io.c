@@ -4071,8 +4071,6 @@ static RESULT korb_m_io_pwrite(CTX *c, korb_value *slots, korb_ref self, korb_sl
     KorbIORep *rep = korb_io_rep(c, KORB_REF_GET(self));
     if (UNLIKELY(!korb_io_open_p(rep))) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     KORB_IO_NEED_WRITE(c, slots, self);
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 2))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", KORB_SLICE_LEN(a));
     slots[0] = KORB_SLICE_GET(a, 0);
     if (!KORB_STRING_P(slots[0])) {                               /* CRuby writes obj.to_s */
         const RESULT sr = korb_io_obj_as_string(c, slots);
@@ -4827,7 +4825,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__io_set_univ", set_univ, 1); IOM("__io_wnl_reset", wnl_reset, 0); IOM("__io_set_xml", set_xml, 1);
     IOM("ungetbyte", ungetbyte, 1);
     IOM("syswrite", syswrite, 1);    IOM("sysread", sysread, -1);
-    IOM("pread", pread, -1);         IOM("pwrite", pwrite, -1);
+    IOM("pread", pread, -1);         IOM("pwrite", pwrite, 2);
     IOM("readpartial", readpartial, -1);
     IOM("read_nonblock", read_nonblock, -1);
     IOM("__flock_nb", flock_nb, 1);

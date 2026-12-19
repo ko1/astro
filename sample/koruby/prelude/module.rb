@@ -1,6 +1,9 @@
 # Module/Class introspection layered on the C core (ancestors/instance_method/
 # attached_object).
 class Module
+  alias_method :initialize_clone, :initialize_clone
+  private :initialize_clone
+
   # Reached only reflectively (`Module.method(:nesting)`, send): a literal `Module.nesting` is compiled to
   # node_nesting, which knows the lexical scope.  With no Ruby frame behind it CRuby answers [] too.
   def self.nesting = []

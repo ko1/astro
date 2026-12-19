@@ -1,4 +1,7 @@
 class IO
+  alias_method :initialize_copy, :initialize_copy
+  private :initialize_copy
+
   # The read converter's error (builtins/io.c korb_io_fill_conv_p), with CRuby's econv
   # wording: a conversion between two non-UTF-8 encodings goes by way of UTF-8.
   def self.__rconv_error(code, from, to, bytes, after, cp)
