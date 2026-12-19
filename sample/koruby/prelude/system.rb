@@ -703,8 +703,16 @@ module Process
     def self.setrgid(v) = __set_reid(1, v, -1)
     def self.setreuid(r, e) = __set_reid(0, r, e)
     def self.setregid(r, e) = __set_reid(1, r, e)
-    def self.setresuid(r, e, s) = __set_resid(0, r, e, s)
-    def self.setresgid(r, e, s) = __set_resid(1, r, e, s)
+    def self.setresuid(r, e, s) = __set_resid(0, __resid(r, false), __resid(e, false), __resid(s, false))
+    def self.setresgid(r, e, s) = __set_resid(1, __resid(r, true), __resid(e, true), __resid(s, true))
+    # obj2uid / obj2gid + NUM2UIDT: a name, a Float truncates, out of the unsigned long range is a RangeError
+    def self.__resid(v, gid)
+      v = v.to_i if v.is_a?(Float)
+      v = (gid ? Process.__send__(:__gid_arg, v) : Process.__send__(:__uid_arg, v)) unless v.is_a?(Integer)
+      raise RangeError, "bignum too big to convert into 'unsigned long'" if v >= 2**64 || v < -2**63
+      v & 0xFFFFFFFF
+    end
+    private_class_method :__resid
     def self.issetugid = false
   end
 

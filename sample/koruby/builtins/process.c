@@ -1716,6 +1716,8 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         const korb_value cmdv0 = KORB_SLICE_GET(a, lo);
         const uint32_t cn0 = KORB_ARRAY_P(cmdv0) ? VAL2ARY(cmdv0)->len : 0;
         const korb_value inner = cn0 ? korb_ary_ptr(VAL2ARY(cmdv0))[cn0 - 1] : KORB_NIL;
+        if (KORB_HASH_P(inner) && korb_hash_find(VAL2HASH(inner), ID2SYM(korb_intern_lit(c->vm, "exception", 9))) >= 0)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exception option is not allowed");   /* the command Array's own options; popen's outer exception: is only validated */
         if (hi < KORB_SLICE_LEN(a) && KORB_HASH_P(inner)) {
             slots[0] = inner;
             slots[1] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
@@ -1759,7 +1761,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[an++] = cmdv;
         }
         if (hi < KORB_SLICE_LEN(a) && merged_v == KORB_NIL) slots[an++] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
-        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv), false));
+        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv), true));
     }
 
     const bool reading = (mode[0] == 'r');
@@ -2141,7 +2143,7 @@ static RESULT korb_m_process_set_resid(CTX *c, korb_value *slots, korb_ref self,
     const long which = FIX2LONG(KORB_SLICE_GET(a, 0));
     const long r0 = FIX2LONG(KORB_SLICE_GET(a, 1)), e0 = FIX2LONG(KORB_SLICE_GET(a, 2)), s0 = FIX2LONG(KORB_SLICE_GET(a, 3));
     const int r = which == 0 ? setresuid((uid_t)r0, (uid_t)e0, (uid_t)s0) : setresgid((gid_t)r0, (gid_t)e0, (gid_t)s0);
-    if (r != 0) return korb_raise_errno(c, slots, errno, which == 0 ? "setresuid" : "setresgid", "");
+    if (r != 0) return korb_raise_errno(c, slots, errno, NULL, NULL);
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_process_setsid(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
