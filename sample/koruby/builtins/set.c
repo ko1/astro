@@ -4369,7 +4369,6 @@ static RESULT korb_m_exc_backtrace_locations(CTX *c, korb_value *slots, korb_ref
 }
 static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value v = KORB_REF_GET(self);
-    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
     if (!KORB_EXC_P(v)) return RESULT_OK(KORB_NIL);
     if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_FROZEN)) return korb_raise_frozen(c, slots, v);
     korb_value bt = KORB_SLICE_GET(a, 0);
@@ -4577,9 +4576,6 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
     struct korb_vm *const vm = c->vm;
     if (UNLIKELY(!KORB_CLASS_P(KORB_REF_GET(self))))
         return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'refine' for main");
-    if (UNLIKELY(KORB_SLICE_LEN(a) != 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)",
-                          KORB_SLICE_LEN(a));
     if (UNLIKELY(!KORB_CLASS_P(KORB_SLICE_GET(a, 0))))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Class or Module)",
                           korb_type_name(KORB_SLICE_GET(a, 0)));
