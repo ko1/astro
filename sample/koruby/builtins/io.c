@@ -2627,6 +2627,18 @@ static RESULT korb_m_io_readchar(CTX *c, korb_value *slots, korb_ref self, korb_
     if (r.state == KORB_NORMAL && r.value == KORB_NIL) return korb_io_raise_eof(c, slots);
     return r;
 }
+static RESULT korb_io_seek_whence(CTX *c, korb_value *slots, const korb_value value, int *const whence) {
+    if (!SYMBOL_P(value)) return korb_num2int(c, slots, value, whence);
+    const char *const name = korb_sym_name(c->vm, SYM2ID(value));
+    if      (strcmp(name, "SET") == 0)  *whence = SEEK_SET;
+    else if (strcmp(name, "CUR") == 0)  *whence = SEEK_CUR;
+    else if (strcmp(name, "END") == 0)  *whence = SEEK_END;
+    else if (strcmp(name, "DATA") == 0) *whence = 3;
+    else if (strcmp(name, "HOLE") == 0) *whence = 4;
+    else return korb_raise_no_int(c, slots, value);
+    return RESULT_OK(KORB_NIL);
+}
+
 /* IO#seek(offset, whence = SEEK_SET) → 0. */
 static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
@@ -2638,19 +2650,7 @@ static RESULT korb_m_io_seek(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (KORB_SLICE_LEN(a) >= 2) {
         const korb_value wv = KORB_SLICE_GET(a, 1);
         if (FIXNUM_P(wv)) whence = (int)FIX2LONG(wv);
-        else if (SYMBOL_P(wv)) {
-            const char *const wn = korb_sym_name(c->vm, SYM2ID(wv));
-            if      (strcmp(wn, "SET") == 0)  whence = SEEK_SET;
-            else if (strcmp(wn, "CUR") == 0)  whence = SEEK_CUR;
-            else if (strcmp(wn, "END") == 0)  whence = SEEK_END;
-            else if (strcmp(wn, "DATA") == 0) whence = 3;
-            else if (strcmp(wn, "HOLE") == 0) whence = 4;
-            else return korb_raise_no_int(c, slots, wv);   /* interpret_seek_whence falls back to NUM2INT */
-        } else {
-            int wi;
-            CHECK(korb_num2int(c, slots, wv, &wi));        /* nil / String: TypeError; Float / #to_int: converted */
-            whence = wi;
-        }
+        else CHECK(korb_io_seek_whence(c, slots, wv, &whence));
     }
     if (korb_io_seek_rep(rep, (off_t)off, whence) < 0) return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_seek");
     return RESULT_OK(LONG2FIX(0));
@@ -2673,6 +2673,38 @@ static RESULT korb_m_io_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (rep && korb_io_seek_rep(rep, (off_t)off, SEEK_SET) < 0) return korb_raise_write_errno_f(c, slots, rep, errno, "rb_io_set_pos");
     return RESULT_OK(KORB_SLICE_GET(a, 0));
 }
+/* ARGF calls rb_io_seek_m/rb_io_set_pos, which coerce before checking the IO. */
+static RESULT korb_io_argf_seek(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const bool set_pos) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, set_pos ? 1 : 2);
+    int whence = SEEK_SET;
+    if (KORB_SLICE_LEN(a) == 2) CHECK(korb_io_seek_whence(c, slots, KORB_SLICE_GET(a, 1), &whence));
+    korb_sword_t off;
+    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    if (!korb_io_open_p(rep)) return korb_io_raise_closed(c, slots, KORB_REF_GET(self));
+    const off_t pos = korb_io_seek_rep(rep, (off_t)off, whence);
+    if (pos < 0) return korb_raise_write_errno_f(c, slots, rep, errno, set_pos ? "rb_io_set_pos" : "rb_io_seek");
+    return korb_intptr_to_val(c, slots, set_pos ? (korb_sword_t)pos : 0);
+}
+
+static RESULT korb_m_io_argf_seek(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    return korb_io_argf_seek(c, slots, self, a, false);
+}
+
+static RESULT korb_m_io_argf_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    return korb_io_argf_seek(c, slots, self, a, true);
+}
+
+static RESULT korb_m_io_argf_lineno(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    return RESULT_OK(LONG2FIX(rep ? rep->lineno : 0));
+}
+
+static RESULT korb_m_io_argf_universal_newline_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    return RESULT_OK(rep && rep->univ ? KORB_TRUE : KORB_FALSE);
+}
+
 static RESULT korb_m_io_rewind(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_IO_NEED_OPEN(c, slots, self);
@@ -4695,6 +4727,8 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__copy_write", copy_write, 1);
     IOM("sync", sync, 0);        IOM("sync=", sync_set, 1);
     IOM("seek", seek, -1);       IOM("pos", pos, 0);        IOM("tell", pos, 0);
+    IOM("__argf_seek", argf_seek, -1); IOM("__argf_pos_set", argf_pos_set, 1);
+    IOM("__argf_lineno", argf_lineno, 0); IOM("__argf_universal_newline?", argf_universal_newline_p, 0);
     IOM("pos=", pos_set, 1);     IOM("rewind", rewind, 0);
     IOB("each_char", each_char, 0);   IOM("getc", getc, 0);
     IOM("getbyte", getbyte, 0);
