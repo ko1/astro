@@ -435,13 +435,7 @@ class StringIO
   # renders as "[...]" instead of recursing forever (CRuby).
   private def __puts_each(args, seen)
     args.each do |a|
-      ary = a
-      unless a.is_a?(Array)
-        ary = a.respond_to?(:to_ary) ? a.to_ary : nil
-        unless ary.nil? || ary.is_a?(Array)
-          raise TypeError, "can't convert #{Kernel.__cname(a)} into Array (#{Kernel.__cname(a)}#to_ary gives #{Kernel.__cname(ary)})"
-        end
-      end
+      ary = ::IO.__send__(:__puts_array, a)
       if ary
         if seen.any? { |s| s.equal?(a) }
           instance_of?(StringIO) ? write("[...]\n") : __puts_writev("[...]")
@@ -455,10 +449,10 @@ class StringIO
         end
         next
       end
-      s = a.nil? ? "" : a
-      unless s.is_a?(String)
-        t = s.to_s
-        s = t.is_a?(String) ? t : __obj_info(a)     # a #to_s that isn't a String
+      s = nil.equal?(a) ? "" : a
+      unless ::String === s
+        t = s.__send__(:to_s)
+        s = ::String === t ? t : __obj_info(a)     # a #to_s that isn't a String
       end
       if instance_of?(StringIO)
         write(s)

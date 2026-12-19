@@ -1710,6 +1710,16 @@ static RESULT korb_m_io_lshift(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* StringIO's puts probes the same implicit array conversion as IO#puts. */
+static RESULT korb_m_io_s_puts_array(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    korb_value value = KORB_SLICE_GET(a, 0);
+    if (KORB_STRING_P(value)) return RESULT_OK(KORB_NIL);
+    const RESULT r = korb_coerce_to_ary_x(c, slots, &value, true);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    return RESULT_OK(r.value == KORB_TRUE ? value : KORB_NIL);
+}
+
 /* IO#puts(*args) → nil. */
 static RESULT korb_m_io_puts(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_IO_WRITE_CHECK_INTS(c, slots);
@@ -4768,6 +4778,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_HOLE", 9), LONG2FIX(4), io_cls);
     /* IO.read/write/readlines/foreach/binread/binwrite — the File class methods. */
     const korb_value io_sing = korb_obj_singleton(c, slots + 1, io_cls).value;
+    korb_class_def_cfn(c, io_sing, "__puts_array", korb_m_io_s_puts_array, 1);
     korb_class_def_cfn(c, io_sing, "read",      korb_m_file_read,      -1);
     korb_class_def_cfn(c, io_sing, "binread",   korb_m_file_binread,   -1);
     korb_class_def_cfn(c, io_sing, "write",     korb_m_file_write,     -1);
