@@ -4696,6 +4696,56 @@ static void korb_sigpipe_catch(void) {
 }
 #endif
 
+static RESULT korb_out_writev(CTX *c, korb_value *slots, const korb_value *link, const char *data, size_t len, size_t nl);
+
+static RESULT korb_p_write(CTX *c, korb_value *slots, const korb_value *link) {
+    bool def;
+    slots[1] = korb_out_target(c, "$stdout", 7, &def);
+    KorbIORep *const rep = def ? korb_io_std_rep(c->vm, 1) : NULL;
+    const bool direct = def && !korb_io_write_redefined(c, slots[1]) &&
+        !korb_io_wconv(c, slots + 2, KORB_REF_AT(&slots[1]), rep);
+    const uint32_t mid = korb_intern_lit(c->vm, "write", 5);
+    const struct korb_method *const method = AROH_IS_GC_OBJECT(slots[1]) ?
+        korb_class_find_method(korb_dispatch_class(c, slots[1]), mid, NULL) : NULL;
+    if (direct || method == NULL || korb_method_arity(method) == 1) {
+        const KorbString *const str = VAL2STR(slots[0]);
+        const uint32_t len = str->len;
+        char *const line = malloc((size_t)len + 1);
+        if (UNLIKELY(!line)) return korb_raise_nested(c, slots + 2, "Object", "NoMemoryError", "failed to allocate memory");
+        memcpy(line, korb_str_ptr(str), len);
+        line[len] = '\n';
+        const RESULT r = direct ? korb_io_wr_checked(c, slots + 2, rep, line, (size_t)len + 1)
+                                : korb_out_writev(c, slots + 2, link, line, len, 1);
+        free(line);
+        return r;
+    }
+
+    slots[2] = slots[0];
+    slots[3] = UNWRAP(korb_str_new(c, slots + 3, "\n", 1));
+    KORB_STR_ENC_SET(slots[3], KORB_ENC_USASCII);
+    return korb_send_impl(c, slots + 4, mid, 0, 2, NULL, NULL, NULL);
+}
+
+static RESULT korb_bi_io_p(CTX *c, korb_value *slots, korb_slice args) {
+    const uint32_t n = KORB_SLICE_LEN(args);
+    if (n == 0) return RESULT_OK(KORB_NIL);
+    const uint32_t mid = korb_intern_lit(c->vm, "inspect", 7);
+    for (uint32_t i = 0; i < n; i++) {
+        slots[0] = KORB_SLICE_GET(args, i);
+        slots[0] = UNWRAP(korb_inspect_value(c, slots, mid));
+        CHECK(korb_p_write(c, slots, args.p + KORB_FLINK_OFF));
+    }
+    bool def;
+    slots[0] = korb_out_target(c, "$stdout", 7, &def);
+    if (korb_io_rep(c, slots[0]) != NULL)
+        CHECK(korb_m_io_flush(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0)));
+    if (n == 1) return RESULT_OK(KORB_SLICE_GET(args, 0));
+    slots[0] = UNWRAP(korb_ary_new(c, slots + 1, n));
+    for (uint32_t i = 0; i < n; i++)
+        CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_GET(args, i)));
+    return RESULT_OK(slots[0]);
+}
+
 void korb_init_io(CTX *c, korb_value *slots) {
     struct korb_vm *const vm = c->vm;
     /* index 0/1/2 = the std streams (never closed).  stderr is sync so a
@@ -4711,6 +4761,8 @@ void korb_init_io(CTX *c, korb_value *slots) {
     korb_io_register(vm, STDOUT_FILENO, isatty(STDOUT_FILENO) != 0);
     korb_io_std_rep(vm, 1)->sig_epipe = 1;
     korb_io_register(vm, STDERR_FILENO, true);
+    /* Replace the printer before the builtin is copied to Kernel. */
+    korb_builtin_define(c, "p", korb_bi_io_p, -1);
 
     const korb_value obj_cls = korb_builtin_class_obj(vm, KORB_C_OBJECT);   /* IO < Object → inherits class/inspect/... */
     slots[0] = (korb_class_new(c, slots, korb_intern_lit(vm, "IO", 2), obj_cls)).value;

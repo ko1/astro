@@ -834,7 +834,21 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             korb_mp_clear(z);
             break;
           }
+          case 'p':
           case 's': {
+            if (conv == 'p') {
+                if (UNLIKELY(!fmt_stable)) {
+                    coerce_err = korb_raise_nested(c, slots + 1, "Object", "NoMemoryError", "failed to allocate memory");
+                    has_coerce_err = true;
+                    err = true;
+                    break;
+                }
+                slots[1] = arg;
+                const RESULT ir = korb_inspect_value(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7));
+                if (UNLIKELY(ir.state != KORB_NORMAL)) { coerce_err = ir; has_coerce_err = true; err = true; break; }
+                FMT_REREAD_ARGS();
+                arg = ir.value;
+            }
             /* Thread / Fiber: the C printer has no form for them (irb's jobs prints threads with %s);
              * Array / Hash: the C printer would not call the elements' own #inspect */
             #define KORB_FMT_ASK_P(v) (AROH_IS_GC_OBJECT(v) && (KORB_OBJ_TYPE(v) == KORB_OBJ_THREAD || KORB_OBJ_TYPE(v) == KORB_OBJ_FIBER || \
@@ -917,49 +931,6 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 if (tms) { korb_fprint_to_s(c, tms, arg); fclose(tms); }
                 KORB_FMT_S_WRITE(ms, spec, tb, tsz); free(tb);
             }
-            break;
-          }
-          case 'p': {
-            char *tb = NULL; size_t tsz = 0; FILE *tms = open_memstream(&tb, &tsz);
-            uint32_t ienc = korb_inspect_resenc(c->vm);   /* what the C printer's #inspect would be tagged */
-            if ((KORB_OBJECT_P(arg) || KORB_CLASS_P(arg) ||
-                 (AROH_IS_GC_OBJECT(arg) && ((((const AroObjectHeader *)(uintptr_t)arg)->flags & KORB_FL_HAS_KLASS) ||
-                                             KORB_OBJ_TYPE(arg) == KORB_OBJ_ENUMERATOR)) || KORB_FMT_ASK_P(arg)) &&
-                fmt_stable) {   /* dispatch #inspect (honours overrides, a builtin subclass's too) */
-                slots[1] = arg;
-                RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(ir.state != KORB_NORMAL)) { if (tms) fclose(tms); free(tb); coerce_err = ir; has_coerce_err = true; err = true; break; }
-                FMT_REREAD_ARGS();
-                if (KORB_STRING_P(ir.value)) ienc = KORB_STR_ENC(ir.value);
-                if (tms) {
-                    if (KORB_STRING_P(ir.value)) fwrite(korb_str_ptr(VAL2STR(ir.value)), 1, VAL2STR(ir.value)->len, tms);
-                    else korb_fprint_inspect(c, tms, ir.value);
-                    fclose(tms);
-                }
-            } else if (tms) { korb_fprint_inspect(c, tms, arg); fclose(tms); }
-            const bool hi = tb != NULL && !korb_str_bytes_ascii_p(tb, (uint32_t)tsz);
-            if (hi && src_asc)
-                renc = ienc;                               /* a non-ASCII inspect brings its encoding (an ASCII format yields) */
-            if (hi && !KORB_ENC_SB(c->vm, ienc)) {         /* the width counts characters, as for %s */
-                bool left = false; int width = 0, k = 1;
-                for (; k < si && spec[k] != '.'; k++) {
-                    if (spec[k] == '-') left = true;
-                    else if (isdigit((unsigned char)spec[k])) width = width * 10 + (spec[k] - '0');
-                }
-                if (width > 0 && k == si) {
-                    uint32_t cc = 0;
-                    for (uint32_t bi2 = 0; bi2 < (uint32_t)tsz; cc++)
-                        bi2 += korb_re_char_len(c->vm, ienc, (const unsigned char *)tb, bi2, (uint32_t)tsz);
-                    const int pad = width > (int)cc ? width - (int)cc : 0;
-                    if (!left) for (int p2 = 0; p2 < pad; p2++) fputc(' ', ms);
-                    fwrite(tb, 1, tsz, ms);
-                    if (left) for (int p2 = 0; p2 < pad; p2++) fputc(' ', ms);
-                    free(tb);
-                    break;
-                }
-            }
-            spec[si++] = 's'; spec[si] = '\0';
-            fprintf(ms, spec, tb ? tb : ""); free(tb);
             break;
           }
           case 'c': {
