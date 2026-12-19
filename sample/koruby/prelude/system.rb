@@ -2914,7 +2914,20 @@ module Process
   end
 end
 
+class Exception
+  alias_method :respond_to_missing?, :respond_to_missing?
+  private :respond_to_missing?
+end
+
+class Struct
+  alias_method :initialize_copy, :initialize_copy
+  private :initialize_copy
+end
+
 class Regexp
+  alias_method :initialize_copy, :initialize_copy
+  private :initialize_copy
+
   TimeoutError = Class.new(RegexpError)   # a match past Regexp.timeout / Regexp.new(timeout:)
   # Regexp.linear_time? — CRuby は「位置と状態のメモ化で線形時間にできるか」を
   # 答える。メモ化で潰せないのは後方参照 (\1 / \k<n>) と subexpression call

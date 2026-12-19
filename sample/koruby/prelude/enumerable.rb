@@ -553,6 +553,9 @@ end
 
 # MatchData pattern-matching support.
 class MatchData
+  alias_method :initialize_copy, :initialize_copy
+  private :initialize_copy
+
   alias_method :deconstruct, :captures
   __undef_new(self)   # CRuby undefines MatchData.new / .allocate: only a match makes one
   class << self; undef_method :allocate; end
