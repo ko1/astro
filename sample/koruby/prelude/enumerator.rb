@@ -1226,7 +1226,7 @@ class Enumerator::ArithmeticSequence
     (exclude_end? && last == e) ? len_1 : __u_int_op(len_1, 1, :+)
   end
   # Float with a Complex operand: CRuby's ruby_float_step takes NUM2DBL of each (Complex#to_f: RangeError unless the imaginary part is exact 0)
-  private def __cplx_float? = Complex === self.end && (Float === self.begin || Float === step)   # a Complex step with a Float is CRuby's Complex#floor NoMethodError: left to the generic path
+  private def __cplx_float? = Complex === self.end && (Float === self.begin || Float === step)
   private def __cplx_float_seq
     b, e, s = [self.begin, self.end, step].map { |v| Complex === v ? v.to_f : v }
     exclude_end? ? (b...e).step(s) : (b..e).step(s)
@@ -1282,6 +1282,24 @@ class Enumerator::ArithmeticSequence
     b = last - s * nv
     nv.times { b += s; ary << b }
     ary
+  end
+  private def __u_last(*args)
+    b, e, s = self.begin, self.end, step
+    len_1 = __u_idiv(e - b, s)
+    return(args.empty? ? nil : []) if len_1 < 0
+    last = b + s * len_1
+    adjusted = exclude_end? && last == e
+    last -= s if adjusted
+    return last if args.empty?
+
+    len = adjusted ? len_1 : len_1 + 1
+    count = Kernel.__to_int(args[0])
+    count = len if count > len
+    raise ArgumentError, "negative array size" if count < 0
+    raise ArgumentError, "array size too big" if count > (1 << 60) - 1
+    raise NoMemoryError, "failed to allocate memory" if count > 0x7fffffff
+    b = __u_int_op(last, __u_int_op(s, count, :*), :-)
+    Array.new(count) { b = __u_int_op(b, s, :+) }
   end
   def __generic_size
     return __cplx_float_seq.size if __cplx_float?

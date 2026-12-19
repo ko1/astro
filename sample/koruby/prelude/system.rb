@@ -3018,6 +3018,8 @@ class Thread
 end
 
 class Fiber
+  alias_method :inspect, :to_s
+
   # the current fiber's stack (with this frame, as a cfunc's); another fiber's is not observable here, so [] (CRuby: [] too for an unstarted or finished one)
   def backtrace(start = nil, len = nil)
     alive?   # FiberError "uninitialized fiber" for a dup / clone / allocate
@@ -3048,12 +3050,7 @@ class Fiber
   def self.scheduler = Thread.__current.__fiber_sched
   # nil in a blocking fiber (the root, or Fiber.new(blocking: true))
   def self.current_scheduler = blocking? ? nil : scheduler
-  def self.set_scheduler(sched)
-    unless sched.nil?
-      %i[block unblock kernel_sleep io_wait fiber_interrupt].each do |m|
-        raise ArgumentError, "Scheduler must implement ##{m}" unless sched.respond_to?(m)
-      end
-    end
+  def self.__set_scheduler(sched)
     th = Thread.__current
     old = th.__fiber_sched
     if old                                 # the previous one runs to completion first
@@ -3065,6 +3062,7 @@ class Fiber
     end
     th.__fiber_sched_set(sched)
   end
+  private_class_method :__set_scheduler
   # #scheduler_close first: a legacy #close may itself call set_scheduler(nil)
   def self.__scheduler_close(s)
     if s.respond_to?(:scheduler_close, true) then s.__send__(:scheduler_close)
