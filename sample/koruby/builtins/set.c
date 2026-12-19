@@ -740,6 +740,17 @@ static RESULT korb_obj_inspect_negotiated(CTX *c, korb_value *slots, const char 
 static void korb_fprint_str_escape(const struct korb_vm *vm, FILE *fp, const char *bytes, uint32_t len, uint32_t enc);
 static inline bool korb_print_too_deep(const CTX *c, const korb_value *slots, int depth);
 
+static RESULT korb_inspect_call(CTX *c, korb_value *slots, const uint32_t mid) {
+    if (LIKELY(c->refinements == KORB_NIL)) return korb_send(c, slots, mid, 0, 0);
+
+    /* rb_inspect dispatches outside the caller's lexical scope. */
+    korb_refine_push(c);
+    c->refinements = KORB_NIL;
+    const RESULT r = korb_send(c, slots, mid, 0, 0);
+    korb_refine_pop(c);
+    return r;
+}
+
 static RESULT korb_send_inspect(CTX *c, korb_value *slots, const uint32_t mid) {
     const korb_value klass = KORB_OBJECT_P(slots[0]) ? korb_obj_real_klass(slots[0]) : KORB_NIL;
     const struct korb_method *const method = KORB_CLASS_P(klass) && KORB_ARRAY_P(VAL2CLASS(klass)->members)
@@ -762,7 +773,7 @@ static RESULT korb_send_inspect(CTX *c, korb_value *slots, const uint32_t mid) {
         }
         VAL2OBJ(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
     }
-    const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
+    const RESULT r = korb_inspect_call(c, slots + 1, mid);
     if (track) VAL2OBJ(slots[0])->head.flags &= (uint16_t)~KORB_FL_JOIN_VISITING;
     return r;
 }
@@ -773,7 +784,7 @@ static RESULT korb_inspect_value(CTX *c, korb_value *slots, const uint32_t mid) 
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     if (!KORB_STRING_P(r.value)) {
         slots[0] = r.value;
-        r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+        r = korb_inspect_call(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4));
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (!KORB_STRING_P(r.value)) r = korb_any_to_s(c, slots + 1, slots[0]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -850,8 +861,13 @@ static RESULT korb_hash_inspect_pairs(CTX *c, korb_value *slots, korb_ref self, 
         slots[2] = slots[0];
         slots[2] = label ? UNWRAP(korb_hash_inspect_label(c, slots + 2, SYM2ID(slots[0])))
                          : UNWRAP(korb_inspect_value(c, slots + 2, mid));
-        if (VAL2STR(KORB_REF_GET(out))->len == 1) KORB_STR_ENC_SET(KORB_REF_GET(out), KORB_STR_ENC(slots[2]));
-        else CHECK(korb_str_cat(c, slots + 3, out, ", ", 2));
+        if (VAL2STR(KORB_REF_GET(out))->len == 1) {
+            /* rb_enc_copy takes the Symbol name's encoding before quoting. */
+            const uint32_t enc = label ? c->vm->sym_encs[SYM2ID(slots[0])] : KORB_STR_ENC(slots[2]);
+            KORB_STR_ENC_SET(KORB_REF_GET(out), enc);
+        } else {
+            CHECK(korb_str_cat(c, slots + 3, out, ", ", 2));
+        }
         CHECK(korb_str_append_negotiated(c, slots + 3, out, KORB_REF_AT(&slots[2])));
         CHECK(korb_str_cat(c, slots + 3, out, label ? ": " : " => ", label ? 2 : 4));
         slots[1] = UNWRAP(korb_inspect_value(c, slots + 1, mid));
