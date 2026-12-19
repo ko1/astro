@@ -29668,13 +29668,19 @@ korb_ctx_new(void)
         korb_const_define(c, korb_intern_lit(c->vm, "RUBY_PATCHLEVEL", 15), LONG2FIX(-1));   /* a development build, as master */
     }
     korb_register_core_methods(c);
-    {   /* Module.used_refinements / .used_modules (docs/refinements.md) */
+    {
         const korb_value modc = korb_const_get(c->vm, c->vm->name_module);
         const RESULT sr = KORB_CLASS_P(modc) ? korb_obj_singleton(c, c->slots, modc) : RESULT_OK(KORB_NIL);
         if (sr.state == KORB_NORMAL && KORB_CLASS_P(sr.value)) {
+            korb_class_undef_slot(c->vm, VAL2CLASS(sr.value), sr.value, korb_intern_lit(c->vm, "allocate", 8));
             korb_class_def_cfn(c, sr.value, "used_refinements", korb_m_used_refinements, 0);
             korb_class_def_cfn(c, sr.value, "used_modules", korb_m_used_modules, 0);
         }
+        /* Class's own allocator takes precedence over Module's undef. */
+        const korb_value clsc = korb_builtin_class_obj(c->vm, KORB_C_CLASS);
+        const RESULT cr = korb_obj_singleton(c, c->slots, clsc);
+        if (cr.state == KORB_NORMAL)
+            korb_class_def_cfn(c, cr.value, "allocate", korb_m_class_allocate_pub, 0);
     }
 
     {   /* classes built only by literals / Kernel#Rational etc.: CRuby undefines ::new */

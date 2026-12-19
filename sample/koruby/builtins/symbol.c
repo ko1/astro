@@ -1594,7 +1594,9 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
             ((struct korb_method *)(uintptr_t)rm)->pinned = 1;
             return r;
         }
-        if (!korb_class_owns_method(VAL2CLASS(mro[i]), mid, NULL)) continue;
+        const struct korb_method *const own = korb_class_own_method(mro[i], mid);
+        if (own == NULL) continue;
+        if (own->kind == KORB_METHOD_UNDEF) return RESULT_OK(KORB_NIL);
         {   const int vj = korb_reflect_virt_between(c->vm, mro, di, i, mid);   /* CRuby has a class between that koruby lacks */
             if (vj >= 0) return korb_super_virtual_make(c, slots, mro[vj], start, mro[i], recv, unbound, mid, vj + 1);
         }
