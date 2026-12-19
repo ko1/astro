@@ -986,6 +986,7 @@
 - [P2][S] **STRESS 64 で cov_hcmp244_1130.rb の 3382 行（mut2）が CRuby と違う**: `k = [1]; h = {k => 1}; k << 2` の後の `h[k]`・`h[[1, 2]]`・`h.key?(k)` が
   CRuby は 1・1・true、koruby は STRESS 64+PURGE のときだけ nil・nil・false（素では一致）。8ac262ce4（変更前）の binary でも 2 回とも同じ（変更後は 4 回とも同じ）なので、Hash の #eql? の件の修正とは別。
   KNOWN_FAIL.koruby.stress に無いので STRESS の check で NEW 1 行として出る（2026-12-03）。
+  2026-12-19 team 41 の全体テスト（trials/2026-12-19-koruby-gate-team41、s64 の new だけ）で同じ系統の mut46（`a = [1, 2]; h = {a => :a}; a << 3` の後の `h[a]`）が 1 回 nil（CRuby・base・素は :a）。team 41 の IO / Ractor の変更は Hash に触れていないので、変更とは別と見ている（未確認）。
 - [P2][S] **make test の基準線（KNOWN_FAIL.koruby）は CRuby 4282b7110c（11/25）のもの。12/02 の CRuby（df8409fedd）で流すと NEW 1,433 行・69 ファイル**（t/hand 22・t/cov 47。
   t/cov は gate が流さない別のコーパスで、t/cov/cruby の多くは test-unit の経過時間の行）。gate269 の koruby（c64227956）でも NEW の一覧が行まで同じなので、koruby の退行ではない。
   NEW の t/hand の行の多くは、koruby の出力が 11/25 の CRuby と同じ（基準の CRuby が動いた。trials/2026-12-02-koruby-status-v80/src/oldref_cmp.rb）。gate の CRuby を上げるときに基準線を取り直す。
