@@ -1135,9 +1135,13 @@ class IO
     return nil if r.zero?
     (r & events).zero? ? false : self
   end
-  # io/wait: priority (POLLPRI) data ready → self, else nil after the timeout
   def wait_priority(timeout = nil)
-    __wait_events(__io_poll(PRIORITY, timeout), PRIORITY).zero? ? nil : self
+    raise IOError, "closed stream" if closed?
+    raise IOError, "not opened for reading" unless __io_readable?
+    return true if __read_pending?
+    events = __wait_events(__io_poll(PRIORITY, timeout), PRIORITY)
+    return nil if events.zero?
+    (events & PRIORITY).zero? ? false : self
   end
   # poll(2) revents → IO::READABLE/WRITABLE/PRIORITY the way CRuby maps them:
   # HUP counts as readable, and an error readies every requested event.

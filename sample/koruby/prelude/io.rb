@@ -694,6 +694,10 @@ class IO
     copy_length = nil if copy_length && copy_length < 0    # 負の length は「全部」
     src_io, src_opened = __cs_io(src, "rb")
     begin
+      if src_io.is_a?(IO)
+        raise IOError, "closed stream" if src_io.closed?
+        raise IOError, "not opened for reading" unless IO.instance_method(:__io_readable?).bind_call(src_io)
+      end
       dst_io, dst_opened = __cs_io(dst, "wb")
       begin
         saved = nil
@@ -714,19 +718,14 @@ class IO
           want = chunk if want > chunk
           break if want <= 0
           data = nil
-          begin
-            if partial
-              begin
-                data = src_io.readpartial(want, "".b)  # CRuby passes a buffer: (size, buf), ASCII-8BIT
-              rescue EOFError
-                break
-              end
-            else
-              data = src_io.read(want, "".b)
+          if partial
+            begin
+              data = src_io.readpartial(want, "".b)  # CRuby passes a buffer: (size, buf), ASCII-8BIT
+            rescue EOFError
+              break
             end
-          rescue Errno::EBADF
-            raise IOError, "not opened for reading" if src_io.is_a?(IO)
-            raise
+          else
+            data = src_io.read(want, "".b)
           end
           break if data.nil? || data.empty?
           dst_io.write(data)
