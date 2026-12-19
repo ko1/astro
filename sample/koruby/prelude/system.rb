@@ -582,7 +582,8 @@ module Process
     __setrlimit(r, s, hard.nil? ? s : __as_rlimit_int(hard, true))
   end
 
-  RLIMIT_NAMES__ = %w[AS CORE CPU DATA FSIZE MEMLOCK MSGQUEUE NICE NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK].freeze
+  RLIM_NAMES__ = %w[AS CORE CPU DATA FSIZE MEMLOCK MSGQUEUE NICE NOFILE NPROC RSS RTPRIO RTTIME SIGPENDING STACK].freeze
+  private_constant :RLIM_NAMES__
 
   # value false: a resource (rlimit_resource_type, the bare name "CORE"); true: a limit
   # (rlimit_resource_value: INFINITY / SAVED_MAX / SAVED_CUR, all RLIM_INFINITY on Linux).
@@ -597,7 +598,7 @@ module Process
         return tbl["INFINITY"] if key == "INFINITY" || key == "SAVED_MAX" || key == "SAVED_CUR"
         raise ArgumentError, "invalid resource value: #{key}"
       end
-      return tbl["RLIMIT_#{key}"] if RLIMIT_NAMES__.include?(key) && tbl.key?("RLIMIT_#{key}")
+      return tbl["RLIMIT_#{key}"] if RLIM_NAMES__.include?(key) && tbl.key?("RLIMIT_#{key}")
       raise ArgumentError, "invalid resource name: #{key}"
     end
     raise TypeError, "no implicit conversion of #{v.nil? ? 'nil' : v == true ? 'true' : v == false ? 'false' : v.class} into Integer" unless v.respond_to?(:to_int)

@@ -15,12 +15,31 @@ module Etc
   Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell)
   Group  = Struct.new(:name, :passwd, :gid, :mem)
 
+  # CRuby: Passwd.each / Group.each walk the database through Etc.passwd / Etc.group (so they share the "parallel iteration" guard) and return the class
+  class << Passwd
+    include Enumerable
+    def each
+      return to_enum(:each) unless block_given?
+      Etc.passwd { |e| yield e }
+      self
+    end
+  end
+  class << Group
+    include Enumerable
+    def each
+      return to_enum(:each) unless block_given?
+      Etc.group { |e| yield e }
+      self
+    end
+  end
+
   __etc_conf_table.each { |name, value| const_set(name, value) }
 
   class << self
     def uname   = __etc_uname
     def sysconf(v) = __etc_sysconf(v)
     def confstr(v) = __etc_confstr(v)
+    def __pathconf(io, v) = __etc_fpathconf(io.fileno, v)
     def nprocessors = __etc_sysconf(Etc::SC_NPROCESSORS_ONLN)
     def getlogin = __etc_getlogin || ENV['USER']
     def systmpdir = '/tmp'    # CRuby ignores TMPDIR here
@@ -123,4 +142,9 @@ module Etc
       end
     end
   end
+end
+
+# IO#pathconf is defined by etc.so
+class IO
+  def pathconf(name) = Etc.__pathconf(self, name)
 end
