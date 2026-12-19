@@ -2425,37 +2425,67 @@ static RESULT korb_m_etc_uname(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(slots[0]);
 }
 
-/* name → _SC_* / _CS_* number, so lib/etc.rb can define the constants without
+/* name → _SC_* / _CS_* / _PC_* number, so lib/etc.rb can define the constants without
  * hard-coding platform numbers.  Unknown names are simply absent. */
-static const struct { const char *nm; int val; } korb_etc_sc[] = {
-#define SCENT(n) { #n, _##n }
-    SCENT(SC_ARG_MAX), SCENT(SC_CHILD_MAX), SCENT(SC_CLK_TCK), SCENT(SC_NGROUPS_MAX),
-    SCENT(SC_OPEN_MAX), SCENT(SC_JOB_CONTROL), SCENT(SC_SAVED_IDS), SCENT(SC_VERSION),
-    SCENT(SC_PAGESIZE), SCENT(SC_RE_DUP_MAX), SCENT(SC_STREAM_MAX), SCENT(SC_TZNAME_MAX),
-    SCENT(SC_LOGIN_NAME_MAX), SCENT(SC_TTY_NAME_MAX), SCENT(SC_HOST_NAME_MAX),
-    SCENT(SC_SYMLOOP_MAX), SCENT(SC_LINE_MAX), SCENT(SC_NPROCESSORS_CONF),
-    SCENT(SC_NPROCESSORS_ONLN),
-#undef SCENT
-};
-static const struct { const char *nm; int val; } korb_etc_cs[] = {
-    { "CS_PATH", _CS_PATH },
+static const struct { const char *nm; int val; } korb_etc_conf[] = {
+#define CENT(n) { #n, _##n }
+    CENT(CS_GNU_LIBC_VERSION), CENT(CS_GNU_LIBPTHREAD_VERSION), CENT(CS_PATH), CENT(CS_POSIX_V6_ILP32_OFF32_CFLAGS),
+    CENT(CS_POSIX_V6_ILP32_OFF32_LDFLAGS), CENT(CS_POSIX_V6_ILP32_OFF32_LIBS), CENT(CS_POSIX_V6_ILP32_OFFBIG_CFLAGS), CENT(CS_POSIX_V6_ILP32_OFFBIG_LDFLAGS),
+    CENT(CS_POSIX_V6_ILP32_OFFBIG_LIBS), CENT(CS_POSIX_V6_LP64_OFF64_CFLAGS), CENT(CS_POSIX_V6_LP64_OFF64_LDFLAGS), CENT(CS_POSIX_V6_LP64_OFF64_LIBS),
+    CENT(CS_POSIX_V6_LPBIG_OFFBIG_CFLAGS), CENT(CS_POSIX_V6_LPBIG_OFFBIG_LDFLAGS), CENT(CS_POSIX_V6_LPBIG_OFFBIG_LIBS), CENT(CS_POSIX_V6_WIDTH_RESTRICTED_ENVS),
+    CENT(CS_POSIX_V7_ILP32_OFF32_CFLAGS), CENT(CS_POSIX_V7_ILP32_OFF32_LDFLAGS), CENT(CS_POSIX_V7_ILP32_OFF32_LIBS), CENT(CS_POSIX_V7_ILP32_OFFBIG_CFLAGS),
+    CENT(CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS), CENT(CS_POSIX_V7_ILP32_OFFBIG_LIBS), CENT(CS_POSIX_V7_LP64_OFF64_CFLAGS), CENT(CS_POSIX_V7_LP64_OFF64_LDFLAGS),
+    CENT(CS_POSIX_V7_LP64_OFF64_LIBS), CENT(CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS), CENT(CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS), CENT(CS_POSIX_V7_LPBIG_OFFBIG_LIBS),
+    CENT(CS_POSIX_V7_WIDTH_RESTRICTED_ENVS), CENT(CS_V6_ENV), CENT(CS_V7_ENV), CENT(PC_2_SYMLINKS),
+    CENT(PC_ALLOC_SIZE_MIN), CENT(PC_ASYNC_IO), CENT(PC_CHOWN_RESTRICTED), CENT(PC_FILESIZEBITS),
+    CENT(PC_LINK_MAX), CENT(PC_MAX_CANON), CENT(PC_MAX_INPUT), CENT(PC_NAME_MAX),
+    CENT(PC_NO_TRUNC), CENT(PC_PATH_MAX), CENT(PC_PIPE_BUF), CENT(PC_PRIO_IO),
+    CENT(PC_REC_INCR_XFER_SIZE), CENT(PC_REC_MAX_XFER_SIZE), CENT(PC_REC_MIN_XFER_SIZE), CENT(PC_REC_XFER_ALIGN),
+    CENT(PC_SYMLINK_MAX), CENT(PC_SYNC_IO), CENT(PC_VDISABLE), CENT(SC_2_CHAR_TERM),
+    CENT(SC_2_C_BIND), CENT(SC_2_C_DEV), CENT(SC_2_FORT_DEV), CENT(SC_2_FORT_RUN),
+    CENT(SC_2_LOCALEDEF), CENT(SC_2_PBS), CENT(SC_2_PBS_ACCOUNTING), CENT(SC_2_PBS_CHECKPOINT),
+    CENT(SC_2_PBS_LOCATE), CENT(SC_2_PBS_MESSAGE), CENT(SC_2_PBS_TRACK), CENT(SC_2_SW_DEV),
+    CENT(SC_2_UPE), CENT(SC_2_VERSION), CENT(SC_ADVISORY_INFO), CENT(SC_AIO_LISTIO_MAX),
+    CENT(SC_AIO_MAX), CENT(SC_AIO_PRIO_DELTA_MAX), CENT(SC_ARG_MAX), CENT(SC_ASYNCHRONOUS_IO),
+    CENT(SC_ATEXIT_MAX), CENT(SC_AVPHYS_PAGES), CENT(SC_BARRIERS), CENT(SC_BC_BASE_MAX),
+    CENT(SC_BC_DIM_MAX), CENT(SC_BC_SCALE_MAX), CENT(SC_BC_STRING_MAX), CENT(SC_CHILD_MAX),
+    CENT(SC_CLK_TCK), CENT(SC_CLOCK_SELECTION), CENT(SC_COLL_WEIGHTS_MAX), CENT(SC_CPUTIME),
+    CENT(SC_DELAYTIMER_MAX), CENT(SC_EXPR_NEST_MAX), CENT(SC_FSYNC), CENT(SC_GETGR_R_SIZE_MAX),
+    CENT(SC_GETPW_R_SIZE_MAX), CENT(SC_HOST_NAME_MAX), CENT(SC_IOV_MAX), CENT(SC_IPV6),
+    CENT(SC_JOB_CONTROL), CENT(SC_LINE_MAX), CENT(SC_LOGIN_NAME_MAX), CENT(SC_MAPPED_FILES),
+    CENT(SC_MEMLOCK), CENT(SC_MEMLOCK_RANGE), CENT(SC_MEMORY_PROTECTION), CENT(SC_MESSAGE_PASSING),
+    CENT(SC_MONOTONIC_CLOCK), CENT(SC_MQ_OPEN_MAX), CENT(SC_MQ_PRIO_MAX), CENT(SC_NGROUPS_MAX),
+    CENT(SC_NPROCESSORS_CONF), CENT(SC_NPROCESSORS_ONLN), CENT(SC_OPEN_MAX), CENT(SC_PAGESIZE),
+    CENT(SC_PAGE_SIZE), CENT(SC_PHYS_PAGES), CENT(SC_PRIORITIZED_IO), CENT(SC_PRIORITY_SCHEDULING),
+    CENT(SC_RAW_SOCKETS), CENT(SC_READER_WRITER_LOCKS), CENT(SC_REALTIME_SIGNALS), CENT(SC_REGEXP),
+    CENT(SC_RE_DUP_MAX), CENT(SC_RTSIG_MAX), CENT(SC_SAVED_IDS), CENT(SC_SEMAPHORES),
+    CENT(SC_SEM_NSEMS_MAX), CENT(SC_SEM_VALUE_MAX), CENT(SC_SHARED_MEMORY_OBJECTS), CENT(SC_SHELL),
+    CENT(SC_SIGQUEUE_MAX), CENT(SC_SPAWN), CENT(SC_SPIN_LOCKS), CENT(SC_SPORADIC_SERVER),
+    CENT(SC_SS_REPL_MAX), CENT(SC_STREAM_MAX), CENT(SC_SYMLOOP_MAX), CENT(SC_SYNCHRONIZED_IO),
+    CENT(SC_THREADS), CENT(SC_THREAD_ATTR_STACKADDR), CENT(SC_THREAD_ATTR_STACKSIZE), CENT(SC_THREAD_CPUTIME),
+    CENT(SC_THREAD_DESTRUCTOR_ITERATIONS), CENT(SC_THREAD_KEYS_MAX), CENT(SC_THREAD_PRIORITY_SCHEDULING), CENT(SC_THREAD_PRIO_INHERIT),
+    CENT(SC_THREAD_PRIO_PROTECT), CENT(SC_THREAD_PROCESS_SHARED), CENT(SC_THREAD_ROBUST_PRIO_INHERIT), CENT(SC_THREAD_ROBUST_PRIO_PROTECT),
+    CENT(SC_THREAD_SAFE_FUNCTIONS), CENT(SC_THREAD_SPORADIC_SERVER), CENT(SC_THREAD_STACK_MIN), CENT(SC_THREAD_THREADS_MAX),
+    CENT(SC_TIMEOUTS), CENT(SC_TIMERS), CENT(SC_TIMER_MAX), CENT(SC_TRACE),
+    CENT(SC_TRACE_EVENT_FILTER), CENT(SC_TRACE_EVENT_NAME_MAX), CENT(SC_TRACE_INHERIT), CENT(SC_TRACE_LOG),
+    CENT(SC_TRACE_NAME_MAX), CENT(SC_TRACE_SYS_MAX), CENT(SC_TRACE_USER_EVENT_MAX), CENT(SC_TTY_NAME_MAX),
+    CENT(SC_TYPED_MEMORY_OBJECTS), CENT(SC_TZNAME_MAX), CENT(SC_V6_ILP32_OFF32), CENT(SC_V6_ILP32_OFFBIG),
+    CENT(SC_V6_LP64_OFF64), CENT(SC_V6_LPBIG_OFFBIG), CENT(SC_V7_ILP32_OFF32), CENT(SC_V7_ILP32_OFFBIG),
+    CENT(SC_V7_LP64_OFF64), CENT(SC_V7_LPBIG_OFFBIG), CENT(SC_VERSION), CENT(SC_XOPEN_CRYPT),
+    CENT(SC_XOPEN_ENH_I18N), CENT(SC_XOPEN_REALTIME), CENT(SC_XOPEN_REALTIME_THREADS), CENT(SC_XOPEN_SHM),
+    CENT(SC_XOPEN_STREAMS), CENT(SC_XOPEN_UNIX), CENT(SC_XOPEN_VERSION),
+#undef CENT
 };
 
 static RESULT korb_m_etc_conf_table(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     (void)a;
-    const uint32_t n = (uint32_t)(sizeof korb_etc_sc / sizeof korb_etc_sc[0]) +
-                       (uint32_t)(sizeof korb_etc_cs / sizeof korb_etc_cs[0]);
+    const uint32_t n = (uint32_t)(sizeof korb_etc_conf / sizeof korb_etc_conf[0]);
     slots[0] = UNWRAP(korb_hash_new(c, slots, n));
     const korb_ref h = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; i < n; i++) {
-        const bool is_sc = i < sizeof korb_etc_sc / sizeof korb_etc_sc[0];
-        const char *const nm = is_sc ? korb_etc_sc[i].nm
-                                     : korb_etc_cs[i - sizeof korb_etc_sc / sizeof korb_etc_sc[0]].nm;
-        const int v = is_sc ? korb_etc_sc[i].val
-                            : korb_etc_cs[i - sizeof korb_etc_sc / sizeof korb_etc_sc[0]].val;
-        slots[1] = UNWRAP(korb_str_new(c, slots + 1, nm, (uint32_t)strlen(nm)));
-        CHECK(korb_hash_set(c, slots + 2, h, KORB_REF_AT(&slots[1]), LONG2FIX(v)));
+        slots[1] = UNWRAP(korb_str_new(c, slots + 1, korb_etc_conf[i].nm, (uint32_t)strlen(korb_etc_conf[i].nm)));
+        CHECK(korb_hash_set(c, slots + 2, h, KORB_REF_AT(&slots[1]), LONG2FIX(korb_etc_conf[i].val)));
     }
     return RESULT_OK(slots[0]);
 }
@@ -2469,6 +2499,20 @@ static RESULT korb_m_etc_sysconf(CTX *c, korb_value *slots, korb_ref self, korb_
     if (r == -1) {
         if (errno != 0) return korb_raise_errno(c, slots, errno, NULL, "sysconf");
         return RESULT_OK(KORB_NIL);                    /* no limit / not supported */
+    }
+    return RESULT_OK(LONG2FIX((korb_sword_t)r));
+}
+
+static RESULT korb_m_etc_fpathconf(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    korb_sword_t fd, nv;
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 0), &fd));
+    CHECK(korb_process_int_arg(c, slots, KORB_SLICE_GET(a, 1), &nv));   /* NUM2INT */
+    errno = 0;
+    const long r = fpathconf((int)fd, (int)nv);
+    if (r == -1) {
+        if (errno != 0) return korb_raise_errno(c, slots, errno, NULL, "fpathconf");
+        return RESULT_OK(KORB_NIL);                    /* no limit */
     }
     return RESULT_OK(LONG2FIX((korb_sword_t)r));
 }
@@ -2550,6 +2594,7 @@ void korb_init_process(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__etc_conf_table", korb_m_etc_conf_table,  0);
     korb_class_def_cfn(c, obj, "__etc_sysconf",    korb_m_etc_sysconf,     1);
     korb_class_def_cfn(c, obj, "__etc_confstr",    korb_m_etc_confstr,     1);
+    korb_class_def_cfn(c, obj, "__etc_fpathconf",  korb_m_etc_fpathconf,   2);
     korb_class_def_cfn(c, obj, "__etc_getlogin",   korb_m_etc_getlogin,    0);
     korb_class_def_cfn(c, obj, "__etc_uid_arg",    korb_m_etc_uid_arg,     1);
     const korb_value io_cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
