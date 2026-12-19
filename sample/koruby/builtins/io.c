@@ -4355,25 +4355,31 @@ static mode_t korb_file_perm_val(CTX *const c, const korb_slice a, const uint32_
     const korb_value pv = korb_hash_pairs(VAL2HASH(h))[2 * pi + 1];
     return FIXNUM_P(pv) ? (mode_t)FIX2LONG(pv) : 0666;
 }
-/* The block form of File.open: yield the stream, then ensure-close it via the
- * object's #close (so a subclass override runs and is observable).  The block
- * value is the return, but a close error propagates when the block itself
- * succeeded (CRuby's ensure semantics); the "closed stream" IOError from a
- * block that closed the stream itself is swallowed. */
-static RESULT korb_file_open_yield(CTX *c, korb_value *slots, korb_ref io,
-                                   struct Node *block, korb_value *def_env, korb_value *captured_self) {
+/* The block form of IO.open uses the stream's own closed? and close methods. */
+static RESULT korb_io_open_yield(CTX *c, korb_value *slots, korb_ref io,
+                                 struct Node *block, korb_value *def_env, korb_value *captured_self) {
     slots[1] = KORB_REF_GET(io);
     RESULT br = korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, captured_self);
-    slots[1] = br.value;                      /* root the block's value/exception across close's GC */
-    slots[2] = KORB_REF_GET(io);             /* receiver for #close */
-    RESULT cr = korb_send(c, slots + 3, korb_intern_lit(c->vm, "close", 5), 0, 0);
-    if (br.state != KORB_NORMAL) { br.value = slots[1]; return br; }   /* block error wins (re-read moved value) */
-    if (cr.state != KORB_NORMAL) {
-        if (cr.state == KORB_RAISE && KORB_EXC_P(cr.value) && VAL2EXC(cr.value)->etype == KORB_E_IOERROR)
-            return RESULT_OK(slots[1]);
-        return cr;                            /* else a genuine close error propagates */
+    slots[1] = br.value;
+    slots[2] = KORB_REF_GET(io);
+    const RESULT closed = korb_send(c, slots + 3, korb_intern_lit(c->vm, "closed?", 7), 0, 0);
+    if (closed.state != KORB_NORMAL) return closed;
+    if (!KORB_TRUTHY(closed.value)) {
+        slots[2] = KORB_REF_GET(io);
+        const RESULT cr = korb_send(c, slots + 3, korb_intern_lit(c->vm, "close", 5), 0, 0);
+        if (cr.state != KORB_NORMAL) {
+            if (cr.state != KORB_RAISE || !KORB_EXC_P(cr.value)) return cr;
+            const KorbException *const e = VAL2EXC(cr.value);
+            const korb_value ioerror = korb_const_get(c->vm, c->vm->exc_name[KORB_E_IOERROR]);
+            if (e->etype != KORB_E_IOERROR &&
+                !(KORB_CLASS_P(e->exc_class) && KORB_CLASS_P(ioerror) && korb_class_has_ancestor(e->exc_class, ioerror))) return cr;
+            static const char message[] = "closed stream";
+            if (!KORB_STRING_P(e->msg) || VAL2STR(e->msg)->len != sizeof message - 1 ||
+                memcmp(korb_str_ptr(VAL2STR(e->msg)), message, sizeof message - 1) != 0) return cr;
+        }
     }
-    return RESULT_OK(slots[1]);               /* success → the block's (possibly moved) value */
+    br.value = slots[1];
+    return br;
 }
 
 /* perm / flags: nil or an Integer; anything else is CRuby's NUM2INT TypeError. */
@@ -4425,7 +4431,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         slots[0] = UNWRAP(korb_obj_new(c, slots, KORB_REF_GET(self)));   /* a File is all ivars */
         CHECK(korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL));
         if (block == NULL) return RESULT_OK(slots[0]);
-        return korb_file_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
+        return korb_io_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
     }
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 3);   /* else slice[0] is a stale slot */
     korb_value pv = KORB_SLICE_GET(a, 0);
@@ -4434,7 +4440,7 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         const RESULT nr = korb_m_io_s_new_fd(c, slots, self, a, NULL, NULL, NULL);
         if (block == NULL || nr.state != KORB_NORMAL) return nr;
         slots[0] = nr.value;
-        return korb_file_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
+        return korb_io_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
     }
     CHECK(korb_file_path_arg(c, slots, &pv));              /* #to_path then #to_str; also the encoding check */
     slots[0] = pv;                                         /* root the coerced path */
@@ -4667,7 +4673,18 @@ static RESULT korb_m_file_open(CTX *c, korb_value *slots, korb_ref self, korb_sl
         CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "__check_defext_binmode", 22), 0, 0));
     }
     if (block == NULL) return RESULT_OK(KORB_REF_GET(io));
-    return korb_file_open_yield(c, slots, io, block, def_env, captured_self);
+    return korb_io_open_yield(c, slots, io, block, def_env, captured_self);
+}
+
+static RESULT korb_m_io_s_open(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                               struct Node *block, korb_value *def_env, korb_value *captured_self) {
+    const korb_value file = korb_const_get(c->vm, korb_intern_lit(c->vm, "File", 4));
+    if (KORB_CLASS_P(file) && korb_class_has_ancestor(KORB_REF_GET(self), file))
+        return korb_m_file_open(c, slots, self, a, block, def_env, captured_self);
+    const RESULT r = korb_m_io_s_new(c, slots, self, a, NULL, NULL, NULL);
+    if (r.state != KORB_NORMAL || block == NULL) return r;
+    slots[0] = r.value;
+    return korb_io_open_yield(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, captured_self);
 }
 
 /* File.new: like File.open, but a block is ignored with CRuby's warning. */
@@ -4828,9 +4845,10 @@ void korb_init_io(CTX *c, korb_value *slots) {
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_END", 8),  LONG2FIX(SEEK_END), io_cls);
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_DATA", 9), LONG2FIX(3), io_cls);
     korb_const_define_owned(c, korb_intern_lit(vm, "SEEK_HOLE", 9), LONG2FIX(4), io_cls);
-    /* IO.read/write/readlines/foreach/binread/binwrite — the File class methods. */
+    /* File inherits IO's class methods. */
     const korb_value io_sing = korb_obj_singleton(c, slots + 1, io_cls).value;
     korb_class_def_cfn(c, io_sing, "__puts_array", korb_m_io_s_puts_array, 1);
+    korb_class_def_cfn_blk(c, io_sing, "open", korb_m_io_s_open, -1);
     korb_class_def_cfn(c, io_sing, "read",      korb_m_file_read,      -1);
     korb_class_def_cfn(c, io_sing, "binread",   korb_m_file_binread,   -1);
     korb_class_def_cfn(c, io_sing, "write",     korb_m_file_write,     -1);
@@ -4864,7 +4882,6 @@ void korb_init_io(CTX *c, korb_value *slots) {
         ARO_STORE(c, VAL2CLASS(slots[3]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[3])->superclass, slots[4]);
         korb_caches_flush(vm);
         const korb_value fsing = slots[3];
-        korb_class_def_cfn_blk(c, fsing, "open", korb_m_file_open, -1);   /* File.open (block) */
         korb_class_def_cfn_blk(c, fsing, "new", korb_m_file_new, -1);     /* File.new = open, a block only warns */
         korb_class_def_cfn(c, file_cls, "initialize", korb_m_file_initialize, -1);
         korb_class_def_cfn(c, file_cls, "truncate", korb_m_io_truncate, 1);   /* File#truncate: IO has none (CRuby) */

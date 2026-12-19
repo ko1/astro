@@ -2437,18 +2437,43 @@ static RESULT korb_push_core_new_names(CTX *c, korb_value *slots, korb_ref resul
     }
     return RESULT_OK(KORB_NIL);
 }
-/* push the visibility-matching method names of `klass_ref`'s class into `result`
- * (with dedup).  vis_mask bit v set ⇒ include methods of visibility v.  Re-reads
- * the class each iteration since korb_ary_push_val can move it under a moving GC. */
-/* `blocked` collects undef tombstones seen so far: a name undef'd nearer in the
- * MRO hides the ancestor definition from every listing below it. */
+static void korb_order_core_try_convert(CTX *c, const korb_value klass, const korb_value result, const uint32_t start) {
+    if (!VAL2CLASS(klass)->is_singleton) return;
+    const korb_value attached = korb_singleton_attached_vm(c->vm, klass);
+    const bool hash = attached == korb_builtin_class_obj(c->vm, KORB_C_HASH);
+    if (!hash && attached != korb_builtin_class_obj(c->vm, KORB_C_ARRAY)) return;
+
+    const uint32_t mid = korb_intern_lit(c->vm, "try_convert", 11);
+    const struct korb_method *const entry = korb_class_own_method(klass, mid);
+    if (entry == NULL || entry->kind != KORB_METHOD_CFUNC ||
+        entry->rfn != (hash ? korb_m_hash_s_try_convert : korb_m_ary_s_try_convert)) return;
+    const korb_value convert = ID2SYM(mid), bracket = ID2SYM(c->vm->mid_aref);
+    const korb_value kw_p = hash ? ID2SYM(korb_intern_lit(c->vm, "ruby2_keywords_hash?", 20)) : KORB_NIL;
+    const korb_value kw = hash ? ID2SYM(korb_intern_lit(c->vm, "ruby2_keywords_hash", 19)) : KORB_NIL;
+    const KorbArray *const list = VAL2ARY(result);
+    uint32_t from = list->len, to = start;
+    for (uint32_t i = start; i < list->len; i++) {
+        const korb_value sym = korb_ary_ptr(list)[i];
+        if (sym == convert) from = i;
+        if (sym == bracket || sym == kw_p || sym == kw) to = i;
+    }
+    if (from >= to) return;
+    /* Bootstrap installs try_convert before the other singleton methods. */
+    for (uint32_t i = from; i < to; i++) korb_ary_store_at(c, result, i, korb_ary_ptr(list)[i + 1]);
+    korb_ary_store_at(c, result, to, convert);
+}
+
+/* Track undef tombstones in blocked so they hide the same name further up the MRO. */
 static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, korb_ref blocked, korb_ref klass_ref, uint8_t vis_mask, const uint32_t *priv_mids, uint32_t priv_n) {
     const uint32_t n = VAL2CLASS(KORB_REF_GET(klass_ref))->method_cnt;
+    const uint32_t start = VAL2ARY(KORB_REF_GET(result))->len;
     const bool core = korb_reflect_owner_class_p(c, KORB_REF_GET(klass_ref));   /* methods CRuby owns in an ancestor */
     CHECK(korb_push_core_new_names(c, slots, result, blocked, klass_ref, vis_mask, true));
     for (uint32_t i = 0; i < n; i++) {
         const struct korb_method *const m = VAL2CLASS(KORB_REF_GET(klass_ref))->methods[i];   /* entries are immortal (libc) */
         if (m->mid == UINT32_MAX || m->hidden) continue;
+        if (m->mid == c->vm->mid_new && korb_file_new_owner(c->vm, KORB_REF_GET(klass_ref), m, m->mid) != KORB_NIL)
+            continue;
         if (UNLIKELY(core) && m->kind != KORB_METHOD_UNDEF &&
             korb_reflect_owner(c, KORB_REF_GET(klass_ref), m->mid) != KORB_NIL) continue;   /* listed by that ancestor */
         const korb_value sym = ID2SYM(m->mid);
@@ -2473,6 +2498,7 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
         for (uint32_t j = 0; j < r->len; j++) if (korb_ary_ptr(r)[j] == sym) { seen = true; break; }
         if (!seen) CHECK(korb_ary_push_val(c, slots, result, sym));
     }
+    korb_order_core_try_convert(c, KORB_REF_GET(klass_ref), KORB_REF_GET(result), start);
     /* Class#new has no table entry (the send path builds instances itself), but
      * reflection lists it as Class's public method (irb's `String.ne` completion) */
     if (KORB_REF_GET(klass_ref) == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && (vis_mask & 1u)) {
