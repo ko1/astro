@@ -93,7 +93,7 @@ korb_enum_yield_el(CTX *c, korb_value *const cur, NODE *block, korb_value *def_e
  * slots[voff+1]=ops Array, slots[voff+2]=op_state Array (per-op Fixnum counters,
  * mutated).  Sets *keep (value survives the chain) and *term (a take/take_while
  * bound was reached → stop the whole drive).  Uses slots[voff+3..] as scratch. */
-static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t src_ac, bool *keep, bool *term);
+static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t src_ac, uint32_t start, bool *keep, bool *term);
 /* Shared body.  `want_value` distinguishes Yielder#yield (returns whatever the
  * consumer sent back — that becomes the source's `yield` value, which is what
  * Enumerator#feed sets) from Yielder#<< (returns self so `y << a << b` chains). */
@@ -130,7 +130,6 @@ static korb_value korb_gen_thread_id(const struct korb_vm *const vm) {   /* the 
 static korb_value korb_gen_fiber_id(const struct korb_vm *const vm) {   /* the fiber a drive runs in (0 = the thread's own stack) */
     return LONG2FIX((korb_sword_t)((uintptr_t)vm->running_fiber >> 3));
 }
-static bool korb_gen_ops_have(CTX *c, korb_value ops, const char *name);
 static const char *korb_lazy_canon(const char *const op);
 static RESULT korb_gen_bound_raise_n(CTX *c, korb_value *slots, const bool past) {
     /* the value came from another thread (`Thread.new { yield v }` under first): CRuby's break across threads */
@@ -150,6 +149,26 @@ static RESULT korb_gen_bound_raise_n(CTX *c, korb_value *slots, const bool past)
     return (RESULT){ KORB_NIL, KORB_THROW };
 }
 static RESULT korb_gen_bound_raise(CTX *c, korb_value *slots) { return korb_gen_bound_raise_n(c, slots, false); }
+
+static RESULT korb_gen_lazy_late_take(CTX *c, korb_value *slots, korb_ref self, const bool want_value,
+                                      const korb_value limv, korb_value resume) {
+    bool keep, term, stop = false;
+    do {
+        const korb_sword_t next = FIX2LONG(resume);
+        stop |= next < 0;
+        const RESULT ar = korb_lazy_apply(c, slots, 3, 0, (uint32_t)(next < 0 ? -next : next), &keep, &term);
+        if (ar.state != KORB_NORMAL) return ar;
+        resume = ar.value;
+    } while (FIXNUM_P(resume));
+    /* A take that exhausted during the drive lets later values reach the sink. */
+    slots[2] = slots[3];
+    if (keep) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[2]));
+    if (stop || term) CHECK(korb_gen_bound_raise(c, slots));
+    if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv))
+        CHECK(korb_gen_bound_raise_n(c, slots, VAL2ARY(slots[0])->len > (uint32_t)FIX2LONG(limv)));
+    return RESULT_OK(want_value ? slots[2] : KORB_REF_GET(self));
+}
+
 static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool want_value) {
     const uint32_t ac = KORB_SLICE_LEN(a);
     const korb_value csym = ID2SYM(korb_intern_lit(c->vm, "@__c", 4));   /* @__c = [collector, limit, ops, op_state] */
@@ -181,12 +200,13 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     bool multi = (ac != 1 && ac <= 8);
     /* apply any deferred lazy ops (select/map/reject/filter_map/take_while/...) */
     bool keep = true, term = false;
+    RESULT ar;
     const korb_value ops = korb_ary_ptr(VAL2ARY(slots[1]))[2];      /* nil for a raw generator */
     if (ops != KORB_NIL && VAL2ARY(ops)->len) {
         slots[3] = v;                                          /* value (transformed by map) */
         slots[4] = ops;                                        /* ops (rooted) */
         slots[5] = korb_ary_ptr(VAL2ARY(slots[1]))[3];         /* op_state (rooted) */
-        RESULT ar = korb_lazy_apply(c, slots, 3, (ac > 1 && ac <= 8) ? ac : 0, &keep, &term);
+        ar = korb_lazy_apply(c, slots, 3, (ac > 1 && ac <= 8) ? ac : 0, 0, &keep, &term);
         if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
         multi = false;                                        /* the chain defines the value now */
         v = slots[3];                                         /* possibly mapped */
@@ -237,11 +257,12 @@ static RESULT korb_m_yielder_push_impl(CTX *c, korb_value *slots, korb_ref self,
     if (keep) CHECK(korb_ary_push_val(c, slots + 6, KORB_REF_AT(&slots[0]), slots[2]));
     /* bounded: stop on a take/take_while bound, or once `limit` values collected
      * (a throw that korb_enum_gen_run catches). */
-    if (term) {   /* a lazy take is LAZY_MEMO_SET_BREAK in CRuby: a Yielder kept past the drive returns itself, no LocalJumpError (take_while's block breaks) */
+    if (term) {
         const KorbArray *const tup = VAL2ARY(slots[1]);
-        const bool done = tup->len > 7 && korb_ary_ptr(tup)[6] == KORB_FALSE;   /* only a finished drive looks at the ops */
-        const RESULT br = korb_gen_bound_raise_n(c, slots, done && !korb_gen_ops_have(c, ops, "take_while"));
-        if (br.state != KORB_NORMAL) return br;
+        const bool done = tup->len > 7 && korb_ary_ptr(tup)[6] == KORB_FALSE;
+        if (done && FIXNUM_P(ar.value) && limv != LONG2FIX(-2))
+            return korb_gen_lazy_late_take(c, slots, self, want_value, limv, ar.value);
+        CHECK(korb_gen_bound_raise_n(c, slots, done && FIXNUM_P(ar.value)));
     }
     if (FIXNUM_P(limv) && FIX2LONG(limv) >= 0 && VAL2ARY(slots[0])->len >= (uint32_t)FIX2LONG(limv)) {
         const RESULT br = korb_gen_bound_raise_n(c, slots, VAL2ARY(slots[0])->len > (uint32_t)FIX2LONG(limv));
@@ -301,14 +322,6 @@ static RESULT korb_enum_gen_new(CTX *c, korb_value *slots, korb_value proc, korb
 /* Run the generator proc, collecting up to `limit` values (limit < 0 = unbounded,
  * finite only).  Returns the collector Array. */
 /* the op a chained alias runs as (the alias itself is kept for #inspect) */
-static bool korb_gen_ops_have(CTX *const c, const korb_value ops, const char *const name) {   /* a lazy chain has the op (late, cold) */
-    if (!KORB_ARRAY_P(ops)) return false;
-    for (uint32_t i = 0; i < VAL2ARY(ops)->len; i++) {
-        const KorbArray *const pair = VAL2ARY(korb_ary_ptr(VAL2ARY(ops))[i]);
-        if (!strcmp(korb_lazy_canon(korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pair)[0]))), name)) return true;
-    }
-    return false;
-}
 static const char *korb_lazy_canon(const char *const op) {
     if (!strcmp(op, "collect")) return "map";
     if (!strcmp(op, "filter") || !strcmp(op, "find_all")) return "select";
@@ -646,10 +659,10 @@ static bool korb_lazy_op_raw_values(const char *opn) {
  * counters, mutated).  *keep = value survives; *term = a take/take_while bound
  * hit (stop the drive).  ops/op_state are re-read from their slots after every
  * proc dispatch (GC-safe).  Uses slots[voff+3..] as scratch. */
-static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t src_ac, bool *keep, bool *term) {
+static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t src_ac, uint32_t start, bool *keep, bool *term) {
     *keep = true; *term = false;
     const uint32_t n = VAL2ARY(slots[voff + 1])->len;
-    for (uint32_t oi = 0; oi < n; oi++) {
+    for (uint32_t oi = start; oi < n; oi++) {
         const KorbArray *pair = VAL2ARY(korb_ary_ptr(VAL2ARY(slots[voff + 1]))[oi]);
         const char *const opn = korb_lazy_canon(korb_sym_name(c->vm, SYM2ID(korb_ary_ptr(pair)[0])));
         if (!strcmp(opn, "drop")) {                             /* skip the first N */
@@ -659,7 +672,14 @@ static RESULT korb_lazy_apply(CTX *c, korb_value *slots, uint32_t voff, uint32_t
         }
         if (!strcmp(opn, "take")) {                             /* keep the first N, then terminate */
             const korb_sword_t s = FIX2LONG(korb_ary_ptr(VAL2ARY(slots[voff + 2]))[oi]);
-            if (s <= 0) { *keep = false; *term = true; return RESULT_OK(KORB_NIL); }
+            if (s <= 0) {
+                /* A finished drive can resume after this op. A negative index carries an earlier stop. */
+                const korb_sword_t next = (korb_sword_t)oi + 1;
+                const korb_value resume = LONG2FIX(*term ? -next : next);
+                *keep = false;
+                *term = true;
+                return RESULT_OK(resume);
+            }
             korb_ary_store_at(c, slots[voff + 2], oi, LONG2FIX(s - 1));
             if (s == 1) *term = true;                           /* the N-th value: emit it, then stop the source */
             continue;

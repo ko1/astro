@@ -29,7 +29,7 @@ Kernel.__send__(:__korb_cfunc_sigs, [
   GC, ".auto_compact 0 .auto_compact= 1 .compact 0 .latest_compact_info 0 .verify_compaction_references -1 .verify_internal_consistency 0",
   GC::Profiler, ".clear 0 .disable 0 .enable 0 .enabled? 0 .raw_data -1 .report -1 .result 0 .total_time 0",
   Hash, "#to_proc 0 .ruby2_keywords_hash 1 .ruby2_keywords_hash? 1",
-  IO, "#autoclose= 1 #autoclose? 0 #binmode 0 #each_byte 0 #each_char 0 #each_codepoint 0 #external_encoding 0 #inspect 0 #internal_encoding 0 #path 0 #putc 1 #readbyte 0 #set_encoding -1 #set_encoding_by_bom 0 #timeout 0 #timeout= 1 #to_io 0 #to_path 0 #wait -1 #wait_priority -1 .copy_stream -1 .open -1 .select -1 .try_convert 1",
+  IO, "#autoclose= 1 #autoclose? 0 #binmode 0 #each_byte 0 #each_char 0 #each_codepoint 0 #external_encoding 0 #inspect 0 #internal_encoding 0 #path 0 #putc 1 #readbyte 0 #set_encoding -1 #set_encoding_by_bom 0 #timeout 0 #timeout= 1 #to_io 0 #to_path 0 #wait -1 #wait_priority -1 .copy_stream -1 .select -1 .try_convert 1",
   IO::Buffer, "#& 1 #<=> 1 #^ 1 #advance 1 #and! 1 #bit_count -1 #clear -1 #copy -1 #each -1 #each_byte -1 #empty? 0 #get_string -1 #get_value 2 #get_values 2 #hexdump -1 #inspect 0 #locked 0 #locked? 0 #not! 0 #null? 0 #or! 1 #pread -1 #pwrite -1 #read -1 #readonly? 0 #set_string -1 #set_value 3 #set_values 3 #size 0 #slice -1 #source 0 #to_s 0 #valid? 0 #values -1 #write -1 #xor! 1 #| 1 #~ 0 .for 1 .map -1 .new -1 .size_of 1 .string 1",
   IO::Buffer::Slice, "#initialize -1",
   Interrupt, "#initialize -1",

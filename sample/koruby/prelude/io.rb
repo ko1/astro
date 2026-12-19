@@ -523,22 +523,6 @@ class IO
 end
 
 class IO
-  # IO.open(fd, mode) — like ::new, but a block form closes the stream after.
-  # (File overrides this on its own singleton with the path-taking version.)
-  def self.open(*args, **kw)
-    io = new(*args, **kw)
-    return io unless block_given?
-    begin
-      yield io
-    ensure
-      begin
-        io.close unless io.closed?
-      rescue IOError => e
-        raise unless e.message == "closed stream"
-      end
-    end
-  end
-
   # IO.select: an element that is not an IO must answer #to_io with one; the
   # result names the objects as given.
   class << self

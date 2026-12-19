@@ -3634,12 +3634,6 @@ void korb_init_file(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, slots[1], "chmod",       korb_m_file_chmod,       -1);
     korb_class_def_cfn(c, slots[1], "lchmod",      korb_m_file_lchmod,      -1);
     korb_class_def_cfn(c, slots[1], "umask",       korb_m_file_umask,       -1);
-    korb_class_def_cfn(c, slots[1], "read",        korb_m_file_read,        -1);
-    korb_class_def_cfn(c, slots[1], "write",       korb_m_file_write,       -1);
-    korb_class_def_cfn(c, slots[1], "binread",     korb_m_file_binread,     -1);
-    korb_class_def_cfn(c, slots[1], "binwrite",    korb_m_file_binwrite,       -1);
-    korb_class_def_cfn(c, slots[1], "readlines",   korb_m_file_readlines,   -1);
-    korb_class_def_cfn_blk(c, slots[1], "foreach", korb_m_file_foreach,     -1);
     korb_class_def_cfn(c, slots[1], "delete",      korb_m_file_delete,      -1);
     korb_class_def_cfn(c, slots[1], "unlink",      korb_m_file_delete,      -1);
     korb_class_def_cfn(c, slots[1], "rename",      korb_m_file_rename,       2);
