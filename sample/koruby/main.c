@@ -663,7 +663,9 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     FILE *const fp = fopen(path, "w");
     if (!fp) { perror(path); return 1; }
     koruby_emit_set_vm(vm);
+    astro_hash_memo_begin();   /* the emitter hashes every node: unmemoized it re-walks each subtree */
     astro_emit_ast_c_program_params(fp, syn, "koruby_pa_build", "node.h", "CTX *_ectx");
+    astro_hash_memo_end();
     uint32_t missing = 0;
     fprintf(fp, "\nconst uint64_t koruby_pa_digest = 0x%llxULL;\n", (unsigned long long)digest);
     fprintf(fp, "const uint64_t koruby_pa_exe = %lluULL;\n", (unsigned long long)exe_mtime());
