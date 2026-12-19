@@ -764,11 +764,14 @@ static RESULT korb_hash_pair_lambda_check(CTX *c, korb_value *slots, const korb_
     const bool var = (e->u.node_entry.opt_defaults != NULL) || (e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
     const uint32_t reqc = var ? e->u.node_entry.req_cnt + e->u.node_entry.post_cnt : e->u.node_entry.params_cnt;   /* post params are required too */
     if (var ? reqc <= 1 : reqc == 1) return RESULT_OK(KORB_NIL);
-    char rk[96];
-    korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)e->u.node_entry.kw_info, rk, sizeof rk);   /* "; required keyword: k" */
-    if (var && e->u.node_entry.opt_defaults != NULL && !(e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2))   /* optionals, no rest: a range */
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 1, expected %u..%u%s)", reqc, (uint32_t)e->u.node_entry.params_cnt, rk);
-    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, var ? "wrong number of arguments (given 1, expected %u+%s)" : "wrong number of arguments (given 1, expected %u%s)", reqc, rk);
+    char exp[32];
+    korb_format_expected_arity(exp, sizeof exp, e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2,
+                               reqc, e->u.node_entry.params_cnt);
+    char *const rk = korb_req_kw_suffix(c->vm, (const struct korb_kw_info *)e->u.node_entry.kw_info);
+    const RESULT r = korb_raise(c, slots, KORB_E_ARGUMENT, 0,
+                               "wrong number of arguments (given 1, expected %s%s)", exp, rk ? rk : "");
+    free(rk);
+    return r;
 }
 /* A forwarded lambda gets ONE [k, v] pair: with an optional or rest param it binds the pair to the first (CRuby) */
 static inline uint32_t korb_hash_pair_np(NODE *const block, korb_value *const def_env, korb_value *const cself) {
