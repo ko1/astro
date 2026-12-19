@@ -42,6 +42,7 @@ class IO
   private_constant :CLOSED_P__
   private :__io_uninit?
   private :__io_tied_writer?
+  private :__copy_flush, :__copy_buffered, :__copy_write
 
   # CRuby: "#<File:/path>", "#<IO:fd 3>", "#<IO:<STDOUT>>", " (closed)" suffix.
   def inspect
@@ -694,14 +695,15 @@ class IO
     copy_length = nil if copy_length && copy_length < 0    # 負の length は「全部」
     src_io, src_opened = __cs_io(src, "rb")
     begin
-      if src_io.is_a?(IO)
+      src_native = src_io.is_a?(IO)
+      if src_native
         raise IOError, "closed stream" if src_io.closed?
         raise IOError, "not opened for reading" unless IO.instance_method(:__io_readable?).bind_call(src_io)
       end
       dst_io, dst_opened = __cs_io(dst, "wb")
       begin
         saved = nil
-        if src_offset && !src_io.is_a?(IO)
+        if src_offset && !src_native
           raise ArgumentError, "cannot specify src_offset for non-IO"
         end
         if src_offset
@@ -710,6 +712,19 @@ class IO
         end
         copied = 0
         chunk = 65536
+        dst_native = dst_io.is_a?(IO)
+        if dst_native
+          if src_native && !src_offset
+            buffered = IO.instance_method(:__copy_buffered).bind_call(src_io)
+            buffered = [buffered, copy_length].min if copy_length
+            if buffered > 0
+              data = src_io.readpartial(buffered, "".b)
+              dst_io.write(data)
+              copied = data.bytesize
+            end
+          end
+          IO.instance_method(:__copy_flush).bind_call(dst_io)
+        end
         # 読めた分だけ即座に書く (#read(n) は n バイト揃うまで待つので、pipe
         # 越しの対話 — 相手が返事を待っている — でデッドロックする)。
         partial = src_io.respond_to?(:readpartial)
@@ -723,22 +738,38 @@ class IO
               data = src_io.readpartial(want, "".b)  # CRuby passes a buffer: (size, buf), ASCII-8BIT
             rescue EOFError
               break
+            rescue SystemCallError => e
+              raise unless src_native
+              raise SystemCallError.new(src_offset ? "pread" : "read", e.errno)
             end
           else
             data = src_io.read(want, "".b)
           end
           break if data.nil? || data.empty?
-          dst_io.write(data)
-          dst_io.flush if dst_io.respond_to?(:flush)   # 相手が待っている可能性
+          if src_native && dst_native
+            begin
+              IO.instance_method(:__copy_write).bind_call(dst_io, data)
+            rescue Errno::EPIPE
+              # Linux's sendfile reports EPIPE on a regular file to a pipe or socket.
+              if RUBY_PLATFORM.include?("linux") && src_io.stat.file? && (dst_io.stat.pipe? || dst_io.stat.socket?)
+                raise Errno::EPIPE, "sendfile"
+              end
+              raise
+            end
+          else
+            dst_io.write(data)
+            dst_io.flush if dst_io.respond_to?(:flush)
+          end
           copied += data.bytesize
         end
-        src_io.seek(saved) if saved
-        # CRuby は dst のディスクリプタへ直接書くので、コピー直後に他から
-        # 読めば内容が見える。koruby の write は buffered なので flush する。
-        dst_io.flush if dst_io.respond_to?(:flush)
+        dst_io.flush if !dst_native && dst_io.respond_to?(:flush)
         copied
       ensure
-        dst_io.close if dst_opened
+        begin
+          src_io.seek(saved) if saved
+        ensure
+          dst_io.close if dst_opened
+        end
       end
     ensure
       src_io.close if src_opened
