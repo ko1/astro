@@ -290,6 +290,21 @@ class IO
     self
   end
 
+  private :__argf_seek, :__argf_pos_set, :__argf_lineno, :__argf_universal_newline?
+
+  private def __argf_encoding
+    [@__enc, @__enc2, @__ecopts, @__nl, __argf_universal_newline?] if @__enc
+  end
+
+  private def __argf_apply_encoding(settings)
+    @__enc, @__enc2, @__ecopts, @__nl, universal_newline = settings
+    @__enc_done = true
+    @__wconv = @__wxconv = @__wbom = nil
+    __io_set_univ(universal_newline)
+    __io_wnl_reset
+    __io_enc_reset
+  end
+
   # The encoding a write transcodes INTO (nil = write the bytes as given).  Only
   # an explicitly requested external encoding counts, and only one koruby has a
   # converter for; the C write path asks once and memoizes.
