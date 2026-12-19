@@ -1230,7 +1230,6 @@ class ARGFClass
     @argv = argv
     @current = nil          # IO of the file being read (kept after close)
     @current_name = nil
-    @opened_any = false
     @advance = false        # current file is done; open the next one on demand
     @lineno = 0             # cumulative across files ($.)
     @file_lineno = 0        # lines read from the current file (for #rewind)
@@ -1241,7 +1240,8 @@ class ARGFClass
 
   def initialize_copy(other)
     super
-    @argv = other.argv.dup
+    @argv = other.argv.dup unless equal?(other)
+    self
   end
 
   def to_s; "ARGF"; end
@@ -1251,9 +1251,13 @@ class ARGFClass
 
   def __next_file
     @stdin_mode = @argv.empty? if @stdin_mode.nil?   # CRuby's init_p: stdin only when ARGV was empty at the start
+    @advance = true if @stdin_mode && !@argv.empty?
+    @stdin_mode = false if @advance && !@argv.empty?
+    return true if @current && !@advance && !@stdin_mode
     loop do
       if @argv.empty?
-        return false if @opened_any || !@stdin_mode   # ARGV exhausted (or stdin already used)
+        return false unless @stdin_mode
+        return true if !@advance && @current_name == "-" && @current.equal?($stdin)
         @current = $stdin
         @current_name = "-"
         warn("Can't do inplace edit for stdio; skipping") if __inplace
@@ -1275,7 +1279,6 @@ class ARGFClass
       end
       break
     end
-    @opened_any = true
     @advance = false
     @file_lineno = 0
     __set_gvar("$FILENAME", @current_name)   # read-only for user code
@@ -1329,7 +1332,7 @@ class ARGFClass
   private :__inplace_close
 
   def __finish_current
-    @current.close if @current && !@current.equal?(STDIN) && !__generic_input? && !@current.closed?
+    @current.close if @current && !@current.equal?($stdin) && !@current.closed?
     @advance = true
   end
   private :__finish_current
@@ -1344,10 +1347,8 @@ class ARGFClass
   # empty pipe, so the non-blocking readers pass false and let the read decide.
   def __stream(probe = true)
     loop do
-      if @current.nil? || @advance
-        return nil unless __next_file
-      end
-      return @current if __generic_input?
+      return nil unless __next_file
+      return @current if @stdin_mode || __generic_input?
       # a file ARGF opened, closed behind our back (an ARGF.dup moved on and closed the shared file): CRuby's read raises.
       # "-" is the user's $stdin: closing it just ends that stream
       raise IOError, "closed stream" if @current.closed? && @current_name != "-"
@@ -1360,47 +1361,47 @@ class ARGFClass
   # --- current file --------------------------------------------------------
 
   def file
-    __next_file if @current.nil?
+    __next_file
     @current
   end
 
   def filename
-    __next_file if @current.nil?
+    __next_file
     @current_name
   end
   alias_method :path, :filename
 
-  def to_io; file; end
+  def to_io
+    io = file
+    __generic_input? ? io.to_io : io
+  end
 
   def fileno
-    io = file
-    raise ArgumentError, "no stream" if io.nil? || (io.closed? && @advance)   # argf_fileno: next_argv found no file
-    raise IOError, "closed stream" if io.closed?
-    io.fileno
+    raise ArgumentError, "no stream" unless __next_file
+    @current.fileno
   end
   alias_method :to_i, :fileno
 
-  def closed?; file.closed?; end
+  def closed?
+    io = file
+    io.nil? || io.closed?
+  end
 
   def close
-    io = file
-    io.close if io && !io.equal?(STDIN) && !io.closed?
-    @advance = true
+    __next_file
+    __finish_current unless @stdin_mode
     @lineno = 0                                 # argf_close_m: ARGF.lineno = 0
     self
   end
 
   def skip
-    return self if @current.nil?             # nothing processed yet
-    __finish_current
+    __finish_current if @current && !@stdin_mode
     self
   end
 
   def eof?
-    __next_file if @current.nil? || @advance
-    io = @current
-    raise IOError, "closed stream" if io.nil? || io.closed?
-    io.eof?
+    __next_file
+    @current ? @current.eof? : false
   end
   alias_method :eof, :eof?
 
@@ -1414,10 +1415,8 @@ class ARGFClass
   end
 
   def pos
-    io = file
-    raise ArgumentError, "no stream to tell" if io.nil? || (io.closed? && @advance)
-    raise IOError, "closed stream" if io.closed?
-    io.pos
+    raise ArgumentError, "no stream to tell" unless __next_file
+    @current.pos
   end
   alias_method :tell, :pos
 
@@ -1433,7 +1432,14 @@ class ARGFClass
   end
   def binmode?; @binmode; end
 
-  def set_encoding(*args); file.set_encoding(*args); self; end
+  def set_encoding(...)
+    raise ArgumentError, "no stream to set encoding" unless __next_file
+    if @current.is_a?(IO) && IO.instance_method(:closed?).bind_call(@current)
+      raise IOError, "closed stream"
+    end
+    @current.set_encoding(...)
+    self
+  end
   def external_encoding; @current ? file.external_encoding : Encoding.default_external; end
   def internal_encoding; @current ? file.internal_encoding : Encoding.default_external; end
 
@@ -1459,6 +1465,7 @@ class ARGFClass
       return nil if io.nil?
       line = io.gets(*args, **kw)            # chomp: rides along as a keyword (CRuby)
       if line.nil?
+        return nil if @stdin_mode
         __finish_current
         next
       end
@@ -1491,6 +1498,7 @@ class ARGFClass
       break if io.nil?
       if __generic_input?
         io.each_line(*args, **kw) { |l| @lineno += 1; blk.call(l) }
+        break if @stdin_mode
         __finish_current
         next
       end
@@ -1513,6 +1521,7 @@ class ARGFClass
         ls = io.readlines(*args, **kw)
         r.concat(ls)
         @lineno += ls.size
+        break if @stdin_mode
         __finish_current
         next
       end
@@ -1520,23 +1529,23 @@ class ARGFClass
       break if line.nil?
       r << line
     end
+    # CRuby reinitializes the input selection after #readlines drains it.
+    @stdin_mode = nil
+    @advance = true
     r
   end
   alias_method :to_a, :readlines
 
   def read(length = nil, buffer = nil)
     if length.nil?
-      if (@current.nil? || @advance) && !__next_file   # nothing left to read at all: nil (CRuby next_argv)
-        return(buffer ? buffer.replace("") : nil)
-      end
       res = nil                              # the first chunk sets the encoding
       while (io = __stream(false))
         s = io.read.to_s
         res = res ? res << s : s
+        break if @stdin_mode
         __finish_current
       end
-      res ||= "".dup.force_encoding(@binmode ? Encoding::BINARY : Encoding.default_external)
-      return buffer.replace(res) if buffer
+      return buffer.replace(res || "") if buffer
       return res
     end
     length = Kernel.__num2long(length)
@@ -1548,6 +1557,7 @@ class ARGFClass
       break if io.nil?
       chunk = io.read(length)
       if chunk.nil? || chunk.empty?
+        break if @stdin_mode
         __finish_current
         next
       end
@@ -1563,22 +1573,23 @@ class ARGFClass
   # call, so the caller sees the boundary; EOFError comes only once every file
   # is exhausted.
   def __partial(meth, maxlen, buffer, **kw)
-    had = @current
     io = __stream(false)
     if io.nil?
       buffer&.replace("")
       raise EOFError, "end of file reached"
     end
-    # __stream silently skips a file that is already at EOF; that seam is what
-    # the caller must see as one empty read before the next file's bytes.
-    return(buffer ? buffer.replace("") : "") if had && !had.equal?(io)
     begin
-      buffer ? io.send(meth, maxlen, buffer, **kw) : io.send(meth, maxlen, **kw)
+      data = buffer ? io.public_send(meth, maxlen, buffer, **kw) : io.public_send(meth, maxlen, **kw)
+      # CRuby's generic readpartial uses the output buffer but discards the return value.
+      return data unless data.nil? || (meth == :readpartial && __generic_input?)
     rescue EOFError
-      __finish_current
-      raise EOFError, "end of file reached" if __stream(false).nil?
-      buffer ? buffer.replace("") : ""
     end
+    unless @stdin_mode
+      __finish_current
+      return buffer || "" unless @argv.empty?
+    end
+    return nil if kw[:exception] == false
+    raise EOFError, "end of file reached"
   end
   private :__partial
 
@@ -1598,14 +1609,14 @@ class ARGFClass
       io = __stream
       return nil if io.nil?
       ch = io.getc
-      return ch unless ch.nil?
+      return ch if ch || @stdin_mode
       __finish_current
     end
   end
 
   def readchar
     ch = getc
-    raise EOFError, "end of file reached" if ch.nil?
+    raise EOFError, "end of file reached" if ch.nil? && !@stdin_mode
     ch
   end
 
@@ -1614,7 +1625,7 @@ class ARGFClass
       io = __stream
       return nil if io.nil?
       b = io.getbyte
-      return b unless b.nil?
+      return b if b || @stdin_mode
       __finish_current
     end
   end
@@ -1649,7 +1660,11 @@ class ARGFClass
     self
   end
 
-  def write(*args); $stdout.write(*args); end
+  def write(*args)
+    raise IOError, "not opened for writing" unless @current
+    raise IOError, "uninitialized stream" unless @current.is_a?(IO)
+    (@advance ? @current : @inplace_out || @current).write(*args)
+  end
   def print(*args); $stdout.print(*args); end
   def printf(*args); $stdout.printf(*args); end
   def putc(c); $stdout.putc(c); end

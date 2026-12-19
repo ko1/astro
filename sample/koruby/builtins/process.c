@@ -586,9 +586,9 @@ static RESULT korb_spawn_to_str(CTX *c, korb_value *s) {
 
 /* Build a spawn plan from the Ruby argument list.  Returns a raised RESULT on a
  * type error; `*ok` is false when the arguments are not a command at all. */
-static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, bool argv_form, bool allow_exc);
+static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, bool argv_form, bool allow_exc, bool popen);
 static RESULT korb_spawn_plan_build(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, const bool allow_exc) {
-    return korb_spawn_plan_build_x(c, slots, a, p, false, allow_exc);
+    return korb_spawn_plan_build_x(c, slots, a, p, false, allow_exc, false);
 }
 /* argv_form: IO.popen's Array command — even a lone String is the program, never a shell line. */
 /* NUM2UINT for the umask: option (rb_num2uint): a Float truncates, #to_int is asked, out of range is a RangeError */
@@ -626,7 +626,7 @@ korb_spawn_num2uint(CTX *c, korb_value *slots, korb_value v, unsigned int *out)
     *out = (unsigned int)l;
     return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, const bool argv_form, const bool allow_exc) {
+static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, struct korb_spawn_plan *p, const bool argv_form, const bool allow_exc, const bool popen) {
     korb_spawn_plan_free(p);
     memset(p, 0, sizeof *p);
     p->pgroup = -1;
@@ -733,6 +733,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
             }
             if (SYMBOL_P(k)) {   /* IO.popen's encoding options are handled by the IO layer, not exec */
                 const char *const kn = korb_sym_name(c->vm, SYM2ID(k));
+                if (popen && strcmp(kn, "perm") == 0) continue;
                 if (strcmp(kn, "encoding") == 0 || strcmp(kn, "external_encoding") == 0 ||
                     strcmp(kn, "internal_encoding") == 0 || strcmp(kn, "textmode") == 0 ||
                     strcmp(kn, "binmode") == 0 || strcmp(kn, "autoclose") == 0 ||
@@ -1693,6 +1694,15 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (hi - lo >= 2) {
         korb_value mv = KORB_SLICE_GET(a, lo + 1);
         if (mv != KORB_NIL) CHECK(korb_io_mode_coerce(c, slots, &mv, mode, sizeof mode));   /* #to_str / #to_int */
+        if (FIXNUM_P(mv)) {
+            const unsigned int flags = (unsigned int)FIX2LONG(mv);
+            if (flags & O_EXCL)
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exclusive access mode is not supported");
+            if ((flags & O_ACCMODE) == O_ACCMODE)
+                return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access oflags 0x%x", flags);
+        }
+        if (strchr(mode, 'x'))
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exclusive access mode is not supported");
         if (KORB_STRING_P(mv)) {
             uint32_t ml; const char *const ms = korb_str_cstr_len(mv, &ml);
             if (memchr(ms, ':', ml) != NULL && ml < sizeof modestr) { memcpy(modestr, ms, ml); modestr[ml] = '\0'; }
@@ -1718,6 +1728,8 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
         const korb_value inner = cn0 ? korb_ary_ptr(VAL2ARY(cmdv0))[cn0 - 1] : KORB_NIL;
         if (KORB_HASH_P(inner) && korb_hash_find(VAL2HASH(inner), ID2SYM(korb_intern_lit(c->vm, "exception", 9))) >= 0)
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "exception option is not allowed");   /* the command Array's own options; popen's outer exception: is only validated */
+        if (KORB_HASH_P(inner) && korb_hash_find(VAL2HASH(inner), ID2SYM(korb_intern_lit(c->vm, "perm", 4))) >= 0)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: perm");
         if (hi < KORB_SLICE_LEN(a) && KORB_HASH_P(inner)) {
             slots[0] = inner;
             slots[1] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
@@ -1761,7 +1773,7 @@ static RESULT korb_m_io_s_popen(CTX *c, korb_value *slots, korb_ref self, korb_s
             slots[an++] = cmdv;
         }
         if (hi < KORB_SLICE_LEN(a) && merged_v == KORB_NIL) slots[an++] = KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1);
-        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv), true));
+        CHECK(korb_spawn_plan_build_x(c, slots + an, KORB_SLICE_MAKE(slots, an), &plan, KORB_ARRAY_P(cmdv), true, true));
     }
 
     const bool reading = (mode[0] == 'r');

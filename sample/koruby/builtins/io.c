@@ -2336,6 +2336,51 @@ static RESULT korb_m_io_flush(CTX *c, korb_value *slots, korb_ref self, korb_sli
         return korb_raise_write_errno(c, slots, rep, errno);
     return RESULT_OK(KORB_REF_GET(self));
 }
+
+static RESULT korb_m_io_copy_flush(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_NEED_OPEN(c, slots, self);
+    KORB_IO_NEED_WRITE(c, slots, self);
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    RESULT err = RESULT_OK(KORB_NIL);
+    if (korb_io_flush_rep_p(c, slots, rep, &err)) return err;
+    if (err.state != KORB_NORMAL) return err;
+    return korb_raise(c, slots, KORB_E_IOERROR, 0, "flush failed");
+}
+
+static RESULT korb_m_io_copy_buffered(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_NEED_OPEN(c, slots, self);
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    return RESULT_OK(LONG2FIX(rep->rlen - rep->rpos));
+}
+
+static RESULT korb_m_io_copy_write(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_IO_NEED_OPEN(c, slots, self);
+    KORB_IO_NEED_WRITE(c, slots, self);
+    KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    slots[0] = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!KORB_STRING_P(slots[0])))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "expected String");
+    const uint32_t len = VAL2STR(slots[0])->len;
+    if (rep->fd == KORB_IO_FD_MEM)
+        return korb_io_wr_checked(c, slots + 1, rep, korb_str_ptr(VAL2STR(slots[0])), len);
+    for (uint32_t off = 0; off < len;) {
+        const ssize_t n = write(rep->fd, korb_str_ptr(VAL2STR(slots[0])) + off, len - off);
+        if (n > 0) {
+            off += (uint32_t)n;
+            continue;
+        }
+        const int e = n == 0 ? EIO : errno;
+        if (e == EINTR) continue;
+        if (korb_io_would_block(e) && rep->nonblk) {
+            CHECK(korb_io_park(c, slots + 1, rep, POLLOUT));
+            if (UNLIKELY(rep->fd < 0)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
+            continue;
+        }
+        return korb_raise_errno(c, slots + 1, e, "write", NULL);
+    }
+    return RESULT_OK(LONG2FIX(len));
+}
+
 static RESULT korb_m_io_eof_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     KORB_IO_NEED_OPEN(c, slots, self);
@@ -4629,6 +4674,9 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("__tty_echo_p", tty_echo_p, 0);  IOM("__tty_winsize", tty_winsize, -1);
     IOM("__tty_ttyname", tty_ttyname, 0);  IOM("__fionread", fionread, 0);
     IOM("flush", flush, 0);      IOM("eof?", eof_p, 0);     IOM("eof", eof_p, 0);
+    IOM("__copy_flush", copy_flush, 0);
+    IOM("__copy_buffered", copy_buffered, 0);
+    IOM("__copy_write", copy_write, 1);
     IOM("sync", sync, 0);        IOM("sync=", sync_set, 1);
     IOM("seek", seek, -1);       IOM("pos", pos, 0);        IOM("tell", pos, 0);
     IOM("pos=", pos_set, 1);     IOM("rewind", rewind, 0);
