@@ -5982,6 +5982,7 @@ static RESULT korb_m_ary_select(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_m_ary_find_all(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* array_enum.c */
 /* rb_struct_select: the member values, not #each */
 static RESULT korb_m_struct_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 0);
     if (block == NULL) REQUIRE_BLOCK("Struct#select");
     slots[0] = UNWRAP(korb_m_struct_to_a(c, slots, self, a));
     return korb_m_ary_select(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -6202,8 +6203,8 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "hash", korb_m_struct_hash, 0);
     korb_class_def_cfn_blk(c, *pk, "each", korb_m_struct_each, 0);
     korb_class_def_cfn_blk(c, *pk, "each_pair", korb_m_struct_each_pair, 0);
-    korb_class_def_cfn_blk(c, *pk, "select", korb_m_struct_select, 0);
-    korb_class_def_cfn_blk(c, *pk, "filter", korb_m_struct_select, 0);
+    korb_class_def_cfn_blk(c, *pk, "select", korb_m_struct_select, -1);
+    korb_class_def_cfn_blk(c, *pk, "filter", korb_m_struct_select, -1);
     korb_class_def_cfn(c, *pk, "initialize", korb_m_struct_initialize, -1);
 }
 
@@ -21289,8 +21290,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_OBJECT, "protected", korb_m_protected, -1);
     /* `refine(Klass) { ... }` (refinements) — koruby has no refinement scoping;
      * treat as a no-op returning a fresh module so the call site doesn't raise. */
-    korb_def_cmethod_blk(c, KORB_C_CLASS,  "refine", korb_m_mod_refine, -1);
-    korb_def_cmethod_blk(c, KORB_C_OBJECT, "refine", korb_m_mod_refine, -1);
+    korb_def_cmethod_blk(c, KORB_C_CLASS,  "refine", korb_m_mod_refine, 1);
+    korb_def_cmethod_blk(c, KORB_C_OBJECT, "refine", korb_m_mod_refine, 1);
     korb_def_cmethod(c, KORB_C_OBJECT, "using",  korb_m_mod_using, 1);
     korb_def_cmethod(c, KORB_C_CLASS,  "using",  korb_m_mod_using, 1);
     /* constant/method visibility — koruby tracks no visibility, so these are
@@ -21432,7 +21433,7 @@ korb_register_core_methods(CTX *c)
     MOD_CFN_BLK("module_eval", korb_m_mod_class_eval, -1);
     MOD_CFN_BLK("class_exec", korb_m_mod_class_exec, -1);
     MOD_CFN_BLK("module_exec", korb_m_mod_class_exec, -1);
-    MOD_CFN_BLK("refine", korb_m_mod_refine, -1);   /* Module-only: undef'd on Class just below */
+    MOD_CFN_BLK("refine", korb_m_mod_refine, 1);    /* Module-only: undef'd on Class just below */
     MOD_CFN("using", korb_m_mod_using, 1);
     #undef MOD_CFN
     #undef MOD_CFN_BLK
@@ -21531,7 +21532,7 @@ korb_register_core_methods(CTX *c)
       } }
     { const korb_value nme = korb_const_get(c->vm, korb_intern_lit(c->vm, "NoMethodError", 13));   /* NoMethodError#args */
       if (KORB_CLASS_P(nme)) korb_class_def_cfn(c, nme, "args", korb_m_nme_args, 0); }
-    korb_def_cmethod(c, KORB_C_EXCEPTION, "set_backtrace", korb_m_exc_set_backtrace, -1);
+    korb_def_cmethod(c, KORB_C_EXCEPTION, "set_backtrace", korb_m_exc_set_backtrace, 1);
     korb_def_cmethod(c, KORB_C_EXCEPTION, "cause", korb_m_exc_cause, 0);
     /* Exception#backtrace_locations is Ruby (prelude/exception.rb); this answers
      * only the Location Array a `raise obj, msg, locs` stored verbatim. */
@@ -22676,6 +22677,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const struct korb_method *km = KORB_CLASS_P(start) ? korb_class_find_method(start, m->mid, &def_cls) : NULL;
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
+        if (km == NULL && def_cls == KORB_NIL && !m->missing)
+            def_cls = korb_meth_owner_raw(c, m);
         if (!m->unbound && m->from_super && m->entry != NULL && KORB_CLASS_P(m->entry->owner))
             def_cls = m->entry->owner;                            /* bound: the pinned definition's class (super_method.bind) */
         if (km != NULL && km->vis_clone && KORB_CLASS_P(km->owner))
@@ -22810,8 +22813,8 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
             for (int32_t i = 0; i < nreq; i++) fputs(i ? ", _" : "_", fp);
             if (rest) fputs("*", fp);
             fputc(')', fp);
-        } else if (m->default_new || (km == NULL && m->missing)) {
-            fputs("(*)", fp);                           /* Class#new / a method_missing-backed one is variadic */
+        } else {
+            fputs("(*)", fp);                           /* No definition entry: same variadic signature as #parameters. */
         }
         fputc('>', fp);
         return;
@@ -27494,7 +27497,6 @@ korb_user_rtm_true_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 static RESULT
 korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
-    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(args), 1, 1);
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (a0 == KORB_NIL && !(UNLIKELY(c->vm->imm_to_ary_defined) && korb_imm_class_has_conv(c, a0, false))) {
         korb_value def = KORB_NIL;   /* a reopened nil.to_a answers (rb_Array's rb_check_to_array) */
@@ -27526,8 +27528,6 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_bi_hash(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1)");
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (a0 == KORB_NIL) return korb_hash_new(c, slots, 0);
     if (KORB_HASH_P(a0)) return RESULT_OK(a0);
@@ -27546,8 +27546,6 @@ korb_bi_hash(CTX *c, korb_value *slots, korb_slice args)
 static RESULT
 korb_bi_string(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (UNLIKELY(KORB_SLICE_LEN(args) != 1))
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)", (unsigned)KORB_SLICE_LEN(args));
     korb_value a0 = KORB_SLICE_GET(args, 0);
     if (KORB_STRING_P(a0)) return RESULT_OK(a0);
     const uint32_t to_s = korb_intern_lit(c->vm, "to_s", 4);
@@ -28943,9 +28941,6 @@ korb_block_body_cref(const CTX *const c, const NODE *const entry, const korb_val
 static RESULT
 korb_bi_binding(CTX *c, korb_value *slots, korb_slice args)
 {
-    if (KORB_SLICE_LEN(args) != 0)
-        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)",
-                          KORB_SLICE_LEN(args));
     {   /* called by a C method (Method#call, a method proc): CRuby has no Ruby frame to bind */
         const korb_value *const cell = args.p - 3;
         if (cell >= c->slots && cell < c->slots_limit && (*cell & 7u) == 7u)
@@ -29517,7 +29512,7 @@ korb_ctx_new(void)
      * reached directly, so the builtin's own frame link already names the caller. */
     korb_builtin_define(c, "local_variables", korb_bi_frame_locals, 0);
     /* `binding` as a method; the bare call is lowered at parse time instead */
-    korb_builtin_define(c, "binding", korb_bi_binding, -1);
+    korb_builtin_define(c, "binding", korb_bi_binding, 0);
     /* the raw writer: Kernel#warn itself is Ruby (prelude/exception.rb) so it can
        delegate to Warning.warn and introspect its arity */
     korb_builtin_define(c, "__warn_raw", korb_bi_warn, -1);
@@ -29557,7 +29552,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "iterator?", korb_bi_block_given_p, 0);
     korb_builtin_define(c, "__callee__", korb_bi_method_name, 0);
     korb_builtin_define(c, "require", korb_bi_require, -1);
-    korb_builtin_define(c, "require_relative", korb_bi_require_relative, -1);
+    korb_builtin_define(c, "require_relative", korb_bi_require_relative, 1);
     korb_builtin_define(c, "autoload_relative", korb_bi_autoload_relative, 2);
     korb_builtin_define(c, "load", korb_bi_load, -1);
     korb_builtin_define(c, "eval",  korb_bi_eval,  -1);
@@ -29610,9 +29605,9 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__gc_stress", korb_bi_gc_stress, -1);
     korb_builtin_define(c, "Integer", korb_bi_integer, -1);
     korb_builtin_define(c, "Float", korb_bi_float, -1);
-    korb_builtin_define(c, "Array", korb_bi_array, -1);
-    korb_builtin_define(c, "Hash", korb_bi_hash, -1);
-    korb_builtin_define(c, "String", korb_bi_string, -1);
+    korb_builtin_define(c, "Array", korb_bi_array, 1);
+    korb_builtin_define(c, "Hash", korb_bi_hash, 1);
+    korb_builtin_define(c, "String", korb_bi_string, 1);
     korb_builtin_define(c, "format", korb_bi_format, -1);
     korb_builtin_define(c, "sprintf", korb_bi_format, -1);
     korb_builtin_define(c, "printf", korb_bi_printf, -1);
@@ -29633,7 +29628,7 @@ korb_ctx_new(void)
         const korb_value kmod = korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
         if (KORB_CLASS_P(kmod)) {
             korb_class_def_cfn(c, kmod, "require",          korb_m_kernel_require,          -1);
-            korb_class_def_cfn(c, kmod, "require_relative", korb_m_kernel_require_relative, -1);
+            korb_class_def_cfn(c, kmod, "require_relative", korb_m_kernel_require_relative, 1);
             korb_class_def_cfn(c, kmod, "load",             korb_m_kernel_load,             -1);
             korb_class_def_cfn(c, kmod, "autoload_relative", korb_m_kernel_autoload_relative, 2);
         }
