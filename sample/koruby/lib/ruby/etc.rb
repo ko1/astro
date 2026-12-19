@@ -39,7 +39,6 @@ module Etc
     def uname   = __etc_uname
     def sysconf(v) = __etc_sysconf(v)
     def confstr(v) = __etc_confstr(v)
-    def __pathconf(io, v) = __etc_fpathconf(io.fileno, v)
     def nprocessors = __etc_sysconf(Etc::SC_NPROCESSORS_ONLN)
     def getlogin = __etc_getlogin || ENV['USER']
     def systmpdir = '/tmp'    # CRuby ignores TMPDIR here
@@ -146,5 +145,5 @@ end
 
 # IO#pathconf is defined by etc.so
 class IO
-  def pathconf(name) = Etc.__pathconf(self, name)
+  def pathconf(name) = __etc_fpathconf(fileno, name)
 end
