@@ -143,6 +143,24 @@ static RESULT korb_set_other_elems(CTX *c, korb_value *slots, korb_value o, korb
     const korb_value direct = korb_set_elems_of(o);
     if (direct != KORB_NIL) { *out = direct; return RESULT_OK(KORB_NIL); }
     slots[0] = o;                                       /* root across the respond_to?/to_a dispatch */
+    if (KORB_OBJECT_P(o)) {                             /* a user object: CRuby asks respond_to?(:each_entry, false) then (:each, false), and drives that one */
+        static const struct { const char *n; uint32_t l; } cand[2] = { { "each_entry", 10 }, { "each", 4 } };
+        uint32_t drive = 0;
+        for (int i = 0; i < 2 && drive == 0; i++) {
+            const uint32_t m = korb_intern_lit(c->vm, cand[i].n, cand[i].l);
+            slots[1] = slots[0]; slots[2] = ID2SYM(m); slots[3] = KORB_FALSE;
+            RESULT rr = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "respond_to?", 11), 0, 2, NULL, NULL, NULL);
+            if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+            if (KORB_TRUTHY(rr.value)) drive = m;
+        }
+        if (drive == 0) { *out = KORB_NIL; return RESULT_OK(KORB_NIL); }
+        slots[1] = korb_builtin_class_obj(c->vm, KORB_C_SET); slots[2] = slots[0]; slots[3] = ID2SYM(drive);   /* Set.__enum_to_a(o, drive): o.drive { } collected (prelude/set.rb) */
+        RESULT ar = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "__enum_to_a", 11), 0, 2, NULL, NULL, NULL);
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        if (KORB_ARRAY_P(ar.value)) { slots[0] = ar.value; *out = slots[0]; return RESULT_OK(KORB_NIL); }
+        *out = KORB_NIL;
+        return RESULT_OK(KORB_NIL);
+    }
     /* Any enumerable, not just a user object: a Range / Hash / Enumerator is a
      * builtin type and answers #each too (`set.merge(1..3)` is rubocop's
      * CodeLengthCalculator). */
@@ -177,6 +195,9 @@ static RESULT korb_set_all_in(CTX *c, korb_value *slots, korb_ref src, korb_ref 
 }
 /* disjoint?(o): no shared elements.  intersect?(o): some shared element. */
 static RESULT korb_m_set_disjoint(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) &&   /* CRuby: a non-Set must be an Enumerable (kind_of?), before any respond_to? */
+                 !korb_obj_kind_of_p(c, KORB_SLICE_GET(a, 0), korb_const_get(c->vm, korb_intern_lit(c->vm, "Enumerable", 10)))))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "value must be enumerable");
     korb_value oe; CHECK(korb_set_other_elems(c, slots, KORB_SLICE_GET(a, 0), &oe));   /* Set/enumerable/set-like → elems array */
     if (oe == KORB_NIL) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "value must be enumerable");
     slots[0] = oe;
