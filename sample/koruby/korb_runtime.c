@@ -2890,7 +2890,7 @@ korb_ary_concat_val(CTX *c, korb_value *slots, korb_ref aref, korb_value val, co
             CHECK(korb_ary_push_val(c, slots + 1, aref, korb_ary_ptr(VAL2ARY(KORB_REF_GET(sref)))[i]));
         return RESULT_OK(KORB_REF_GET(aref));
     }
-    if (KORB_RANGE_P(val)) {
+    if (KORB_RANGE_P(val) && KORB_PLAIN_BUILTIN(val)) {   /* a subclass / singleton: #to_a below (it may override #each) */
         const KorbRange *r = VAL2RANGE(val);
         korb_sword_t lo, hi;
         if (korb_range_int_bounds(r, &lo, &hi)) {

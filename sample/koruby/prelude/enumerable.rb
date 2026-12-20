@@ -140,6 +140,15 @@ module Enumerable
   # both Float (matches CRuby's precise Float sum); exact for Integer/Rational.
   # CRuby's sum_iter: once a Float meets a numeric sum (or the init is one) the rest is Kahan-Babuska in `f`
   def sum(init = 0, &blk)
+    unless is_a?(::Range) || is_a?(::Enumerator::ArithmeticSequence)   # enum_sum's rb_range_values: begin, end, exclude_end? in turn, each only if it answers
+      if respond_to?(:begin, true) && (b = __send__(:begin); respond_to?(:end, true)) && (e = __send__(:end); respond_to?(:exclude_end?, true))
+        x = __send__(:exclude_end?)
+        if !blk && !init.is_a?(Float) && b.is_a?(Integer) && e.is_a?(Integer)   # int_range_sum
+          e -= 1 if x
+          return e >= b ? init + (e - b + 1) * (e + b) / 2 : init
+        end
+      end
+    end
     s = init; fl = init.is_a?(Float); f = fl ? init : 0.0; comp = 0.0
     each do |*a|
       x = blk ? blk.call(a.size <= 1 ? a[0] : a) : (a.size <= 1 ? a[0] : a)
@@ -508,7 +517,7 @@ module Enumerable
   def zip(*others, &blk)
     lists = []; iters = []                          # to_ary, else pull #each lazily with next (endless sources), else TypeError
     others.each_with_index do |o, k|
-      if o.respond_to?(:to_ary) then lists[k] = o.to_ary
+      if o.respond_to?(:to_ary) && (a = o.to_ary) then lists[k] = a   # rb_check_array_type: nil falls through to #each
       elsif o.respond_to?(:each) then iters[k] = o.to_enum(:each)
       else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
       end
@@ -545,7 +554,7 @@ module Enumerable
   def compact; r = []; __each_el { |x| r << x unless x.nil? }; r; end
   private :__each_el, :__as_int, :__fb_spread?, :__fbc   # koruby internals, not part of the public API
   # Range's builtins turn to these for an endless range, which they cannot make an array of
-  %i[map find find_index each_slice each_cons each_with_index take_while take any? all? none? one? sum count sort_by min max minmax uniq].each do |m|
+  %i[map find find_index each_slice each_cons each_with_index take_while take any? all? none? one? sum count sort_by min max minmax uniq zip].each do |m|
     alias_method :"__enum_#{m}", m
     private :"__enum_#{m}"
   end
@@ -571,4 +580,7 @@ class Range
   # Range#to_a / #last(n) once Range#each is redefined (builtins/range.c): Enumerable's over that each, as CRuby's rb_call_super
   def __each_to_a = ENUM_TO_A__.bind_call(self)
   private :__each_to_a
+  # Range#last(n) once #each is overridden: CRuby's rb_ary_last(rb_Array(range)), i.e. #to_ary then #to_a
+  def __last_ary = Array(self)
+  private :__last_ary
 end
