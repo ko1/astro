@@ -148,7 +148,7 @@ class IO
 
   # ext/int as requested (nil = not given) and the defaults in effect →
   # the (@__enc, @__enc2) pair.  CRuby's rb_io_ext_int_to_encs, verbatim.
-  private def __enc_pair(ext, intern, dext, dint)
+  private def __enc_pair(ext, intern, dext, dint, bom = false)
     default_ext = ext.nil?
     ext = dext if ext.nil?
     if ext == Encoding::BINARY
@@ -156,7 +156,7 @@ class IO
     elsif intern.nil?
       intern = dint
     end
-    if intern.nil? || intern == ext
+    if intern.nil? || (!bom && intern == ext)
       @__enc = (default_ext && intern != ext) ? nil : ext
       @__enc2 = nil
     else
@@ -191,23 +191,6 @@ class IO
     ext = Encoding::BINARY if ext.nil? && __io_binmode_raw?
     # the defaults as they were when the stream was created (captured in C)
     __enc_pair(ext, int, @__ext_enc0 || Encoding.default_external, intnone ? nil : @__int_enc0)
-  end
-
-  # CRuby's validate_enc_binmode at open: a readable stream in an ASCII-incompatible
-  # encoding with nothing to convert it to must be binary (called from the C open path).
-  private def __check_open_enc
-    __resolve_enc
-    ext = @__enc
-    m = @__io_modestr.to_s
-    bad = ext && !ext.ascii_compatible?
-    if (i = m.index(":")) && (e = m[(i + 1)..-1].split(":", 2)[0]) && e.downcase.start_with?("bom|")
-      named = Encoding.__find_or_nil(e[4..-1])
-      bad = true if named && !named.ascii_compatible?   # the named encoding counts too: the BOM is only read afterwards
-    end
-    readable = m.start_with?("r") || m.include?("+")
-    return if !bad || @__enc2 || __io_binmode_raw? || !readable
-    close
-    raise ArgumentError, "ASCII incompatible encoding needs binmode"
   end
 
   # CRuby's validate_enc_binmode for a stream with no external encoding of its own:
@@ -419,10 +402,6 @@ class IO
   end
 
 
-  # IO.new / IO.open / File.open の options Hash のうち、ストリーム生成後に
-  # 効くもの (encoding 系・autoclose) を適用する。C 側は :mode / :binmode
-  # だけを先に見て、残りをここに渡す。
-  # encoding option の値: Encoding / nil はそのまま、他は #to_str で String に。
   # rb_warn from a method written in Ruby: positioned at the first caller outside <internal:, handed to Warning.warn alone
   private def __rb_warn_at_caller(msg)
     return nil if $VERBOSE.nil?
@@ -468,6 +447,34 @@ class IO
       warn("Unsupported encoding #{shown} ignored", uplevel: 0)   # prelude frames do not count
       nil
     end
+  end
+
+  private def __apply_extracted_open_opts(ext, int, intnone, bom, ecflags, opts, descriptor)
+    if descriptor && opts && false.equal?(opts[:autoclose])
+      @autoclose = false
+      __keep_fd(true)
+    end
+    @__enc_done = true
+    __enc_pair(ext && Encoding.find(ext), int && Encoding.find(int),
+               @__ext_enc0, intnone ? nil : @__int_enc0, bom)
+    if bom
+      if (name = __io_bom_encoding)
+        __enc_pair(Encoding.find(name), @__enc2 && @__enc, @__ext_enc0, @__int_enc0)
+        if !@__enc2 && !@__enc.ascii_compatible? && !__io_binmode_raw?
+          raise ArgumentError, "ASCII incompatible encoding needs binmode"
+        end
+      else
+        @__enc2 = nil
+        __io_enc_reset
+      end
+    end
+    __record_ecopts(opts) if opts
+    converter = Encoding::Converter
+    @__nl = if (ecflags & converter::CRLF_NEWLINE_DECORATOR) != 0 then :crlf
+            elsif (ecflags & converter::CR_NEWLINE_DECORATOR) != 0 then :cr
+            elsif (ecflags & converter::LF_NEWLINE_DECORATOR) != 0 then :lf
+            end
+    self
   end
 
   private def __apply_open_opts(opts, path_open = false)
