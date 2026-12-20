@@ -4483,51 +4483,50 @@ static RESULT korb_m_exc_inspect(CTX *c, korb_value *slots, korb_ref self, korb_
     const korb_value sv = KORB_REF_GET(self);
     const KorbException *const e = VAL2EXC(sv);
     char cnbuf[256];
-    if (e->exc_class != KORB_NIL && KORB_CLASS_P(e->exc_class))   /* qualified name (Mod::Err), not the bare Err */
-        korb_class_qname_into(c, e->exc_class, cnbuf, sizeof cnbuf);
+    if (e->exc_class != KORB_NIL && KORB_CLASS_P(e->exc_class))   /* rb_class_name: not #name / #to_s, anonymous → "#<Class:0x…>" */
+        korb_class_desc_into(c, e->exc_class, cnbuf, sizeof cnbuf);
     else
         snprintf(cnbuf, sizeof cnbuf, "%s", korb_etype_name(e->etype));
-    if (cnbuf[0] == '\0') {                             /* anonymous class → its #to_s ("#<Class:0x...>") */
-        slots[0] = e->exc_class;
-        const RESULT cr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (KORB_STRING_P(cr.value))
-            snprintf(cnbuf, sizeof cnbuf, "%.*s", (int)VAL2STR(cr.value)->len, korb_str_ptr(VAL2STR(cr.value)));
-    }
-    slots[0] = KORB_REF_GET(self);                      /* the send above may have moved it */
-    RESULT tr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+    slots[0] = sv;
+    RESULT tr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);   /* rb_obj_as_string */
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
-    slots[0] = KORB_STRING_P(tr.value) ? tr.value : KORB_NIL; /* park the message string */
-    if (KORB_STRING_P(slots[0]) && memchr(korb_str_ptr(VAL2STR(slots[0])), '\n', VAL2STR(slots[0])->len)) {
-        /* a multi-line message is shown quoted: #<Exception:"foo\nbar"> (CRuby 3.4) */
-        slots[1] = slots[0];
-        const RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        slots[0] = ir.value;
-        const KorbString *const qs = VAL2STR(slots[0]);
-        const size_t qneed = strlen(cnbuf) + qs->len + 8;
-        char *const qb = malloc(qneed);
-        if (!qb) abort();
-        const int qn = snprintf(qb, qneed, "#<%s:%.*s>", cnbuf, (int)qs->len, korb_str_ptr(qs));
-        RESULT qr = korb_str_new(c, slots + 1, qb, (uint32_t)qn);
-        free(qb);
-        if (LIKELY(qr.state == KORB_NORMAL)) {
-            KORB_STR_ENC_SET(qr.value, KORB_STR_ENC(slots[0]));
-            if (KORB_STR_ENC(slots[0]) == KORB_ENC_UTF8) korb_str_tag_if_ascii(c, qr.value, KORB_ENC_BINARY);
-        }
-        return qr;
+    if (!KORB_STRING_P(tr.value)) tr = korb_any_to_s(c, slots + 1, slots[0]);
+    if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+    slots[1] = tr.value;                                /* the message, parked */
+    if (VAL2STR(slots[1])->len == 0) {                  /* empty → the class name */
+        const RESULT cr = korb_str_new(c, slots + 2, cnbuf, (uint32_t)strlen(cnbuf));
+        if (LIKELY(cr.state == KORB_NORMAL) && korb_str_bytes_ascii_p(cnbuf, (uint32_t)strlen(cnbuf)))
+            KORB_STR_ENC_SET(cr.value, KORB_ENC_USASCII);
+        return cr;
     }
-    const KorbString *const ms = KORB_STRING_P(slots[0]) ? VAL2STR(slots[0]) : NULL;
-    const size_t mlen = ms ? ms->len : 0;
-    const size_t need = strlen(cnbuf) + mlen + 8;
-    char *const buf = malloc(need);
-    if (!buf) abort();
-    int n = (mlen == 0) ? snprintf(buf, need, "%s", cnbuf)      /* empty message → bare class name */
-                        : snprintf(buf, need, "#<%s: %.*s>", cnbuf, (int)mlen, korb_str_ptr(ms));
-    RESULT r = korb_str_new(c, slots + 1, buf, (uint32_t)n);
-    free(buf);
-    if (LIKELY(r.state == KORB_NORMAL) && mlen != 0) korb_str_tag_if_ascii(c, r.value, KORB_ENC_BINARY);
-    return r;
+    char head[sizeof cnbuf + 8];
+    const int hn = snprintf(head, sizeof head, "#<%s:", cnbuf);
+    slots[2] = UNWRAP(korb_str_new(c, slots + 2, head, (uint32_t)hn));
+    KORB_STR_ENC_SET(slots[2], korb_str_bytes_ascii_p(head, (uint32_t)hn) ? KORB_ENC_BINARY : KORB_ENC_UTF8);   /* rb_str_buf_new2 is binary */
+    slots[3] = UNWRAP(korb_str_new(c, slots + 3, "\n", 1));   /* rb_str_include(exc, "\n") (binary) checks the message's encoding first */
+    KORB_STR_ENC_SET(slots[3], KORB_ENC_BINARY);
+    uint32_t renc;
+    if (!korb_str_enc_combine(c->vm, slots[1], slots[3], &renc))
+        return korb_raise_enc_compat(c, slots + 3, KORB_STR_ENC(slots[1]), KORB_ENC_BINARY);
+    if (memchr(korb_str_ptr(VAL2STR(slots[1])), '\n', VAL2STR(slots[1])->len)) {   /* a multi-line message is shown quoted: #<Exception:"foo\nbar"> (CRuby 3.4) */
+        slots[3] = slots[1];
+        const RESULT ir = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        slots[1] = ir.value;
+        if (UNLIKELY(!KORB_STRING_P(slots[1]))) {       /* rb_inspect = rb_obj_as_string: #to_s, else rb_any_to_s */
+            slots[3] = slots[1];
+            RESULT sr = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (!KORB_STRING_P(sr.value)) sr = korb_any_to_s(c, slots + 4, slots[3]);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            slots[1] = sr.value;
+        }
+    } else {
+        CHECK(korb_str_cat(c, slots + 3, KORB_REF_AT(&slots[2]), " ", 1));
+    }
+    CHECK(korb_str_append_negotiated(c, slots + 3, KORB_REF_AT(&slots[2]), KORB_REF_AT(&slots[1])));
+    CHECK(korb_str_cat(c, slots + 3, KORB_REF_AT(&slots[2]), ">", 1));
+    return RESULT_OK(slots[2]);
 }
 /* Exception#initialize([msg]) — stores msg (the super target for a user
  * exception's `def initialize(msg); super; end`). */
