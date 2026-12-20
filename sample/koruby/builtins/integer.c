@@ -336,6 +336,8 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return korb_float_new(c, slots, pow(base, e));
     }
     if (UNLIKELY(!KORB_INTEGER_P(ev))) {
+        if (KORB_SLICE_LEN(a) >= 2)
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
         if (KORB_OBJECT_P(ev) || KORB_COMPLEX_P(ev)) { bool h; RESULT cr = korb_try_coerce(c, slots, selfv, &ev, "**", 0, &h); if (h) return cr; }   /* obj#coerce → a ** b */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, ev));
     }

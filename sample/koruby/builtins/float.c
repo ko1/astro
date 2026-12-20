@@ -293,8 +293,8 @@ static RESULT korb_m_flt_remainder(CTX *c, korb_value *slots, korb_ref self, kor
             slots[0] = ov; slots[1] = KORB_REF_GET(self);
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), 0, 1);
         }
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &ov, "remainder", 0, &h); if (h) return cr; }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
+        slots[0] = KORB_REF_GET(self); slots[1] = ov;
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_remainder", 15), 0, 1);
     }
     /* CRuby Numeric#remainder: z = self % o (floored), then z - o when the signs
      * of self and o differ.  This reconstruction (not a plain fmod) reproduces

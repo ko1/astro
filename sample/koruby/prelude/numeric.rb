@@ -122,6 +122,10 @@ class Numeric
     raise ZeroDivisionError, "divided by 0" if 0 == other   # num_div, called straight from C: its #/ runs in #divmod's own frame
     [Numeric.__rec1(self, :/, other, :divmod).floor, m]
   end
+  alias __num_div div
+  alias __num_modulo %
+  alias __num_divmod divmod
+  private :__num_div, :__num_modulo, :__num_divmod
   # A Numeric has no identity of its own, so CRuby refuses singleton methods on
   # one (Integer/Float already raise from the C side).
   def singleton_method_added(name)
@@ -153,28 +157,18 @@ class Numeric
   # subclass may define only the operators CRuby actually uses).
   def remainder(other)
     a, b = self, other
-    unless other.is_a?(Numeric)   # do_coerce(err = TRUE): no #coerce -> "X can't be coerced into Integer"; a non-pair result -> "coerce must return [x, y]"
-      pr = begin
-        other.__send__(:coerce, self)   # rb_check_funcall: also reaches a #method_missing; a NoMethodError for :coerce itself means "none"
-      rescue NoMethodError => e
-        raise unless e.name == :coerce && e.receiver.equal?(other)
-        nm = (other.nil? || other == true || other == false) ? other.inspect : other.class
-        raise TypeError, "#{nm} can't be coerced into #{self.class}"
-      end
-      raise TypeError, "coerce must return [x, y]" unless pr.is_a?(Array) && pr.size == 2
-      a, b = pr
-    end
+    a, b = __coerce_remainder(other) unless Numeric === other
     z = Numeric.__rec1(a, :%, b, :remainder)
     cmp0 = ->(v, op) { v.respond_to?(op) ? v.__send__(op, 0) : raise(ArgumentError, "comparison of #{v.class} with 0 failed: unable to compare with zero") }   # rb_num_negative_int_p
-    if z != 0 && ((cmp0.(a, :<) && cmp0.(b, :>)) || (cmp0.(a, :>) && cmp0.(b, :<)))
-      return a if b.is_a?(Float) && b.infinite?
+    if !(z == 0) && ((cmp0.(a, :<) && cmp0.(b, :>)) || (cmp0.(a, :>) && cmp0.(b, :<)))
+      return a if Float === b && b.infinite?
       z - b
     else
       z
     end
   end
-  alias __num_remainder remainder   # Integer#remainder(a coercible object) goes here
-  private :__num_remainder
+  alias __num_remainder remainder
+  private :__num_remainder, :__coerce_remainder
   def fdiv(other); Float(self) / other; end   # num_fdiv: rb_Float(x) / y (no #to_f is a TypeError)
   # CRuby num_quo converts through rb_convert_type, so a #to_r that returns a
   # non-Rational is a TypeError rather than silently going on.
@@ -666,10 +660,13 @@ class Complex
     elsif o.is_a?(Numeric) && o.real?
       Complex.rect(real.fdiv(o), imaginary.fdiv(o))
     else
-      raise TypeError, "#{Kernel.__cname(o)} can't be coerced into Complex" unless o.respond_to?(:coerce)
-      a, b = o.coerce(self)
-      a.fdiv(b)
+      __coerce_fdiv(o)
     end
+  end
+
+  private def __mul_real(other)
+    im = __cf_mul(imaginary, other)
+    Complex.__send__(:__new_raw, __cf_mul(real, other), im)
   end
 
   # CRuby complex.c f_add / f_mul / f_sub: the exact-zero / one shortcuts skip the operation (they keep signed zeros)
