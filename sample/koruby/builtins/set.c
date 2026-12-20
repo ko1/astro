@@ -144,6 +144,8 @@ static RESULT korb_set_other_elems(CTX *c, korb_value *slots, korb_value o, korb
     if (direct != KORB_NIL) { *out = direct; return RESULT_OK(KORB_NIL); }
     slots[0] = o;                                       /* root across the respond_to?/to_a dispatch */
     if (KORB_OBJECT_P(o)) {                             /* a user object: CRuby asks respond_to?(:each_entry, false) then (:each, false), and drives that one */
+        const korb_value ocls = korb_dispatch_class(c, o);   /* no #respond_to? at all (a BasicObject): CRuby raises ArgumentError, so don't send */
+        if (KORB_CLASS_P(ocls) && korb_class_find_method(ocls, korb_intern_lit(c->vm, "respond_to?", 11), NULL) == NULL) { *out = KORB_NIL; return RESULT_OK(KORB_NIL); }
         static const struct { const char *n; uint32_t l; } cand[2] = { { "each_entry", 10 }, { "each", 4 } };
         uint32_t drive = 0;
         for (int i = 0; i < 2 && drive == 0; i++) {
