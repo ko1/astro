@@ -475,6 +475,17 @@ static RESULT korb_rand_core(CTX *c, korb_value *slots, KorbMT *st, korb_value r
     }
     if (!FIXNUM_P(arg) && !KORB_FLOAT_P(arg) && KORB_OBJECT_P(arg)) {   /* coerce via #to_int */
         slots[0] = rng_owner;                         /* root: the state String moves under the dispatches */
+        slots[1] = arg;
+        if (!strict) {                                /* Kernel#rand reads a Range-like first (rb_f_rand); Random#rand asks #to_int first */
+            const RESULT dr = korb_duck_range(c, slots + 2, arg);
+            if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+            KORB_RNG_REFIND(c, slots + 2, slots[0], st);
+            if (dr.value != KORB_NIL) {
+                slots[2] = dr.value;
+                return korb_rand_core(c, slots + 3, st, slots[0], KORB_SLICE_MAKE(slots + 2, 1), strict);
+            }
+            arg = slots[1];
+        }
         if (korb_responds_to_coerce_p(c, slots + 1, &arg, korb_intern_lit(c->vm, "to_int", 6))) {
             slots[1] = arg;
             RESULT ir = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
@@ -526,7 +537,7 @@ static RESULT korb_m_random_init(CTX *c, korb_value *slots, korb_ref self, korb_
         slots[0] = seed;
         const char *const on = korb_coerce_name(c, slots[0]);
         const uint32_t mid = (KORB_FLOAT_P(slots[0]) || KORB_RATIONAL_P(slots[0]) || KORB_COMPLEX_P(slots[0])) ? korb_intern_lit(c->vm, "to_i", 4) : korb_intern_lit(c->vm, "to_int", 6);
-        if (UNLIKELY(!korb_responds_to(c, slots[0], mid)))
+        if (UNLIKELY(!korb_responds_to_coerce_p(c, slots + 1, &slots[0], mid)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
         const RESULT ir = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;

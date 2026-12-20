@@ -1777,6 +1777,11 @@ static void korb_uniq_tab_put(uint32_t *restrict tab, const uint32_t mask, const
 static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const uint32_t n0 = SELF_ARY->len;
+    if (UNLIKELY(n0 <= 1)) {                              /* CRuby dups 0 / 1 elements without asking #hash */
+        korb_ref d1 = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, n0)));
+        if (n0) CHECK(korb_ary_push_val(c, slots + 1, d1, korb_ary_ptr(SELF_ARY)[0]));
+        return RESULT_OK(KORB_REF_GET(d1));
+    }
     uint64_t *const hashes = n0 ? (uint64_t *)malloc((size_t)n0 * sizeof(uint64_t)) : NULL;   /* stored elems' hashes (parallel to dst) */
     if (n0 && UNLIKELY(!hashes)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
     const uint32_t tmask = korb_uniq_tab_mask(n0);

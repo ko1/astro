@@ -5,6 +5,7 @@
 #include <time.h>
 
 /* @__t holds Float epoch seconds, wrapped in an Array when @__subns is present. */
+static bool korb_time_rb_respond_to(CTX *c, korb_value *slots, korb_value *const vp, const uint32_t mid);   /* fwd */
 static uint32_t korb_time_iv(struct korb_vm *vm, int k) {
     static const char *const nm[3] = { "@__t", "@__ns", "@__subns" };
     if (UNLIKELY(vm->time_iv[k] == 0)) vm->time_iv[k] = korb_intern(vm, nm[k], (uint32_t)strlen(nm[k]));
@@ -841,6 +842,19 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
             source = rr.value;
             asked_to_r = true;                             /* a #to_r that answers wrongly is the end: no #to_int fallback */
+        }
+        else if (KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_r", 4))) {   /* num_exact: #to_r, then rb_respond_to(#to_int) decides */
+            slots[0] = v;
+            const RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
+            if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+            slots[1] = rr.value;
+            const bool numlike = korb_time_rb_respond_to(c, slots + 2, &slots[0], korb_intern_lit(c->vm, "to_int", 6));
+            v = slots[0];
+            if (numlike) {
+                got = korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
+                source = slots[1];
+                asked_to_r = true;
+            }
         }
         if (!got && !asked_to_r && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_int", 6))) {
             slots[0] = v;
@@ -1798,29 +1812,39 @@ static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_val
     }
     return korb_time_shift_result(c, slots, self, wsec, nsec, KORB_NIL);
 }
+/* rb_respond_to (include_all = false): an overridden #respond_to? / #respond_to_missing? is asked with one argument */
+static bool korb_ary_respond_to_pub(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);   /* fwd (array.c) */
+static bool korb_time_rb_respond_to(CTX *c, korb_value *slots, korb_value *const vp, const uint32_t mid) {
+    return korb_ary_respond_to_pub(c, slots, vp, mid);
+}
+/* CRuby's num_exact for Time#+ / #-: #to_r (rb_check_funcall) counts only from an object that also answers #to_int
+ * (rb_respond_to), else #to_int itself.  The exact number, or KORB_UNDEF.  slots needs >= 4 free cells. */
+static RESULT korb_time_num_exact(CTX *c, korb_value *slots, const korb_value cand) {
+    const uint32_t to_r = korb_intern_lit(c->vm, "to_r", 4), to_int = korb_intern_lit(c->vm, "to_int", 6);
+    slots[0] = cand;
+    if (korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_r)) {
+        const RESULT rr = korb_send_impl(c, slots + 1, to_r, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
+        slots[1] = rr.value;
+        if (korb_time_rb_respond_to(c, slots + 2, &slots[0], to_int) && korb_time_delta_ok(c, slots[1])) return RESULT_OK(slots[1]);
+    }
+    if (korb_time_rb_respond_to(c, slots + 1, &slots[0], to_int)) {
+        const RESULT ir = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+        if (KORB_INTEGER_P(ir.value)) return RESULT_OK(ir.value);
+    }
+    return RESULT_OK(KORB_UNDEF);
+}
 static RESULT korb_m_time_plus(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(KORB_OBJECT_P(o) && korb_ivar_get(c, o, korb_time_t_sym(c->vm)) != KORB_NIL))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "time + time?");   /* Time + Time is invalid */
     if (UNLIKELY(!korb_time_delta_ok(c, o))) {
-        korb_value cand = o;                                      /* a foreign Numeric converts through #to_r (as Time#- does) */
-        if ((korb_obj_is_numeric(c, cand) || korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) &&
-            korb_responds_to_coerce_p(c, slots, &cand, korb_intern_lit(c->vm, "to_r", 4))) {   /* a delegator too (CRuby's num_exact) */
-            slots[0] = cand;
-            const RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            if (korb_time_delta_ok(c, rr.value)) {
-                slots[0] = rr.value;
-                return korb_time_shift(c, slots + 1, self, slots[0], +1);
-            }
-        } else if (korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) {   /* no #to_r: num_exact's rb_check_to_int (AS's Duration::Scalar) */
-            slots[0] = cand;
-            const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (KORB_INTEGER_P(ir.value)) {
-                slots[0] = ir.value;
-                return korb_time_shift(c, slots + 1, self, slots[0], +1);
-            }
+        const RESULT er = korb_time_num_exact(c, slots, o);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        if (er.value != KORB_UNDEF) {
+            slots[0] = er.value;
+            return korb_time_shift(c, slots + 1, self, slots[0], +1);
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* String / non-Numeric */
     }
@@ -1875,24 +1899,11 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(!korb_time_delta_ok(c, o))) {
         /* a Numeric that is not one of ours converts through #to_r; a String or
          * a plain object has no exact value (CRuby: TypeError) */
-        korb_value cand = o;
-        if ((korb_obj_is_numeric(c, cand) || korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) &&
-            korb_responds_to_coerce_p(c, slots, &cand, korb_intern_lit(c->vm, "to_r", 4))) {   /* a delegator too (CRuby's num_exact) */
-            slots[0] = cand;
-            const RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            if (korb_time_delta_ok(c, rr.value)) {
-                slots[0] = rr.value;
-                return korb_time_shift(c, slots + 1, self, slots[0], -1);
-            }
-        } else if (korb_respond_to_p(c, slots, &cand, korb_intern_lit(c->vm, "to_int", 6))) {   /* no #to_r: num_exact's rb_check_to_int (AS's Duration::Scalar) */
-            slots[0] = cand;
-            const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (KORB_INTEGER_P(ir.value)) {
-                slots[0] = ir.value;
-                return korb_time_shift(c, slots + 1, self, slots[0], -1);
-            }
+        const RESULT er = korb_time_num_exact(c, slots, o);
+        if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+        if (er.value != KORB_UNDEF) {
+            slots[0] = er.value;
+            return korb_time_shift(c, slots + 1, self, slots[0], -1);
         }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* the probes may GC */
     }

@@ -26662,8 +26662,9 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
                             KORB_COMPLEX_P(slots[1]) ? VAL2CPX(slots[1])->re : slots[1]);
     }
     /* non-numeric arg (Symbol, nil, multi-arg String, ...) */
-    if (n == 1 && KORB_OBJECT_P(re) && korb_responds_to(c, re, korb_intern_lit(c->vm, "to_c", 4))) {
-        slots[0] = re;
+    slots[0] = re;
+    if (n == 1 && KORB_OBJECT_P(re) && korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_c", 4))) {   /* respond_to?(:to_c, true) */
+        re = slots[0];                                   /* the probe may have moved it */
         RESULT cr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_c", 4), 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return !exc && cr.state == KORB_RAISE ? RESULT_OK(KORB_NIL) : cr;   /* rb_protect */
         if (KORB_COMPLEX_P(cr.value)) return RESULT_OK(cr.value);

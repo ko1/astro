@@ -544,8 +544,9 @@ class IO
         raise TypeError, "wrong argument type #{set.class} (expected Array)" unless set.is_a?(Array)
         set.map { |o|
           next [o, o] if o.is_a?(IO)
-          raise TypeError, "no implicit conversion of #{Kernel.__cname(o)} into IO" unless o.respond_to?(:to_io)
-          io = o.to_io
+          raise TypeError, "no implicit conversion of #{Kernel.__cname(o)} into IO" unless o.respond_to?(:to_io, true)
+          io = o.__send__(:to_io)
+          io = o.__send__(:to_io) if o.respond_to?(:to_io, true)   # CRuby asks twice (rb_io_get_io, then the fd lookup)
           raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(io)})" unless io.is_a?(IO)
           [o, io]
         }
@@ -841,11 +842,11 @@ module Kernel
       write(c) if c
     elsif obj.nil?
       raise TypeError, "no implicit conversion of nil into Integer"
-    elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int)
+    elsif obj.is_a?(Numeric) || obj.respond_to?(:to_int, true)
       if obj.is_a?(Float) && (!obj.finite? || obj >= 2**63 || obj < -(2**63))   # NUM2LONG
         raise RangeError, "float #{format('%-.10g', obj)} out of range of integer"
       end
-      n = obj.to_int
+      n = obj.is_a?(Numeric) ? obj.to_int : obj.__send__(:to_int)   # rb_to_int ignores visibility
       raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
       write((n & 0xff).chr)
     else

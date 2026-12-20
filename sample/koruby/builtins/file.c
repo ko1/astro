@@ -919,15 +919,22 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value *slots, korb_ref self, korb
 
 typedef struct KorbIORep KorbIORep;
 static KorbIORep *korb_io_rep(CTX *c, korb_value self);   /* fwd (io.c) */
+/* rb_check_funcall's #respond_to?(:to_io, true): an overridden #respond_to? sees the probe (*v follows a move) */
+static bool korb_file_rsp_to_io(CTX *c, korb_value *slots, korb_value *v) {
+    slots[0] = *v;
+    const bool r = korb_responds_to_coerce(c, slots + 1, slots[0], korb_intern_lit(c->vm, "to_io", 5));
+    *v = slots[0];
+    return r;
+}
 /* stat-based File predicates.  The path pointer is used before any allocation,
  * so it stays valid (no moving-GC hazard). */
 static RESULT korb_m_file_stat_pred(CTX *c, korb_value *slots, korb_slice a, int kind) {
     korb_value pv = KORB_SLICE_GET(a, 0);
     struct stat st;
     const uint32_t to_io = korb_intern_lit(c->vm, "to_io", 5);
-    if (!KORB_STRING_P(pv) && KORB_OBJECT_P(pv) && korb_responds_to(c, pv, to_io)) {
+    if (!KORB_STRING_P(pv) && KORB_OBJECT_P(pv) && korb_file_rsp_to_io(c, slots, &pv)) {
         slots[0] = pv;                                   /* an IO-like: #to_io, then fstat its #fileno */
-        const RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
+        const RESULT ir = korb_send_impl_vis(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL, slots[0]);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
@@ -965,12 +972,12 @@ static RESULT korb_m_file_directory_p(CTX *c, korb_value *slots, korb_ref self, 
 /* mode: 0 = #size, 1 = #size? */
 static RESULT korb_file_size_of(CTX *c, korb_value *slots, korb_slice a, int mode) {
     const bool query = mode != 0;
-    const korb_value arg = KORB_SLICE_GET(a, 0);
+    korb_value arg = KORB_SLICE_GET(a, 0);
     struct stat st;
     const uint32_t to_io = korb_intern_lit(c->vm, "to_io", 5);
-    if (!KORB_STRING_P(arg) && KORB_OBJECT_P(arg) && korb_responds_to(c, arg, to_io)) {
+    if (!KORB_STRING_P(arg) && KORB_OBJECT_P(arg) && korb_file_rsp_to_io(c, slots, &arg)) {
         slots[0] = arg;
-        RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
+        RESULT ir = korb_send_impl_vis(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL, slots[0]);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))   /* rb_io_check_io: a non-IO answer is its own TypeError */
             return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");
@@ -2444,11 +2451,11 @@ static RESULT korb_m_file_stat(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_file_lstat(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)self; return korb_file_stat_impl(c, slots, a, true); }
 /* rb_stat's rb_check_io: an object whose #to_io answers a non-IO is its own TypeError (the error path only; a good IO falls through). */
 static RESULT korb_file_check_to_io(CTX *c, korb_value *slots, korb_slice a) {
-    const korb_value pv = KORB_SLICE_GET(a, 0);
+    korb_value pv = KORB_SLICE_GET(a, 0);
     const uint32_t to_io = korb_intern_lit(c->vm, "to_io", 5);
-    if (KORB_STRING_P(pv) || !KORB_OBJECT_P(pv) || !korb_responds_to(c, pv, to_io)) return RESULT_OK(KORB_NIL);
+    if (KORB_STRING_P(pv) || !KORB_OBJECT_P(pv) || !korb_file_rsp_to_io(c, slots, &pv)) return RESULT_OK(KORB_NIL);
     slots[0] = pv;
-    const RESULT ir = korb_send_impl(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL);
+    const RESULT ir = korb_send_impl_vis(c, slots + 1, to_io, 0, 0, NULL, NULL, NULL, slots[0]);
     if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
     if (UNLIKELY(!KORB_OBJECT_P(ir.value) || korb_io_rep(c, ir.value) == NULL))
         return korb_raise_conv_mismatch(c, slots + 1, slots[0], ir.value, "IO", "to_io");

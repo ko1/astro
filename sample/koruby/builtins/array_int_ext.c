@@ -310,6 +310,17 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_value iv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(iv, &i))) {                            /* coerce the bit index via #to_int */
             if (KORB_SLICE_LEN(a) >= 2) return korb_int_aref2_cold(c, slots, self, iv, KORB_SLICE_GET(a, 1));
+            if (KORB_OBJECT_P(iv) && !KORB_FLOAT_P(iv)) {                  /* rb_range_values: #begin / #end / #exclude_end? before #to_int */
+                slots[0] = selfv;
+                const RESULT dr = korb_duck_range(c, slots + 1, iv);
+                if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+                if (dr.value != KORB_NIL) {
+                    slots[1] = dr.value;
+                    return korb_m_int_bitref(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(slots + 1, 1));
+                }
+                selfv = slots[0];
+                iv = KORB_SLICE_GET(a, 0);
+            }
             const bool was_big = KORB_BIGNUM_P(iv);
             RESULT cr = KORB_BIGNUM_P(selfv) ? korb_coerce_to_int(c, slots, &iv) : korb_coerce_to_int_rb(c, slots, &iv);   /* rb_big_aref is NUM2LONG */
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -671,7 +682,7 @@ static RESULT korb_m_hash_values_at(CTX *c, korb_value *slots, korb_ref self, ko
         if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
         if (idx < 0) {   /* a miss takes the same default path as #[] — a default_proc runs (CRuby) */
             slots[1] = KORB_SLICE_GET(a, j);
-            const RESULT dr = korb_m_hash_aref(c, slots + 2, self, KORB_SLICE_MAKE(&slots[1], 1));
+            const RESULT dr = korb_hash_miss_default(c, slots + 2, self, slots[1]);
             if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
             CHECK(korb_ary_push_val(c, slots + 1, dst, dr.value));
             continue;
@@ -900,9 +911,15 @@ static RESULT korb_m_hash_transform_values(CTX *c, korb_value *slots, korb_ref s
  * the key is kept.  Later collisions overwrite (last wins). */
 static RESULT korb_hash_xform_keys(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const bool has_arg = KORB_SLICE_LEN(a) >= 1;   /* an explicit nil is a TypeError, unlike no arg at all */
-    const korb_value mapv = has_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;
-    if (has_arg && !KORB_HASH_P(mapv))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, mapv));
+    korb_value mapv = has_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+    if (UNLIKELY(has_arg && !KORB_HASH_P(mapv))) {              /* rb_to_hash_type */
+        slots[0] = mapv;
+        const RESULT cr = korb_coerce_to_hash(c, slots + 1, &slots[0]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value != KORB_TRUE)
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Hash", korb_coerce_name(c, slots[0]));
+        mapv = slots[0];
+    }
     if (UNLIKELY(!has_arg && block == NULL))
         { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "transform_keys", 14)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
     slots[0] = mapv;                                           /* root the rename map BEFORE any alloc moves it */

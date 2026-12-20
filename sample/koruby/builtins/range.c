@@ -751,6 +751,10 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     if (!(h->flags & KORB_FL_HAS_KLASS)) h->flags |= KORB_FL_FROZEN;   /* exactly Range (no subclass / singleton): frozen once initialized (CRuby range_init) */
     return RESULT_OK(KORB_NIL);
 }
+/* range_first reads n with NUM2LONG, then Enumerable#first (rb_call_super) reads it again: #to_int runs twice */
+static __attribute__((noinline, cold)) RESULT korb_range_first_arg_again(CTX *c, korb_value *slots, korb_value v, korb_sword_t *out) {
+    return korb_range_count_arg(c, slots, v, out);
+}
 static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the first element of beginless range");
@@ -758,6 +762,7 @@ static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_
     if (KORB_SLICE_LEN(a) >= 1) {                         /* range_first's own check, before #take's wording */
         korb_sword_t n;
         CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
+        if (UNLIKELY(!FIXNUM_P(KORB_SLICE_GET(a, 0)))) CHECK(korb_range_first_arg_again(c, slots, KORB_SLICE_GET(a, 0), &n));
         if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");
         CHECK(korb_count_alloc_check(c, slots, n));
         if (n > 0 && KORB_OBJECT_P(SELF_RANGE->rbegin) && SELF_RANGE->rend != KORB_NIL) {   /* CRuby's first_i stops at the (n+1)th yield, so #succ runs n times */
@@ -877,6 +882,14 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
         KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) && !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
         return korb_range_big_sum(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end,
                                   KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0));   /* a Bignum end: the series in closed form too */
+    if (UNLIKELY(nonint_init && block == NULL && KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend))) {
+        slots[0] = KORB_SLICE_GET(a, 0);                 /* CRuby's range_sum: rb_int_plus(init, series), so the series' #coerce takes init */
+        slots[1] = UNWRAP(korb_m_range_sum(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0), NULL, NULL, NULL));
+        bool handled;
+        const RESULT cr = korb_try_coerce_p(c, slots + 2, &slots[0], &slots[1], "+", 0, &handled);
+        if (handled || UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, slots[0]));
+    }
     if (block != NULL || nonint_init || !korb_range_int_bounds(SELF_RANGE, &lo, &hi)) {   /* block / non-int init / non-int range → via to_a */
         slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
         return korb_m_ary_sum_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
@@ -2123,7 +2136,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
         /* CRuby accepts a step that only knows #coerce (not #to_int): the pair's 2nd
          * element is the step in the range's own numeric domain. */
         const uint32_t co = korb_intern_lit(c->vm, "coerce", 6);
-        if (KORB_OBJECT_P(sv) && korb_responds_to_coerce_p(c, slots, &sv, co)) {
+        if (block != NULL && KORB_OBJECT_P(sv) && korb_responds_to_coerce_p(c, slots, &sv, co)) {   /* block-less: the Enumerator keeps the step object itself */
             coerced = true;
             slots[0] = sv;
             slots[1] = SELF_RANGE->rbegin != KORB_NIL ? SELF_RANGE->rbegin : LONG2FIX(1);
