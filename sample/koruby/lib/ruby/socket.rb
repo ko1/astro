@@ -121,7 +121,7 @@ class BasicSocket < IO
       n = how.to_s.upcase.sub(/\ASHUT_/, "")
       how = { "RD" => Socket::SHUT_RD, "WR" => Socket::SHUT_WR,
               "RDWR" => Socket::SHUT_RDWR }.fetch(n) do
-        raise SocketError, "unknown shutdown argument: #{n}"
+        raise SocketError, "unknown shutdown argument: #{how}"
       end
     end
     unless [Socket::SHUT_RD, Socket::SHUT_WR, Socket::SHUT_RDWR].include?(how)
@@ -446,7 +446,13 @@ class TCPSocket < IPSocket
       fd = __sock_open(fam, Socket::SOCK_STREAM, 0)
       begin
         __sock_bind(fd, fam, local_host, local_port || 0) if local_host
-        __sock_connect(fd, fam, h, port, tmo)   # Integer or a service name ("smtp")
+        begin
+          __sock_connect(fd, fam, h, port, tmo)   # Integer or a service name ("smtp")
+        rescue Socket::ResolutionError => e
+          # CRuby resolves here through its own path, naming the call "getaddrinfo(3)" (a bad service stays plain)
+          raise e.exception(e.message.sub("getaddrinfo:", "getaddrinfo(3):")) if e.error_code != Socket::EAI_SERVICE
+          raise
+        end
         break
       rescue Exception
         IO.new(fd).close rescue nil
@@ -464,12 +470,6 @@ class TCPSocket < IPSocket
     ensure
       s.close unless s.closed?
     end
-  end
-
-  # Like Socket.gethostbyname but with the addresses as numeric strings.
-  def self.gethostbyname(name)
-    h = __sock_hostent(name.to_s)
-    [h[0], h[1], h[2], *h[4]]
   end
 end
 
@@ -838,7 +838,7 @@ class Socket < BasicSocket
         raise TypeError, "linger socket option expected"
       end
       # struct linger is two ints; anything shorter is not one
-      raise TypeError, "size differ. expected as sizeof(struct linger)=8 but #{@data.bytesize}" if @data.bytesize < 8
+      raise TypeError, "size differ.  expected as sizeof(struct linger)=8 but #{@data.bytesize}" if @data.bytesize < 8
       on, secs = @data.unpack("ii")
       [on != 0, secs]
     end
@@ -902,7 +902,7 @@ class Socket < BasicSocket
     end
 
     def int
-      raise TypeError, "size differ. expected as sizeof(int)=4 but #{@data.bytesize}" if @data.bytesize != 4
+      raise TypeError, "size differ.  expected as sizeof(int)=4 but #{@data.bytesize}" if @data.bytesize != 4
       @data.unpack("i")[0]
     end
     # Both names are resolved before comparing, so an unknown one still raises.
@@ -1124,18 +1124,6 @@ class Socket < BasicSocket
       end
     end
     rows
-  end
-
-  # [canonical_name, aliases, address_family, *packed_addresses].
-  # `<broadcast>` / `<any>` are named directly rather than resolved (CRuby).
-  def self.gethostbyname(name)
-    n = name.to_s
-    case n
-    when "<broadcast>" then return ["255.255.255.255", [], AF_INET, [255, 255, 255, 255].pack("C4")]
-    when "<any>"       then return ["0.0.0.0",         [], AF_INET, [0, 0, 0, 0].pack("C4")]
-    end
-    h = __sock_hostent(n)
-    [h[0], h[1], h[2], *h[3]]
   end
 
   # [hostname, aliases, address_family, packed_address]

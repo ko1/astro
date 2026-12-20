@@ -78,6 +78,12 @@ static RESULT korb_sock_addr_ary(CTX *c, korb_value *slots, const struct sockadd
 
 static RESULT korb_raise_resolution_error_code(CTX *c, korb_value *slots, const char *msg, int code);
 
+/* glibc truncates a numeric service to 16 bits; CRuby rejects it (raddrinfo.c ruby_getaddrinfo__port_range) */
+static int korb_sock_gai(const char *const host, const char *const serv, const struct addrinfo *const hints, struct addrinfo **const res) {
+    if (serv && *serv && strspn(serv, "0123456789") == strlen(serv) && strtoul(serv, NULL, 10) > 65535) return EAI_SERVICE;
+    return getaddrinfo(host, serv, hints, res);
+}
+
 /* Fill a sockaddr from (family, host, service).  `serv` is what getaddrinfo(3)
  * calls a service: a port number in decimal *or* a name from /etc/services
  * ("smtp").  AF_UNIX uses `host` as the path.  Host follows CRuby's host_str:
@@ -116,7 +122,7 @@ static int korb_sock_fill_addr_s(int family, const char *host, const char *serv,
         host = "255.255.255.255";
         hints.ai_flags |= AI_NUMERICHOST;
     }
-    const int gr = getaddrinfo(host, (serv && serv[0]) ? serv : NULL, &hints, &res);
+    const int gr = korb_sock_gai(host, (serv && serv[0]) ? serv : NULL, &hints, &res);
     if (gr != 0) return gr;
     if (res == NULL) return EAI_NONAME;
     memcpy(ss, res->ai_addr, res->ai_addrlen);
@@ -392,7 +398,7 @@ static RESULT korb_m_sock_getaddrinfo(CTX *c, korb_value *slots, korb_ref self, 
     if (KORB_SLICE_GET(a, 0) == KORB_NIL) hp = NULL;
     else if (host[0] == '\0' || !strcmp(host, "<any>")) { hp = "0.0.0.0"; hints.ai_flags |= AI_NUMERICHOST; }
     else if (!strcmp(host, "<broadcast>")) { hp = "255.255.255.255"; hints.ai_flags |= AI_NUMERICHOST; }
-    const int gr = getaddrinfo(hp, portbuf[0] ? portbuf : NULL, &hints, &res);
+    const int gr = korb_sock_gai(hp, portbuf[0] ? portbuf : NULL, &hints, &res);
     if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 0));
     slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
     korb_ref list = KORB_REF_AT(&slots[0]);
