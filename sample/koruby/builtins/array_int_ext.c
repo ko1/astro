@@ -1013,11 +1013,19 @@ static RESULT korb_m_hash_transform_values_b(CTX *c, korb_value *slots, korb_ref
         KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[0] = korb_hash_pairs(h)[2 * i + 1];
-        RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+        slots[1] = korb_hash_pairs(h)[2 * i];
+        const uint32_t len1 = h->len;
+        RESULT r = korb_block_yield(c, slots + 2, block, def_env, &slots[0], 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may freeze it */
+        KORB_CHECK_FROZEN(c, slots + 2, KORB_REF_GET(self));   /* the block may freeze it */
         h = VAL2HASH(KORB_REF_GET(self));                 /* re-read after yield */
-        if (UNLIKELY(i >= h->len)) break;                 /* ... or shrink it */
+        if (UNLIKELY(h->len != len1 || i >= h->len || korb_hash_pairs(h)[2 * i] != slots[1])) {
+            /* the block reshaped it: CRuby's entries keep their slots when one is deleted, so follow the key, and
+             * when it is gone the next entry now sits where the visited one was */
+            const int32_t j = korb_hash_find(h, slots[1]);
+            if (j < 0) { i--; continue; }
+            i = (uint32_t)j;
+        }
         ARO_STORE(c, korb_hash_owner(h), &korb_hash_pairs(h)[2 * i + 1], r.value);
     }
     return RESULT_OK(KORB_REF_GET(self));
@@ -1559,7 +1567,7 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));    /* a block-bearing modify on a frozen Hash → FrozenError */
-    uint32_t w = 0; bool changed = false;
+    uint32_t w = 0;
     const uint32_t len0 = VAL2HASH(KORB_REF_GET(self))->len;
     bool hints_moved = VAL2HASH(KORB_REF_GET(self))->khints && VAL2HASH(KORB_REF_GET(self))->khint_len == len0;
     for (uint32_t r = 0; ; ) {
@@ -1576,7 +1584,7 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
             if (w != r) { korb_hash_filter_flush(c, h2, w, r, hints_moved, len0);
                           return korb_raise(c, slots, KORB_E_RUNTIME, 0, "hash modified during iteration"); }
             hints_moved = false;
-            if (r >= h2->len || korb_hash_pairs(h2)[2*r] != slots[0]) { w = r = (r < h2->len ? r : h2->len); changed = true; continue; }   /* the current pair is gone (a clear / delete-all leaves fewer than r) */
+            if (r >= h2->len || korb_hash_pairs(h2)[2*r] != slots[0]) { w = r = (r < h2->len ? r : h2->len); continue; }   /* the current pair is gone (a clear / delete-all leaves fewer than r) */
         }
         if (KORB_TRUTHY(res.value) == keep_truthy) {
             if (w != r) {
@@ -1590,7 +1598,6 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
                 korb_hash_filter_flush(c, h2, w, r, hints_moved, len0);
                 KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
             }
-            changed = true;
         }
         r++;
     }
@@ -1598,7 +1605,7 @@ static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NO
         KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         korb_hash_filter_flush(c, h, w, h->len, hints_moved, len0);
     }
-    if (ret_nil_if_unchanged && !changed) return RESULT_OK(KORB_NIL);
+    if (ret_nil_if_unchanged && VAL2HASH(KORB_REF_GET(self))->len == len0) return RESULT_OK(KORB_NIL);   /* CRuby: nil iff the size is unchanged, whoever removed the entries */
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_hash_select_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
