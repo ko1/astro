@@ -202,17 +202,13 @@ static RESULT korb_int_shift_arg(CTX *c, korb_value *slots, korb_ref self, korb_
             }
         }
         if (LIKELY(korb_to_index(o, sh_out))) return RESULT_OK(KORB_NIL);   /* Fixnum / Float / ... */
-        if (KORB_FLOAT_P(o) && !isfinite(korb_float_val(o))) {   /* rb_num2long: FloatDomainError, not a failed conversion */
-            const double d = korb_float_val(o);
-            return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
-        }
-        /* otherwise coerce once via #to_int (a Rational / Complex too: Numeric#to_int), then re-check (Bignum/Fixnum) */
         slots[1] = o;
-        const RESULT cr = korb_coerce_to_int(c, slots + 1, &slots[1]);
+        const RESULT cr = korb_check_funcall(c, slots + 2, &o, korb_intern_lit(c->vm, "to_int", 6));
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        if (UNLIKELY(cr.value != KORB_TRUE && !KORB_BIGNUM_P(slots[1])))   /* shift keeps the "of X into Integer" wording, nil included (CRuby) */
+        if (UNLIKELY(cr.value != KORB_TRUE))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, slots[1]));
-        o = slots[1];                                    /* Fixnum or Bignum → loop once more */
+        if (UNLIKELY(!KORB_INTEGER_P(o)))
+            return korb_raise_conv_mismatch(c, slots, slots[1], o, "Integer", "to_int");
     }
 }
 static RESULT korb_m_int_lshift(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -383,21 +379,13 @@ static RESULT korb_m_int_remainder(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (KORB_RATIONAL_P(o)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 3);
     if (UNLIKELY(!KORB_INTEGER_P(o))) {                /* non-numeric arg → the coerce protocol */
-        const bool bignum = KORB_BIGNUM_P(KORB_REF_GET(self));
-        if (KORB_COMPLEX_P(o) && !bignum) {             /* Fixnum uses Numeric#remainder's % dispatch. */
-            slots[0] = o; slots[1] = KORB_REF_GET(self);
-            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "%", 1), 0, 1);
-        }
-        if (KORB_OBJECT_P(o) || KORB_FLOAT_P(o) || KORB_COMPLEX_P(o)) {
-            if (bignum) {                              /* Bignum dispatches remainder on the coerced pair. */
-                bool handled;
-                const RESULT r = korb_try_coerce(c, slots, KORB_REF_GET(self), &o, "remainder", 0, &handled);
-                if (handled) return r;
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, o));
-            }
+        if (FIXNUM_P(KORB_REF_GET(self))) {
             slots[0] = KORB_REF_GET(self); slots[1] = o;
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_remainder", 15), 0, 1);
         }
+        bool handled;
+        const RESULT r = korb_try_coerce(c, slots, KORB_REF_GET(self), &o, "remainder", 0, &handled);
+        if (handled) return r;
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, o));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(o)))   /* Bignum operand/self → GMP truncated */

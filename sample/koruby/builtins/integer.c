@@ -414,7 +414,9 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_float_divmod_result(c, slots, (double)SELF_INT, korb_float_val(bv));
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 2);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.divmod(b) */
-        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv) || KORB_FLOAT_P(bv)) { bool h; const RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "divmod", 0, &h); if (h) return cr; }
+        bool handled;
+        const RESULT result = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "divmod", 0, &handled);
+        if (handled) return result;
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
@@ -441,11 +443,9 @@ static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slic
     }
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 0);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.div(b) */
-        if (KORB_COMPLEX_P(bv)) {                         /* CRuby coerces, then calls Complex#div (undefined): NoMethodError */
-            slots[0] = bv; slots[1] = KORB_REF_GET(self);
-            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "div", 3), 0, 1);
-        }
-        if (KORB_OBJECT_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "div", 0, &h); if (h) return cr; }
+        bool handled;
+        const RESULT result = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "div", 0, &handled);
+        if (handled) return result;
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
@@ -591,30 +591,16 @@ static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_
     if (UNLIKELY(!FIXABLE(cq))) return korb_intptr_to_val(c, slots, cq);   /* FIXNUM_MIN.ceildiv(-1) */
     return RESULT_OK(LONG2FIX(cq));
 }
-/* coerce(other) → [other, self] both as Integer, or both Float if other is Float */
 static RESULT korb_m_int_coerce(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    const korb_value o = KORB_SLICE_GET(a, 0);
-    if (FIXNUM_P(o) || KORB_BIGNUM_P(o)) {                /* Integer → [other, self] */
-        slots[0] = o; slots[1] = KORB_REF_GET(self);
-    } else {                                              /* else (incl. Rational) → [Float(other), Float(self)] */
-        double od;
-        if (korb_num_to_d(o, &od)) {                     /* Float/Rational → its double */
-            slots[0] = UNWRAP(korb_float_new(c, slots, od));
-        } else if (KORB_STRING_P(o) || KORB_COMPLEX_P(o)) {   /* "2.5" → Float() parse (ArgumentError if invalid); a Complex → its real part, else RangeError */
-            RESULT fr = korb_bi_float(c, slots, a);
-            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            slots[0] = fr.value;
-        } else if (KORB_OBJECT_P(o) && (slots[0] = o, korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_f", 4)))) {
-            RESULT fr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            if (UNLIKELY(!KORB_FLOAT_P(fr.value)))           /* #to_f must return a Float (slots[0]=o, re-read after the dispatch's GC) */
-                return korb_raise_conv_mismatch(c, slots + 1, slots[0], fr.value, "Float", "to_f");
-            slots[0] = fr.value;
-        } else {
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));   /* rb_Float */
-        }
-        double sd = 0; (void)korb_num_to_d(KORB_REF_GET(self), &sd);
-        slots[1] = UNWRAP(korb_float_new(c, slots + 1, sd));
+    const korb_value other = KORB_SLICE_GET(a, 0);
+    if (KORB_INTEGER_P(other)) {
+        slots[0] = other;
+        slots[1] = KORB_REF_GET(self);
+    } else {
+        slots[0] = UNWRAP(korb_bi_float(c, slots, a));
+        double receiver;
+        (void)korb_num_to_d(KORB_REF_GET(self), &receiver);
+        slots[1] = UNWRAP(korb_float_new(c, slots + 1, receiver));
     }
     slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
     korb_ref dst = KORB_REF_AT(&slots[2]);
