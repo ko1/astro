@@ -20100,6 +20100,64 @@ RESULT korb_fiber_thread_end(CTX *c, korb_value *slots) {
     return korb_send(c, slots + 1, korb_intern_lit(c->vm, "__thread_end", 12), 0, 0);
 }
 #include "builtins/io.c"
+
+static korb_value
+korb_ractor_gvars(CTX *c, const korb_value ractor)
+{
+    return korb_ivar_get(c, ractor, ID2SYM(korb_intern_lit(c->vm, "__ractor_gvars", 14)));
+}
+
+static RESULT
+korb_ractor_gvars_init(CTX *c, korb_value *slots, const korb_ref ractor, const korb_ref main_gvars)
+{
+    const bool main = KORB_REF_GET(main_gvars) == KORB_NIL;
+    slots[0] = UNWRAP(korb_ary_new(c, slots, KORB_RACTOR_STDIO_COUNT + 1));
+    const korb_ref gvars = KORB_REF_AT(&slots[0]);
+    for (uint32_t i = 0; i < KORB_RACTOR_STDIO_COUNT; i++) {
+        slots[1] = KORB_NIL;
+        if (!main) {
+            const korb_value klass = korb_const_get(c->vm, korb_intern_lit(c->vm, "IO", 2));
+            slots[1] = UNWRAP(korb_io_std_object(c, slots + 1, klass, i, false));
+        }
+        CHECK(korb_ary_push_val(c, slots + 2, gvars, slots[1]));
+    }
+    /* A non-main Ractor also keeps the main Ractor's storage reachable. */
+    CHECK(korb_ary_push_val(c, slots + 1, gvars, KORB_REF_GET(main_gvars)));
+    CHECK(korb_ivar_set(c, slots + 1, ractor, ID2SYM(korb_intern_lit(c->vm, "__ractor_gvars", 14)), slots[0]));
+    return RESULT_OK(slots[0]);
+}
+
+static uint32_t
+korb_ractor_gvar_index(struct korb_vm *const vm, const uint32_t i)
+{
+    const char *const name = korb_ractor_stdio[i].gvar;
+    return korb_const_index(vm, korb_intern(vm, name, (uint32_t)strlen(name)));
+}
+
+static void
+korb_ractor_gvars_switch(CTX *c, const korb_value from, const korb_value to)
+{
+    korb_value before = korb_ractor_gvars(c, from), after = korb_ractor_gvars(c, to);
+    if (from == KORB_NIL) before = korb_ary_ptr(VAL2ARY(after))[KORB_RACTOR_STDIO_COUNT];
+    if (to == KORB_NIL) after = korb_ary_ptr(VAL2ARY(before))[KORB_RACTOR_STDIO_COUNT];
+    const korb_value *const incoming = korb_ary_ptr(VAL2ARY(after));
+    for (uint32_t i = 0; i < KORB_RACTOR_STDIO_COUNT; i++) {
+        korb_value *const cell = &c->vm->const_vals[korb_ractor_gvar_index(c->vm, i)];
+        korb_ary_store_at(c, before, i, *cell);
+        *cell = incoming[i];
+    }
+}
+
+static void
+korb_ractor_gvars_flush(CTX *c)
+{
+    for (uint32_t i = 0; i < KORB_RACTOR_STDIO_COUNT; i++) {
+        if (!(korb_ractor_stdio[i].mode & 2)) continue;
+        const korb_value io = c->vm->const_vals[korb_ractor_gvar_index(c->vm, i)];
+        KorbIORep *const rep = korb_io_rep(c, io);
+        if (rep && rep->fd >= 0) (void)korb_io_flush_rep(rep);
+    }
+}
 #include "builtins/signame.c"
 #ifdef KORB_WASI
 #  include "wasi/wasi_stubs.c"      /* WASI: プロセスもソケットも無い */
@@ -21106,6 +21164,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_CONDVAR, "__num_waiting", korb_m_condvar_num_waiting, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "current", korb_m_thread_s_current, 0);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__current", korb_m_thread_s_current, 0);   /* the prelude calls this: a user may remove Thread.current */
+    korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__current_ractor", korb_thread_s_current_ractor, 0);
     korb_def_cmethod(c, KORB_C_OBJECT, "__dash_n_define", korb_m_k_dash_n_define, 0);   /* -n / -p (prelude/io.rb); moves to Kernel with the rest */
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__ignore_deadlock_set", korb_m_thread_s_ignore_deadlock_set, 1);
     korb_def_classfunc(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD), "__main_exiting", korb_m_thread_s_main_exiting, 0);
@@ -21118,6 +21177,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_THREAD, "__int_mask_push", korb_m_thread_int_mask_push, 1);   /* handle_interrupt のマスク */
     korb_def_cmethod(c, KORB_C_THREAD, "__int_mask_pop",  korb_m_thread_int_mask_pop,  0);
     { korb_value tsing = korb_obj_singleton(c, c->slots, korb_builtin_class_obj(c->vm, KORB_C_THREAD)).value;
+      korb_class_def_cfn_blk(c, tsing, "__ractor_start", korb_thread_s_ractor_start, 2);
       korb_class_def_cfn_blk(c, tsing, "start", korb_m_thread_s_start, -1);   /* #initialize を経由しない (CRuby) */
       korb_class_def_cfn_blk(c, tsing, "fork",  korb_m_thread_s_start, -1);
       korb_class_def_cfn(c, tsing, "abort_on_exception",  korb_m_thread_s_aoe, 0);
