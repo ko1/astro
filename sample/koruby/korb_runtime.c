@@ -1251,11 +1251,14 @@ static RESULT korb_m_cpx_rect(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_cpx_self(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; return RESULT_OK(KORB_REF_GET(self)); }
 static RESULT korb_m_cpx_conj(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {  /* conjugate: negate im */
     (void)a;
-    slots[0] = SELF_CPX->re;
-    RESULT nr = korb_num_binop(c, slots + 1, LONG2FIX(0), SELF_CPX->im, 1);   /* 0 - im */
-    if (UNLIKELY(nr.state != KORB_NORMAL)) return nr;
-    slots[1] = nr.value;
-    return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+    const korb_value im = SELF_CPX->im;
+    slots[0] = im;
+    slots[0] = UNWRAP(KORB_FLOAT_P(im) ? korb_float_new(c, slots + 1, -korb_float_val(im))
+                                      : korb_send(c, slots + 1, korb_intern_lit(c->vm, "-@", 2), 0, 0));
+    const RESULT result = korb_cpx_new(c, slots + 1, SELF_CPX->re, slots[0]);
+    if (result.state == KORB_NORMAL && !KORB_PLAIN_BUILTIN(KORB_REF_GET(self)))
+        korb_klass_override_set(c, result.value, korb_class_obj_of(c, KORB_REF_GET(self)));
+    return result;
 }
 /* CRuby rb_complex_abs: with a zero component the other one's own #abs (so an
  * Integer / Rational stays exact), a Float only when the zero part is one. */
@@ -1350,10 +1353,8 @@ static bool korb_cpx_nd(korb_value v, korb_sword_t *num, korb_sword_t *den) {   
             if (fabs(m) >= 4611686018427387904.0) break;
             if (m == floor(m)) { *num = (korb_sword_t)m; *den = (korb_sword_t)1 << k; return true; }
         }
-        *num = 0; *den = 1; return false;                              /* 1e-300 / 1e300: a Bignum numerator or denominator */
     }
-    else if (KORB_RATIONAL_P(v) || KORB_BIGNUM_P(v)) { *num = 0; *den = 1; return false; }
-    *num = 0; *den = 1; return true;
+    return false;
 }
 static korb_sword_t korb_igcd(korb_sword_t a, korb_sword_t b) { a = a < 0 ? -a : a; b = b < 0 ? -b : b; while (b) { korb_sword_t t = a % b; a = b; b = t; } return a ? a : 1; }
 static RESULT korb_m_cpx_denominator(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* lcm of component denominators */
@@ -1544,6 +1545,20 @@ static RESULT korb_cpx_binop(CTX *c, korb_value *slots, korb_value x, korb_value
 static bool korb_cpx_zero_p(const korb_value v) {
     return v == LONG2FIX(0) || (KORB_FLOAT_P(v) && korb_float_val(v) == 0.0) ||
            (KORB_RATIONAL_P(v) && VAL2RAT(v)->num == LONG2FIX(0));
+}
+/* Like f_zero_p, a user Numeric can answer #== with Integer zero. */
+static RESULT korb_cpx_exact_zero(CTX *c, korb_value *slots, const korb_value v) {
+    if (KORB_FLOAT_P(v)) return RESULT_OK(KORB_FALSE);
+    if (KORB_INTEGER_P(v) || KORB_RATIONAL_P(v))
+        return RESULT_OK(korb_cpx_zero_p(v) ? KORB_TRUE : KORB_FALSE);
+    return korb_cpx_part_eq(c, slots, v, LONG2FIX(0));
+}
+
+static RESULT korb_cpx_unwrap_exact_real(CTX *c, korb_value *slots, const korb_value v) {
+    if (!KORB_COMPLEX_P(v)) return RESULT_OK(v);
+    slots[0] = v;
+    const korb_value zero = UNWRAP(korb_cpx_exact_zero(c, slots + 1, VAL2CPX(v)->im));
+    return RESULT_OK(KORB_TRUTHY(zero) ? VAL2CPX(slots[0])->re : slots[0]);
 }
 /* CRuby's safe_mul: a non-NaN Float facing an exact zero counts as ±1, so Infinity * 0 does not turn the part NaN */
 static RESULT korb_cpx_safe_mul(CTX *c, korb_value *slots, korb_value a, korb_value b) {
@@ -25902,6 +25917,21 @@ korb_bi_rational_core(CTX *c, korb_value *slots, korb_slice args)
     }
     if (UNLIKELY(n < 1 || n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     korb_value nv = KORB_SLICE_GET(args, 0);
+    if (KORB_COMPLEX_P(nv) || (n == 2 && KORB_COMPLEX_P(KORB_SLICE_GET(args, 1)))) {
+        slots[0] = nv;
+        slots[1] = n == 2 ? KORB_SLICE_GET(args, 1) : LONG2FIX(1);
+        slots[0] = UNWRAP(korb_cpx_unwrap_exact_real(c, slots + 2, slots[0]));
+        slots[1] = UNWRAP(korb_cpx_unwrap_exact_real(c, slots + 2, slots[1]));
+        if (n == 2 && KORB_COMPLEX_P(slots[0]) && slots[1] != KORB_NIL) {
+            /* nurat_convert tries #to_r on the numerator before division. */
+            slots[2] = slots[0];
+            const RESULT r = korb_send(c, slots + 3, korb_intern_lit(c->vm, "to_r", 4), 0, 0);
+            if (r.state == KORB_NORMAL && KORB_RATIONAL_P(r.value)) slots[0] = r.value;
+        }
+        args = KORB_SLICE_MAKE(slots, n);
+        nv = slots[0];
+        slots += 2;
+    }
     if (n == 2 && (KORB_OBJECT_P(nv) || KORB_OBJECT_P(KORB_SLICE_GET(args, 1)))) {
         /* nurat_convert's operand pass: no #to_r → #to_int (failure ignored); a non-Numeric then needs #to_r */
         const uint32_t to_r = korb_intern_lit(c->vm, "to_r", 4), to_int = korb_intern_lit(c->vm, "to_int", 6);
@@ -25992,22 +26022,16 @@ bad:
         if (!exc && UNLIKELY(tr.state != KORB_NORMAL)) return RESULT_OK(KORB_NIL);   /* Complex(1, 0) still converts */
         return tr;
     }
-    /* A Complex operand (either position) is handled by Complex arithmetic:
-     * Rational(3, Complex(2,0)) is 3/2, and a non-real denominator yields a
-     * Complex quotient — exactly `numerator / denominator` in Ruby. */
-    if (KORB_COMPLEX_P(nv) || (n >= 2 && KORB_COMPLEX_P(KORB_SLICE_GET(args, 1)))) {
+    if (n == 2 && (KORB_COMPLEX_P(nv) || KORB_COMPLEX_P(KORB_SLICE_GET(args, 1)))) {
         slots[0] = nv;
-        slots[1] = (n >= 2) ? KORB_SLICE_GET(args, 1) : LONG2FIX(1);
-        RESULT dr = korb_cpx_arith(c, slots + 2, slots[0], slots[1], 3);   /* division */
-        if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
-        slots[2] = dr.value;
-        if (KORB_COMPLEX_P(slots[2])) {          /* a real-valued quotient collapses to its real part */
-            double imd;
-            if (!korb_num_to_d(VAL2CPX(slots[2])->im, &imd) || imd != 0.0) return RESULT_OK(slots[2]);
-            slots[2] = VAL2CPX(slots[2])->re;
+        slots[1] = KORB_SLICE_GET(args, 1);
+        for (uint32_t i = 0; i < 2; i++) {
+            if (KORB_FLOAT_P(slots[i]))
+                slots[i] = UNWRAP(korb_flt_to_rat(c, slots + 2, korb_float_val(slots[i])));
         }
-        if (KORB_INTEGER_P(slots[2])) return korb_rat_new_v(c, slots + 3, slots[2], LONG2FIX(1));
-        return RESULT_OK(slots[2]);
+        /* rational.c's f_div returns the numerator for Integer 1. */
+        if (slots[1] == LONG2FIX(1)) return RESULT_OK(slots[0]);
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1);
     }
     /* #to_r, else #to_int (CRuby tries both before giving up) */
     if (n == 1 && KORB_OBJECT_P(nv)) {
@@ -26261,6 +26285,7 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
     if (UNLIKELY(n < 1 || n > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", n);
     korb_value re = KORB_SLICE_GET(args, 0);
     korb_value im = (n >= 2) ? KORB_SLICE_GET(args, 1) : LONG2FIX(0);
+    if (n == 1 && KORB_COMPLEX_P(re) && KORB_PLAIN_BUILTIN(re)) return RESULT_OK(re);
     /* nil in either position is rejected before anything else (CRuby) */
     if (UNLIKELY(re == KORB_NIL || im == KORB_NIL)) {
         if (!exc) return RESULT_OK(KORB_NIL);
@@ -26278,6 +26303,16 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
         }
         re = slots[0]; im = slots[1];
     }
+    if (KORB_COMPLEX_P(re) || KORB_COMPLEX_P(im)) {
+        slots[0] = re; slots[1] = im;
+        slots[0] = UNWRAP(korb_cpx_unwrap_exact_real(c, slots + 2, slots[0]));
+        slots[1] = UNWRAP(korb_cpx_unwrap_exact_real(c, slots + 2, slots[1]));
+        if (KORB_COMPLEX_P(slots[0])) {
+            const korb_value zero = UNWRAP(korb_cpx_exact_zero(c, slots + 2, slots[1]));
+            if (KORB_TRUTHY(zero)) return RESULT_OK(slots[0]);
+        }
+        re = slots[0]; im = slots[1];
+    }
     /* Decided while the operands are still fresh: the tail below runs after
      * calls that can move them. */
     const bool im_real_kind = KORB_INTEGER_P(im) || KORB_FLOAT_P(im) || KORB_RATIONAL_P(im);
@@ -26285,10 +26320,10 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
      * than picking components directly) reproduces CRuby's Float promotion of the
      * cross terms, e.g. Complex(c(1.5,2), c(-5,6.3)) → (-4.8-3.0i) not (...-3i). */
     korb_value ar, ai, br, bi;
-    if (n == 1 && KORB_COMPLEX_P(re)) return RESULT_OK(re);          /* nucomp_f_complex: a Complex is returned as is */
     if (korb_cpx_parts(re, &ar, &ai) && korb_cpx_parts(im, &br, &bi)) {
-        if (!KORB_COMPLEX_P(re) && !KORB_COMPLEX_P(im))               /* both plain reals → store as-is (no Float promotion) */
-            return korb_cpx_new(c, slots, re, im);
+        /* nucomp_s_new extracts both real parts, including with Float zero. */
+        if (korb_cpx_zero_p(ai) && korb_cpx_zero_p(bi))
+            return korb_cpx_new(c, slots, ar, br);
         slots[0] = re; slots[1] = im;                                 /* root across allocs */
         slots[2] = UNWRAP(korb_cpx_new(c, slots + 2, LONG2FIX(0), LONG2FIX(1)));   /* i */
         slots[3] = UNWRAP(korb_cpx_arith(c, slots + 3, slots[1], slots[2], 2));    /* b * i */
@@ -26301,13 +26336,17 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
         const uint32_t real_p = korb_intern_lit(c->vm, "real?", 5);
         slots[0] = re; slots[1] = im;                      /* parked: every send below allocates */
         bool re_real = true, im_real = true;
-        if (korb_responds_to(c, slots[0], real_p)) {
+        if (KORB_COMPLEX_P(slots[0])) {
+            re_real = korb_cpx_zero_p(VAL2CPX(slots[0])->im);
+        } else if (korb_responds_to(c, slots[0], real_p)) {
             slots[2] = slots[0];                           /* receiver at cursor[-1] */
             const RESULT rr = korb_send(c, slots + 3, real_p, 0, 0);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             re_real = KORB_TRUTHY(rr.value);
         }
-        if (n >= 2 && korb_obj_is_numeric(c, slots[1]) && korb_responds_to(c, slots[1], real_p)) {
+        if (KORB_COMPLEX_P(slots[1])) {
+            im_real = korb_cpx_zero_p(VAL2CPX(slots[1])->im);
+        } else if (n >= 2 && korb_obj_is_numeric(c, slots[1]) && korb_responds_to(c, slots[1], real_p)) {
             slots[2] = slots[1];
             const RESULT ir = korb_send(c, slots + 3, real_p, 0, 0);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
@@ -26323,7 +26362,8 @@ korb_bi_complex(CTX *c, korb_value *slots, korb_slice args)
             slots[3] = slots[0]; slots[4] = mr.value;
             return korb_send(c, slots + 5, korb_intern_lit(c->vm, "+", 1), 0, 1);
         }
-        return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+        return korb_cpx_new(c, slots + 2, KORB_COMPLEX_P(slots[0]) ? VAL2CPX(slots[0])->re : slots[0],
+                            KORB_COMPLEX_P(slots[1]) ? VAL2CPX(slots[1])->re : slots[1]);
     }
     /* non-numeric arg (Symbol, nil, multi-arg String, ...) */
     if (n == 1 && KORB_OBJECT_P(re) && korb_responds_to(c, re, korb_intern_lit(c->vm, "to_c", 4))) {
@@ -27785,19 +27825,7 @@ korb_bi_float(CTX *c, korb_value *slots, korb_slice args)
         if (UNLIKELY(bad || junk)) return exc ? korb_raise_bad_float(c, slots, a0) : RESULT_OK(KORB_NIL);
         return korb_float_new(c, slots, d);
     }
-    if (KORB_COMPLEX_P(a0)) {                                                 /* real-only Complex → its real part; else RangeError */
-        const korb_value im = VAL2CPX(a0)->im;
-        if (im == LONG2FIX(0)) {                                  /* a Float 0.0 imaginary still raises (CRuby) */
-            double d; (void)korb_num_to_d(VAL2CPX(a0)->re, &d); return korb_float_new(c, slots, d);
-        }
-        char *cb = NULL; size_t cl = 0;
-        FILE *const cms = open_memstream(&cb, &cl);
-        if (cms) { korb_fprint_to_s(c, cms, a0); fclose(cms); }   /* CRuby names the value: "1+2i" */
-        RESULT cr = exc ? korb_raise(c, slots, KORB_E_RANGE, 0, "can't convert %s into Float", cb ? cb : "Complex") : RESULT_OK(KORB_NIL);
-        free(cb);
-        return cr;
-    }
-    if (KORB_OBJECT_P(a0)) {                                  /* object with #to_f → use it (nil/true/false excluded: not objects) */
+    if (KORB_COMPLEX_P(a0) || KORB_OBJECT_P(a0)) {
         const uint32_t to_f = korb_intern_lit(c->vm, "to_f", 4);
         slots[0] = a0;                                        /* rooted: the probe honours respond_to_missing? (Ruby) */
         if (korb_responds_to_coerce(c, slots + 1, a0, to_f)) {   /* honors respond_to_missing? (proxies/mocks) */

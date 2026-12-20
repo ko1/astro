@@ -413,7 +413,11 @@ class Complex
   def zero?; real.zero? && imaginary.zero?; end
   # to_i/to_f require an *exact* zero imaginary part: a Float 0.0 raises (unlike to_r).
   def to_i; (imaginary.zero? && !imaginary.is_a?(Float)) ? real.to_i : raise(RangeError, "can't convert #{self} into Integer"); end
-  def to_f; (imaginary.zero? && !imaginary.is_a?(Float)) ? real.to_f : raise(RangeError, "can't convert #{self} into Float"); end
+  def to_f
+    im = imaginary
+    return real.to_f if !im.is_a?(Float) && im == 0
+    raise RangeError, "can't convert #{self} into Float"
+  end
   # nucomp_to_r: 0.0 or an exact zero (`== 0`), else the imaginary part's #to_r must be 0
   def to_r
     im = imaginary
