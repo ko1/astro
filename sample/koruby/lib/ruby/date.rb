@@ -80,6 +80,19 @@ class Date
   # Date::Infinity start has to become a Float first.
   def self.__sgnum(sg) = sg.is_a?(Infinity) ? sg.to_f : sg
 
+  # date_core NUM2DBL + c_valid_start_p: a non-number is a TypeError; a start outside the reform
+  # range (NaN, 1.0, ...) is ignored: val2sg falls back to ITALY, valid_sg (valid_*?) to 0.
+  def self.__sg_conv(sg, bad)
+    unless sg.is_a?(Numeric)
+      raise TypeError, "no implicit conversion of #{sg.nil? ? 'nil' : sg == true ? 'true' : sg == false ? 'false' : sg.class} into Float"
+    end
+    d = sg.to_f
+    return bad unless d.infinite? || (d >= 2298874 && d <= 2426355)   # NaN fails both
+    d.infinite? || d != d.floor ? d : d.to_i
+  end
+  def self.__val2sg(sg) = __sg_conv(sg, ITALY)
+  def self.__valid_sg(sg) = __sg_conv(sg, 0)
+
   # Years / JDs past a Float's exact range fold by whole 400-year cycles (146097 days Gregorian, 146100 Julian),
   # as date_core's decode_year does; the Float formulas below are exact only for moderate values.
   BIG_YEAR__ = 1_000_000
@@ -183,16 +196,19 @@ class Date
   # a non-Numeric argument is just invalid here; fractions are truncated (date_core valid_*_p)
   def self.valid_civil?(y, m, d, sg = ITALY)
     return false unless y.is_a?(Numeric) && m.is_a?(Numeric) && d.is_a?(Numeric)
+    sg = __valid_sg(sg)
     !_valid_civil_jd(y.floor, m.floor, d.floor, sg).nil?
   end
   class << self; alias_method :valid_date?, :valid_civil?; end
 
   def self.valid_ordinal?(y, d, sg = ITALY)
     return false unless y.is_a?(Numeric) && d.is_a?(Numeric)
+    sg = __valid_sg(sg)
     !_valid_ordinal_jd(y.floor, d.floor, sg).nil?
   end
   def self.valid_commercial?(y, w, d, sg = ITALY)
     return false unless y.is_a?(Numeric) && w.is_a?(Numeric) && d.is_a?(Numeric)
+    sg = __valid_sg(sg)
     !_valid_commercial_jd(y.floor, w.floor, d.floor, sg).nil?
   end
   def self.valid_jd?(jd, sg = ITALY) = jd.is_a?(Numeric)
@@ -227,7 +243,7 @@ class Date
 
   def self._valid_ordinal_jd(y, d, sg)
     return nil if d.zero?
-    ylen = (_leap?(y, sg) ? 366 : 365)
+    ylen = civil_to_jd(y + 1, 1, 1, sg) - civil_to_jd(y, 1, 1, sg)   # 355 days in the reform year
     d = ylen + d + 1 if d < 0
     return nil if d < 1 || d > ylen
     ordinal_to_jd(y, d, sg)
@@ -283,13 +299,14 @@ class Date
 
   def self.jd(jd = 0, sg = ITALY)
     jd, fr = __trunc(__num!(jd, "jd"))
-    __frac_new(jd, fr, sg)
+    __frac_new(jd, fr, __val2sg(sg))
   end
 
   def infinite? = false   # Float::INFINITY <=> date asks it (flo_cmp), as for Date::Infinity
 
   def self.civil(y = -4712, m = 1, d = 1, sg = ITALY)
     y, = __trunc(__num!(y, "year")); m, = __trunc(__num!(m, "month")); d, fr = __trunc(__num!(d, "day"))
+    sg = __val2sg(sg)
     jd = _valid_civil_jd(y, m, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
@@ -297,12 +314,14 @@ class Date
 
   def self.ordinal(y = -4712, d = 1, sg = ITALY)
     y, = __trunc(__num!(y, "year")); d, fr = __trunc(__num!(d, "yday"))
+    sg = __val2sg(sg)
     jd = _valid_ordinal_jd(y, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
 
   def self.commercial(y = -4712, w = 1, d = 1, sg = ITALY)
     y, = __trunc(__num!(y, "year")); w, = __trunc(__num!(w, "cweek")); d, fr = __trunc(__num!(d, "cwday"))
+    sg = __val2sg(sg)
     jd = _valid_commercial_jd(y, w, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
   end
@@ -387,7 +406,7 @@ class Date
   def gregorian? = !julian?
   def fix_style = self
 
-  def new_start(sg = Date::ITALY) = self.class.__new!(@jd, @df, @sf, @of, sg)
+  def new_start(sg = Date::ITALY) = self.class.__new!(@jd, @df, @sf, @of, Date.__val2sg(sg))
   def italy = new_start(Date::ITALY)
   def england = new_start(Date::ENGLAND)
   def julian = new_start(Date::JULIAN)
@@ -565,7 +584,7 @@ class Date
     case other
     when Date    then jd == other.jd
     when Numeric then jd == other
-    else false
+    else nil   # rb_num_coerce_cmp: no coerce, nil
     end
   end
 
@@ -600,7 +619,7 @@ class Date
     jd, df = __utc_jd_df
     sf = @sf.is_a?(Rational) && @sf.denominator == 1 ? @sf.to_i : @sf
     format("#<%s: %s ((%sj,%ds,%sn),%+ds,%sj)>",
-           self.class.inspect, to_s, jd.to_s, df, sf.to_s, @of, __sg_str).force_encoding(Encoding::US_ASCII)
+           self.class.inspect, to_s, jd.to_s, df, sf.inspect, @of, __sg_str).force_encoding(Encoding::US_ASCII)
   end
 
   private def __utc_jd_df
@@ -2745,6 +2764,7 @@ class DateTime < Date
   def self.civil(y = -4712, m = 1, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
     __num!(y, "year"); __num!(m, "month")
     d, h, min, s, extra = __dt_fields(d, "day", h, min, s)
+    sg = __val2sg(sg)
     jd = _valid_civil_jd(y.floor, m.floor, d, sg) or raise Date::Error, "invalid date"
     __dt_new(jd, h, min, s, extra, of, sg)
   end
@@ -2752,12 +2772,13 @@ class DateTime < Date
 
   def self.jd(jd = 0, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
     jd, h, min, s, extra = __dt_fields(jd, "jd", h, min, s)
-    __dt_new(jd, h, min, s, extra, of, sg)
+    __dt_new(jd, h, min, s, extra, of, __val2sg(sg))
   end
 
   def self.ordinal(y = -4712, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
     __num!(y, "year")
     d, h, min, s, extra = __dt_fields(d, "yday", h, min, s)
+    sg = __val2sg(sg)
     jd = _valid_ordinal_jd(y.floor, d, sg) or raise Date::Error, "invalid date"
     __dt_new(jd, h, min, s, extra, of, sg)
   end
@@ -2765,6 +2786,7 @@ class DateTime < Date
   def self.commercial(y = -4712, w = 1, d = 1, h = UNSET__, min = UNSET__, s = UNSET__, of = 0, sg = ITALY)
     __num!(y, "year"); __num!(w, "cweek")
     d, h, min, s, extra = __dt_fields(d, "cwday", h, min, s)
+    sg = __val2sg(sg)
     jd = _valid_commercial_jd(y.floor, w.floor, d, sg) or raise Date::Error, "invalid date"
     __dt_new(jd, h, min, s, extra, of, sg)
   end
@@ -2857,7 +2879,7 @@ class DateTime < Date
         of = r
       end
       return (of * 86400).round unless of < -1 || of > 1
-    else return 0
+    else raise TypeError, "expected numeric"   # offset_to_sec's expect_numeric
     end
     warn("invalid offset is ignored", uplevel: uplevel) if $VERBOSE   # rb_warning in date_core
     0
@@ -2982,7 +3004,7 @@ class Time
   def to_date = Date.jd(Date.civil_to_jd(year, month, day, Date::GREGORIAN))
   def to_datetime
     DateTime.jd(Date.civil_to_jd(year, month, day, Date::GREGORIAN),
-                hour, min, sec + Rational(nsec, 1_000_000_000), Rational(utc_offset, 86400))
+                hour, min, sec + subsec, Rational(utc_offset, 86400))   # subsec: Time.at(1/3r) keeps its exact fraction
   end
   def to_time = self
 end

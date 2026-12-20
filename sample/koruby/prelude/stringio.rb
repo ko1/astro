@@ -456,18 +456,24 @@ class StringIO
       end
       if instance_of?(StringIO)
         write(s)
-        write("\n") unless s.end_with?("\n")
+        write("\n") unless __ends_nl?(s)
       else
         __puts_writev(s)
       end
     end
   end
 
+  # rb_str_end_with_asciichar: a "\n" test that is a character test in UTF-16 / UTF-32 too (end_with? raises there)
+  private def __ends_nl?(s)
+    return s.end_with?("\n") if s.encoding.ascii_compatible?
+    s.b.end_with?("\n".encode(s.encoding).b)
+  end
+
   # rb_io_writev: a subclass's #write sees write(line, "\n") in one call (an arity-1 #write gets them one by one)
   private def __puts_writev(s)
     if s.empty?
       write("\n")
-    elsif s.end_with?("\n")
+    elsif __ends_nl?(s)
       write(s)
     elsif method(:write).arity == 1
       write(s)
@@ -514,15 +520,16 @@ class StringIO
   def read(length = nil, outbuf = nil)
     __check_readable
     length = __to_int(length) unless length.nil?
+    raise RangeError, "bignum too big to convert into 'long'" if length && length.bit_length > 63   # NUM2LONG
+    raise ArgumentError, "negative length #{length} given" if length && length < 0   # before outbuf's to_str (CRuby)
     outbuf = __to_str(outbuf) unless outbuf.nil?
     if length
-      raise ArgumentError, "negative length #{length} given" if length < 0
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
         outbuf&.clear                                  # clear keeps the buffer's encoding (replace("") would take UTF-8)
         return length == 0 ? (outbuf || +"") : nil
       end
       if outbuf                                      # straight into the buffer: no String per read (zip_kit)
-        outbuf.__send__(:__copy_bytes, @__buf, @__st[0], length)
+        outbuf.__send__(:__copy_bytes, @__buf, @__st[0], length > @__buf.bytesize ? @__buf.bytesize : length)   # a bignum length is not a fixnum
         @__st[0] += outbuf.bytesize
         return outbuf
       end
