@@ -1602,7 +1602,13 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
                 static const char *const vn[] = { "public", "private", "protected" };
                 CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "calling %s without arguments inside a method may not have the intended effect", vn[vis < 3 ? vis : 1]));
             } }
-        const korb_value sv = KORB_REF_GET(self);      /* re-read: the warning ran Ruby (Warning.warn) and may have moved it */
+        korb_value sv = KORB_REF_GET(self);            /* re-read: the warning ran Ruby (Warning.warn) and may have moved it */
+        {   /* the calling method's own cref takes it, not self's class (vm_cref_set_visibility) */
+            const korb_value *const fb = korb_link_base(c, a.p + KORB_FLINK_OFF);
+            if (fb != NULL && (korb_id_get(fb) & 7u) == KORB_FID_METHOD) {
+                const korb_value cr = korb_method_cref_target(c, korb_id_get(fb));
+                if (KORB_CLASS_P(cr)) sv = cr;
+            } }
         if (KORB_CLASS_P(sv)) { VAL2CLASS(sv)->cur_visibility = vis; VAL2CLASS(sv)->cur_vis_frame = setter; }
         else if (wrapped) VAL2CLASS(c->eval_cref)->cur_visibility = vis;
         else c->vm->main_public = (vis == 0);

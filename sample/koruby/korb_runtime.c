@@ -5012,6 +5012,13 @@ korb_block_home_method(const struct korb_vm *const vm, const korb_value *const b
     }
     return NULL;
 }
+bool
+korb_def_in_method_scope_p(const struct korb_vm *const vm, const korb_value *const base)
+{
+    const korb_value id = korb_id_get(base);
+    if ((id & 7u) == KORB_FID_METHOD) return true;
+    return (id & 7u) == KORB_FID_BLOCK && korb_block_home_method(vm, base) != NULL;
+}
 /* An interpolated regexp's source: a binary piece with high bytes (a Regexp built
  * from "\xc1" in an `# encoding: ASCII` file) makes the whole pattern binary (CRuby),
  * not an invalid UTF-8 string. */
@@ -14056,7 +14063,8 @@ korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, si
     if (v == c->vm->top_self) { snprintf(buf, sz, "main"); return buf; }   /* name_err_mesg_to_str */
     const korb_value sing = KORB_OBJECT_P(v) ? korb_own_singleton_class(c->vm, v) : KORB_NIL;
     if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
-        const korb_value cls = korb_obj_real_klass(v);
+        const korb_value rk = korb_obj_real_klass(v);
+        const korb_value cls = rk == KORB_NIL ? korb_builtin_class_obj(c->vm, KORB_C_OBJECT) : rk;   /* a clone of main (load's wrap self): Object */
         if (KORB_CLASS_P(cls)) {
             char nm[192];
             if (VAL2CLASS(cls)->temp_name_sym) korb_class_qname_into(c, cls, nm, sizeof nm);
@@ -20049,6 +20057,18 @@ korb_value korb_method_lex_cref(CTX *c, korb_value entry_cell)
     if (m->kind != KORB_METHOD_ISEQ) return KORB_NIL;
     const korb_value k = KORB_CLASS_P(m->def_cref) ? m->def_cref : m->owner;
     if (!KORB_CLASS_P(k) || !VAL2CLASS(k)->is_singleton) return KORB_CLASS_P(k) ? k : KORB_NIL;
+    const korb_value at = korb_singleton_attached(c, k);
+    return KORB_CLASS_P(at) ? at : KORB_NIL;
+}
+/* The class body a method was written in, as bare private / public writes its scope: `def self.m` is the class (sdef), `class << x` the singleton. */
+korb_value korb_method_cref_target(CTX *c, korb_value entry_cell)
+{
+    const uintptr_t p = (uintptr_t)entry_cell & ~(uintptr_t)7u;
+    if (!korb_bt_known_method(c->vm, p)) return KORB_NIL;
+    const struct korb_method *const m = (const struct korb_method *)p;
+    if (m->kind != KORB_METHOD_ISEQ) return KORB_NIL;
+    const korb_value k = KORB_CLASS_P(m->def_cref) ? m->def_cref : m->owner;
+    if (!KORB_CLASS_P(k) || !VAL2CLASS(k)->is_singleton || !m->sdef) return KORB_CLASS_P(k) ? k : KORB_NIL;
     const korb_value at = korb_singleton_attached(c, k);
     return KORB_CLASS_P(at) ? at : KORB_NIL;
 }

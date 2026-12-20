@@ -1901,8 +1901,7 @@ korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t 
     }
     slots[0] = self;                               /* root receiver across raise + ivar_set */
     char rdbuf2[256];
-    const char *const rd2 = (KORB_OBJECT_P(slots[0]) && KORB_OBJ_MAIN_P(slots[0]))
-                                ? "main" : korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf2, sizeof rdbuf2);
+    const char *const rd2 = korb_nomethod_recv_desc(c, slots + 2, slots[0], rdbuf2, sizeof rdbuf2);
     /* `zork` (no receiver, no parens, no args) misses as NameError, not
      * NoMethodError.  Only the parser can tell them apart, so it marks
      * the call node; the mark is read here and nowhere else. */
@@ -5086,7 +5085,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
           slots[0] = self;                                 /* root across the raise + ivar_set allocs */
           RESULT r = korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "super: no superclass method '%s' for %s",
                                 korb_sym_name(vm, mid),
-                                (KORB_OBJECT_P(self) && KORB_OBJ_MAIN_P(self)) ? "main" : korb_recv_desc(c, slots + 1, self, rdb, sizeof rdb));
+                                self == vm->top_self ? "main" : korb_recv_desc(c, slots + 1, self, rdb, sizeof rdb));   /* the real main only (name_err_mesg_to_str) */
           if (LIKELY(KORB_EXC_P(r.value))) {               /* NoMethodError#name / #receiver */
               slots[1] = r.value;
               const korb_ref eref = KORB_REF_AT(&slots[1]);

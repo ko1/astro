@@ -2136,9 +2136,12 @@ node_def(CTX *c, NODE *n, korb_value *slots, korb_id mid, NODE *body, NODE *entr
         if (!KORB_CLASS_P(definee) && dc_off != INT32_MIN && c->dm_entry != NULL && KORB_PROC_P(c->dm_entry->dm_proc)) {
             const KorbProc *const dp = VAL2PROC(c->dm_entry->dm_proc);
             if (dp->iseq != NULL && slots[dc_off] == ((korb_value)(uintptr_t)dp->iseq | (korb_value)KORB_FID_BLOCK) && KORB_CLASS_P(dp->self))
-                { definee = dp->self; nested = true; }
+                { definee = dp->self; }   /* its scope visibility is the class body's (CRuby: the block's cref) */
         }
     }
+    /* a def written directly in a method body is public: CRuby's rb_scope_visibility_get reads no cref scope there */
+    if (UNLIKELY(KORB_CLASS_P(definee) && c->def_definee == KORB_NIL && dc_off != INT32_MIN && korb_def_in_method_scope_p(c->vm, KORB_FBASE_AT(slots, dc_off))))
+        nested = true;
     if (UNLIKELY(!KORB_CLASS_P(definee) && c->def_definee != KORB_NIL))
         return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* instance_eval on a value with no singleton */
     /* A def with no class to define in is an Object method: private as written for main, public after a bare
