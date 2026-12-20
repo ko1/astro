@@ -14566,8 +14566,8 @@ korb_pat_responds_to(CTX *c, korb_value *cur, korb_ref subjref, uint32_t mid, bo
     const struct korb_method *rt = NULL;
     if (KORB_CLASS_P(dcls))
         rt = korb_class_find_method(dcls, korb_intern_lit(c->vm, "respond_to?", 11), NULL);
-    if (rt == NULL || rt->kind == KORB_METHOD_CFUNC) {      /* the built-in one */
-        *out = korb_responds_to(c, KORB_REF_GET(subjref), mid);
+    if ((rt == NULL && !KORB_CLASS_P(dcls)) || (rt != NULL && rt->kind == KORB_METHOD_CFUNC)) {   /* the built-in one (a BasicObject has none: send raises NoMethodError, as CRuby) */
+        *out = korb_responds_to_public(c, KORB_REF_GET(subjref), mid);   /* respond_to? ignores private methods */
         korb_value rtm_def = KORB_NIL;   /* ... which asks an overridden #respond_to_missing? (a delegator by method_missing) */
         if (*out || !KORB_CLASS_P(dcls) ||
             korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) == NULL ||
@@ -14661,7 +14661,7 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
 static __attribute__((noinline)) RESULT
 korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    bool user = KORB_PROC_P(pat) || KORB_METHOD_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || c->refinements != KORB_NIL || c->eqq_redefined;
+    bool user = KORB_PROC_P(pat) || KORB_METHOD_P(pat) || KORB_OBJECT_P(pat) || KORB_RANGE_P(pat) || KORB_REGEXP_P(pat) /* a real #=== sets $~ */ || c->refinements != KORB_NIL || c->eqq_redefined;
     if (!user && UNLIKELY(c->eqq_defined_any) && AROH_IS_GC_OBJECT(pat)) {   /* a class / regexp / ... whose #=== was (re)defined, maybe on its singleton */
         const korb_value dcls = korb_dispatch_class(c, pat);
         korb_value def = KORB_NIL;
@@ -14678,7 +14678,7 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
-    if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && c->refinements == KORB_NIL &&
+    if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && !KORB_REGEXP_P(pat) && c->refinements == KORB_NIL &&
                !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
         *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
         return RESULT_OK(KORB_NIL);
@@ -14748,7 +14748,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                              if (!hit) { korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref)); return RESULT_OK(KORB_FALSE); } }
         /* materialize the hash at cur[0]: a real Hash directly, else via the
          * object's #deconstruct_keys (Struct/Data/custom pattern-match hook). */
-        if (KORB_HASH_P(KORB_REF_GET(subjref)) && !UNLIKELY(c->refinements != KORB_NIL)) {
+        if (KORB_HASH_P(KORB_REF_GET(subjref)) && korb_exact_class_p(c, KORB_REF_GET(subjref), KORB_C_HASH) && !UNLIKELY(c->refinements != KORB_NIL)) {   /* a Hash subclass may override #deconstruct_keys */
             cur[0] = KORB_REF_GET(subjref);        /* a refined Hash#deconstruct_keys is observable */
         }
         else {
@@ -14790,7 +14790,9 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                 if (SYMBOL_P(p->keys[i])) { c->pat_key_mid = SYM2ID(p->keys[i]); c->pat_key_hash = cur[0]; }
                 return RESULT_OK(KORB_FALSE);
             }
-            if (plain_h) cur[1] = korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1];
+        }
+        for (uint32_t i = 0; i < p->n; i++) {             /* then the values (CRuby: all key? first, so a missing key binds nothing) */
+            if (plain_h) { const int32_t idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]); cur[1] = idx < 0 ? KORB_NIL : korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1]; }
             else {
                 cur[1] = cur[0]; cur[2] = p->keys[i];
                 const RESULT vr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "[]", 2), p->line, 1);

@@ -48,6 +48,9 @@ class Set
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
   def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; raise RuntimeError, "cannot replace set during iteration" if __iterating?; clear; nw.each { |x| self << x }; self; end
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
+  # the members an enumerable operand yields, driven by `meth` (each_entry / each) the way CRuby's set_i does
+  def self.__enum_to_a(o, meth); a = []; o.__send__(meth) { |*x| a << (x.size <= 1 ? x[0] : x) }; a; end
+  private_class_method :__enum_to_a
   SET_EACH__ = Set.instance_method(:each)
   SET_TO_A__ = Set.instance_method(:to_a)
   private_constant :SET_EACH__, :SET_TO_A__
