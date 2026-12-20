@@ -8732,6 +8732,16 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_sub_new_init(CTX *c, korb_value *slots, korb_ref instref, korb_slice a,
                                 NODE *block, korb_value *def_env, korb_value *captured_self);          /* fwd (defined below) */
 static RESULT korb_thread_s_new(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd (thread.c) */
+/* Class#new itself (rb_class_new_instance_pass_kw): the class's allocator, then #initialize */
+static RESULT
+korb_class_new_alloc_init(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                          NODE *block, korb_value *def_env, korb_value *cself)
+{
+    const RESULT ar = korb_m_class_allocate(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
+    if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+    slots[0] = ar.value;                                   /* root the instance across #initialize */
+    return korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+}
 static RESULT
 korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                        NODE *block, korb_value *def_env, korb_value *cself)
@@ -8758,10 +8768,7 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
         slots[1] = ar.value;
         return korb_sub_new_init(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1), block, def_env, cself);
     }
-    const RESULT ar = korb_m_class_allocate(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
-    if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-    slots[0] = ar.value;                                   /* root the instance across #initialize */
-    return korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    return korb_class_new_alloc_init(c, slots, self, a, block, def_env, cself);
 }
 
 static RESULT

@@ -534,8 +534,14 @@ static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_send_impl(c, slots + 2 + argc, korb_intern_lit(c->vm, "method_missing", 14), 0, argc + 1, block, def_env, cself);
     }
     if (UNLIKELY(m->default_new)) {
-        if (m->from_super && m->recv == korb_builtin_class_obj(c->vm, KORB_C_CLASS))   /* Class.method(:new).super_method: Class has no allocator (CRuby) */
+        if (m->from_super && m->owner != KORB_NIL && m->recv == korb_builtin_class_obj(c->vm, KORB_C_CLASS))   /* Class.method(:new).super_method: Class has no allocator (CRuby) */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for Class");
+        if (m->from_super && m->owner == korb_builtin_class_obj(c->vm, KORB_C_CLASS)) {   /* Class#new bound to recv: its allocator + #initialize */
+            slots[0] = m->recv;
+            for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+            korb_flink_hand_on_cframe(c, slots);
+            return korb_class_new_alloc_init(c, slots + 1 + argc, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
+        }
         /* `Foo.method(:new)` captured the default allocator; a `def self.new`
          * added afterwards must not swallow the call (rspec-support does
          * exactly this and recursed forever).  Same one-shot marker the `super`
@@ -1911,7 +1917,8 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);
         bm->default_new = 1; bm->entry = NULL;
-        ARO_STORE(c, bm, (korb_value *)(uintptr_t)&bm->owner, KORB_NIL);
+        const korb_value cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS);   /* Class#new itself keeps its owner, so #call allocates */
+        ARO_STORE(c, bm, (korb_value *)(uintptr_t)&bm->owner, korb_default_new_owner(c->vm, VAL2METH(KORB_REF_GET(self))) == cls ? cls : KORB_NIL);
     }
     return r;
 }
@@ -1932,6 +1939,10 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for Class");   /* Class has no allocator (CRuby) */
         slots[0] = KORB_SLICE_GET(a, 0);
         for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
+        if (korb_default_new_owner(c->vm, VAL2METH(KORB_REF_GET(self))) == korb_builtin_class_obj(c->vm, KORB_C_CLASS)) {   /* Class#new: allocator + #initialize */
+            korb_flink_hand_on_cframe(c, slots);
+            return korb_class_new_alloc_init(c, slots + 1 + argc, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
+        }
         c->vm->super_new_skip = korb_dispatch_class(c, slots[0]);
         korb_flink_hand_on_cframe(c, slots);
         const RESULT nr = korb_send_impl(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);
