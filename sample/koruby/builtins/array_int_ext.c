@@ -237,6 +237,22 @@ static RESULT korb_m_int_rshift(CTX *c, korb_value *slots, korb_ref self, korb_s
         return korb_int_shift(c, slots, KORB_REF_GET(self), ls);
     return RESULT_OK(LONG2FIX(r));
 }
+/* int_aref2's cold side (beg / len a Bignum, a huge Float or an object): rb_to_int both, a Bignum receiver
+ * (rb_big_aref2) needs beg, len and beg + len inside long long; the bits come from prelude's __aref2 */
+static RESULT korb_int_aref2_cold(CTX *c, korb_value *slots, const korb_ref self, const korb_value beg, const korb_value len) {
+    slots[0] = KORB_REF_GET(self); slots[1] = beg; slots[2] = len;
+    for (int k = 1; k <= 2; k++) {
+        RESULT cr = korb_coerce_to_int_rb(c, slots + 3, &slots[k]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value != KORB_TRUE && !KORB_BIGNUM_P(slots[k])) return korb_raise_no_int(c, slots + 3, slots[k]);
+    }
+    slots[0] = KORB_REF_GET(self);
+    korb_sword_t b, l, e;
+    if (KORB_BIGNUM_P(slots[0]) &&
+        (!korb_to_index(slots[1], &b) || !korb_to_index(slots[2], &l) || __builtin_add_overflow(b, l, &e)))
+        return korb_raise(c, slots + 3, KORB_E_RANGE, 0, "bignum too big to convert into 'long long'");
+    return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__aref2", 7), 0, 2);
+}
 /* Integer#[] — bit reference: int[i] (single bit), int[i, len] (len-bit field),
  * int[range] (bits in range).  Two's-complement semantics for negatives. */
 static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -249,6 +265,7 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (KORB_RANGE_P(KORB_SLICE_GET(a, 0))) {   /* int[i..j] */
         const KorbRange *rg = VAL2RANGE(KORB_SLICE_GET(a, 0));
         if (UNLIKELY((!FIXNUM_P(rg->rbegin) && rg->rbegin != KORB_NIL) || (!FIXNUM_P(rg->rend) && rg->rend != KORB_NIL))) {
+          range_slow:
             slots[0] = selfv; slots[1] = KORB_SLICE_GET(a, 0);   /* Float / Bignum / other bounds: prelude's int_aref1 */
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__aref_range", 12), 0, 1);
         }
@@ -283,13 +300,17 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
         }
         i = (rg->rbegin == KORB_NIL) ? 0 : (FIXNUM_P(rg->rbegin) ? FIX2LONG(rg->rbegin) : 0);   /* beginless ⇒ 0 */
         if (rg->rend != KORB_NIL && FIXNUM_P(rg->rend)) {
-            korb_sword_t len = FIX2LONG(rg->rend) - i + (rg->exclude_end ? 0 : 1);
+            korb_sword_t len;
+            if (UNLIKELY(__builtin_sub_overflow(FIX2LONG(rg->rend), i, &len) || __builtin_add_overflow(len, rg->exclude_end ? 0 : 1, &len)))
+                goto range_slow;                                            /* the length is a Bignum for CRuby */
             if (len == 0 && rg->exclude_end) zero = true;                   /* i...i ⇒ 0 (5[0...0], -16[-66...-66]); 1..0 stays all bits */
             else if (len > 0) mask_len = len;                               /* reversed ⇒ no upper mask */
         }                                                                  /* endless ⇒ no upper mask */
     } else {
         korb_value iv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(iv, &i))) {                            /* coerce the bit index via #to_int */
+            if (KORB_SLICE_LEN(a) >= 2) return korb_int_aref2_cold(c, slots, self, iv, KORB_SLICE_GET(a, 1));
+            const bool was_big = KORB_BIGNUM_P(iv);
             RESULT cr = KORB_BIGNUM_P(selfv) ? korb_coerce_to_int(c, slots, &iv) : korb_coerce_to_int_rb(c, slots, &iv);   /* rb_big_aref is NUM2LONG */
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             selfv = KORB_REF_GET(self);                                    /* re-read: coercion may have moved a Bignum self */
@@ -297,27 +318,25 @@ static RESULT korb_m_int_bitref(CTX *c, korb_value *slots, korb_ref self, korb_s
                 /* an index past `long` (Bignum, or a Float that big): every such
                  * bit is the sign bit; a negative one is below bit 0 → 0 */
                 int sgn = 0;
-                if (KORB_BIGNUM_P(iv)) sgn = korb_mp_sgn(VAL2BIG(iv)->z);
+                if (KORB_BIGNUM_P(iv)) {
+                    if (KORB_BIGNUM_P(selfv) && !was_big)   /* rb_big_aref: NUM2LONG of a #to_int answer */
+                        return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                    sgn = korb_mp_sgn(VAL2BIG(iv)->z);
+                }
                 else if (KORB_FLOAT_P(iv) && isfinite(korb_float_val(iv))) sgn = korb_float_val(iv) < 0 ? -1 : 1;
                 else return korb_raise_no_int(c, slots, iv);
-                if (sgn < 0 || KORB_SLICE_LEN(a) >= 2) return RESULT_OK(LONG2FIX(0));
+                if (sgn < 0) return RESULT_OK(LONG2FIX(0));
                 const bool neg = FIXNUM_P(selfv) ? FIX2LONG(selfv) < 0 : korb_mp_sgn(VAL2BIG(selfv)->z) < 0;
                 return RESULT_OK(LONG2FIX(neg ? 1 : 0));
             }
         }
         if (KORB_SLICE_LEN(a) >= 2) {                                      /* n[i, len] */
             korb_sword_t len;
-            korb_value lv = KORB_SLICE_GET(a, 1);
-            if (UNLIKELY(!korb_to_index(lv, &len))) {
-                if (KORB_BIGNUM_P(lv)) {                                   /* generate_mask: 1 << len */
-                    if (korb_mp_sgn(VAL2BIG(lv)->z) > 0) return korb_raise(c, slots, KORB_E_RANGE, 0, "shift width too big");
-                    lv = LONG2FIX(-1);                                     /* (1 << -big) - 1 == -1: all bits */
-                }
-                RESULT cr = korb_coerce_to_int(c, slots, &lv);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (!korb_to_index(lv, &len)) return korb_raise_no_int(c, slots, lv);
-                selfv = KORB_REF_GET(self);
-            }
+            const korb_value lv = KORB_SLICE_GET(a, 1);
+            if (UNLIKELY(!korb_to_index(lv, &len))) return korb_int_aref2_cold(c, slots, self, iv, lv);
+            korb_sword_t e;
+            if (UNLIKELY(KORB_BIGNUM_P(selfv)) && UNLIKELY(__builtin_add_overflow(i, len, &e)))   /* rb_big_aref2: NUM2SSIZET(beg + len) */
+                return korb_raise(c, slots, KORB_E_RANGE, 0, "bignum too big to convert into 'long long'");
             if (len == 0) zero = true; else if (len > 0) mask_len = len;   /* len<0 ⇒ no upper mask (all bits) */
         } else single_bit = true;                                          /* n[i] */
     }

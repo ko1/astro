@@ -807,12 +807,17 @@ class Integer
     if !e.nil? && c < 0
       len = __aref_bin(e, b, :-)
       len = __aref_bin(len, 1, :+) unless x
-      (self >> b) & ((1 << len) - 1)
+      self[b, len]
     elsif c == 0
       x ? 0 : self[b]
     else
       self >> b
     end
+  end
+
+  # int_aref2 (numeric.c) once beg / len are Integers: Integer#[] sends the Bignum and #to_int cases here
+  private def __aref2(beg, len)
+    (self >> beg) & ((1 << len) - 1)
   end
 
   # rb_int_plus / rb_int_minus: a non-Integer left side goes through y.coerce(x) (rb_num_coerce_bin)
