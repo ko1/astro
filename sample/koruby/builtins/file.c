@@ -210,16 +210,17 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_value pv;
     KORB_PATH_ARG(c, slots, a, 0, pv);
     uint32_t plen; const char *path = korb_str_cstr_len(pv, &plen);
-    char joined[4096]; size_t jl;
-    if (plen > 0 && path[0] == '/') {                              /* absolute */
-        jl = plen < sizeof joined ? plen : sizeof joined - 1; memcpy(joined, path, jl); joined[jl] = '\0';
-    } else if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {   /* base dir given */
-        uint32_t dl; const char *d = korb_str_cstr_len(KORB_SLICE_GET(a, 1), &dl);
-        char db[4096]; if (dl >= sizeof db) dl = sizeof db - 1; memcpy(db, d, dl); db[dl] = '\0';
-        char pb[4096]; if (plen >= sizeof pb) plen = sizeof pb - 1; memcpy(pb, path, plen); pb[plen] = '\0';
-        snprintf(joined, sizeof joined, "%s/%s", db, pb);
-    } else {                                                       /* relative to CWD */
-        jl = plen < sizeof joined ? plen : sizeof joined - 1; memcpy(joined, path, jl); joined[jl] = '\0';
+    char joined[4096];
+    if (path[0] != '/' && KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {
+        const char *const d = korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 1)));
+        const int n = snprintf(joined, sizeof joined, "%s/%s", d, path);
+        if (n < 0 || (size_t)n >= sizeof joined)
+            return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", path);
+    } else {
+        if (plen >= sizeof joined)
+            return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", path);
+        memcpy(joined, path, plen);
+        joined[plen] = '\0';
     }
     char real[4096];
     /* The result keeps the path's encoding — but an all-ASCII path carries no
@@ -250,17 +251,25 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
                 char dreal[4096];
                 if (!realpath(head, dreal)) break;
                 char full[4096];
-                snprintf(full, sizeof full, "%s%s%s", dreal, strcmp(dreal, "/") ? "/" : "", tail);
+                const int fl = snprintf(full, sizeof full, "%s%s%s", dreal, strcmp(dreal, "/") ? "/" : "", tail);
+                if (fl < 0 || (size_t)fl >= sizeof full)
+                    return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
                 struct stat lst;
                 if (lstat(full, &lst) != 0) break;
                 if (S_ISLNK(lst.st_mode)) {
                     char lnk[4096];
-                    const ssize_t n = readlink(full, lnk, sizeof lnk - 1);
+                    const ssize_t n = readlink(full, lnk, sizeof lnk);
                     if (n < 0) break;
+                    if ((size_t)n >= sizeof lnk)
+                        return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
                     lnk[n] = '\0';
                     char next[4096];
                     if (lnk[0] == '/') snprintf(next, sizeof next, "%s", lnk);
-                    else snprintf(next, sizeof next, "%s/%s", dreal, lnk);
+                    else {
+                        const int nl = snprintf(next, sizeof next, "%s/%s", dreal, lnk);
+                        if (nl < 0 || (size_t)nl >= sizeof next)
+                            return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
+                    }
                     if (lstat(next, &lst) == 0) { snprintf(cur, sizeof cur, "%s", next); continue; }
                 }
                 snprintf(real, sizeof real, "%s", full);
@@ -285,15 +294,23 @@ static RESULT korb_file_realpath(CTX *c, korb_value *slots, korb_ref self, korb_
                 char dreal[4096];
                 if (!realpath(head, dreal)) break;                 /* the directory part is the real ENOENT */
                 char full[4096];
-                snprintf(full, sizeof full, "%s%s%s", dreal, strcmp(dreal, "/") ? "/" : "", tail);
+                const int fl = snprintf(full, sizeof full, "%s%s%s", dreal, strcmp(dreal, "/") ? "/" : "", tail);
+                if (fl < 0 || (size_t)fl >= sizeof full)
+                    return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
                 struct stat lst;
                 if (lstat(full, &lst) == 0 && S_ISLNK(lst.st_mode)) {
                     char lnk[4096];
-                    const ssize_t n = readlink(full, lnk, sizeof lnk - 1);
+                    const ssize_t n = readlink(full, lnk, sizeof lnk);
                     if (n < 0) break;
+                    if ((size_t)n >= sizeof lnk)
+                        return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
                     lnk[n] = '\0';
                     if (lnk[0] == '/') snprintf(cur, sizeof cur, "%s", lnk);
-                    else snprintf(cur, sizeof cur, "%s/%s", dreal, lnk);
+                    else {
+                        const int nl = snprintf(cur, sizeof cur, "%s/%s", dreal, lnk);
+                        if (nl < 0 || (size_t)nl >= sizeof cur)
+                            return korb_raise_errno(c, slots, ENAMETOOLONG, "rb_check_realpath_internal", joined);
+                    }
                     continue;
                 }
                 snprintf(real, sizeof real, "%s", full);
@@ -3394,8 +3411,9 @@ static RESULT korb_glob_brace(struct korb_glob *g, korb_value *slots, const char
                     const size_t al = (size_t)(e - a);
                     if (al < sizeof alt) {
                         memcpy(alt, a, al); alt[al] = '\0';
-                        snprintf(out, sizeof out, "%s%s%s", head, alt, tail);
-                        CHECK(korb_glob_brace(g, slots, out, depth + 1));
+                        const int n = snprintf(out, sizeof out, "%s%s%s", head, alt, tail);
+                        if (n >= 0 && (size_t)n < sizeof out)
+                            CHECK(korb_glob_brace(g, slots, out, depth + 1));
                     }
                     if (e == q) break;
                     a = e + 1;

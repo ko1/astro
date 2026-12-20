@@ -291,6 +291,10 @@ static long korb_time_nsec_of(CTX *c, korb_value t) {
     long ns = (long)llround((e - floor(e)) * 1e9);     /* floor, not truncate: -1.5 is -2 + 0.5 */
     return ns < 0 ? 0 : ns > 999999999 ? 999999999 : ns;
 }
+static void korb_time_nsec_digits(char out[static 10], const long nsec) {
+    const long rem = nsec % 1000000000L;
+    snprintf(out, 10, "%09ld", rem < 0 ? rem + 1000000000L : rem);
+}
 /* Whole (floored) seconds, recovered exactly.  floor(@__t) is not enough: a
  * present-day X.999999999 has no room in the double and rounds to X+1, so take
  * the exact sub-second back out first. */
@@ -1894,7 +1898,7 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         }
         if (spec == 'E' || spec == 'O') spec = fmt[++i];   /* a valid modifier: the conversion as without it */
         if (spec == 'N' || spec == 'L') {                    /* fractional seconds */
-            char nb[16]; snprintf(nb, sizeof nb, "%09ld", nsec);   /* 9 digits */
+            char nb[10]; korb_time_nsec_digits(nb, nsec);
             int wd = width >= 0 ? width : (spec == 'L' ? 3 : 9);
             __int128 x = srn;
             for (int k = 0; k < wd && o + 1 < ecap; k++) {   /* truncate; past 9 digits from the exact rest */
@@ -2060,8 +2064,8 @@ static RESULT korb_m_time_inspect(CTX *c, korb_value *slots, korb_ref self, korb
         n += (size_t)snprintf(out + n, sizeof out - n, " %s/%s", nb, db);
     }
     else if (ns != 0) {
-        char frac[12];
-        snprintf(frac, sizeof frac, "%09ld", ns);
+        char frac[10];
+        korb_time_nsec_digits(frac, ns);
         size_t fl = 9;
         while (fl > 1 && frac[fl - 1] == '0') fl--;
         n += (size_t)snprintf(out + n, sizeof out - n, ".%.*s", (int)fl, frac);

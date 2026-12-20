@@ -23861,13 +23861,18 @@ static void korb_path_lexnorm(const char *in, char *out, size_t outsz) {
 static bool korb_resolve_load(const char *base_dir, const char *name, char *out, size_t outsz) {
     char cand[4096];
     const bool has_rb = (strlen(name) >= 3 && strcmp(name + strlen(name) - 3, ".rb") == 0);
-    if (name[0] == '/') snprintf(cand, sizeof cand, "%s%s", name, has_rb ? "" : ".rb");
-    else                snprintf(cand, sizeof cand, "%s/%s%s", base_dir, name, has_rb ? "" : ".rb");
+    const int n = name[0] == '/' ? snprintf(cand, sizeof cand, "%s%s", name, has_rb ? "" : ".rb")
+                                 : snprintf(cand, sizeof cand, "%s/%s%s", base_dir, name, has_rb ? "" : ".rb");
+    if (n < 0 || (size_t)n >= sizeof cand) return false;
     /* $LOADED_FEATURES keeps the path as WRITTEN (expand_path, not realpath):
      * CRuby does not canonicalize symlinks there. */
     if (cand[0] != '/') {                                 /* make it absolute first, like expand_path */
         char cwd[4096], abs[4096];
-        if (getcwd(cwd, sizeof cwd)) { snprintf(abs, sizeof abs, "%s/%s", cwd, cand); snprintf(cand, sizeof cand, "%s", abs); }
+        if (getcwd(cwd, sizeof cwd)) {
+            const int al = snprintf(abs, sizeof abs, "%s/%s", cwd, cand);
+            if (al < 0 || (size_t)al >= sizeof abs) return false;
+            memcpy(cand, abs, (size_t)al + 1);
+        }
     }
     korb_path_lexnorm(cand, out, outsz);
     struct stat st; return stat(out, &st) == 0 && S_ISREG(st.st_mode);
@@ -23959,6 +23964,16 @@ korb_raise_load_error_enc(CTX *c, korb_value *slots, const char *path, const uin
     return r;
 }
 
+static RESULT
+korb_raise_load_error_path(CTX *c, korb_value *slots, const korb_value name)
+{
+    char *const path = strdup(korb_str_ptr(VAL2STR(name)));
+    if (path == NULL) abort();
+    const RESULT r = korb_raise_load_error_enc(c, slots, path, KORB_STR_ENC(name));
+    free(path);
+    return r;
+}
+
 /* The path argument of require / require_relative / load: a String as is,
  * otherwise #to_path then #to_str (CRuby's FilePathValue). */
 static RESULT
@@ -24027,7 +24042,8 @@ korb_feature_in_load_path_p(CTX *c, const char *name)
     for (uint32_t i = 0; i < a->len; i++) {
         const korb_value e = korb_ary_ptr(a)[i];
         if (!KORB_STRING_P(e)) continue;
-        char dir[4096]; uint32_t dl = VAL2STR(e)->len; if (dl >= sizeof dir) dl = sizeof dir - 1;
+        char dir[4096]; const uint32_t dl = VAL2STR(e)->len;
+        if (dl >= sizeof dir) continue;
         memcpy(dir, korb_str_ptr(VAL2STR(e)), dl); dir[dl] = '\0';
         if (dir[0] == '/') { const char *const r = korb_lp_real(c->vm, dir); if (r != dir) snprintf(dir, sizeof dir, "%s", r); }
         char cand[4096], norm[4096];
@@ -24211,8 +24227,9 @@ korb_resolve_so(const char *dir, const char *name, char *out, size_t outsz)
     if (nl >= KORB_KOMPAT_EXT_LEN && strcmp(name + nl - KORB_KOMPAT_EXT_LEN, KORB_KOMPAT_EXT) == 0) nl -= KORB_KOMPAT_EXT_LEN;
     else if (nl >= 3 && strcmp(name + nl - 3, ".so") == 0) nl -= 3;
     char cand[4096];
-    if (name[0] == '/') snprintf(cand, sizeof cand, "%.*s" KORB_KOMPAT_EXT, (int)nl, name);
-    else                snprintf(cand, sizeof cand, "%s/%.*s" KORB_KOMPAT_EXT, dir, (int)nl, name);
+    const int n = name[0] == '/' ? snprintf(cand, sizeof cand, "%.*s" KORB_KOMPAT_EXT, (int)nl, name)
+                                 : snprintf(cand, sizeof cand, "%s/%.*s" KORB_KOMPAT_EXT, dir, (int)nl, name);
+    if (n < 0 || (size_t)n >= sizeof cand) return false;
     korb_path_lexnorm(cand, out, outsz);
     struct stat st; return stat(out, &st) == 0 && S_ISREG(st.st_mode) && korb_cext_so_p(out);
 }
@@ -24242,8 +24259,8 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
      * call site reserved, and the backtrace would stop at this file. */
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
     const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
-    char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
-    if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
+    char namebuf[4096]; const uint32_t nl = VAL2STR(nv)->len;
+    if (nl >= sizeof namebuf) return korb_raise_load_error_path(c, slots, nv);
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
     {   /* features CRuby provides from the start (listed as "<name>.so"): require answers false */
         static const char *const provided[] = { "fiber", "monitor", "io/wait", NULL };
@@ -24277,8 +24294,9 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
         const char *home = getenv("HOME");
         if (home && (namebuf[1] == '/' || namebuf[1] == '\0')) {
             char expanded[4096];
-            if ((size_t)snprintf(expanded, sizeof expanded, "%s%s", home, namebuf + 1) < sizeof expanded)
-                snprintf(namebuf, sizeof namebuf, "%s", expanded);
+            const int n = snprintf(expanded, sizeof expanded, "%s%s", home, namebuf + 1);
+            if (n < 0 || (size_t)n >= sizeof expanded) return korb_raise_load_error_enc(c, slots, namebuf, name_enc);
+            memcpy(namebuf, expanded, (size_t)n + 1);
         }
     }
     /* "Already loaded?" is decided on the feature NAME first, as CRuby does:
@@ -24332,7 +24350,8 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
                 if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
                 if (!KORB_STRING_P(e)) continue;
             }
-            char dir[4096]; uint32_t dl = VAL2STR(e)->len; if (dl >= sizeof dir) dl = sizeof dir - 1;
+            char dir[4096]; const uint32_t dl = VAL2STR(e)->len;
+            if (dl >= sizeof dir) continue;
             memcpy(dir, korb_str_ptr(VAL2STR(e)), dl); dir[dl] = '\0';
             if (dir[0] == '~' && (dir[1] == '\0' || dir[1] == '/')) {   /* "~" expands against the current HOME each time (CRuby) */
                 const char *const home = getenv("HOME");
@@ -24360,10 +24379,10 @@ korb_bi_require_impl(CTX *c, korb_value *slots, korb_slice args)
     if (want_so && namebuf[0] != '/' && namebuf[0] != '.') {   /* `require "etc.so"`: koruby's own lib/etc.rb is that extension */
         char rb[4096]; struct stat st;
         /* lib/cgi/escape.ext.rb: just the extension's part, when the .rb of that name is the Ruby half around it */
-        snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.ext.rb", (int)(namelen - 3), namebuf);
-        if (stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
-        snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.rb", (int)(namelen - 3), namebuf);
-        if (stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
+        const int el = snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.ext.rb", (int)(namelen - 3), namebuf);
+        if (el >= 0 && (size_t)el < sizeof rb && stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
+        const int rl = snprintf(rb, sizeof rb, KORUBY_LIB_DIR "/%.*s.rb", (int)(namelen - 3), namebuf);
+        if (rl >= 0 && (size_t)rl < sizeof rb && stat(rb, &st) == 0 && S_ISREG(st.st_mode)) { korb_value out; return korb_load_abspath(c, slots, rb, true, &out, args.p); }
     }
     /* the exact name already in $LOADED_FEATURES → false, even when no such
      * file exists any more (CRuby) */
@@ -24440,21 +24459,27 @@ void korb_load_path_unshift(CTX *c, korb_value *slots, const char *dir, const bo
     if (!KORB_ARRAY_P(lp)) return;
     slots[0] = lp;
     /* CRuby expands a -I path at startup (ruby_incpush_expand) except one written "./…"; RUBYLIB stays as is */
-    char abs[4096], buf[4096];
+    char cwd[4096];
+    char *buf = NULL;
+    int n = 0;
     const char *const home = getenv("HOME");
     if (expand && dir[0] == '~' && (dir[1] == '/' || dir[1] == '\0') && home != NULL) {
-        snprintf(buf, sizeof buf, "%s%s", home, dir + 1);
-        korb_path_lexnorm(buf, abs, sizeof abs);
+        n = asprintf(&buf, "%s%s", home, dir + 1);
+    } else if (expand && dir[0] != '/' && !(dir[0] == '.' && dir[1] == '/') && getcwd(cwd, sizeof cwd)) {
+        n = asprintf(&buf, "%s/%s", cwd, dir);
+    }
+    if (n < 0) return;
+    char *abs = NULL;
+    if (buf != NULL) {
+        const size_t cap = (size_t)n + 2;               /* an empty path normalizes to "." */
+        abs = malloc(cap);
+        if (abs == NULL) { free(buf); return; }
+        korb_path_lexnorm(buf, abs, cap);
+        free(buf);
         dir = abs;
-    } else if (expand && dir[0] != '/' && !(dir[0] == '.' && dir[1] == '/')) {
-        char cwd[4096];
-        if (getcwd(cwd, sizeof cwd)) {
-            snprintf(buf, sizeof buf, "%s/%s", cwd, dir);
-            korb_path_lexnorm(buf, abs, sizeof abs);
-            dir = abs;
-        }
     }
     const RESULT sr = korb_str_new(c, slots + 1, dir, (uint32_t)strlen(dir));
+    free(abs);
     if (UNLIKELY(sr.state != KORB_NORMAL)) return;
     slots[1] = sr.value;
     (void)korb_send(c, slots + 2, korb_intern_lit(c->vm, "unshift", 7), 0, 1);
@@ -24493,8 +24518,8 @@ korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
     const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
-    char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
-    if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
+    char namebuf[4096]; const uint32_t nl = VAL2STR(nv)->len;
+    if (nl >= sizeof namebuf) return korb_raise_load_error_path(c, slots, nv);
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
     /* base = dirname of the file the CALL SITE is written in, which is what CRuby
      * resolves against.  vm->cur_load_file is the file being loaded NOW, and that
@@ -24530,11 +24555,11 @@ korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
         korb_value out; return korb_load_abspath(c, slots, abspath, true, &out, args.p);
     }
     {   /* CRuby names the resolved absolute path (minus any ".rb" it appended) */
-        char full[4096], norm[4096];
+        char cwd[4096];
+        char full[sizeof cwd + sizeof basedir + sizeof namebuf], norm[sizeof full];
         if (namebuf[0] == '/')      snprintf(full, sizeof full, "%s", namebuf);   /* an absolute argument is already the path */
         else if (basedir[0] == '/') snprintf(full, sizeof full, "%s/%s", basedir, namebuf);
         else {                                            /* make it absolute, like CRuby */
-            char cwd[4096];
             if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, ".");
             snprintf(full, sizeof full, "%s/%s/%s", cwd, basedir, namebuf);
         }
@@ -24556,8 +24581,8 @@ korb_autoload_relative_common(CTX *c, korb_value *slots, const korb_value modv, 
     if (UNLIKELY(!KORB_STRING_P(nv))) CHECK(korb_load_path_arg(c, slots + 2, &nv));
     slots[1] = nv;
     char namebuf[4096];
-    uint32_t nl = VAL2STR(slots[1])->len;
-    if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
+    const uint32_t nl = VAL2STR(slots[1])->len;
+    if (nl >= sizeof namebuf) return korb_raise_load_error_path(c, slots, slots[1]);
     memcpy(namebuf, korb_str_ptr(VAL2STR(slots[1])), nl); namebuf[nl] = '\0';
     /* CRuby takes rb_current_realfilepath(), which is nil for an eval'd frame —
      * koruby names such a frame "(eval at FILE:LINE)", so a leading '(' is the
@@ -24570,18 +24595,23 @@ korb_autoload_relative_common(CTX *c, korb_value *slots, const korb_value modv, 
         if (UNLIKELY(cf == NULL || cf[0] == '\0' || cf[0] == '('))
             return korb_raise(c, slots + 2, KORB_E_LOADERR, 0,
                               "cannot infer basepath (autoload_relative called without file context)");
-        if (cf[0] == '/') snprintf(base, sizeof base, "%s", cf);
+        int n;
+        if (cf[0] == '/') n = snprintf(base, sizeof base, "%s", cf);
         else {
             char cwd[4096];
             if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, ".");
-            snprintf(base, sizeof base, "%s/%s", cwd, cf);
+            n = snprintf(base, sizeof base, "%s/%s", cwd, cf);
         }
+        if (n < 0 || (size_t)n >= sizeof base)
+            return korb_raise_load_error_enc(c, slots, namebuf, KORB_STR_ENC(slots[1]));
     }
     char *const slash = strrchr(base, '/');
     if (slash) *slash = '\0';
-    char full[4096], abspath[4096];
-    if (namebuf[0] == '/') snprintf(full, sizeof full, "%s", namebuf);
-    else                   snprintf(full, sizeof full, "%s/%s", base, namebuf);
+    char full[sizeof base + sizeof namebuf], abspath[sizeof full];
+    const int n = namebuf[0] == '/' ? snprintf(full, sizeof full, "%s", namebuf)
+                                   : snprintf(full, sizeof full, "%s/%s", base, namebuf);
+    if (n < 0 || (size_t)n >= sizeof full)
+        return korb_raise_load_error_enc(c, slots, namebuf, KORB_STR_ENC(slots[1]));
     korb_path_lexnorm(full, abspath, sizeof abspath);
     slots[1] = UNWRAP(korb_str_new(c, slots + 2, abspath, (uint32_t)strlen(abspath)));
     slots[2] = slots[0];                               /* receiver below the staged args */
@@ -24610,8 +24640,8 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
     const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
-    char namebuf[4096]; uint32_t nl = VAL2STR(nv)->len;
-    if (nl >= sizeof namebuf) nl = sizeof namebuf - 1;
+    char namebuf[4096]; const uint32_t nl = VAL2STR(nv)->len;
+    if (nl >= sizeof namebuf) return korb_raise_load_error_path(c, slots, nv);
     memcpy(namebuf, korb_str_ptr(VAL2STR(nv)), nl); namebuf[nl] = '\0';
     char abspath[4096];
     /* load() takes a path verbatim (no .rb auto-append).  rb_f_load: ./ and ../ expand, other relative
@@ -24633,8 +24663,8 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
                     slots[2] = pr.value;
                 }
                 char cand[4096];
-                snprintf(cand, sizeof cand, "%.*s/%s", (int)VAL2STR(slots[2])->len,
-                         korb_str_ptr(VAL2STR(slots[2])), namebuf);
+                const int n = snprintf(cand, sizeof cand, "%s/%s", korb_str_ptr(VAL2STR(slots[2])), namebuf);
+                if (n < 0 || (size_t)n >= sizeof cand) continue;
                 if (realpath(cand, abspath)) found = true;
             }
         }
