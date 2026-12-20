@@ -1607,9 +1607,7 @@ static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_
         slots[0] = l; slots[1] = r;
         return korb_send(c, slots + 2, korb_intern(c->vm, opn[op], 1), 0, 1);
     }
-    if (UNLIKELY(op == 4))                                /* Complex defines no #% (CRuby) */
-        return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method '%%' for %s",
-                          korb_a_type_name(KORB_COMPLEX_P(l) ? l : r));
+    if (UNLIKELY(op == 4)) return korb_num_arith(c, slots, l, r, op, 0);
     if (UNLIKELY(!korb_cpx_parts(l, &lre, &lim) || !korb_cpx_parts(r, &rre, &rim))) {
         if (KORB_COMPLEX_P(l) && KORB_OBJECT_P(r) && op >= 0 && op <= 3) {
             static const char *const opn[] = { "+", "-", "*", "/" };
@@ -14927,9 +14925,14 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
             return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
         }
     }
-    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l)) && (KORB_OBJECT_P(r) || KORB_COMPLEX_P(r))) {
-        bool h; RESULT cr = korb_try_coerce_p(c, slots, &l, &r, korb_cmp_op_name[op], line, &h);   /* a, b = r.coerce(l); a OP b */
-        if (h) return cr;
+    if (KORB_INTEGER_P(l) || KORB_FLOAT_P(l)) {
+        slots[0] = l; slots[1] = r;
+        bool handled;
+        const RESULT result = korb_try_coerce_p(c, slots + 2, &slots[0], &slots[1], korb_cmp_op_name[op], line, &handled);
+        if (!handled) return korb_raise_cmperr(c, slots, line, slots[0], slots[1], true);
+        if (result.state == KORB_NORMAL && result.value == KORB_NIL)
+            return korb_raise_cmperr(c, slots, line, slots[0], slots[1], false);
+        return result;
     }
     if (KORB_STRING_P(l) && !KORB_STRING_P(r)) {       /* Comparable#< on a String: String#<=> asks `r <=> l` (rb_invcmp) */
         int cmp;
@@ -14941,16 +14944,8 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         }
         l = slots[0]; r = slots[1];                      /* the dispatch may have moved them */
     }
-    /* Complex#coerce succeeds for a real left operand, then the coerced Complex has no #< */
-    if ((KORB_INTEGER_P(l) || KORB_FLOAT_P(l)) && KORB_COMPLEX_P(r))
-        return korb_raise_op_nomethod(c, slots, line, korb_cmp_op_name[op], r, l);
-    if (KORB_INTEGER_P(l) || KORB_FLOAT_P(l) || KORB_RATIONAL_P(l) || KORB_STRING_P(l) || SYMBOL_P(l)) {
-        /* numeric/String/Symbol vs incomparable → ArgumentError.  A NUMERIC left
-         * operand got here through the refused #coerce above, everything else
-         * through a nil <=> — CRuby names the two reasons differently. */
-        const bool coercion = KORB_INTEGER_P(l) || KORB_FLOAT_P(l);   /* Rational compares through <=> */
-        return korb_raise_cmperr(c, slots, line, l, r, coercion);
-    }
+    if (KORB_RATIONAL_P(l) || KORB_STRING_P(l) || SYMBOL_P(l))
+        return korb_raise_cmperr(c, slots, line, l, r, false);
     return korb_raise_op_nomethod(c, slots, line, korb_cmp_op_name[op], l, r);
 }
 
