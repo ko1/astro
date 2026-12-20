@@ -914,6 +914,7 @@ static RESULT korb_m_obj_dup(CTX *c, korb_value *slots, korb_ref self, korb_slic
  * freeze: false), and freeze: true forces it.  (Singleton-class copy not done.) */
 static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     int fmode = -1;                                       /* -1 preserve, 0 unfreeze, 1 freeze */
+    bool kw_nil = false;                                  /* clone(freeze: nil): CRuby hands #initialize_clone no keyword */
     const uint32_t n = KORB_SLICE_LEN(a);
     const bool has_kw = n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1));   /* a braced Hash is positional */
     if (UNLIKELY(n > (has_kw ? 1u : 0u)))   /* clone(freeze: nil): no positional */
@@ -931,11 +932,12 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
             if (UNLIKELY(fv != KORB_NIL && fv != KORB_TRUE && fv != KORB_FALSE))   /* clone(freeze:) accepts only true/false/nil */
                 return korb_raise_bad_freeze(c, slots, fv);
             fmode = (fv == KORB_NIL) ? -1 : (KORB_TRUTHY(fv) ? 1 : 0);
+            kw_nil = fv == KORB_NIL;
         }
     }
     /* CRuby hands #initialize_clone the freeze: keywords it was given, and only
      * those — a plain clone passes none. */
-    slots[0] = has_kw ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
+    slots[0] = (has_kw && !kw_nil) ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
     const korb_value sv = KORB_REF_GET(self);
     const bool self_frozen = AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_FROZEN) &&
                              !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags)) &&   /* locked, not frozen */

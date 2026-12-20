@@ -1295,12 +1295,17 @@ static RESULT korb_m_obj_singleton_class(CTX *c, korb_value *slots, korb_ref sel
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");
     return korb_obj_singleton(c, slots, sv);
 }
+/* Rational / Complex / Bignum are frozen in CRuby (rb_check_frozen first in rb_obj_init_copy); here the header flag may not say so */
+static inline bool korb_numeric_obj_frozen_p(const korb_value v) {
+    return KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) || KORB_BIGNUM_P(v);
+}
 /* Object#initialize_copy / initialize_clone (private) — the default hook: type-
  * check + return self (the actual ivar copy is done by dup/clone). */
 static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value sv = KORB_REF_GET(self), o = KORB_SLICE_GET(a, 0);
     if (sv == o) return RESULT_OK(sv);
     if (UNLIKELY(!AROH_IS_GC_OBJECT(sv))) return korb_raise_frozen(c, slots, sv);   /* immediates (Integer/Symbol/...) are frozen */
+    if (UNLIKELY(korb_numeric_obj_frozen_p(sv))) return korb_raise_frozen(c, slots, sv);
     KORB_CHECK_FROZEN(c, slots, sv);
     sv = KORB_REF_GET(self); o = KORB_SLICE_GET(a, 0);   /* a chilled receiver warns (may GC) */
     if (korb_class_of(sv) != korb_class_of(o) ||

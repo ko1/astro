@@ -14162,7 +14162,8 @@ korb_raise_not_sym(CTX *c, korb_value *slots, korb_value v)
     if (AROH_IS_GC_OBJECT(v) && !KORB_STRING_P(v)) {           /* rb_inspect: an overridden #inspect names it (CRuby) */
         slots[0] = v;
         const RESULT ir = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
-        if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value))
+        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;   /* #inspect raised (a BasicObject has none: NoMethodError, as CRuby) */
+        if (KORB_STRING_P(ir.value))
             return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "%.*s is not a symbol nor a string",
                               (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
         v = slots[0];
@@ -14232,6 +14233,7 @@ static const char *
 korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
 {
     if (v == c->vm->top_self) { snprintf(buf, sz, "main"); return buf; }   /* name_err_mesg_to_str */
+    if (UNLIKELY(KORB_CLASS_P(v) && korb_env_obj_p(c, v))) { snprintf(buf, sz, "#<Object:0x%016zx>", korb_inspect_addr(c, v)); return buf; }   /* ENV is a module here, an Object with singleton methods in CRuby */
     const korb_value sing = KORB_OBJECT_P(v) ? korb_own_singleton_class(c->vm, v) : KORB_NIL;
     if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
         const korb_value rk = korb_obj_real_klass(v);
