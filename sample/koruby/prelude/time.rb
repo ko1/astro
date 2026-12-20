@@ -111,7 +111,9 @@ class Time
   private_class_method :_load
 
   # eql? compares the instant (seconds + nanoseconds), so hash must too.
-  def hash = [to_i, nsec].hash
+  def hash
+    @__subns ? [to_i, nsec, @__subns].hash : [to_i, nsec].hash
+  end
 
   # The seconds/nanoseconds/zone live in these ivars; CRuby keeps them out of
   # reach in a native struct, so they must not show up as user ivars.  Named
