@@ -2016,8 +2016,6 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
     if (KORB_CLASS_P(KORB_REF_GET(self)) &&
         korb_class_le(KORB_REF_GET(self), korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))) &&
         !korb_class_le(KORB_REF_GET(self), korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5)))) {
-        if (UNLIKELY(KORB_REF_GET(self) == korb_const_get(c->vm, korb_intern_lit(c->vm, "Module", 6))))   /* Module.allocate is undefined (CRuby) */
-            return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'allocate' for class Module");
         slots[0] = KORB_REF_GET(self);                          /* root the class across the alloc */
         RESULT mr = korb_class_new(c, slots + 1, 0, KORB_NIL);
         if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
