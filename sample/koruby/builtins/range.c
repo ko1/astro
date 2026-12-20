@@ -882,7 +882,7 @@ static RESULT korb_m_range_sum(CTX *c, korb_value *slots, korb_ref self, korb_sl
         KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend) && !korb_range_int_bounds(SELF_RANGE, &lo, &hi))
         return korb_range_big_sum(c, slots, SELF_RANGE->rbegin, SELF_RANGE->rend, SELF_RANGE->exclude_end,
                                   KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : LONG2FIX(0));   /* a Bignum end: the series in closed form too */
-    if (UNLIKELY(nonint_init && block == NULL && KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend))) {
+    if (UNLIKELY(nonint_init && block == NULL && !KORB_INTEGER_P(KORB_SLICE_GET(a, 0)) && !KORB_FLOAT_P(KORB_SLICE_GET(a, 0)) && KORB_INTEGER_P(SELF_RANGE->rbegin) && KORB_INTEGER_P(SELF_RANGE->rend))) {
         slots[0] = KORB_SLICE_GET(a, 0);                 /* CRuby's range_sum: rb_int_plus(init, series), so the series' #coerce takes init */
         slots[1] = UNWRAP(korb_m_range_sum(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0), NULL, NULL, NULL));
         bool handled;

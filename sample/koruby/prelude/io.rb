@@ -539,6 +539,9 @@ class IO
     alias_method :__select_raw, :select
     private :__select_raw
     def select(reads, writes = nil, excepts = nil, timeout = nil)
+      unless timeout.nil? || timeout.is_a?(Numeric)   # rb_time_interval reads the timeout before any set
+        raise TypeError, "can't convert #{Kernel.__cname(timeout)} into time interval" unless timeout.respond_to?(:divmod, true)
+      end
       sets = [reads, writes, excepts].map { |set|
         next nil if set.nil?
         raise TypeError, "wrong argument type #{set.class} (expected Array)" unless set.is_a?(Array)
@@ -546,14 +549,19 @@ class IO
           next [o, o] if o.is_a?(IO)
           raise TypeError, "no implicit conversion of #{Kernel.__cname(o)} into IO" unless o.respond_to?(:to_io, true)
           io = o.__send__(:to_io)
-          io = o.__send__(:to_io) if o.respond_to?(:to_io, true)   # CRuby asks twice (rb_io_get_io, then the fd lookup)
           raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(io)})" unless io.is_a?(IO)
           [o, io]
         }
       }
       r = __select_raw(*sets.map { |set| set&.map(&:last) }, timeout)
       return r if r.nil?
-      r.each_with_index.map { |ready, i| ready.map { |io| sets[i].find { |pair| pair[1].equal?(io) }[0] } }
+      r.each_with_index.map { |ready, i|
+        ready.map { |io|
+          o = sets[i].find { |pair| pair[1].equal?(io) }[0]
+          o.__send__(:to_io) if !o.is_a?(IO) && o.respond_to?(:to_io, true)   # CRuby asks a ready element again (rb_io_get_io)
+          o
+        }
+      }
     end
   end
 
