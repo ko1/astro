@@ -2863,7 +2863,7 @@ static RESULT korb_m_cmpbl_eq(CTX *c, korb_value *slots, korb_ref self, korb_sli
 static RESULT korb_m_num_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value l = KORB_REF_GET(self), r = KORB_SLICE_GET(a, 0);
     if (korb_value_eq(l, r)) return RESULT_OK(KORB_TRUE);
-    if (KORB_OBJECT_P(r)) {                              /* non-numeric other → reflexive delegation */
+    if (KORB_CONV_CANDIDATE(r)) {                              /* non-numeric other → reflexive delegation */
         slots[0] = r; slots[1] = l;
         RESULT res = korb_send(c, slots + 2, c->vm->mid_eq, 0, 1);
         if (UNLIKELY(res.state != KORB_NORMAL)) return res;

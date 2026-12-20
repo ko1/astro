@@ -1033,10 +1033,16 @@ static RESULT korb_m_hash_default_proc_set(CTX *c, korb_value *slots, korb_ref s
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->default_val, KORB_NIL);   /* setting a proc clears the static default */
     return RESULT_OK(KORB_SLICE_GET(a, 0));   /* a setter call evaluates to its argument */
 }
+static RESULT korb_copy_gen_ivars(CTX *c, korb_value *slots, korb_ref self, korb_value *pdst);   /* fwd (int_float_ext.c) */
 static RESULT korb_m_hash_compact(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     slots[0] = UNWRAP(korb_hash_new(c, slots, VAL2HASH(KORB_REF_GET(self))->len));
     korb_ref dst = KORB_REF_AT(&slots[0]);
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_HAS_KLASS)) {   /* rb_hash_dup: a subclass instance, with its ivars */
+        const korb_value ov = korb_copy_klass(c, korb_klass_override_get(c->vm, KORB_REF_GET(self)), KORB_REF_GET(self));
+        if (ov != KORB_NIL) korb_klass_override_set(c, KORB_REF_GET(dst), ov);
+        CHECK(korb_copy_gen_ivars(c, slots + 1, self, &slots[0]));
+    }
     if (VAL2HASH(KORB_REF_GET(self))->head.flags & KORB_FL_CMP_BY_ID)   /* compact retains compare_by_identity */
         ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(dst))->flags |= KORB_FL_CMP_BY_ID;
     for (uint32_t i = 0; ; i++) {

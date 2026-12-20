@@ -504,6 +504,7 @@ static RESULT korb_enum_gen_each_stream(CTX *c, korb_value *slots, korb_ref self
  * (Array of [op_sym, proc] pairs) + a mode (1 lazy, 2 cycle).  Terminal methods
  * (first/take/force/to_a/each) drive the source, applying ops, bounded by a
  * limit (required for an infinite source). */
+static bool korb_range_each_own_p(CTX *c, korb_ref self);   /* range.c */
 static RESULT korb_lazy_new(CTX *c, korb_value *slots, korb_value source, uint8_t mode) {
     slots[0] = source;
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 4));            /* empty ops */
@@ -1386,7 +1387,7 @@ static RESULT korb_m_to_lazy(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[0] = ta.value;
         return korb_lazy_shown(c, korb_lazy_new(c, slots + 1, slots[0], 1), self);
     }
-    if (KORB_RANGE_P(v) && !FIXNUM_P(VAL2RANGE(v)->rbegin)) {   /* String / #succ range: stream Range#each */
+    if (KORB_RANGE_P(v) && (!FIXNUM_P(VAL2RANGE(v)->rbegin) || (!KORB_PLAIN_BUILTIN(v) && !korb_range_each_own_p(c, self)))) {   /* String / #succ range, or an overridden #each: stream Range#each */
         slots[0] = v;
         return korb_lazy_shown(c, korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__lazy_each", 11), 0, 0, NULL, NULL, NULL), self);
     }

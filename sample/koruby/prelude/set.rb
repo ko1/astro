@@ -48,7 +48,11 @@ class Set
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
   def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; old = []; each { |x| old << x }; nw = old.map { |e| yield(e) }; raise RuntimeError, "cannot replace set during iteration" if __iterating?; clear; nw.each { |x| self << x }; self; end
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
-  def classify; return to_enum(:classify) { size } unless block_given?; h = {}; each { |e| k = yield(e); (h[k] ||= __same_kind) << e }; h; end
+  SET_EACH__ = Set.instance_method(:each)
+  SET_TO_A__ = Set.instance_method(:to_a)
+  private_constant :SET_EACH__, :SET_TO_A__
+  # classify / divide / replace walk the table (CRuby's set_iter), not a subclass's own #each
+  def classify; return to_enum(:classify) { size } unless block_given?; h = {}; SET_EACH__.bind_call(self) { |e| k = yield(e); (h[k] ||= __same_kind) << e }; h; end
   # replace self's contents with the given enumerable's, in place.
   def replace(enum)
     __check_frozen
@@ -61,7 +65,7 @@ class Set
       elsif compare_by_identity? then __set_unidentity
       end
     end
-    enum.each { |x| self << x }
+    if enum.is_a?(Set) then SET_EACH__.bind_call(enum) { |x| self << x } else enum.each { |x| self << x } end
     self
   end
   def flatten!
@@ -75,7 +79,7 @@ class Set
       # Connected components of the directed graph u->v where func(u,v) is truthy.
       # CRuby 4.0 calls the block once for every ordered pair of *distinct*
       # elements; the groups are its strongly-connected components.
-      els = to_a
+      els = SET_TO_A__.bind_call(self)
       adj = Array.new(els.size) { [] }
       els.each_with_index do |u, i|
         els.each_with_index { |v, j| adj[i] << j if i != j && func.call(u, v) }
@@ -102,15 +106,15 @@ class Set
         end
       end
       els.each_index { |i| strongconnect.call(i) if idx[i].nil? }
-      self.class.new(comps.map { |g| __same_kind.merge(g) })
+      Set.new(comps.map { |g| __same_kind.merge(g) })   # set_alloc_with_size(rb_cSet): a plain Set
     else
       groups = {}
-      each do |e|
+      SET_EACH__.bind_call(self) do |e|
         k = func.call(e)
         groups[k] = [] unless groups.key?(k)
         groups[k] << e
       end
-      self.class.new(groups.values.map { |g| __same_kind.merge(g) })
+      Set.new(groups.values.map { |g| __same_kind.merge(g) })
     end
   end
   # to_set with a block builds a new Set of the block's results; a Set subclass converts.
