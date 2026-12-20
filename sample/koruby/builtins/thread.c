@@ -418,7 +418,7 @@ korb_thread_boot(CTX *c)
     struct korb_thread *m = calloc(1, sizeof *m);
     if (!m) { fprintf(stderr, "koruby: oom (thread rep)\n"); abort(); }
     vm->slice_start_ns = korb_mono_coarse_ns();   /* main's slice starts with the first thread */
-    m->thval = KORB_NIL; m->args = KORB_NIL; m->blk = KORB_NIL; m->captured_self = KORB_NIL;
+    m->thval = KORB_NIL; m->args = KORB_NIL; m->blk = KORB_NIL; m->ractor = KORB_NIL;
     m->result = KORB_NIL; m->exc = KORB_NIL; m->tls = KORB_NIL; m->tvars = KORB_NIL;
     m->tl_gv[0] = m->tl_gv[1] = m->tl_gv[2] = KORB_NIL;
     m->name = KORB_NIL; m->pending_ints = KORB_NIL; m->tgroup = KORB_NIL;
@@ -474,6 +474,9 @@ static void
 korb_thread_ctx_load(CTX *c, struct korb_thread *t)
 {
     struct korb_vm *const vm = c->vm;
+    const korb_value from = vm->cur_thread->ractor, to = t->ractor;
+    if (UNLIKELY(from != to)) korb_ractor_gvars_switch(c, from, to);
+    vm->cur_thread = t;
     KorbFiberRep *const f = t->saved_fiber;
     vm->slice_start_ns = korb_mono_coarse_ns();
     korb_tl_gvars_swap(c, t, false);
@@ -641,7 +644,6 @@ korb_thread_yield_cpu(CTX *c, korb_value *slots)
     }
     if (next == cur) { cur->state = KORB_TH_RUNNING; return RESULT_OK(KORB_NIL); }   /* 自分の blop が完了 / 自分だけが runnable（fctx は自分へ切り替えられない） */
     korb_thread_ctx_save(c, cur, slots);
-    vm->cur_thread = next;
     next->state = KORB_TH_RUNNING;
     korb_thread_ctx_load(c, next);
     const uint32_t mask_gen = vm->sigmask_gen;
@@ -685,7 +687,6 @@ korb_thread_exit_switch(CTX *c)
         korb_blop_pump(vm, 1);
         next = korb_thread_runq_pop(vm);
     }
-    vm->cur_thread = next;
     next->state = KORB_TH_RUNNING;
     korb_thread_ctx_load(c, next);
     if (next->mask_gen != vm->sigmask_gen) korb_signal_park_pending(vm);
@@ -1015,6 +1016,9 @@ korb_thread_run(CTX *const c)
         korb_child_end(c, base + 1, status, die_sig, rep ? r.value : KORB_NIL);
     }
 #endif
+    if (t->ractor != KORB_NIL &&
+        korb_ivar_get(c, t->thval, ID2SYM(korb_intern_lit(c->vm, "@__ractor", 9))) == t->ractor)
+        korb_ractor_gvars_flush(c);
     t->state = KORB_TH_DEAD;
     t->ended = 1;
     KORB_THREAD_REP_WB(c, t);
@@ -1041,7 +1045,7 @@ korb_thread_alloc_handle(CTX *c, korb_value *slots)
     korb_thread_boot(c);
     struct korb_thread *t = calloc(1, sizeof *t);
     if (!t) { fprintf(stderr, "koruby: oom (thread rep)\n"); abort(); }
-    t->thval = KORB_NIL; t->captured_self = KORB_NIL; t->args = KORB_NIL; t->blk = KORB_NIL;
+    t->thval = KORB_NIL; t->ractor = KORB_NIL; t->args = KORB_NIL; t->blk = KORB_NIL;
     t->result = KORB_NIL; t->exc = KORB_NIL; t->tls = KORB_NIL; t->tvars = KORB_NIL;
     t->tl_gv[0] = t->tl_gv[1] = t->tl_gv[2] = KORB_NIL;   /* a new thread's block starts with no $~ (CRuby) */
     t->name = KORB_NIL; t->pending_ints = KORB_NIL; t->int_masks = KORB_NIL;
@@ -1092,6 +1096,7 @@ korb_thread_init_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     }
     t->args = slots[0];
     t->blk = slots[1];
+    t->ractor = c->vm->cur_thread->ractor;
     KORB_THREAD_REP_WB(c, t);   /* Thread.allocate + #kill ends one before it starts */
     t->ff.proc_p = &t->blk;
     korb_scope_stacks_init(c, &t->ss);
@@ -1132,6 +1137,31 @@ korb_thread_s_new(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_val
     slots[0] = UNWRAP(korb_thread_alloc_handle(c, slots + 1));
     CHECK(korb_thread_init_body(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, captured_self));
     return RESULT_OK(slots[0]);
+}
+
+static RESULT
+korb_thread_s_current_ractor(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
+{
+    const struct korb_thread *const t = c->vm->cur_thread;
+    return RESULT_OK(t ? t->ractor : KORB_NIL);
+}
+
+static RESULT
+korb_thread_s_ractor_start(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                           NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    slots[0] = KORB_SLICE_GET(a, 0);
+    slots[1] = KORB_SLICE_GET(a, 1);
+    slots[2] = korb_ractor_gvars(c, slots[1]);
+    if (slots[2] == KORB_NIL)
+        slots[2] = UNWRAP(korb_ractor_gvars_init(c, slots + 3, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2])));
+    CHECK(korb_ractor_gvars_init(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[2])));
+    slots[3] = UNWRAP(korb_thread_alloc_handle(c, slots + 3));
+    const korb_ref thread = KORB_REF_AT(&slots[3]);
+    CHECK(korb_ivar_set(c, slots + 4, thread, ID2SYM(korb_intern_lit(c->vm, "@__ractor", 9)), slots[0]));
+    CHECK(korb_thread_init_body(c, slots + 4, thread, KORB_SLICE_MAKE(slots, 0), block, def_env, captured_self));
+    VAL2THREAD(slots[3])->rep->ractor = slots[0];
+    return RESULT_OK(slots[3]);
 }
 
 /* Thread.start/fork — subclass でも #initialize を呼ばない (CRuby 意味論) */

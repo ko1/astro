@@ -682,7 +682,7 @@ struct korb_thread {
     korb_value blk;                       /* body の Proc (escape-safe に env を close 済) —
                                         生 def_env 保持は作成フレームが thread 実行前に
                                         死ぬパターン (n.times { Thread.new{…} }) で壊れる */
-    korb_value captured_self;             /* (未使用予約; blk が self を持つ) */
+    korb_value ractor;                    /* owning Ractor (nil: main); its $stdin/$stdout/$stderr are swapped in on a cross-Ractor switch */
     korb_value result;                    /* body の戻り値 (#join / #value) */
     korb_value exc;                       /* thread を殺した例外 (raised=1 のとき) */
     korb_value tls;                       /* fiber-local storage Hash (#[] / #[]=) */
@@ -2783,7 +2783,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->thval);                     \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->args);                      \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->blk);                       \
-        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->captured_self);             \
+        ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->ractor);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->result);                    \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->exc);                       \
         ARO_GC_VISIT_EDGE((ctx), edge_visit, &_t->tls);                       \
@@ -2976,7 +2976,7 @@ void korb_hw_check(const CTX *c);   /* KORUBY_HW_CHECK (korb_runtime.c) */
         if (_tr != NULL && KORB_THREAD_REP_ENDED(_tr)) {                     \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->args); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->blk); \
-            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->captured_self); \
+            ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->ractor); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->result); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->exc); \
             ARO_GC_VISIT_EDGE((ctx), edge_visit, &_tr->tls); \

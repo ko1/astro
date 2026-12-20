@@ -942,12 +942,46 @@ static uint32_t korb_io_byte_enc(CTX *c, korb_value *slots, korb_ref io, KorbIOR
 static int korb_io_write_enc(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep);       /* fwd */
 static bool korb_io_wconv(CTX *c, korb_value *slots, korb_ref io, KorbIORep *rep);          /* fwd */
 static RESULT korb_io_apply_read_enc(CTX *c, korb_value *slots, korb_ref io, korb_value *vslot, uint32_t tag);   /* fwd */
-static RESULT korb_io_make(CTX *c, korb_value *slots, korb_value klass, int fd, int rw) {
-    const uint32_t idx = korb_io_register(c->vm, fd, false);
+static RESULT korb_io_make_on_rep(CTX *c, korb_value *slots, const korb_value klass, const uint32_t idx, const int rw) {
     slots[0] = UNWRAP(korb_obj_new(c, slots, klass));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_fp_mid(c)), LONG2FIX((korb_sword_t)idx)));
     CHECK(korb_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_io_mode_mid(c)), LONG2FIX(rw)));
     korb_io_own(c->vm, idx, slots[0]);
+    return RESULT_OK(slots[0]);
+}
+static RESULT korb_io_make(CTX *c, korb_value *slots, korb_value klass, int fd, int rw) {
+    return korb_io_make_on_rep(c, slots, klass, korb_io_register(c->vm, fd, false), rw);
+}
+
+/* Each standard stream's global has a value per Ractor. */
+static const struct {
+    const char *gvar, *name;
+    int fd, mode;
+    bool sync, sig_epipe;
+} korb_ractor_stdio[] = {
+    {"$stdin",  "STDIN",  STDIN_FILENO,  1, false, false},
+    {"$stdout", "STDOUT", STDOUT_FILENO, 2, false, true},
+    {"$stderr", "STDERR", STDERR_FILENO, 2, true,  false},
+};
+enum { KORB_RACTOR_STDIO_COUNT = sizeof(korb_ractor_stdio) / sizeof(*korb_ractor_stdio) };
+
+static RESULT
+korb_io_std_object(CTX *c, korb_value *slots, const korb_value klass, const uint32_t i, const bool main)
+{
+    const uint32_t idx = main ? i : korb_io_register(c->vm, korb_ractor_stdio[i].fd, korb_ractor_stdio[i].sync);
+    if (!main) {
+        KorbIORep *const rep = c->vm->io_reps[idx];
+        rep->keep_fd = 1;
+        rep->sig_epipe = korb_ractor_stdio[i].sig_epipe;
+    }
+    slots[0] = UNWRAP(korb_io_make_on_rep(c, slots, klass, idx, korb_ractor_stdio[i].mode));
+    const char *const name = korb_ractor_stdio[i].name;
+    slots[1] = UNWRAP(korb_str_new(c, slots + 1, name, (uint32_t)strlen(name)));
+    CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[0]),
+                        ID2SYM(korb_intern_lit(c->vm, "@__io_std_name", 14)), slots[1]));
+    if (!main)
+        CHECK(korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[0]),
+                            ID2SYM(korb_intern_lit(c->vm, "@autoclose", 10)), KORB_FALSE));
     return RESULT_OK(slots[0]);
 }
 
@@ -4886,24 +4920,12 @@ void korb_init_io(CTX *c, korb_value *slots) {
         { struct korb_method *const mi = korb_class_own_method(file_cls, korb_intern_lit(vm, "initialize", 10));
           if (mi) mi->visibility = 1; }                /* #initialize is private */
     }
-    /* $stdout / $stderr / $stdin + STDOUT / STDERR / STDIN — IO objects on the std slots. */
-    /* rw: STDIN is read-only, STDOUT/STDERR write-only — CRuby raises IOError
-     * either way round, and #external_encoding keys off the same bit. */
-    struct { const char *gv, *cn; uint32_t idx; int rw; } sv[] = {
-        {"$stdin", "STDIN", 0, 1}, {"$stdout", "STDOUT", 1, 2}, {"$stderr", "STDERR", 2, 2},
-    };
-    for (size_t i = 0; i < 3; i++) {
-        slots[1] = korb_obj_new(c, slots + 1, slots[0]).value;   /* re-read slots[0]: korb_obj_new GCs and moves the IO class (a stale local would mis-klass the instance) */
-        (void)korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_io_fp_mid(c)), LONG2FIX((korb_sword_t)sv[i].idx));
-        (void)korb_ivar_set(c, slots + 2, KORB_REF_AT(&slots[1]), ID2SYM(korb_io_mode_mid(c)), LONG2FIX(sv[i].rw));
-        {   /* IO#inspect names the std streams "<STDOUT>" etc. rather than "fd N" */
-            slots[2] = korb_str_new(c, slots + 2, sv[i].cn, (uint32_t)strlen(sv[i].cn)).value;
-            (void)korb_ivar_set(c, slots + 3, KORB_REF_AT(&slots[1]),
-                                ID2SYM(korb_intern_lit(vm, "@__io_std_name", 14)), slots[2]);
-        }
-        korb_const_define(c, korb_intern(vm, sv[i].gv, (uint32_t)strlen(sv[i].gv)), slots[1]);
-        korb_const_define(c, korb_intern(vm, sv[i].cn, (uint32_t)strlen(sv[i].cn)), slots[1]);
-        if (sv[i].idx >= 1 && AROH_IS_GC_OBJECT(slots[1]))   /* mark default $stdout/$stderr for the fast fwrite path */
+    for (uint32_t i = 0; i < KORB_RACTOR_STDIO_COUNT; i++) {
+        slots[1] = korb_io_std_object(c, slots + 1, slots[0], i, true).value;
+        const char *const gv = korb_ractor_stdio[i].gvar, *const name = korb_ractor_stdio[i].name;
+        korb_const_define(c, korb_intern(vm, gv, (uint32_t)strlen(gv)), slots[1]);
+        korb_const_define(c, korb_intern(vm, name, (uint32_t)strlen(name)), slots[1]);
+        if (korb_ractor_stdio[i].mode & 2)
             ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_DEFAULT_IO;
     }
     {   /* IO includes File::Constants too (IO::SEEK_SET, IO::RDONLY, ...) */
