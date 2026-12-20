@@ -500,6 +500,24 @@ static RESULT korb_m_int_lcm(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 
 static RESULT korb_math_coerce_d(CTX *c, korb_value *slots, korb_value v, double *out);   /* fwd (math.c) */
+static double korb_cr_big_fdiv_float(korb_mp_srcptr x, const double y) {
+    if (isnan(y)) return y;
+    if (isinf(y)) return (korb_mp_sgn(x) < 0 ? -1.0 : 1.0) / y;
+
+    const double dx = korb_cr_big2dbl(x);
+    if (!isinf(dx) || y == 0.0) return dx / y;
+
+    int exponent;
+    const double fraction = frexp(y, &exponent);
+    korb_mp_t mx, my;
+    korb_mp_init_set(mx, x);
+    korb_mp_init_set_d(my, ldexp(fraction, DBL_MANT_DIG));
+    const double result = korb_cr_big_fdiv(mx, my, exponent - DBL_MANT_DIG);
+    korb_mp_clear(mx);
+    korb_mp_clear(my);
+    return result;
+}
+
 static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value sv = KORB_REF_GET(self);
     korb_value bv = KORB_SLICE_GET(a, 0);   /* korb_try_coerce writes back a moved bv */
@@ -508,6 +526,8 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_float_new(c, slots, korb_int_cmp(bv, LONG2FIX(0)) < 0 ? -0.0 : 0.0);
         return korb_float_new(c, slots, korb_cr_int_fdiv(sv, bv));
     }
+    if (KORB_FLOAT_P(bv) && KORB_BIGNUM_P(sv))
+        return korb_float_new(c, slots, korb_cr_big_fdiv_float(VAL2BIG(sv)->z, korb_float_val(bv)));
     double s; korb_num_to_d(sv, &s);                      /* self may be a Bignum */
     double o;
     if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
