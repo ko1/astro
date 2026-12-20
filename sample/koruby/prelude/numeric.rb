@@ -652,20 +652,6 @@ end
 class Complex
   undef_method :i if method_defined?(:i)   # CRuby: Complex has no #i
 
-  # nucomp_cmp when other is not a builtin number (the C #<=> calls this)
-  private def __cmp_other(o)
-    unless o.is_a?(Numeric)
-      return nil unless o.respond_to?(:coerce)
-      a, b = o.coerce(self)
-      return a <=> b
-    end
-    return nil unless imaginary == 0 && !imaginary.is_a?(Float) || imaginary == 0.0
-    return real <=> o if o.real?
-    return nil unless o.respond_to?(:coerce)
-    a, b = o.coerce(real)
-    a <=> b
-  end
-
   # f_divide(self, other, f_fdiv)
   def fdiv(o)
     if o.is_a?(Complex)
