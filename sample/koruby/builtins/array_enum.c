@@ -1908,9 +1908,15 @@ static RESULT korb_ary_union_into(CTX *c, korb_value *slots, korb_ref dst, struc
     }
     return RESULT_OK(KORB_NIL);
 }
+static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
+/* Array#uniq itself: 0 / 1 elements are dup'd without the block (rb_ary_uniq); Enumerable#uniq through to_a still yields */
+static RESULT korb_m_ary_uniq_m(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
+    if (UNLIKELY(block != NULL && SELF_ARY->len <= 1)) return korb_m_ary_uniq(c, slots, self, a);
+    return korb_m_ary_uniq_b(c, slots, self, a, block, def_env, cself);
+}
 /* Array#uniq — block form dedups by yield(x); keeps the first element per key. */
 static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    if (block == NULL || UNLIKELY(SELF_ARY->len <= 1)) return korb_m_ary_uniq(c, slots, self, a);   /* 0 / 1 elements: CRuby dups without calling the block */
+    if (block == NULL) return korb_m_ary_uniq(c, slots, self, a);
     slots[0] = UNWRAP(korb_ary_new(c, slots, SELF_ARY->len));       /* result */
     korb_ref dst = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, 0));              /* seen keys */
