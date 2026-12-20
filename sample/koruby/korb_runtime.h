@@ -76,13 +76,4 @@ const char *korb_enum_called_name(const CTX *c, korb_value recv, const char *met
     static RESULT name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { \
         slots[0] = SELF_SET->elems; return target(c, slots + 1, KORB_REF_AT(&slots[0]), a); }
 
-/* ---- small cross-class numeric helpers ----------------------------------- */
-
-/* Floored float modulo (sign follows divisor) — Integer/Float op Float. */
-static inline double korb_float_fmod(double s, double f) {
-    double r = fmod(s, f);
-    if (r != 0.0 && ((r < 0) != (f < 0))) r += f;
-    return r;
-}
-
 #endif /* KORUBY_RUNTIME_H */

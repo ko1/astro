@@ -2610,7 +2610,19 @@ static RESULT korb_m_num_add(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_num_sub(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_num_binop(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1); }
 static RESULT korb_m_num_mul(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_num_binop(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2); }
 static RESULT korb_m_num_div(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_num_binop(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 3); }
-static RESULT korb_m_num_mod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_num_binop(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 4); }
+static RESULT korb_m_num_mod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    korb_value l = KORB_REF_GET(self), r = KORB_SLICE_GET(a, 0);
+    if (!KORB_FLOAT_P(r)) return korb_num_binop(c, slots, l, r, 4);
+    if (FIXNUM_P(l)) {
+        double mod;
+        CHECK(korb_float_divmod(c, slots, (double)FIX2LONG(l), korb_float_val(r), NULL, &mod));
+        return korb_float_new(c, slots, mod);
+    }
+    bool handled;
+    const RESULT result = korb_try_coerce_p(c, slots, &l, &r, "%", 0, &handled);
+    if (handled) return result;
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, r));
+}
 static RESULT korb_m_num_lt(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cmp_slow(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 0, 0); }
 static RESULT korb_m_num_le(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cmp_slow(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 1, 0); }
 static RESULT korb_m_num_gt(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_cmp_slow(c, slots, KORB_REF_GET(self), KORB_SLICE_GET(a, 0), 2, 0); }

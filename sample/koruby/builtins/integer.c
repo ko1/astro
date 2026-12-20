@@ -2,6 +2,7 @@
  * (inherits its includes + korb_runtime.h macros).  Split from korb_runtime.c. */
 /* ---- Integer methods ----------------------------------------------------- */
 static RESULT korb_flt_toint(CTX *c, korb_value *slots, double d, int kind);   /* fwd (float.c) — Fixnum-or-Bignum from an integer-valued double */
+static RESULT korb_float_divmod_result(CTX *c, korb_value *slots, double x, double y);
 
 static RESULT korb_m_int_abs(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a; korb_value selfv = KORB_REF_GET(self);
@@ -306,7 +307,9 @@ static RESULT korb_m_int_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (KORB_FLOAT_P(ev)) {                            /* Integer ** Float → Float (Complex if neg base) */
         if (UNLIKELY(KORB_SLICE_LEN(a) >= 2)) return korb_raise(c, slots, KORB_E_TYPE, 0, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer");
         double base; (void)korb_num_to_d(selfv, &base);
-        double e = korb_float_val(ev);
+        const double e = korb_float_val(ev);
+        if (e == 0.0) return korb_float_new(c, slots, 1.0);
+        if (base == 0.0) return korb_float_new(c, slots, e < 0.0 ? INFINITY : 0.0);
         if (base < 0 && e != floor(e)) {
             double mag = pow(-base, e);
             return korb_cpx_polar_pi(c, slots, mag, e);
@@ -405,26 +408,13 @@ static RESULT korb_m_int_pow_m(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return korb_m_int_pow(c, slots, self, a);
 }
 
-/* floored float modulo (sign follows divisor) — for Integer op Float. */
 static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value bv = KORB_SLICE_GET(a, 0);
-    if (KORB_FLOAT_P(bv)) {                            /* Integer#divmod(Float) → [Integer floor div, Float mod] */
-        double f = korb_float_val(bv), s; korb_num_to_d(KORB_REF_GET(self), &s);
-        if (UNLIKELY(f == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
-        if (UNLIKELY(isnan(f))) return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "NaN");
-        const double q = floor(s / f);
-        if (q >= -4611686018427387904.0 && q < 4611686018427387904.0)   /* within [-2^62, 2^62): a Fixnum */
-            slots[0] = LONG2FIX((korb_sword_t)q);
-        else { korb_mp_t zq; korb_mp_init(zq); korb_mp_set_d(zq, q); slots[0] = UNWRAP(korb_big_from_mpz(c, slots, zq)); korb_mp_clear(zq); }   /* quotient exceeds Fixnum range */
-        slots[1] = UNWRAP(korb_float_new(c, slots + 1, korb_float_fmod(s, f)));
-        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
-        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
-        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
-        return RESULT_OK(slots[2]);
-    }
+    if (KORB_FLOAT_P(bv) && FIXNUM_P(KORB_REF_GET(self)))
+        return korb_float_divmod_result(c, slots, (double)SELF_INT, korb_float_val(bv));
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 2);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.divmod(b) */
-        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv)) { bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "divmod", 0, &h); if (h) return cr; }
+        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv) || KORB_FLOAT_P(bv)) { bool h; const RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "divmod", 0, &h); if (h) return cr; }
         return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
     }
     if (UNLIKELY(!FIXNUM_P(KORB_REF_GET(self)) || !FIXNUM_P(bv)))   /* Bignum operand/self → GMP */
@@ -441,10 +431,13 @@ static RESULT korb_m_int_divmod(CTX *c, korb_value *slots, korb_ref self, korb_s
 
 static RESULT korb_m_int_div(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value bv = KORB_SLICE_GET(a, 0);
-    if (KORB_FLOAT_P(bv)) {                            /* Integer#div(Float) → floor(self/f) Integer */
-        double f = korb_float_val(bv), s; korb_num_to_d(KORB_REF_GET(self), &s);
+    if (KORB_FLOAT_P(bv)) {
+        const double f = korb_float_val(bv);
         if (UNLIKELY(f == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
-        return korb_flt_toint(c, slots, s / f, 0);    /* floor → Fixnum or Bignum (a huge quotient overflows the word) */
+        const korb_value x = KORB_REF_GET(self);
+        double s;
+        (void)korb_num_to_d(x, &s);
+        return korb_flt_toint(c, slots, s / f, FIXNUM_P(x) ? 0 : 3);   /* rb_big_idiv uses rb_dbl2big. */
     }
     if (KORB_RATIONAL_P(bv)) return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), bv, 0);
     if (UNLIKELY(!KORB_INTEGER_P(bv))) {                  /* a, b = bv.coerce(self); a.div(b) */
@@ -528,26 +521,26 @@ static RESULT korb_m_int_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_sli
             return korb_float_new(c, slots, korb_int_cmp(bv, LONG2FIX(0)) < 0 ? -0.0 : 0.0);
         return korb_float_new(c, slots, korb_cr_int_fdiv(sv, bv));
     }
-    if (KORB_FLOAT_P(bv) && KORB_BIGNUM_P(sv))
-        return korb_float_new(c, slots, korb_cr_big_fdiv_float(VAL2BIG(sv)->z, korb_float_val(bv)));
-    double s; korb_num_to_d(sv, &s);                      /* self may be a Bignum */
-    double o;
-    if (UNLIKELY(!korb_num_to_d(bv, &o))) {               /* non-numeric arg → the coerce protocol (a,b = arg.coerce(self); a.fdiv(b)) */
-        if (KORB_OBJECT_P(bv) || KORB_COMPLEX_P(bv)) {
-            bool h; RESULT cr = korb_try_coerce(c, slots, KORB_REF_GET(self), &bv, "fdiv", 0, &h);
-            if (!h) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
-            if (UNLIKELY(cr.state != KORB_NORMAL) || KORB_FLOAT_P(cr.value)) return cr;
-            slots[0] = cr.value;                          /* rb_int_fdiv_double: NUM2DBL of the coerced a.fdiv(b) */
-            if (slots[0] == KORB_NIL || slots[0] == KORB_TRUE || slots[0] == KORB_FALSE || KORB_STRING_P(slots[0]) || SYMBOL_P(slots[0]))
-                return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, slots[0]));
-            CHECK(korb_math_coerce_d(c, slots + 1, slots[0], &o));
-            return korb_float_new(c, slots, o);
-        }
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
+    if (KORB_FLOAT_P(bv)) {
+        const double y = korb_float_val(bv);
+        const double quotient = FIXNUM_P(sv) ? (double)FIX2LONG(sv) / y : korb_cr_big_fdiv_float(VAL2BIG(sv)->z, y);
+        return korb_float_new(c, slots, quotient);
     }
-    if (UNLIKELY(isinf(s) && isinf(o)))                   /* the Bignum is finite, so x / ±Inf is a signed zero, not Inf / Inf */
-        return korb_float_new(c, slots, (s < 0 ? -1.0 : 1.0) / o);
-    return korb_float_new(c, slots, s / o);
+    if (bv == LONG2FIX(0)) {
+        double x;
+        (void)korb_num_to_d(sv, &x);
+        return korb_float_new(c, slots, x / 0.0);
+    }
+    bool handled;
+    const RESULT cr = korb_try_coerce(c, slots, sv, &bv, "fdiv", 0, &handled);
+    if (!handled) return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Integer", korb_coerce_fail_name(c, bv));
+    if (UNLIKELY(cr.state != KORB_NORMAL) || KORB_FLOAT_P(cr.value)) return cr;
+    slots[0] = cr.value;
+    if (slots[0] == KORB_NIL || slots[0] == KORB_TRUE || slots[0] == KORB_FALSE || KORB_STRING_P(slots[0]) || SYMBOL_P(slots[0]))
+        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into Float", korb_coerce_name(c, slots[0]));
+    double quotient;
+    CHECK(korb_math_coerce_d(c, slots + 1, slots[0], &quotient));
+    return korb_float_new(c, slots, quotient);
 }
 static RESULT korb_m_int_ceildiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value bv = KORB_SLICE_GET(a, 0);

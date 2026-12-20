@@ -368,7 +368,7 @@ class Rational
   private :__rationalize_prec
   # CRuby nurat_fdiv: the exact quotient, then to_f ((5/3r).fdiv(5) is 1/3.to_f, (0/1r).fdiv(-3) is 0.0)
   def fdiv(other)
-    return self / 0.0 if other.is_a?(Numeric) && other.zero? && !other.is_a?(Float)
+    return self / 0.0 if other == 0
     return to_f if other.equal?(1)
     d = self / other
     d.is_a?(Float) ? d : d.to_f
