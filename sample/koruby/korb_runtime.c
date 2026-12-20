@@ -21044,7 +21044,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_RANGE, "min_by", korb_m_range_min_by, -1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "max_by", korb_m_range_max_by, -1);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "minmax_by", korb_m_range_minmax_by, 0);
-    korb_def_cmethod_blk(c, KORB_C_RANGE, "partition", korb_m_range_partition, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "flat_map", korb_m_range_flat_map, 0);
     korb_def_cmethod_blk(c, KORB_C_RANGE, "collect_concat", korb_m_range_flat_map, 0);
     korb_def_cmethod(c, KORB_C_RANGE, "tally", korb_m_range_tally, -1);
