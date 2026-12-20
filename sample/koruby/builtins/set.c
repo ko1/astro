@@ -2865,7 +2865,7 @@ static RESULT korb_m_num_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (korb_value_eq(l, r)) return RESULT_OK(KORB_TRUE);
     if (KORB_CONV_CANDIDATE(r)) {                              /* non-numeric other → reflexive delegation */
         slots[0] = r; slots[1] = l;
-        RESULT res = korb_send(c, slots + 2, c->vm->mid_eq, 0, 1);
+        RESULT res = korb_send_vis(c, slots + 2, c->vm->mid_eq, 0, 1, r);   /* rb_funcall: a private #== answers too */
         if (UNLIKELY(res.state != KORB_NORMAL)) return res;
         return RESULT_OK(KORB_TRUTHY(res.value) ? KORB_TRUE : KORB_FALSE);
     }

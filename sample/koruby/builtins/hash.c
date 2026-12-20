@@ -405,6 +405,22 @@ static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(SELF_HASH->default_val);
 }
 
+/* #[]'s miss half for a caller that has already looked the key up once (values_at: CRuby hashes the key once) */
+static RESULT korb_hash_miss_default(CTX *c, korb_value *slots, korb_ref self, korb_value key) {
+    const KorbHash *const h = SELF_HASH;
+    slots[0] = key;
+    if (h->default_proc != KORB_NIL) return korb_hash_call_default_proc(c, slots + 1, h->default_proc, KORB_REF_GET(self), slots[0]);
+    const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
+    const korb_value cls = korb_dispatch_class(c, KORB_REF_GET(self));
+    const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, dmid, NULL) : NULL;
+    if (UNLIKELY(dm != NULL && dm->kind == KORB_METHOD_ISEQ)) {
+        slots[1] = slots[0];
+        slots[0] = KORB_REF_GET(self);
+        return korb_send(c, slots + 2, dmid, 0, 1);
+    }
+    return RESULT_OK(SELF_HASH->default_val);
+}
+
 static RESULT korb_m_hash_aset(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     /* the frozen private copy of a mutable String key is korb_hash_set's job */
@@ -424,9 +440,9 @@ static RESULT korb_m_hash_assoc(CTX *c, korb_value *slots, korb_ref self, korb_s
         bool match;
         if (k == slots[0]) {                      /* rb_equal: identity first (NaN key) */
             match = true;
-        } else if (korb_eq_send_p_(eqr, k, slots[0])) {  /* user == → dispatch (key == needle) */
-            slots[1] = k; slots[2] = slots[0];
-            RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
+        } else if (korb_eq_send_p_(eqr, slots[0], k)) {  /* user == → dispatch (needle == key, rb_equal's order) */
+            slots[1] = slots[0]; slots[2] = k;
+            RESULT r = korb_send_vis(c, slots + 3, c->vm->mid_eq, 0, 1, slots[1]);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             match = KORB_TRUTHY(r.value);
         } else {

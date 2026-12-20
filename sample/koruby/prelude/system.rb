@@ -530,8 +530,8 @@ module Process
     end
     id = if clk.is_a?(Integer) then clk
          elsif clk.is_a?(Float) then clk.to_i
-         elsif !clk.nil? && clk != true && clk != false && clk.respond_to?(:to_int) then clk.to_int
-         else raise TypeError, "no implicit conversion of #{clk.nil? ? 'nil' : clk == true ? 'true' : clk == false ? 'false' : clk.class} into Integer"
+         elsif !(clk.nil? || true.equal?(clk) || false.equal?(clk)) && clk.respond_to?(:to_int, true) then clk.__send__(:to_int)
+         else raise TypeError, "no implicit conversion of #{clk.nil? ? 'nil' : true.equal?(clk) ? 'true' : false.equal?(clk) ? 'false' : clk.class} into Integer"
          end
     raise Errno::EINVAL, "#{who}(#{id})" unless CLOCK_IDS__.include?(id)
     id
