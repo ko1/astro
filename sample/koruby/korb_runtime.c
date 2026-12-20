@@ -890,15 +890,14 @@ static RESULT korb_m_rat_divfloor(CTX *c, korb_value *slots, korb_ref self, korb
     if (KORB_FLOAT_P(arg) && korb_float_val(arg) == 0.0)   /* Rational#div(0.0): ZeroDivisionError, not floor(Inf) */
         return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
     slots[0] = KORB_REF_GET(self);
-    slots[1] = KORB_SLICE_GET(a, 0);
+    slots[1] = arg;
+    if (!KORB_INTEGER_P(arg) && !KORB_RATIONAL_P(arg) && !KORB_FLOAT_P(arg) && !KORB_COMPLEX_P(arg))
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_div", 9), 0, 1);
     RESULT q = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "/", 1), 0, 1, NULL, NULL, NULL);
     if (UNLIKELY(q.state != KORB_NORMAL)) return q;
     slots[0] = q.value;
     return korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "floor", 5), 0, 0, NULL, NULL, NULL);
 }
-/* self % other == self - (self.div other) * other  (floored modulo).  Composed
- * via dispatch; `other` is re-read from the scanned args between sends (GC-safe)
- * and intermediate results are parked in slots before each send. */
 static RESULT korb_m_rat_mod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (KORB_FLOAT_P(o)) {                                /* Rational % Float → Float (floored fmod) */
@@ -907,12 +906,18 @@ static RESULT korb_m_rat_mod(CTX *c, korb_value *slots, korb_ref self, korb_slic
         double sf; korb_num_to_d(KORB_REF_GET(self), &sf);
         return korb_float_new(c, slots, korb_float_fmod(sf, of));
     }
-    /* floored modulo via the shared GMP/Rational divmod (op 1 = modulo); it parks
-     * operands so the allocs can't strand a moved korb_value. */
-    return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 1);
+    if (KORB_INTEGER_P(o) || KORB_RATIONAL_P(o) || KORB_COMPLEX_P(o))
+        return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 1);
+    slots[0] = KORB_REF_GET(self); slots[1] = o;
+    return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_modulo", 12), 0, 1);
 }
 /* divmod → [self.div(other), self % other]. */
 static RESULT korb_m_rat_divmod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value arg = KORB_SLICE_GET(a, 0);
+    if (!KORB_INTEGER_P(arg) && !KORB_RATIONAL_P(arg) && !KORB_FLOAT_P(arg) && !KORB_COMPLEX_P(arg)) {
+        slots[0] = KORB_REF_GET(self); slots[1] = arg;
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_divmod", 12), 0, 1);
+    }
     RESULT d = korb_m_rat_divfloor(c, slots, self, a);
     if (UNLIKELY(d.state != KORB_NORMAL)) return d;
     slots[0] = d.value;
@@ -1621,6 +1626,8 @@ static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_
                 RESULT rp = korb_send(c, slots + 2, real_p, 0, 0);
                 if (UNLIKELY(rp.state != KORB_NORMAL)) return rp;
                 if (KORB_TRUTHY(rp.value)) {
+                    if (op == 2)
+                        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__mul_real", 10), 0, 1);
                     const uint32_t mid = (op == 3) ? korb_intern_lit(c->vm, "quo", 3)
                                                    : korb_intern(c->vm, opn[op], 1);
                     korb_value lre2, lim2;
@@ -1632,7 +1639,7 @@ static RESULT korb_cpx_arith_body(CTX *c, korb_value *slots, korb_value l, korb_
                     if (op == 0 || op == 1) {               /* +/- leave the imaginary part alone */
                         (void)korb_cpx_parts(slots[0], &lre2, &lim2);
                         slots[3] = lim2;
-                    } else {                                /* * and / scale it too */
+                    } else {                                /* division scales both parts */
                         (void)korb_cpx_parts(slots[0], &lre2, &lim2);
                         slots[3] = lim2; slots[4] = slots[1];
                         RESULT im = korb_send(c, slots + 5, mid, 0, 1);
@@ -1731,6 +1738,14 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[0] = KORB_REF_GET(self); slots[1] = ev;      /* CRuby's reciprocal-then-power order (prelude) */
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__pow_fix", 9), 0, 1);
     }
+    if (!KORB_COMPLEX_P(ev) && korb_obj_is_numeric(c, ev)) {
+        slots[0] = KORB_REF_GET(self); slots[1] = ev;
+        const korb_value zero = UNWRAP(korb_cpx_part_eq(c, slots + 2, slots[1], LONG2FIX(0)));
+        if (zero == KORB_TRUE) return korb_cpx_new(c, slots + 2, LONG2FIX(1), LONG2FIX(0));
+        const korb_value real = UNWRAP(korb_cpx_real_p(c, slots + 2, slots[1]));
+        if (real == KORB_TRUE)
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__pow_real", 10), 0, 1);
+    }
     /* float / complex exponent → polar */
     double zre, zim, wre = 0, wim = 0;
     CHECK(korb_cpx_part_to_d(c, slots, SELF_CPX->re, &zre));
@@ -1762,6 +1777,13 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     slots[0] = UNWRAP(korb_float_new(c, slots, xr));
     slots[1] = UNWRAP(korb_float_new(c, slots + 1, xi));
     return korb_cpx_new(c, slots + 2, slots[0], slots[1]);
+}
+static RESULT korb_m_cpx_coerce_fdiv(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    korb_value other = KORB_SLICE_GET(a, 0);
+    bool handled;
+    const RESULT r = korb_try_coerce(c, slots, KORB_REF_GET(self), &other, "fdiv", 0, &handled);
+    if (handled) return r;
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Complex", korb_coerce_fail_name(c, other));
 }
 /* Coerce a Complex.polar argument to a double: a real, or a Complex whose
  * imaginary part is zero (CRuby treats (x+0i) as the real x here). */
@@ -5632,14 +5654,8 @@ static RESULT korb_m_struct_to_a(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[0] = STRUCT_MEMBERS(self);                            /* members (rooted) */
     const uint32_t n = VAL2ARY(slots[0])->len;
-    slots[1] = UNWRAP(korb_ary_new(c, slots + 3, n));           /* the struct's values, in member order */
-    korb_ref vals = KORB_REF_AT(&slots[1]);
-    for (uint32_t k = 0; k < n; k++) {
-        const korb_value iv = korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(slots[0]))[k]);
-        CHECK(korb_ary_push_val(c, slots + 3, vals, korb_ivar_get(c, KORB_REF_GET(self), iv)));
-    }
-    slots[2] = UNWRAP(korb_ary_new(c, slots + 3, KORB_SLICE_LEN(a)));
-    korb_ref dst = KORB_REF_AT(&slots[2]);
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, KORB_SLICE_LEN(a)));
+    const korb_ref dst = KORB_REF_AT(&slots[1]);
     for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) {
         const korb_value av = KORB_SLICE_GET(a, j);
         if (KORB_RANGE_P(av)) {                                /* a Range picks each index in it (nil-filled, like Array) */
@@ -5658,18 +5674,24 @@ static RESULT korb_m_struct_values_at(CTX *c, korb_value *slots, korb_ref self, 
             if (UNLIKELY(end > (korb_sword_t)n && end - b > 0 &&   /* the nil fill past the members: CRuby's "index N too big" */
                          (end - b) - 1 >= (korb_sword_t)INT32_MAX - (korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len))   /* no overflow of len + (end - b) */
                 return korb_raise(c, slots + 3, KORB_E_INDEX, 0, "index %ld too big", (long)(end - 1));
-            for (korb_sword_t i = b; i < end; i++)
-                CHECK(korb_ary_push_val(c, slots + 3, dst, (i >= 0 && (uintptr_t)i < (uintptr_t)n) ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[i] : KORB_NIL));
+            for (korb_sword_t i = b; i < end; i++) {
+                korb_value entry = KORB_NIL;
+                if (i < (korb_sword_t)n) {
+                    const korb_value iv = korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(slots[0]))[i]);
+                    entry = korb_ivar_get(c, KORB_REF_GET(self), iv);
+                }
+                CHECK(korb_ary_push_val(c, slots + 2, dst, entry));
+            }
             continue;
         }
         korb_sword_t idx;
-        if (UNLIKELY(!korb_to_index(av, &idx)))
-            return korb_raise_no_int(c, slots + 3, av);
+        CHECK(korb_num2long(c, slots + 3, av, &idx));
         const korb_sword_t orig = idx;
         if (idx < 0) idx += n;
         if (UNLIKELY(idx < 0 || (uintptr_t)idx >= (uintptr_t)n))
             return korb_raise(c, slots + 3, KORB_E_INDEX, 0, orig < 0 ? "offset %ld too small for struct(size:%u)" : "offset %ld too large for struct(size:%u)", (long)orig, n);
-        CHECK(korb_ary_push_val(c, slots + 3, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(vals)))[idx]));
+        const korb_value iv = korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(slots[0]))[idx]);
+        CHECK(korb_ary_push_val(c, slots + 3, dst, korb_ivar_get(c, KORB_REF_GET(self), iv)));
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
@@ -15008,8 +15030,8 @@ RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, 
  * false AFTER the dispatch, and every caller then builds its TypeError message
  * out of its own now-stale local ("%s can't be coerced into Integer").  Write
  * the forwarded value back so the caller's local stays valid. */
-/* `*lp` is rooted across the probes and written back, for a caller that still uses it when not handled. */
-RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
+/* Forward both operands across the probes, including when coercion fails. */
+static RESULT korb_check_coerce_pair(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
     *handled = false;
     const uint32_t coerce_id = korb_intern_lit(c->vm, "coerce", 6);
     slots[0] = *lp;
@@ -15042,6 +15064,11 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
     }
     if (UNLIKELY(!KORB_ARRAY_P(cr.value) || VAL2ARY(cr.value)->len != 2))
         return korb_raise(c, slots, KORB_E_TYPE, line, "coerce must return [x, y]");
+    return cr;
+}
+RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
+    const RESULT cr = korb_check_coerce_pair(c, slots, lp, rhs, op, line, handled);
+    if (!*handled || UNLIKELY(cr.state != KORB_NORMAL)) return cr;
     slots[0] = cr.value;
     slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[0];           /* a (recv) */
     slots[2] = korb_ary_ptr(VAL2ARY(slots[0]))[1];           /* b (arg) */
@@ -15058,6 +15085,14 @@ RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *
 }
 RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled) {
     return korb_try_coerce_p(c, slots, &l, rhs, op, line, handled);
+}
+static RESULT korb_m_num_coerce_remainder(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    korb_value left = KORB_REF_GET(self), right = KORB_SLICE_GET(a, 0);
+    bool handled;
+    const RESULT r = korb_check_coerce_pair(c, slots, &left, &right, "%", 0, &handled);
+    if (handled) return r;
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into %s",
+                      korb_coerce_fail_name(c, right), korb_coerce_name(c, left));
 }
 static RESULT korb_strary_op_send(CTX *c, korb_value *slots, korb_value l, korb_value r, const char *op, uint32_t line) {
     slots[0] = l; slots[1] = r;
@@ -20371,6 +20406,8 @@ KORB_HASH_ITER_FN(korb_m_hash_min)
 #include "builtins/string_ext.c"
 korb_register_core_methods(CTX *c)
 {
+    const korb_value numeric = korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7));
+    korb_class_def_cfn(c, numeric, "__coerce_remainder", korb_m_num_coerce_remainder, 1);
     /* Integer */
     /* Integer#=== / Float#=== are aliases of #== (which resolves to Comparable#==);
      * registering the same fn makes instance_method(:===) == instance_method(:==)
@@ -21759,6 +21796,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_COMPLEX, "*", korb_m_cpx_mul, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "/", korb_m_cpx_div, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "quo", korb_m_cpx_div, 1);
+    korb_def_cmethod(c, KORB_C_COMPLEX, "__coerce_fdiv", korb_m_cpx_coerce_fdiv, 1);
+    korb_cmethod_private(c->vm, KORB_C_COMPLEX, "__coerce_fdiv");
     korb_def_cmethod(c, KORB_C_COMPLEX, "__with_class", korb_m_num_with_class, 1);
     korb_def_cmethod(c, KORB_C_RATIONAL, "__with_class", korb_m_num_with_class, 1);
     korb_def_cmethod(c, KORB_C_COMPLEX, "<=>", korb_m_cpx_cmp, 1);
