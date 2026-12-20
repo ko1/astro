@@ -14777,6 +14777,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
             return RESULT_OK(KORB_FALSE);
         }
         const bool plain_h = korb_exact_class_p(c, cur[0], KORB_C_HASH);   /* else its own #key? / #[] answer */
+        int32_t found[8];                                  /* pass 1's positions (n <= 8), reused by pass 2 while still valid */
         for (uint32_t i = 0; i < p->n; i++) {
             int32_t idx = -1;
             if (plain_h) idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]);
@@ -14786,13 +14787,18 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
                 if (UNLIKELY(kr.state != KORB_NORMAL)) return kr;
                 idx = KORB_TRUTHY(kr.value) ? 0 : -1;
             }
+            if (plain_h && i < 8) found[i] = idx;
             if (idx < 0) {                                /* note it: the case/in tail raises NoMatchingPatternKeyError */
                 if (SYMBOL_P(p->keys[i])) { c->pat_key_mid = SYM2ID(p->keys[i]); c->pat_key_hash = cur[0]; }
                 return RESULT_OK(KORB_FALSE);
             }
         }
         for (uint32_t i = 0; i < p->n; i++) {             /* then the values (CRuby: all key? first, so a missing key binds nothing) */
-            if (plain_h) { const int32_t idx = korb_hash_find(VAL2HASH(cur[0]), p->keys[i]); cur[1] = idx < 0 ? KORB_NIL : korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1]; }
+            if (plain_h) {   /* a value sub-pattern may have changed the hash: reuse pass 1's slot only if it still holds the key */
+                const KorbHash *const hh = VAL2HASH(cur[0]);
+                int32_t idx = i < 8 ? found[i] : -1;
+                if (idx < 0 || (uint32_t)idx >= hh->len || korb_hash_pairs(hh)[2 * idx] != p->keys[i]) idx = korb_hash_find(hh, p->keys[i]);
+                cur[1] = idx < 0 ? KORB_NIL : korb_hash_pairs(VAL2HASH(cur[0]))[2 * idx + 1]; }
             else {
                 cur[1] = cur[0]; cur[2] = p->keys[i];
                 const RESULT vr = korb_send(c, cur + 3, korb_intern_lit(c->vm, "[]", 2), p->line, 1);
