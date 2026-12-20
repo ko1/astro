@@ -1482,6 +1482,21 @@ static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self
     }
     return RESULT_OK(KORB_REF_GET(self));
 }
+static void korb_visibility_class_name(CTX *c, korb_value *slots, korb_value cls, char *buf, size_t size) {
+    if (!VAL2CLASS(cls)->is_singleton) {
+        korb_class_desc_into(c, cls, buf, size);
+        return;
+    }
+    /* NameError falls back to #inspect when #name is nil. */
+    if (korb_class_display_name(c, slots, cls, buf, size)) return;
+    const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
+    if (r.state == KORB_NORMAL && KORB_STRING_P(r.value)) {
+        const KorbString *const str = VAL2STR(r.value);
+        snprintf(buf, size, "%.*s", (int)str->len, korb_str_ptr(str));
+    } else {
+        korb_desc_inspect(c, slots[0], buf, size);
+    }
+}
 /* private/protected/public: with no args set the class body's default visibility;
  * with args set those named methods' visibility.  vis: 1 priv / 2 prot / 0 pub. */
 /* One name (Symbol/String) → set its visibility on self; NameError if undefined. */
@@ -1523,9 +1538,10 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         const char *const nm = korb_sym_name(c->vm, mid);
         if (!strcmp(nm, "send") || !strcmp(nm, "__send__") || !strcmp(nm, "public_send")) return RESULT_OK(KORB_NIL);
         if (k->is_singleton && (!strcmp(nm, "new") || !strcmp(nm, "allocate"))) return RESULT_OK(KORB_NIL);
-        char cnm[256]; korb_class_desc_into(c, selfv, cnm, sizeof cnm);
+        const char *const kind = k->is_module ? "module" : "class";
+        char cnm[256]; korb_visibility_class_name(c, slots + 2, selfv, cnm, sizeof cnm);
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",
-                               korb_sym_msg_name(c->vm, mid), k->is_module ? "module" : "class", cnm);
+                               korb_sym_msg_name(c->vm, mid), kind, cnm);
         if (LIKELY(KORB_EXC_P(ne.value))) {                    /* NameError#name */
             slots[0] = ne.value;
             korb_exc_ivar_set(c, slots + 1, KORB_REF_AT(&slots[0]), ID2SYM(korb_intern_lit(c->vm, "@__name", 7)), ID2SYM(mid));
@@ -1732,10 +1748,7 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self
               continue;
           }
           if (nm && strcmp(nm, "allocate") == 0) continue; }   /* no equivalent body to install */
-        char cnm[256];   /* the singleton: "#<Class:V3>" (CRuby) */
-        { const korb_value att = korb_singleton_attached_vm(c->vm, slots[0]);
-          if (KORB_CLASS_P(att)) { char an[200]; korb_class_desc_into(c, att, an, sizeof an); snprintf(cnm, sizeof cnm, "#<Class:%s>", an); }
-          else korb_class_desc_into(c, slots[0], cnm, sizeof cnm); }
+        char cnm[256]; korb_visibility_class_name(c, slots + 2, slots[0], cnm, sizeof cnm);
         return korb_raise(c, slots + 2, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
                           korb_sym_msg_name(c->vm, mid), cnm);
     }

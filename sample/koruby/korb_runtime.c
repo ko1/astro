@@ -900,12 +900,7 @@ static RESULT korb_m_rat_divfloor(CTX *c, korb_value *slots, korb_ref self, korb
 }
 static RESULT korb_m_rat_mod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
-    if (KORB_FLOAT_P(o)) {                                /* Rational % Float → Float (floored fmod) */
-        const double of = korb_float_val(o);
-        if (UNLIKELY(of == 0.0)) return korb_raise(c, slots, KORB_E_ZERODIV, 0, "divided by 0");
-        double sf; korb_num_to_d(KORB_REF_GET(self), &sf);
-        return korb_float_new(c, slots, korb_float_fmod(sf, of));
-    }
+    /* Numeric#% uses x - y * x.div(y), whose rounding differs from fmod. */
     if (KORB_INTEGER_P(o) || KORB_RATIONAL_P(o) || KORB_COMPLEX_P(o))
         return korb_int_rat_divmod(c, slots, KORB_REF_GET(self), o, 1);
     slots[0] = KORB_REF_GET(self); slots[1] = o;
@@ -914,7 +909,7 @@ static RESULT korb_m_rat_mod(CTX *c, korb_value *slots, korb_ref self, korb_slic
 /* divmod → [self.div(other), self % other]. */
 static RESULT korb_m_rat_divmod(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value arg = KORB_SLICE_GET(a, 0);
-    if (!KORB_INTEGER_P(arg) && !KORB_RATIONAL_P(arg) && !KORB_FLOAT_P(arg) && !KORB_COMPLEX_P(arg)) {
+    if (!KORB_INTEGER_P(arg) && !KORB_RATIONAL_P(arg) && !KORB_COMPLEX_P(arg)) {
         slots[0] = KORB_REF_GET(self); slots[1] = arg;
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__num_divmod", 12), 0, 1);
     }
@@ -2172,7 +2167,14 @@ korb_num_arith(CTX *c, korb_value *slots, korb_value l, korb_value rhs, int op, 
       case 1: r = a - b; break;
       case 2: r = a * b; break;
       case 3: r = a / b; break;                 /* float div: Inf on /0 */
-      default: r = fmod(a, b); if (r != 0.0 && ((r < 0) != (b < 0))) r += b; break;
+      default:
+        r = fmod(a, b);
+        if (UNLIKELY(isnan(r))) {
+            if (b == 0.0) return korb_raise(c, slots, KORB_E_ZERODIV, line, "divided by 0");
+        } else if (r != 0.0 && ((r < 0) != (b < 0))) {
+            r += b;
+        }
+        break;
     }
     return korb_float_new(c, slots, r);
 }
