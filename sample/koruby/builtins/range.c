@@ -510,45 +510,12 @@ static RESULT korb_range_seq(CTX *c, korb_value *slots, korb_sword_t from, uint3
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbRange *r = SELF_RANGE;
     if (UNLIKELY(r->rbegin == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
-    if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) == KORB_NIL)) return korb_raise_no_int(c, slots, KORB_NIL);   /* min(nil): Enumerable#min's NUM2LONG */
+    if (KORB_SLICE_LEN(a) != 0) return korb_m_range_first(c, slots, self, a);
     korb_sword_t lo, hi;
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {   /* min(n) → first n ascending */
-        korb_sword_t n;
-        CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));   /* NUM2LONG */
-        if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
-        CHECK(korb_count_alloc_check(c, slots, n));
-        r = SELF_RANGE;                                   /* #to_int on n may have moved it */
-        if (!korb_range_int_bounds(r, &lo, &hi)) {
-            /* Integer begin but endless / Bignum end: min(n) = first n ascending
-             * from begin (capped by a Fixnum end); no materialization. */
-            if (FIXNUM_P(r->rbegin)) {
-                const korb_sword_t b = FIX2LONG(r->rbegin);
-                if (r->rend != KORB_NIL && FIXNUM_P(r->rend)) {   /* clamp before narrowing */
-                    const korb_sword_t e = r->exclude_end ? FIX2LONG(r->rend) : FIX2LONG(r->rend) + 1;
-                    if (n > e - b) n = e > b ? e - b : 0;
-                } else if (r->rend != KORB_NIL && KORB_BIGNUM_P(r->rend)) {   /* a Bignum end just past a Fixnum: clamp in 128 bits */
-                    if (!korb_big_over_long(r->rend)) {
-                        const __int128 e = (__int128)korb_mp_get_si(VAL2BIG(r->rend)->z) + (r->exclude_end ? 0 : 1);
-                        const __int128 cnt = e > b ? e - b : 0;
-                        if ((__int128)n > cnt) n = (korb_sword_t)cnt;
-                    } else if (korb_mp_sgn(VAL2BIG(r->rend)->z) < 0) n = 0;
-                }
-                const uint32_t take = (uint32_t)n;
-                return korb_range_seq(c, slots, b, take, 1);
-            }
-            /* endless range with a non-Integer begin can't be iterated from begin */
-            if (r->rend == KORB_NIL && !KORB_INTEGER_P(r->rbegin))
-                return korb_range_cant_iterate(c, slots, r->rbegin);
-            slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
-            return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, NULL, NULL, NULL);
-        }
-        if (n > hi - lo) n = hi > lo ? hi - lo : 0;   /* clamp before narrowing */
-        const uint32_t take = (uint32_t)n;
-        return korb_range_seq(c, slots, lo, take, 1);
-    }
     if (korb_range_int_bounds(r, &lo, &hi)) return RESULT_OK(hi > lo ? LONG2FIX(lo) : KORB_NIL);
     if (r->rend != KORB_NIL) {                            /* non-int: begin, unless begin > end → empty → nil */
         int cmp; const RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);   /* r_less: a nil <=> counts as greater */
@@ -562,6 +529,9 @@ static RESULT korb_m_ary_max(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const KorbRange *r = SELF_RANGE;
     if (UNLIKELY(r->rend == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
+    if (UNLIKELY(r->rbegin == KORB_NIL && r->exclude_end && !korb_range_num_p(c, r->rend)))
+        return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of beginless range with custom comparison method");
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) == KORB_NIL && !(r->exclude_end && !korb_range_num_p(c, r->rend))))
         return korb_raise_no_int(c, slots, KORB_NIL);   /* max(nil): only an exclusive range with a non-numeric end goes to Enumerable#max, which ignores nil (CRuby) */
     if (UNLIKELY(r->rbegin != KORB_NIL && (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)   /* max of a non-Integer numeric end: the end itself (CRuby range_max: cmp first) */
@@ -594,8 +564,7 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL) {   /* max → the end */
             if (!r->exclude_end) return RESULT_OK(r->rend);
             if (FIXNUM_P(r->rend)) return RESULT_OK(LONG2FIX(FIX2LONG(r->rend) - 1));
-            if (!korb_range_num_p(c, r->rend))   /* a non-numeric end goes to Enumerable#max, which cannot count down from it */
-                return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of beginless range with custom comparison method");
+            if (KORB_BIGNUM_P(r->rend)) return korb_int_arith(c, slots, r->rend, LONG2FIX(1), 1, 0);
             return korb_raise(c, slots, KORB_E_TYPE, 0, "cannot exclude non Integer end value");
         }
         if (FIXNUM_P(r->rend)) {                          /* max(n) → [end, end-1, ...] */
@@ -620,20 +589,24 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_int_arith(c, slots, r->rend, LONG2FIX(1), 1, 0);              /* exclusive: end - 1 */
         }
         /* max(n) on the same Bignum-bounded range: count down from the top. */
-        if (KORB_INTEGER_P(r->rbegin) && KORB_INTEGER_P(r->rend) &&
+        if ((r->rbegin == KORB_NIL || KORB_INTEGER_P(r->rbegin)) && KORB_INTEGER_P(r->rend) &&
             KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
             korb_sword_t n;
             CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
             if (UNLIKELY(n < 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "negative array size (or size too big)");   /* range_first */
-            const int cmp = korb_int_cmp(SELF_RANGE->rbegin, SELF_RANGE->rend);
-            if (cmp > 0 || (SELF_RANGE->exclude_end && cmp == 0)) return korb_ary_new(c, slots, 0);
+            CHECK(korb_count_alloc_check(c, slots, n));
+            const bool bounded = SELF_RANGE->rbegin != KORB_NIL;
+            if (bounded) {
+                const int cmp = korb_int_cmp(SELF_RANGE->rbegin, SELF_RANGE->rend);
+                if (cmp > 0 || (SELF_RANGE->exclude_end && cmp == 0)) return korb_ary_new(c, slots, 0);
+            }
             slots[0] = SELF_RANGE->rend;                  /* rooted: bignum arithmetic allocates */
             if (SELF_RANGE->exclude_end) slots[0] = UNWRAP(korb_int_arith(c, slots + 1, slots[0], LONG2FIX(1), 1, 0));
-            slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)(n > 0 ? n : 0)));
+            slots[1] = UNWRAP(korb_ary_new(c, slots + 1, (uint32_t)n));
             korb_ref dst = KORB_REF_AT(&slots[1]);
             for (korb_sword_t i = 0; i < n; i++) {
                 slots[2] = UNWRAP(korb_int_arith(c, slots + 2, slots[0], LONG2FIX(i), 1, 0));
-                if (korb_int_cmp(slots[2], SELF_RANGE->rbegin) < 0) break;
+                if (bounded && korb_int_cmp(slots[2], SELF_RANGE->rbegin) < 0) break;
                 CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
             }
             return RESULT_OK(KORB_REF_GET(dst));
@@ -762,9 +735,9 @@ static RESULT korb_m_range_initialize(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_range_first(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the first element of beginless range");
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) >= 1) {                         /* range_first's own check, before #take's wording */
         korb_sword_t n;
         CHECK(korb_range_count_arg(c, slots, KORB_SLICE_GET(a, 0), &n));
@@ -1632,7 +1605,6 @@ static RESULT korb_range_super(CTX *c, korb_value *slots, korb_ref self, korb_sl
 }
 static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
-    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (block == NULL) return korb_m_range_min(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rbegin == KORB_NIL))     /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
@@ -1641,13 +1613,13 @@ static RESULT korb_m_range_min_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     korb_value entry;
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "min", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "min", 3), entry);
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "min", a, block, def_env, cself);   /* a huge range: the block stops it */
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_min(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* min(n) { } too */
 }
 static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                    NODE *block, korb_value *def_env, korb_value *cself) {
-    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (block == NULL) return korb_m_range_max(c, slots, self, a);
     if (UNLIKELY(SELF_RANGE->rend == KORB_NIL))       /* an open side can't be scanned with a comparator */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the maximum of endless range");
@@ -1656,6 +1628,7 @@ static RESULT korb_m_range_max_cmp(CTX *c, korb_value *slots, korb_ref self, kor
     korb_value entry;
     if (!korb_range_super_core_p(c, self, korb_intern_lit(c->vm, "max", 3), &entry))
         return korb_range_super(c, slots, self, a, block, def_env, cself, korb_intern_lit(c->vm, "max", 3), entry);
+    KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));
     if (UNLIKELY(korb_range_endless_p(SELF_RANGE))) return korb_range_via_enum(c, slots, self, "max", a, block, def_env, cself);   /* a huge range: the block stops it */
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return korb_m_ary_max(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);   /* max(n) { } too */
