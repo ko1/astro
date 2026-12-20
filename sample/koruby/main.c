@@ -2920,17 +2920,18 @@ main(int argc, char *argv[])
                 }
             }
         }
-        if (OPTION.verbose_warn != 0) {         /* -w / -W2 → $VERBOSE = true (every Warning category on); -W0 → nil, -W1 → false */
+        if (OPTION.verbose_warn != 0) {         /* -w / -W2 → $VERBOSE = true, -W0 → nil (categories off), -W1 → false (categories kept) */
             korb_const_define(c, korb_intern(c->vm, "$VERBOSE", 8),
                               OPTION.verbose_warn > 0 ? (OPTION.verbose_warn == 2 ? KORB_FALSE : KORB_TRUE) : KORB_NIL);
-            if (OPTION.verbose_warn == 1) {
+            if (OPTION.verbose_warn != 2) {
+                const korb_value enabled = OPTION.verbose_warn == 1 ? KORB_TRUE : KORB_FALSE;
                 const korb_value wm = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7));
                 if (KORB_CLASS_P(wm)) {
-                    static const char *const cats[] = { "deprecated", "experimental", NULL };   /* -w does NOT enable :performance (CRuby) */
+                    static const char *const cats[] = { "deprecated", "experimental", NULL };   /* CRuby's default warning mask */
                     for (uint32_t ci = 0; cats[ci]; ci++) {
                         pcur[0] = korb_const_get(c->vm, korb_intern(c->vm, "Warning", 7));   /* each send may move it */
                         pcur[1] = ID2SYM(korb_intern(c->vm, cats[ci], (uint32_t)strlen(cats[ci])));
-                        pcur[2] = KORB_TRUE;
+                        pcur[2] = enabled;
                         (void)korb_send(c, pcur + 3, korb_intern(c->vm, "[]=", 3), 0, 2);
                     }
                 }
