@@ -4647,6 +4647,13 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
     (void)n;
     const korb_value *const base = slots - frame_size;
     const korb_value *hb = korb_block_bref_home(c, base);
+    if (hb == NULL && !caller_home) {
+        const korb_value class_env = korb_bref_closed_class(c, base);
+        if (class_env != KORB_NIL) {
+            hb = korb_bref_active_class(c, class_env);
+            if (hb == NULL) return korb_bref_run_closed_class(c, base, class_env, body, slots);
+        }
+    }
     uint32_t k;
     if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
         if (caller_home) {   /* the home was a C-like method (CRuby's ifunc): `$~` is its caller's, parked by the first entry above it */

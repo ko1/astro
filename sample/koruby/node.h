@@ -1748,8 +1748,10 @@ static inline korb_value *korb_lastline_cell(CTX *c) {
 }
 /* bref_base tag bit 2: the entry parked a `$_` too (bref_ll holds it; bit 1 is node_bref_block's marker) */
 #define KORB_BREF_LL 2u
-/* bref_base tag bit 4 (a marker): its home is a C-like method; bref_ll holds (raw) the entry index whose value the cell carries */
+/* A marker alias holds a raw index in bref_ll and always leaves KORB_BREF_LL clear. */
 #define KORB_BREF_ALIAS 4u
+/* On a scope entry, bit 4 marks a running block of a closed class body. */
+#define KORB_BREF_CLOSED_CLASS 4u
 /* ll: the scope touches `$_` too: park the caller's and start at nil */
 static inline void korb_bref_push(CTX *c, korb_value v, const korb_value *const base, const bool ll) {
     if (UNLIKELY(c->bref_n == c->bref_cap)) korb_bref_grow(c);
@@ -1778,7 +1780,7 @@ static inline uint32_t korb_bref_home_index(const CTX *const c, const korb_value
             if (eb & KORB_BREF_ALIAS) al = (uint32_t)c->bref_ll[i];
             continue;
         }
-        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
+        if ((const korb_value *)(eb & ~(uintptr_t)(KORB_BREF_LL | KORB_BREF_CLOSED_CLASS)) <= hb) break;
         k = i;
     }
     return k == al ? UINT32_MAX : k;   /* a marker above already put that entry's value on the cell */
@@ -1790,7 +1792,7 @@ static inline uint32_t korb_bref_home_index_ll(const CTX *const c, const korb_va
     for (uint32_t i = c->bref_n; i-- > 0; ) {
         const uintptr_t eb = (uintptr_t)c->bref_base[i];
         if (eb & 1u) { if ((const korb_value *)(eb & ~(uintptr_t)7u) == hb) break; continue; }
-        if ((const korb_value *)(eb & ~(uintptr_t)KORB_BREF_LL) <= hb) break;
+        if ((const korb_value *)(eb & ~(uintptr_t)(KORB_BREF_LL | KORB_BREF_CLOSED_CLASS)) <= hb) break;
         if (eb & KORB_BREF_LL) k = i;
     }
     return k;
@@ -1804,6 +1806,9 @@ static inline korb_value korb_bref_pop(CTX *c) {
 const korb_value *korb_bref_returned_home_loc(const CTX *c, const korb_value *base);   /* korb_runtime.c */
 uint32_t korb_bref_entry_from(const CTX *c, const korb_value *g);   /* korb_runtime.c */
 RESULT korb_bref_block_isolated(CTX *c, const korb_value *base, NODE *body, korb_value *slots);   /* korb_runtime.c */
+korb_value korb_bref_closed_class(const CTX *c, const korb_value *base);
+const korb_value *korb_bref_active_class(const CTX *c, korb_value env);
+RESULT korb_bref_run_closed_class(CTX *c, const korb_value *base, korb_value env, NODE *body, korb_value *slots);
 const korb_value *korb_bref_isolated_outer(CTX *c, const korb_value *base);   /* korb_runtime.c */
 bool korb_bref_home_method_returned(const struct korb_vm *vm, const korb_value *base);   /* korb_runtime.c */
 

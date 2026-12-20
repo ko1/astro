@@ -23,6 +23,22 @@ static inline void korb_sigmask_resume(const struct korb_vm *const vm, const uin
 #define KORB_FIBER_VSLOTS_MARGIN 1024               /* slots reserved below limit */
 #define KORB_CSTACK_GUARD ((size_t)4096)              /* PROT_NONE page under each native stack */
 
+static void
+korb_fiber_swap_svars(CTX *const c, const KorbFiberRep *const rep)
+{
+    ASTRO_ASSERT(rep->tilde != KORB_NIL);   /* root fibers return through the resumer */
+    KorbArray *const svars = VAL2ARY(rep->tilde);
+    korb_value *const saved = korb_ary_ptr(svars);
+    korb_value *const line = korb_lastline_cell(c);
+    const korb_value lastline = *line;
+    *line = saved[1];
+    ARO_STORE(c, svars, &saved[1], lastline);
+    korb_value *const tilde = korb_re_tilde_cell(c);
+    const korb_value backref = *tilde;
+    *tilde = saved[0];
+    ARO_STORE(c, svars, &saved[0], backref);
+}
+
 /* A fiber's / thread's native stack, with a guard page below it: an unchecked C recursion faults there
  * instead of overwriting the heap (Redmine's PDF in a puma thread, 10/29) */
 static void *
@@ -340,8 +356,10 @@ static RESULT
 korb_fiber_fill(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, korb_value *captured_self)
 {
     struct korb_vm *const vm = c->vm;
+    slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
+    VAL2ARY(slots[2])->len = 2;   /* both svars start nil and share the existing GC root */
     KorbFiber *const fb = VAL2FIBER(slots[0]);   /* no GC below */
-    KorbFiberRep *rep = calloc(1, sizeof(KorbFiberRep));
+    KorbFiberRep *const rep = calloc(1, sizeof(*rep));
     if (!rep) { fprintf(stderr, "koruby: oom (fiber rep)\n"); abort(); }
     fb->rep = rep;
     rep->fid = ++c->vm->fiber_serial;
@@ -350,7 +368,7 @@ korb_fiber_fill(CTX *c, korb_value *slots, NODE *block, korb_value *def_env, kor
     rep->proc = slots[1];
     rep->ff.proc_p = &rep->proc;
     rep->captured_self = KORB_CSELF_VAL(captured_self);
-    rep->transfer = KORB_NIL; rep->tilde = KORB_NIL;
+    rep->transfer = KORB_NIL; rep->tilde = slots[2];
     rep->transferred = 0; rep->killing = 0;
     rep->storage = KORB_NIL;                           /* set below: a copy of the creator's */
     rep->fibobj = (korb_value)fb;                           /* Fiber.current (root; no GC between alloc and here) */
@@ -453,7 +471,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     rep->resumer_mask_gen = mask_gen;
     if (!fast && rep->mask_gen != mask_gen) korb_signal_park_pending(c->vm);   /* its saved mask predates a trap */
     korb_scope_stacks_swap(c, &rep->ss);               /* the fiber's own $!, save stacks and $~ while it runs */
-    { korb_value *const tc = korb_re_tilde_cell(c); const korb_value t = *tc; *tc = rep->tilde; rep->tilde = t; }
+    korb_fiber_swap_svars(c, rep);
     /* the generator sinks live on each fiber's C stack: an `each` driven inside
      * the fiber (external enumeration) must not chain onto the resumer's */
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
@@ -464,7 +482,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     if (rep->fstate == 3) rep->vslots_hw = c->slots_high_water;   /* what it used: cleared when its stack is reused */
     korb_sigmask_resume(c->vm, mask_gen);
     korb_scope_stacks_swap(c, &rep->ss);
-    { korb_value *const tc = korb_re_tilde_cell(c); const korb_value t = *tc; *tc = rep->tilde; rep->tilde = t; }
+    korb_fiber_swap_svars(c, rep);
     { struct korb_gen_sink *const g = c->vm->gen_sink; c->vm->gen_sink = rep->gen_sink; rep->gen_sink = g; }
     { struct korb_cext_frame *const t = c->cext_top; c->cext_top = rep->cext_top; rep->cext_top = t; }
     { struct korb_cext_jmp *const j = c->cext_jmp; c->cext_jmp = rep->cext_jmp; rep->cext_jmp = j; }
@@ -665,7 +683,7 @@ static KorbFiberRep *
 korb_fiber_root_rep_alloc(CTX *c, korb_value *slots)
 {
     KorbFiber *fb = korb_alloc(c, slots, sizeof(KorbFiber), KORB_OBJ_FIBER);   /* no GC below */
-    KorbFiberRep *rp = calloc(1, sizeof(KorbFiberRep));
+    KorbFiberRep *const rp = calloc(1, sizeof(*rp));
     if (!rp) { fprintf(stderr, "koruby: oom (root fiber rep)\n"); abort(); }
     fb->rep = rp;
     rp->fid = ++c->vm->fiber_serial;
