@@ -25955,10 +25955,17 @@ void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
 /* rb_io_writev for a redirected $stdout: write(data, "\n") when nl, else write(data).  A #write that
  * takes one argument gets the parts one by one, with CRuby's deprecation warning ($VERBOSE true). */
 static RESULT
-korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
+korb_out_writev_enc(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl, uint32_t enc)
 {
-    if (len == 0 && nl) { data = "\n"; len = 1; nl = 0; }   /* an empty line is write("\n"), not write("", "\n") */
+    if (len == 0 && nl) { data = "\n"; len = 1; nl = 0; enc = KORB_ENC_UTF8; }   /* an empty line is write("\n"), not write("", "\n") */
     bool def; korb_value out = korb_out_target(c, "$stdout", 7, &def);
+    if (nl == 0 && enc != KORB_ENC_UTF8 && AROH_IS_GC_OBJECT(out)) {   /* write(line) with the line's own encoding */
+        slots[0] = out;
+        slots[1] = UNWRAP(korb_str_new(c, slots + 1, data, (uint32_t)len));
+        KORB_STR_ENC_SET(slots[1], enc);
+        const RESULT r = korb_send(c, slots + 2, korb_intern_lit(c->vm, "write", 5), 0, 1);
+        return r.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : r;
+    }
     if (nl == 0 || !AROH_IS_GC_OBJECT(out)) {
         CHECK(korb_out_emit(c, slots, out, 1, data, len));
         if (nl) { out = korb_out_target(c, "$stdout", 7, &def); CHECK(korb_out_emit(c, slots, out, 1, "\n", 1)); }
@@ -25987,9 +25994,33 @@ korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const c
     }
     slots[0] = out;
     slots[1] = UNWRAP(korb_str_new(c, slots + 1, data, (uint32_t)len));
+    if (enc != KORB_ENC_UTF8) KORB_STR_ENC_SET(slots[1], enc);   /* the line keeps its own encoding (UTF-16LE etc.) */
     slots[2] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
     const RESULT r = korb_send(c, slots + 3, mid_write, 0, 2);
     return r.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : r;
+}
+static RESULT
+korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
+{
+    return korb_out_writev_enc(c, slots, link, data, len, nl, KORB_ENC_UTF8);
+}
+/* a String line to a redirected $stdout: write(str, "\n") with str's own encoding, or write(str) when it ends with a newline character */
+static RESULT
+korb_puts_redirected_str(CTX *c, korb_value *slots, const korb_value v, const korb_value *const link)
+{
+    const KorbString *const s = VAL2STR(v);
+    bool be = true;
+    const uint32_t u = korb_enc_fixed_unit(c->vm, KORB_STR_ENC(v), &be);
+    const bool nl = u ? (s->len >= u && s->len % u == 0 &&
+                         korb_fixed_ascget((const unsigned char *)korb_str_ptr(s), s->len - u, u, be) == '\n')
+                      : (s->len > 0 && korb_str_ptr(s)[s->len - 1] == '\n');
+    const uint32_t len = s->len, enc = KORB_STR_ENC(v);
+    char *const tmp = malloc(len ? len : 1);              /* the write may move the String */
+    if (!tmp) abort();
+    memcpy(tmp, korb_str_ptr(s), len);
+    const RESULT r = korb_out_writev_enc(c, slots, link, tmp, len, nl ? 0 : 1, enc);
+    free(tmp);
+    return r;
 }
 /* puts of one argument to a redirected $stdout: an Array is written element by element (rb_io_puts recurses), the rest as one writev */
 static RESULT
@@ -26007,6 +26038,22 @@ korb_puts_redirected_one(CTX *c, korb_value *slots, const korb_value v, const ko
         VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: the writes may have moved it */
         return r;
     }
+    if (KORB_OBJECT_P(v) && !KORB_STRING_P(v)) {         /* #to_ary once (its Array is written element by element), then #to_s */
+        korb_value av = v;
+        slots[0] = v;
+        const RESULT ar = korb_coerce_to_ary_x(c, slots + 1, &av, true);
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        if (ar.value == KORB_TRUE) return korb_puts_redirected_one(c, slots + 1, av, link);
+        const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (!KORB_STRING_P(r.value)) {                   /* a #to_s that is not a String: the default "#<Class:0x...>" */
+            char b[160];
+            const int bn = snprintf(b, sizeof b, "#<%s:0x%016lx>", korb_coerce_name(c, slots[0]), korb_inspect_addr(c, slots[0]));
+            return korb_out_writev(c, slots + 1, link, b, (size_t)bn, 1);
+        }
+        return korb_puts_redirected_str(c, slots + 1, r.value, link);
+    }
+    if (KORB_STRING_P(v)) return korb_puts_redirected_str(c, slots, v, link);
     KorbIORep mem = KORB_IO_MEM_SINK;
     const RESULT pr = korb_puts_one_to(c, slots, v, &mem);
     if (UNLIKELY(pr.state != KORB_NORMAL)) { free(mem.wbuf); return pr; }
