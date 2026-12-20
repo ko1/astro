@@ -1525,60 +1525,70 @@ class Addrinfo
   end
 
   def initialize(sockaddr, family = nil, socktype = nil, protocol = nil)
-    if sockaddr.is_a?(Array)
-      a = sockaddr
-      af = Socket.__family_strict(a[0])
-      a = [a[0], 0, a[1].to_s, a[1].to_s] if af == Socket::AF_UNIX   # ["AF_UNIX", path]
-      # CRuby validates the Array form up front: the literal must be of the
-      # declared family (an IPv4 address under AF_INET6 is an error).
-      if af == Socket::AF_INET || af == Socket::AF_INET6
-        lit = a[3].to_s
-        ok = if ["", "<any>", "<broadcast>"].include?(lit) then af == Socket::AF_INET
-             elsif af == Socket::AF_INET
-               lit =~ /\A\d{1,3}(\.\d{1,3}){3}\z/
-             else
-               lit.include?(":")
-             end
-        raise Socket::ResolutionError, "getaddrinfo: Name or service not known" unless ok
-      end
-      if !family.nil?
-        pf = Socket.__family_strict(family)
-        unless pf == af || pf == Socket::PF_UNSPEC
-          raise Socket::ResolutionError, "protocol family and address family are mismatched"
-        end
-      end
-    elsif sockaddr.is_a?(String) && (sockaddr.bytesize < 2 || (sockaddr.bytesize >= 2 && sockaddr.unpack1("S") == 0))
-      @raw = sockaddr.b          # an empty / AF_UNSPEC sockaddr is kept as is (CRuby: "empty-sockaddr" / UNSPEC)
-      a = ["AF_UNSPEC", 0, "", ""]
-    else
-      a = Socket.__unpack(sockaddr)
+    raise TypeError, "already initialized socket address" unless @afamily.nil?
+    pf = family.nil? ? Socket::PF_UNSPEC : Socket.__family_strict(family)
+    st = socktype.nil? ? 0 : Socket.__socktype_strict(socktype)
+    protocol ||= 0
+    unless sockaddr.is_a?(Array)
+      return __init_packed(BasicSocket.__str_arg(sockaddr), pf, st, protocol)
     end
-    st = socktype.nil? ? (sockaddr.is_a?(Array) && af == Socket::AF_UNIX ? Socket::SOCK_STREAM : 0) : Socket.__socktype_strict(socktype)
-    if sockaddr.is_a?(Array) && (af == Socket::AF_INET || af == Socket::AF_INET6)
-      # CRuby's resolver pairs an unspecified socktype only with IPPROTO_IP/UDP
-      if st == 0 && ![0, Socket::IPPROTO_UDP].include?(protocol || 0)
-        raise Socket::ResolutionError, "getaddrinfo: ai_socktype not supported"
-      end
-      # Let getaddrinfo(3) judge the family/socktype/protocol combination, which
-      # is exactly what CRuby does — the accepted set is the platform's, not ours.
-      # a raw socket has no service, and naming one makes getaddrinfo(3) refuse
-      serv = (st == Socket::SOCK_RAW) ? nil : (a[1] || 0)
-      __sock_getaddrinfo(a[3].to_s, serv, af, st, Socket::AI_NUMERICHOST, protocol || 0)
+
+    af = Socket.__family_strict(sockaddr[0])
+    if af == Socket::AF_UNIX
+      return __init_packed(Socket.sockaddr_un(sockaddr[1]), Socket::PF_UNIX, Socket::SOCK_STREAM, 0)
     end
-    __setup(a[0], a[1] || 0, a[2], a[3] || a[2], st, protocol || 0)
-    # CRuby: an explicit family wins; with a packed sockaddr String and no
-    # family the pfamily is PF_UNSPEC, but the Array form takes its family.
-    @pfamily = if !family.nil? then Socket.__family(family)
-               elsif sockaddr.is_a?(Array) then @afamily
-               else Socket::PF_UNSPEC
-               end
+    raise SocketError, "unexpected address family" unless af == Socket::AF_INET || af == Socket::AF_INET6
+    _, port, host, address = sockaddr
+    lit = BasicSocket.__str_arg(address)
+    # The resolver must use the address family's numeric form.
+    ok = if ["", "<any>", "<broadcast>"].include?(lit) then af == Socket::AF_INET
+         elsif af == Socket::AF_INET
+           lit =~ /\A\d{1,3}(\.\d{1,3}){3}\z/
+         else
+           lit.include?(":")
+         end
+    raise Socket::ResolutionError, "getaddrinfo: Name or service not known" unless ok
+    unless pf == af || pf == Socket::PF_UNSPEC
+      raise Socket::ResolutionError, "protocol family and address family are mismatched"
+    end
+    # CRuby's resolver pairs an unspecified socktype only with IPPROTO_IP/UDP.
+    if st == 0 && ![0, Socket::IPPROTO_UDP].include?(protocol)
+      raise Socket::ResolutionError, "getaddrinfo: ai_socktype not supported"
+    end
+    # A raw socket has no service for getaddrinfo(3).
+    serv = st == Socket::SOCK_RAW ? nil : port
+    row = __sock_getaddrinfo(lit, serv, af, st, Socket::AI_NUMERICHOST, protocol).first
+    __setup(row[0], st == Socket::SOCK_RAW ? port : row[1], host, row[3], st, protocol)
+    __set_inspectname(host, port) unless host == lit
     self
+  end
+
+  private def __init_packed(sockaddr, pf, st, protocol)
+    raw = sockaddr.b
+    fam, port, host, addr, af = __sock_unpack_addrinfo(raw)
+    __setup(fam, port, host, addr, st, protocol)
+    @raw = raw
+    @afamily = af
+    @pfamily = pf
+    self
+  end
+
+  private def __set_inspectname(host, service)
+    name = host.dup if host.is_a?(String) && host != @addr
+    case service
+    when String
+      name = "#{name}:#{service}" unless service == @port.to_s
+    when Integer
+      name = "#{name}:#{service}" unless service == 0 || service == @port
+    end
+    @inspectname = name
   end
 
   def self.getaddrinfo(host, service, family = nil, socktype = nil, protocol = nil, flags = nil)
     Socket.getaddrinfo(host, service, family, socktype, protocol, flags).map { |a|
       ai = __from_ary(a)
       ai.instance_variable_set(:@canonname, a[7]) if a.size >= 8    # AI_CANONNAME
+      ai.__send__(:__set_inspectname, host, service)
       ai
     }
   end
@@ -1601,7 +1611,7 @@ class Addrinfo
   def self.udp(host, port) = getaddrinfo(host, port, nil, Socket::SOCK_DGRAM).first
 
   def self.unix(path, socktype = Socket::SOCK_STREAM)
-    __from_ary(["AF_UNIX", 0, path.to_s, path.to_s, Socket.__socktype_strict(socktype), 0])
+    new(Socket.sockaddr_un(path), Socket::PF_UNIX, socktype.nil? ? Socket::SOCK_STREAM : socktype)
   end
 
   def ip? = @famname == "AF_INET" || @famname == "AF_INET6"
@@ -1610,32 +1620,43 @@ class Addrinfo
   def unix? = @famname == "AF_UNIX"
   def ip_address = (raise SocketError, "need IPv4 or IPv6 address" unless ip?; @addr.to_s)
   def ip_port = (raise SocketError, "need IPv4 or IPv6 address" unless ip?; @port.to_i)
-  def unix_path = (raise SocketError, "need AF_UNIX address" unless unix?; @host.to_s)
+  def unix_path
+    raise SocketError, "need AF_UNIX address" unless unix?
+    @raw ? __sock_unix_path(@raw) : @host.to_s
+  end
   def to_a = [@famname, @port, @host, @addr]
 
   def inspect_sockaddr
-    return(@raw.empty? ? "empty-sockaddr" : @raw.bytesize < 2 ? "too-short-sockaddr" : "UNSPEC") if @raw
-    unless ip?
-      p = @host.to_s
-      # a relative UNIX path would read like a host name, so CRuby tags it
-      return (unix? && !p.start_with?("/")) ? "UNIX #{p}" : p
-    end
-    return @addr.to_s if @port.to_i == 0     # the brackets only separate an IPv6 address from its port
-    "#{ipv6? ? "[#{@addr}]" : @addr}:#{@port}"
+    raise TypeError, "uninitialized socket address" if @afamily.nil?
+    return __sock_inspect_sockaddr(@raw) if @raw
+    return __sock_inspect_unix_path(@host) if unix?
+    return @host.to_s.b unless ip?
+    return @addr.to_s.b if @port.to_i == 0
+    "#{ipv6? ? "[#{@addr}]" : @addr}:#{@port}".b
   end
 
-  # "#<Addrinfo: 127.0.0.1:80 TCP>" — the trailing word names the socktype,
-  # spelled TCP/UDP for the two combinations that have a common name.
   def inspect
-    tail =
-      if ip? && @socktype == Socket::SOCK_STREAM && @protocol == Socket::IPPROTO_TCP then " TCP"
-      elsif ip? && @socktype == Socket::SOCK_DGRAM && @protocol == Socket::IPPROTO_UDP then " UDP"
-      elsif @socktype == Socket::SOCK_STREAM then " SOCK_STREAM"
-      elsif @socktype == Socket::SOCK_DGRAM  then " SOCK_DGRAM"
-      elsif @socktype == Socket::SOCK_RAW    then " SOCK_RAW"
-      else ""
+    text = "#<#{self.class}: #{inspect_sockaddr}"
+    if @pfamily != Socket::PF_UNSPEC && @pfamily != @afamily
+      text << " " << (__sock_const_name("PF_", @pfamily) || "PF_???(#{@pfamily})")
+    end
+    internet = @pfamily == Socket::PF_INET || @pfamily == Socket::PF_INET6
+    if internet && @socktype == Socket::SOCK_STREAM && [0, Socket::IPPROTO_TCP].include?(@protocol)
+      text << " TCP"
+    elsif internet && @socktype == Socket::SOCK_DGRAM && [0, Socket::IPPROTO_UDP].include?(@protocol)
+      text << " UDP"
+    else
+      if @socktype != 0
+        text << " " << (__sock_const_name("SOCK_", @socktype) || "SOCK_???(#{@socktype})")
       end
-    "#<Addrinfo: #{inspect_sockaddr}#{tail}>"
+      if @protocol != 0
+        name = __sock_const_name("IPPROTO_", @protocol) if internet
+        text << " " << (name || "UNKNOWN_PROTOCOL(#{@protocol})")
+      end
+    end
+    text << " #{@canonname}" unless @canonname.nil?
+    text << " (#{@inspectname})" unless @inspectname.nil?
+    (text << ">").b
   end
   def to_sockaddr = @raw ? @raw.dup : Socket.__pack(to_a)
   alias_method :to_str, :to_sockaddr

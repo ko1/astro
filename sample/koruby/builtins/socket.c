@@ -17,6 +17,9 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/udp.h>
+#if defined(AF_PACKET) && defined(__linux__)
+#  include <netpacket/packet.h>
+#endif
 /* UDP_CORK / UDP_GRO live in linux/udp.h, which redefines struct udphdr — take
  * just the numbers rather than the header. */
 #if defined(__linux__) && !defined(UDP_CORK)
@@ -962,17 +965,34 @@ static RESULT korb_m_sock_getnameinfo(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_REF_GET(ar));
 }
 
-/* __sock_pack(family_or_nil, port, host) → the packed sockaddr as a binary String.
- * Ruby code passes addresses around as the descriptive 4-element Array, but
- * Socket.sockaddr_in / Addrinfo#to_sockaddr are specified to hand back the raw
- * struct bytes (16 for sockaddr_in, 28 for sockaddr_in6, 110 for sockaddr_un),
- * and specs both check the size and feed the bytes back in.  nil family means
- * "infer from the host", which is what Socket.sockaddr_in(port, host) wants. */
+static RESULT korb_sock_binary_string(CTX *c, korb_value *slots, const char *const bytes, const uint32_t len) {
+    const RESULT result = korb_str_new(c, slots, bytes, len);
+    if (result.state == KORB_NORMAL) KORB_STR_ENC_SET(result.value, KORB_ENC_BINARY);
+    return result;
+}
+
+/* A nil family lets Socket.sockaddr_in infer the address family from the host. */
 static RESULT korb_m_sock_pack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
     const korb_value fv = KORB_SLICE_GET(a, 0);
     const int fam = (fv == KORB_NIL) ? AF_UNSPEC : korb_sock_family_of(c, fv);
     const korb_value pv = KORB_SLICE_GET(a, 1);
+    const korb_value hv = KORB_SLICE_GET(a, 2);
+    if (fam == AF_UNIX && KORB_STRING_P(hv)) {
+        struct sockaddr_un addr = {0};
+        uint32_t pathlen;
+        const char *const path = korb_str_cstr_len(hv, &pathlen);
+        if (pathlen > sizeof addr.sun_path)
+            return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too long unix socket path (%u bytes given but %zu bytes max)",
+                              pathlen, sizeof addr.sun_path);
+        addr.sun_family = AF_UNIX;
+        memcpy(addr.sun_path, path, pathlen);
+        size_t len = sizeof addr;
+#ifdef __linux__
+        if (pathlen == 0 || path[0] == '\0') len = offsetof(struct sockaddr_un, sun_path) + pathlen;
+#endif
+        return korb_sock_binary_string(c, slots, (const char *)&addr, (uint32_t)len);
+    }
     int port = FIXNUM_P(pv) ? (int)FIX2LONG(pv) : 0;
     if (!FIXNUM_P(pv) && KORB_STRING_P(pv)) {          /* a service name ("smtp") or a numeric String */
         char sv[64];
@@ -987,32 +1007,84 @@ static RESULT korb_m_sock_pack(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
     }
     char host[512];
-    const korb_value hv = KORB_SLICE_GET(a, 2);
     if (!korb_sock_cstr(hv, host, sizeof host))
         return korb_raise_no_conv(c, slots, hv, "String");
     struct sockaddr_storage ss; socklen_t len = 0;
     { const int gr = korb_sock_fill_addr(fam, hv == KORB_NIL ? NULL : host, port, 0, &ss, &len);
       if (gr != 0) return korb_sock_raise_gai_host(c, slots, gr, KORB_SLICE_GET(a, 2)); }
-    const RESULT sr = korb_str_new(c, slots, (const char *)&ss, (uint32_t)len);
-    if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-    KORB_STR_ENC_SET(sr.value, KORB_ENC_BINARY);
-    return sr;
+    return korb_sock_binary_string(c, slots, (const char *)&ss, (uint32_t)len);
 }
 
-/* __sock_unpack(str) → [family, port, host, addr], the same shape as
- * __sock_name / __sock_accept report. */
-static RESULT korb_m_sock_unpack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+typedef union {
+    struct sockaddr addr;
+    struct sockaddr_in in;
+    struct sockaddr_in6 in6;
+    struct sockaddr_storage storage;
+    unsigned char bytes[2048];
+} korb_addrinfo_sockaddr;
+
+#define KORB_SOCK_FIELD_END(type, field) (offsetof(type, field) + sizeof(((type *)0)->field))
+
+static int korb_sock_afamily(const korb_addrinfo_sockaddr *const addr, const size_t len) {
+    return len < KORB_SOCK_FIELD_END(struct sockaddr, sa_family) ? AF_UNSPEC : addr->addr.sa_family;
+}
+
+static size_t korb_sock_unix_pathlen(const unsigned char *const path, size_t len) {
+    while (len > 0 && path[len - 1] == '\0') len--;
+    return len;
+}
+
+static RESULT korb_m_sock_unix_path(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
-    const korb_value sv = KORB_SLICE_GET(a, 0);
+    const korb_value raw = KORB_SLICE_GET(a, 0);
+    if (!KORB_STRING_P(raw)) return korb_raise_no_conv(c, slots, raw, "String");
+    uint32_t len;
+    const char *const bytes = korb_str_cstr_len(raw, &len);
+    const size_t offset = offsetof(struct sockaddr_un, sun_path);
+    const size_t pathlen = len < offset ? 0 : korb_sock_unix_pathlen((const unsigned char *)bytes + offset, len - offset);
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    if (len < offset || pathlen > sizeof path) {
+        RESULT error = len < offset
+            ? korb_raise(c, slots, KORB_E_RUNTIME, 0, "too short AF_UNIX address: %u bytes given for minimum %zu bytes.", len, offset)
+            : korb_raise(c, slots, KORB_E_RUNTIME, 0, "too long AF_UNIX path (%zu bytes given but %zu bytes max)", pathlen, sizeof path);
+        slots[0] = error.value;
+        const korb_value cls = korb_const_get(c->vm, korb_intern_lit(c->vm, "SocketError", 11));
+        if (KORB_CLASS_P(cls) && KORB_EXC_P(slots[0])) korb_exc_class_set(c, VAL2EXC(slots[0]), cls);
+        error.value = slots[0];
+        return error;
+    }
+    memcpy(path, bytes + offset, pathlen);
+    return korb_sock_binary_string(c, slots, path, (uint32_t)pathlen);
+}
+
+static RESULT korb_sock_unpack(CTX *c, korb_value *slots, const korb_value sv, const bool addrinfo) {
     if (!KORB_STRING_P(sv)) return korb_raise_no_conv(c, slots, sv, "String");
     uint32_t n; const char *const p = korb_str_cstr_len(sv, &n);
     /* Copy out before anything can allocate: `p` points into a movable String. */
-    struct sockaddr_storage ss;
-    if (n < sizeof(sa_family_t) || n > sizeof ss)
+    korb_addrinfo_sockaddr ss = {0};
+    if (addrinfo && n > sizeof ss)
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "sockaddr string too big");
+    if (!addrinfo && (n < KORB_SOCK_FIELD_END(struct sockaddr, sa_family) || n > sizeof ss.storage))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "not a valid sockaddr (%u bytes)", n);
-    memset(&ss, 0, sizeof ss);
     memcpy(&ss, p, n);
-    return korb_sock_addr_ary(c, slots, (struct sockaddr *)&ss, (socklen_t)n);
+    const int family = korb_sock_afamily(&ss, n);
+    ss.addr.sa_family = (sa_family_t)family;
+    if (!addrinfo) return korb_sock_addr_ary(c, slots, &ss.addr, (socklen_t)n);
+    slots[0] = UNWRAP(korb_sock_addr_ary(c, slots, &ss.addr, (socklen_t)n));
+    const korb_ref row = KORB_REF_AT(&slots[0]);
+    CHECK(korb_ary_push_val(c, slots + 1, row, LONG2FIX(family)));
+    return RESULT_OK(KORB_REF_GET(row));
+}
+
+static RESULT korb_m_sock_unpack(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_sock_unpack(c, slots, KORB_SLICE_GET(a, 0), false);
+}
+
+/* Addrinfo keeps the numeric family even when there is no decoded address. */
+static RESULT korb_m_sock_unpack_addrinfo(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    return korb_sock_unpack(c, slots, KORB_SLICE_GET(a, 0), true);
 }
 
 /* __sock_const("AF_INET") → the platform's numeric value.  A lookup keeps
@@ -1833,6 +1905,210 @@ static const struct korb_sock_const { const char *n; korb_sword_t v; } korb_sock
 #undef KSC
 #define KORB_SOCK_NCONST (sizeof korb_sock_consts / sizeof korb_sock_consts[0])
 
+static const char *korb_sock_const_name(const char *const prefix, const korb_sword_t value) {
+    const size_t len = strlen(prefix);
+    for (size_t i = KORB_SOCK_NCONST; i > 0; i--) {
+        const struct korb_sock_const *const entry = &korb_sock_consts[i - 1];
+        if (entry->v == value && strncmp(entry->n, prefix, len) == 0) return entry->n;
+    }
+    return NULL;
+}
+
+static RESULT korb_m_sock_const_name(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    char prefix[16];
+    const korb_value value = KORB_SLICE_GET(a, 1);
+    if (!FIXNUM_P(value) || !korb_sock_cstr(KORB_SLICE_GET(a, 0), prefix, sizeof prefix))
+        return RESULT_OK(KORB_NIL);
+    const char *const name = korb_sock_const_name(prefix, FIX2LONG(value));
+    return name ? korb_str_new(c, slots, name, (uint32_t)strlen(name)) : RESULT_OK(KORB_NIL);
+}
+
+typedef struct {
+    char text[3 * sizeof(korb_addrinfo_sockaddr) + NI_MAXHOST];
+    size_t len;
+} korb_sock_inspection;
+
+static void korb_sock_inspect_add(korb_sock_inspection *const out, const char *const fmt, ...) {
+    const size_t avail = sizeof out->text - out->len;
+    va_list args;
+    va_start(args, fmt);
+    const int n = vsnprintf(out->text + out->len, avail, fmt, args);
+    va_end(args);
+    if (n > 0) out->len += (size_t)n < avail ? (size_t)n : avail - 1;
+}
+
+static void korb_sock_inspect_in(korb_sock_inspection *const out,
+                                 const struct sockaddr_in *const addr, const size_t len) {
+    const unsigned char *const octets = (const unsigned char *)&addr->sin_addr;
+    for (size_t i = 0; i < 4; i++) {
+        if (i) korb_sock_inspect_add(out, ".");
+        if (offsetof(struct sockaddr_in, sin_addr) + i < len)
+            korb_sock_inspect_add(out, "%u", (unsigned)octets[i]);
+        else
+            korb_sock_inspect_add(out, "?");
+    }
+    if (len <= KORB_SOCK_FIELD_END(struct sockaddr_in, sin_port))
+        korb_sock_inspect_add(out, ":?");
+    else if (addr->sin_port)
+        korb_sock_inspect_add(out, ":%u", (unsigned)ntohs(addr->sin_port));
+    if (len != sizeof *addr)
+        korb_sock_inspect_add(out, " (%zu bytes for %zu bytes sockaddr_in)", len, sizeof *addr);
+}
+
+static void korb_sock_inspect_unix(korb_sock_inspection *const out,
+                                   const unsigned char *const path, const size_t avail) {
+    const size_t len = korb_sock_unix_pathlen(path, avail);
+    if (len == 0) {
+        korb_sock_inspect_add(out, "empty-path-AF_UNIX-sockaddr");
+        return;
+    }
+    size_t i = 0;
+    while (i < len && path[i] >= '!' && path[i] <= '~') i++;
+    if (i == len) {
+        korb_sock_inspect_add(out, "%s%.*s", path[0] == '/' ? "" : "UNIX ", (int)len, (const char *)path);
+    } else {
+        korb_sock_inspect_add(out, "UNIX");
+        for (i = 0; i < len; i++) korb_sock_inspect_add(out, ":%02x", (unsigned)path[i]);
+    }
+}
+
+static RESULT korb_m_sock_inspect_unix_path(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    const korb_value path = KORB_SLICE_GET(a, 0);
+    if (!KORB_STRING_P(path)) return korb_raise_no_conv(c, slots, path, "String");
+    uint32_t len;
+    const char *const bytes = korb_str_cstr_len(path, &len);
+    if (len > sizeof(((struct sockaddr_un *)0)->sun_path))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too long unix socket path (%u bytes given but %zu bytes max)",
+                          len, sizeof(((struct sockaddr_un *)0)->sun_path));
+    korb_sock_inspection out = {0};
+    korb_sock_inspect_unix(&out, (const unsigned char *)bytes, len);
+    return korb_sock_binary_string(c, slots, out.text, (uint32_t)out.len);
+}
+
+#if defined(AF_PACKET) && defined(__linux__)
+static void korb_sock_inspect_packet(korb_sock_inspection *const out,
+                                     const korb_addrinfo_sockaddr *const ss, const size_t len) {
+    struct sockaddr_ll addr;
+    memcpy(&addr, ss->bytes, sizeof addr);
+    const size_t hw_offset = offsetof(struct sockaddr_ll, sll_addr);
+    const bool has_halen = len >= KORB_SOCK_FIELD_END(struct sockaddr_ll, sll_halen);
+    const bool length_matches = has_halen && len == hw_offset + addr.sll_halen;
+    korb_sock_inspect_add(out, "PACKET");
+    const char *sep = "[";
+#define PACKET_ADD(...) do { korb_sock_inspect_add(out, "%s", sep); sep = " "; \
+                             korb_sock_inspect_add(out, __VA_ARGS__); } while (0)
+    if (len >= KORB_SOCK_FIELD_END(struct sockaddr_ll, sll_protocol))
+        PACKET_ADD("protocol=%u", (unsigned)ntohs(addr.sll_protocol));
+    if (len >= KORB_SOCK_FIELD_END(struct sockaddr_ll, sll_ifindex)) {
+        char iface[IF_NAMESIZE];
+        if (addr.sll_ifindex > 0 && if_indextoname((unsigned)addr.sll_ifindex, iface))
+            PACKET_ADD("%s", iface);
+        else
+            PACKET_ADD("ifindex=%d", addr.sll_ifindex);
+    }
+    if (len >= KORB_SOCK_FIELD_END(struct sockaddr_ll, sll_hatype))
+        PACKET_ADD("hatype=%u", (unsigned)addr.sll_hatype);
+    if (len >= KORB_SOCK_FIELD_END(struct sockaddr_ll, sll_pkttype)) {
+        static const char *const types[] = {
+            [PACKET_HOST] = "HOST", [PACKET_BROADCAST] = "BROADCAST", [PACKET_MULTICAST] = "MULTICAST",
+            [PACKET_OTHERHOST] = "OTHERHOST", [PACKET_OUTGOING] = "OUTGOING",
+        };
+        if (addr.sll_pkttype < sizeof types / sizeof types[0] && types[addr.sll_pkttype])
+            PACKET_ADD("%s", types[addr.sll_pkttype]);
+        else
+            PACKET_ADD("pkttype=%u", (unsigned)addr.sll_pkttype);
+    }
+    if (!length_matches) {
+        if (has_halen)
+            PACKET_ADD("halen=%u", (unsigned)addr.sll_halen);
+        else
+            PACKET_ADD("%s", "");
+    }
+    if (len > hw_offset) {
+        PACKET_ADD("hwaddr");
+        for (size_t i = 0; i < addr.sll_halen && hw_offset + i < len; i++)
+            korb_sock_inspect_add(out, "%c%02x", i == 0 ? '=' : ':', (unsigned)ss->bytes[hw_offset + i]);
+    }
+    if (!length_matches)
+        PACKET_ADD("(%zu bytes for %zu bytes sockaddr_ll)", len, sizeof addr);
+    korb_sock_inspect_add(out, "]");
+#undef PACKET_ADD
+}
+#endif
+
+static RESULT korb_m_sock_inspect_sockaddr(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)self;
+    const korb_value raw = KORB_SLICE_GET(a, 0);
+    if (!KORB_STRING_P(raw)) return korb_raise_no_conv(c, slots, raw, "String");
+    uint32_t len;
+    const char *const bytes = korb_str_cstr_len(raw, &len);
+    korb_addrinfo_sockaddr ss = {0};
+    if (len > sizeof ss) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "sockaddr string too big");
+    memcpy(&ss, bytes, len);
+    korb_sock_inspection out = {0};
+    if (len == 0) {
+        korb_sock_inspect_add(&out, "empty-sockaddr");
+    } else if (len < KORB_SOCK_FIELD_END(struct sockaddr, sa_family)) {
+        korb_sock_inspect_add(&out, "too-short-sockaddr");
+    } else {
+        const int family = korb_sock_afamily(&ss, len);
+        switch (family) {
+        case AF_UNSPEC:
+            korb_sock_inspect_add(&out, "UNSPEC");
+            break;
+        case AF_INET:
+            korb_sock_inspect_in(&out, &ss.in, len);
+            break;
+        case AF_INET6: {
+            if (len < sizeof ss.in6) {
+                korb_sock_inspect_add(&out, "too-short-AF_INET6-sockaddr %u bytes", len);
+                break;
+            }
+            char host[NI_MAXHOST];
+            const int error = getnameinfo(&ss.addr, (socklen_t)len, host, sizeof host, NULL, 0,
+                                          NI_NUMERICHOST | NI_NUMERICSERV);
+            if (error) {
+                char msg[192];
+                snprintf(msg, sizeof msg, "getnameinfo: %s", gai_strerror(error));
+                return korb_raise_resolution_error_code(c, slots, msg, error);
+            }
+            if (ss.in6.sin6_port)
+                korb_sock_inspect_add(&out, "[%s]:%u", host, (unsigned)ntohs(ss.in6.sin6_port));
+            else
+                korb_sock_inspect_add(&out, "%s", host);
+            if (len > sizeof ss.in6)
+                korb_sock_inspect_add(&out, "(sockaddr %zu bytes too long)", len - sizeof ss.in6);
+            break;
+        }
+        case AF_UNIX: {
+            const size_t offset = offsetof(struct sockaddr_un, sun_path);
+            if (len < offset)
+                korb_sock_inspect_add(&out, "too-short-AF_UNIX-sockaddr");
+            else
+                korb_sock_inspect_unix(&out, ss.bytes + offset, len - offset);
+            break;
+        }
+#if defined(AF_PACKET) && defined(__linux__)
+        case AF_PACKET:
+            korb_sock_inspect_packet(&out, &ss, len);
+            break;
+#endif
+        default: {
+            const char *const name = korb_sock_const_name("AF_", family);
+            if (name)
+                korb_sock_inspect_add(&out, "%s address format unknown", name);
+            else
+                korb_sock_inspect_add(&out, "unknown address family %d", family);
+            break;
+        }
+        }
+    }
+    return korb_sock_binary_string(c, slots, out.text, (uint32_t)out.len);
+}
+#undef KORB_SOCK_FIELD_END
+
 /* __sock_const(name) → the value, or nil when this platform lacks it. */
 static RESULT korb_m_sock_const(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self;
@@ -1892,6 +2168,11 @@ void korb_init_socket(CTX *c, korb_value *slots) {
     korb_class_def_cfn(c, obj, "__sock_const_list",  korb_m_sock_const_list,   0);
     korb_class_def_cfn(c, obj, "__sock_pack",        korb_m_sock_pack,         3);
     korb_class_def_cfn(c, obj, "__sock_unpack",      korb_m_sock_unpack,       1);
+    korb_class_def_cfn(c, obj, "__sock_unpack_addrinfo", korb_m_sock_unpack_addrinfo, 1);
+    korb_class_def_cfn(c, obj, "__sock_unix_path",   korb_m_sock_unix_path,    1);
+    korb_class_def_cfn(c, obj, "__sock_const_name",  korb_m_sock_const_name,   2);
+    korb_class_def_cfn(c, obj, "__sock_inspect_sockaddr", korb_m_sock_inspect_sockaddr, 1);
+    korb_class_def_cfn(c, obj, "__sock_inspect_unix_path", korb_m_sock_inspect_unix_path, 1);
     korb_class_def_cfn(c, obj, "__sock_getnameinfo", korb_m_sock_getnameinfo, -1);
     korb_class_def_cfn(c, obj, "__sock_recvfrom",    korb_m_sock_recvfrom,    -1);
     korb_class_def_cfn(c, obj, "__sock_sendto",      korb_m_sock_sendto,      -1);
