@@ -25957,7 +25957,7 @@ void korb_warn(CTX *c, korb_value *slots, const char *fmt, ...) {
 static RESULT
 korb_out_writev_enc(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl, uint32_t enc)
 {
-    if (len == 0 && nl) { data = "\n"; len = 1; nl = 0; enc = KORB_ENC_UTF8; }   /* an empty line is write("\n"), not write("", "\n") */
+    if (len == 0 && nl) { data = "\n"; len = 1; nl = 0; enc = KORB_ENC_USASCII; }   /* an empty line is write("\n"), not write("", "\n") */
     bool def; korb_value out = korb_out_target(c, "$stdout", 7, &def);
     if (nl == 0 && enc != KORB_ENC_UTF8 && AROH_IS_GC_OBJECT(out)) {   /* write(line) with the line's own encoding */
         slots[0] = out;
@@ -25996,6 +25996,7 @@ korb_out_writev_enc(CTX *c, korb_value *slots, const korb_value *const link, con
     slots[1] = UNWRAP(korb_str_new(c, slots + 1, data, (uint32_t)len));
     if (enc != KORB_ENC_UTF8) KORB_STR_ENC_SET(slots[1], enc);   /* the line keeps its own encoding (UTF-16LE etc.) */
     slots[2] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
+    KORB_STR_ENC_SET(slots[2], KORB_ENC_USASCII);          /* the "\n" literal is US-ASCII in CRuby */
     const RESULT r = korb_send(c, slots + 3, mid_write, 0, 2);
     return r.state == KORB_NORMAL ? RESULT_OK(KORB_NIL) : r;
 }
@@ -26003,6 +26004,12 @@ static RESULT
 korb_out_writev(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
 {
     return korb_out_writev_enc(c, slots, link, data, len, nl, KORB_ENC_UTF8);
+}
+/* a line made by the runtime (no String behind it): US-ASCII like CRuby's rb_obj_as_string results for "\n" and the like */
+static RESULT
+korb_out_writev_ascii(CTX *c, korb_value *slots, const korb_value *const link, const char *data, size_t len, size_t nl)
+{
+    return korb_out_writev_enc(c, slots, link, data, len, nl, KORB_ENC_USASCII);
 }
 /* a String line to a redirected $stdout: write(str, "\n") with str's own encoding, or write(str) when it ends with a newline character */
 static RESULT
@@ -26038,7 +26045,7 @@ korb_puts_redirected_one(CTX *c, korb_value *slots, const korb_value v, const ko
         VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: the writes may have moved it */
         return r;
     }
-    if (KORB_OBJECT_P(v) && !KORB_STRING_P(v)) {         /* #to_ary once (its Array is written element by element), then #to_s */
+    if (!KORB_STRING_P(v)) {                             /* #to_ary once (its Array is written element by element), then #to_s */
         korb_value av = v;
         slots[0] = v;
         const RESULT ar = korb_coerce_to_ary_x(c, slots + 1, &av, true);
@@ -26049,7 +26056,7 @@ korb_puts_redirected_one(CTX *c, korb_value *slots, const korb_value v, const ko
         if (!KORB_STRING_P(r.value)) {                   /* a #to_s that is not a String: the default "#<Class:0x...>" */
             char b[160];
             const int bn = snprintf(b, sizeof b, "#<%s:0x%016lx>", korb_coerce_name(c, slots[0]), korb_inspect_addr(c, slots[0]));
-            return korb_out_writev(c, slots + 1, link, b, (size_t)bn, 1);
+            return korb_out_writev_enc(c, slots + 1, link, b, (size_t)bn, 1, KORB_ENC_BINARY);   /* rb_any_to_s is ASCII-8BIT here */
         }
         return korb_puts_redirected_str(c, slots + 1, r.value, link);
     }
@@ -26098,7 +26105,7 @@ korb_bi_puts(CTX *c, korb_value *slots, korb_slice args)
         }
     }
     /* otherwise $stdout.write, one call per argument: a String without its "\n" as write(str, "\n") (rb_io_writev) */
-    if (n == 0) return korb_out_writev(c, slots, args.p + KORB_FLINK_OFF, "\n", 1, 0);
+    if (n == 0) return korb_out_writev_ascii(c, slots, args.p + KORB_FLINK_OFF, "\n", 1, 0);
     for (uint32_t i = 0; i < n; i++) CHECK(korb_puts_redirected_one(c, slots, KORB_SLICE_GET(args, i), args.p + KORB_FLINK_OFF));
     return RESULT_OK(KORB_NIL);
 }
