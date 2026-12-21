@@ -2922,21 +2922,6 @@ class Exception
 end
 
 class Struct
-  # rb_struct_init_copy: a hand-made #initialize_copy (send / super) copies the members of a same-class struct
-  def initialize_copy(orig)
-    return self if equal?(orig)
-    super
-    n = members.size
-    raise TypeError, "struct size mismatch" if n != orig.members.size
-    vals = orig.to_a
-    i = 0
-    while i < n
-      self[i] = vals[i]
-      i += 1
-    end
-    self
-  end
-  private :initialize_copy
   alias_method :initialize_copy, :initialize_copy
   private :initialize_copy
 end
