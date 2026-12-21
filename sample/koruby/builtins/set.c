@@ -3015,6 +3015,10 @@ static RESULT korb_m_class_prepend(CTX *c, korb_value *slots, korb_ref self, kor
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);   /* fwd (below) */
 /* NameError "wrong constant name X" with #name = :X and #receiver = recv (CRuby's
  * rb_name_err_raise).  The name is interned before anything allocates. */
+/* a scope segment of a String name: its #name is a String unless that Symbol already existed (CRuby rb_check_id) */
+static bool korb_wrong_name_as_str(const struct korb_vm *vm, const bool is_str, const char *const nm, const uint32_t len) {
+    return is_str && korb_sym_find(vm, nm, len) == UINT32_MAX;
+}
 static RESULT korb_raise_wrong_const_name(CTX *c, korb_value *slots, korb_value recv, const char *nm, uint32_t len, const bool as_str) {
     const uint32_t sym = korb_intern(c->vm, nm, len);
     const bool has_nul = memchr(nm, '\0', len) != NULL;   /* before any alloc: nm may be a movable String's bytes */
@@ -3547,7 +3551,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
             while (sep + 1 < nlen && !(nm[sep] == ':' && nm[sep + 1] == ':')) sep++;
             if (sep + 1 >= nlen) break;                    /* last segment */
             if (UNLIKELY(!korb_valid_const_name(vm, nm, sep, nenc)))
-                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep, !SYMBOL_P(name));
+                return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, sep, korb_wrong_name_as_str(vm, !SYMBOL_P(name), nm, sep));
             const uint32_t ssym = korb_intern_enc(vm, nm, sep, nenc);
             /* a leading segment resolves as rb_const_get(_at) does: autoload, const_missing,
              * NameError "uninitialized constant X::Inner" (CRuby) */
@@ -3569,7 +3573,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         }
     }
     if (UNLIKELY(!korb_valid_const_name(vm, nm, nlen, nenc)))
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, !SYMBOL_P(name) && memmem(korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, "::", 2) != NULL);   /* an unscoped name is the Symbol (CRuby) */
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, !SYMBOL_P(name));   /* the whole unscoped name: a String (the error path itself interns it, so no existence test) */
     const uint32_t sym = SYMBOL_P(name) ? SYM2ID(name) : korb_intern_enc(vm, nm, nlen, nenc);
     const korb_value owner = scope;
     uint32_t idx = korb_const_index_owned(vm, sym, owner);
@@ -3743,7 +3747,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         if (UNLIKELY((q < end && q + 2 >= end) || clen == 0 || p[0] == ':'))   /* `String::` / `A::::Y` / `Inner:::Foo`: the whole name */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len, !is_sym);   /* len: a NUL stays in the name */
         if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc)))   /* CRuby names the bad segment: "Inner::foo" → "foo" */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen, !is_sym && memmem(buf, len, "::", 2) != NULL);
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen, !is_sym && (clen == len || korb_wrong_name_as_str(vm, true, p, clen)));   /* unscoped: a String; a scope segment: by existence */
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
             return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not refer to class/module", buf);
         const uint32_t cid = is_sym ? sid : korb_intern_enc(vm, p, clen, nenc);   /* a name keeps its encoding */

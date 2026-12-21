@@ -17845,11 +17845,16 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
     char *const kbuf = korb_class_label(c, slots + 1, slots[0]);
     if (KORB_OBJECT_P(slots[0])) {                     /* an object renders through its own #inspect */
         const RESULT ir = korb_send(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0);
-        if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) {
-            const KorbString *const is = VAL2STR(ir.value);
+        if (UNLIKELY(ir.state == KORB_RAISE)) {         /* #inspect raised: that error propagates (CRuby rb_inspect) */
+            c->in_frozen_msg = false;
+            free(kbuf);
+            return ir;
+        }
+        if (ir.state == KORB_NORMAL && (KORB_STRING_P(ir.value) || ir.value == KORB_NIL)) {   /* nil.to_s is "" (rb_obj_as_string) */
+            const KorbString *const is = KORB_STRING_P(ir.value) ? VAL2STR(ir.value) : NULL;
             c->in_frozen_msg = false;
             const RESULT r = korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s: %.*s",
-                                        kbuf ? kbuf : korb_coerce_name(c, slots[0]), (int)is->len, korb_str_ptr(is));
+                                        kbuf ? kbuf : korb_coerce_name(c, slots[0]), is ? (int)is->len : 0, is ? korb_str_ptr(is) : "");
             free(kbuf);
             return korb_frozen_with_recv(c, slots, r);
         }
