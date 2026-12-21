@@ -265,7 +265,9 @@ static NODE *build_const_set(struct kp_ctx *tc, uint32_t name_cid, NODE *val);
 /* A few globals normalize what they store. */
 static NODE *kp_gvar_coerce_wrap(struct kp_ctx *tc, const uint32_t name, NODE *const val) {
     const char *const rn = korb_sym_name(tc->c->vm, name);
-    if (strcmp(rn, "$.") == 0) return ALLOC_node_gvar_coerce(tc->na, 1, val);   /* $VERBOSE / $0: the entry's setter (korb_gvar_set_check) */
+    if (strcmp(rn, "$VERBOSE") == 0) return ALLOC_node_gvar_coerce(tc->na, 0, val);
+    if (strcmp(rn, "$.") == 0) return ALLOC_node_gvar_coerce(tc->na, 1, val);
+    if (strcmp(rn, "$0") == 0) return ALLOC_node_gvar_coerce(tc->na, 2, val);
     return val;
 }
 /* Is the class/module body enclosing the one just pushed an unnamed one (`class << obj`, or itself
@@ -606,9 +608,6 @@ kp_gvar_resolve(uint32_t id)
         if (kp_gvar_aliases[i].nw == id) return kp_gvar_aliases[i].old;
     return id;
 }
-/* the parse-time alias table, for Kernel#trace_var (the entry a built-in alias names) */
-uint32_t korb_gvar_seed_resolve(uint32_t id);
-uint32_t korb_gvar_seed_resolve(uint32_t id) { return kp_gvar_resolve(id); }
 
 
 
@@ -629,7 +628,6 @@ kp_gvar_alias_seed(struct kp_ctx *tc)
         /* command-line switch aliases (CRuby exposes these as the same slot) */
         { "$-d", "$DEBUG" }, { "$-v", "$VERBOSE" }, { "$-w", "$VERBOSE" },
         { "$-I", "$LOAD_PATH" }, { "$:", "$LOAD_PATH" },
-        { "$-F", "$;" }, { "$-0", "$/" },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
         kp_gvar_alias_add(korb_intern(tc->c->vm, pairs[i][0], (uint32_t)strlen(pairs[i][0])),

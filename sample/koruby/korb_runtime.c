@@ -25915,12 +25915,11 @@ static RESULT korb_bi_trace_var_on(CTX *c, korb_value *slots, korb_slice a) {
     return RESULT_OK(KORB_NIL);
 }
 /* __gvar_entry(sym) — the entry name of a global (through `alias` and the built-in aliases), for trace_var */
-uint32_t korb_gvar_seed_resolve(uint32_t id);
 static RESULT korb_bi_gvar_entry(CTX *c, korb_value *slots, korb_slice a) {
     (void)slots;
     const korb_value s = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(s)) return RESULT_OK(s);
-    return RESULT_OK(ID2SYM(korb_gvar_seed_resolve(korb_gvar_resolve(c->vm, SYM2ID(s)))));
+    return RESULT_OK(ID2SYM(korb_gvar_resolve(c->vm, SYM2ID(s))));
 }
 /* __syscall(num, *args) — Kernel#syscall: Integer args as is, a String as its byte pointer (rb_f_syscall) */
 static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
@@ -30069,6 +30068,16 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__syscall", korb_bi_syscall, -1);
     korb_builtin_define(c, "__trace_var_on", korb_bi_trace_var_on, 1);
     korb_builtin_define(c, "__gvar_entry", korb_bi_gvar_entry, 1);
+    {   /* CRuby's built-in aliases of global variables: one entry, several names (the parser also resolves most of them) */
+        static const char *const pairs[][2] = {
+            { "$>", "$stdout" }, { "$LOADED_FEATURES", "$\"" }, { "$PROGRAM_NAME", "$0" },
+            { "$-d", "$DEBUG" }, { "$-v", "$VERBOSE" }, { "$-w", "$VERBOSE" }, { "$-I", "$LOAD_PATH" }, { "$:", "$LOAD_PATH" },
+            { "$-F", "$;" }, { "$-0", "$/" },
+        };
+        for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++)
+            korb_gvar_alias_set(c, korb_intern(c->vm, pairs[i][0], (uint32_t)strlen(pairs[i][0])),
+                                korb_intern(c->vm, pairs[i][1], (uint32_t)strlen(pairs[i][1])));
+    }
     korb_builtin_define(c, "__cov_setup", korb_bi_cov_setup, -1);
     korb_builtin_define(c, "__trace_hooks", korb_bi_trace_hooks, 1);
     korb_builtin_define(c, "__trace_reentry", korb_bi_trace_reentry, 1);
