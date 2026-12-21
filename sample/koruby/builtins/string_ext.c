@@ -304,7 +304,8 @@ static const char *korb_fmt_name_mix(char *buf, size_t bsz, const char *fmt, uin
     const char closer = fmt[open] == '{' ? '}' : '>';
     uint32_t e = open + 1;
     while (e < flen && fmt[e] != closer) e++;
-    const int nl = (int)((e < flen ? e + 1 : flen) - open);
+    if (e >= flen) return NULL;                          /* unterminated: "malformed name" wins over the mix (CRuby scans the name first) */
+    const int nl = (int)(e + 1 - open);
     if (saw_unnumbered) snprintf(buf, bsz, "named%.*s after unnumbered(%u)", nl, fmt + open, unnumbered_cnt);
     else                snprintf(buf, bsz, "named%.*s after numbered", nl, fmt + open);
     return buf;

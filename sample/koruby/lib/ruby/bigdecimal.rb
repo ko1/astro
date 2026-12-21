@@ -541,9 +541,8 @@ class BigDecimal < Numeric
     if n.negative?
       # CRuby keeps at least ndigits + DOUBLE_FIG digits; a plain #/ would cut
       # the reciprocal down to the default working precision.
-      pw = self ** (-n)
-      prec = [pw.__ndigits + BigDecimal.double_fig, 32].max
-      return BigDecimal("1").div(pw, prec)
+      pw = __unlimited { self ** (-n) }                 # CRuby: infinite precision, then 1 / pw at the `/` precision (max of precisions + 16, >= 32, capped by limit)
+      return BigDecimal("1") / pw
     end
     r = BigDecimal("1")
     base = self
