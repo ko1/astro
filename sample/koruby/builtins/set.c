@@ -1538,7 +1538,11 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
     uint32_t mid;
     if (SYMBOL_P(arg)) mid = SYM2ID(arg);
     else if (KORB_STRING_P(arg)) { const KorbString *s = VAL2STR(arg); mid = korb_intern_enc(c->vm, korb_str_ptr(s), s->len, KORB_STR_ENC(arg)); }
-    else return korb_raise_not_sym(c, slots, arg);
+    else {                                              /* rb_check_id: #to_str (respond_to?(:to_str, true) first); cold */
+        const RESULT mr = korb_arg_to_mid(c, slots + 2, arg, &mid);
+        if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
+        selfv = slots[0]; k = VAL2CLASS(selfv);          /* the conversion ran Ruby: re-read the (moved) class */
+    }
     for (uint32_t j = 0; j < k->method_cnt; j++)
         if (k->methods[j]->mid == mid) { k->methods[j]->visibility = vis; return RESULT_OK(KORB_NIL); }
     /* inherited/included method: CRuby adds a visibility-override entry on this
@@ -1615,6 +1619,17 @@ static RESULT korb_set_visibility_alloc(CTX *c, korb_value *slots, const korb_va
     *done = true;
     return korb_set_class_visibility(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(&slots[1], 1), vis);
 }
+/* `public p` / `module_function p`: a lone non-Array object with #to_ary names the list (rb_check_array_type: respond_to?(:to_ary, true) first).
+ * *out = the Array or KORB_NIL; cold (only for an object that is not a String / Symbol / Array). */
+static RESULT korb_vis_lone_ary(CTX *c, korb_value *slots, const korb_value v, korb_value *out) {
+    *out = KORB_NIL;
+    if (!KORB_OBJECT_P(v) || KORB_ARRAY_P(v) || KORB_STRING_P(v)) return RESULT_OK(KORB_NIL);
+    slots[0] = slots[1] = v;
+    const RESULT r = korb_check_funcall(c, slots + 1, &slots[1], korb_intern_lit(c->vm, "to_ary", 6));
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (r.value == KORB_TRUE && KORB_ARRAY_P(slots[1])) *out = slots[1];
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint8_t vis) {
     const korb_value selfv = KORB_REF_GET(self);
     const uint32_t argc = KORB_SLICE_LEN(a);
@@ -1646,7 +1661,12 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
         return RESULT_OK(KORB_NIL);
     }
     /* `private [:a, :b]` treats a lone Array argument as the list of names. */
-    const bool array_arg = (argc == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0)));
+    bool array_arg = (argc == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0)));
+    korb_value lone_ary = KORB_NIL;                    /* no allocation between the conversion and `slots[1] = ...` below */
+    if (UNLIKELY(argc == 1 && !array_arg && KORB_OBJECT_P(KORB_SLICE_GET(a, 0)))) {
+        CHECK(korb_vis_lone_ary(c, slots + 2, KORB_SLICE_GET(a, 0), &lone_ary));
+        if (lone_ary != KORB_NIL) array_arg = true;
+    }
     /* top-level `private :m` runs with self == main (not a class); CRuby defines
      * main#private to act on Object, so aim there when self is not a class. */
     const korb_value selfv2 = KORB_REF_GET(self);       /* the wrapped-load warning above may have moved it */
@@ -1655,7 +1675,7 @@ static RESULT korb_set_visibility(CTX *c, korb_value *slots, korb_ref self, korb
         /* the class and the name array are rooted and re-read each step: a clone, its method_added hook
          * or a NameError allocates */
         slots[0] = target;
-        slots[1] = array_arg ? KORB_SLICE_GET(a, 0) : KORB_NIL;
+        slots[1] = array_arg ? (lone_ary != KORB_NIL ? lone_ary : KORB_SLICE_GET(a, 0)) : KORB_NIL;
         const uint32_t cnt = array_arg ? VAL2ARY(slots[1])->len : argc;
         for (uint32_t i = 0; i < cnt; i++) {
             if (array_arg && i >= VAL2ARY(slots[1])->len) break;
@@ -1702,9 +1722,16 @@ static RESULT korb_m_module_function(CTX *c, korb_value *slots, korb_ref self, k
     }
     slots[0] = mod;                                            /* root module across singleton alloc */
     slots[1] = UNWRAP(korb_obj_singleton(c, slots + 2, slots[0]));   /* module's singleton (rooted) */
-    for (uint32_t i = 0; i < argc; i++) {
+    slots[2] = KORB_NIL;                                       /* a lone object's #to_ary list (rb_check_array_type), else the arguments themselves */
+    uint32_t cnt = argc;
+    if (UNLIKELY(argc == 1 && KORB_OBJECT_P(KORB_SLICE_GET(a, 0)))) {
+        korb_value conv;
+        CHECK(korb_vis_lone_ary(c, slots + 3, KORB_SLICE_GET(a, 0), &conv));
+        if (conv != KORB_NIL) { slots[2] = conv; cnt = VAL2ARY(conv)->len; }
+    }
+    for (uint32_t i = 0; i < cnt; i++) {
         uint32_t mid = 0;
-        { RESULT mr = korb_arg_to_mid(c, slots + 3, KORB_SLICE_GET(a, i), &mid); if (UNLIKELY(mr.state != KORB_NORMAL)) return mr; }   /* #to_str coercion; slots[0]/[1] preserved */
+        { RESULT mr = korb_arg_to_mid(c, slots + 3, slots[2] != KORB_NIL ? korb_ary_ptr(VAL2ARY(slots[2]))[i] : KORB_SLICE_GET(a, i), &mid); if (UNLIKELY(mr.state != KORB_NORMAL)) return mr; }   /* #to_str coercion; slots[0]/[1] preserved */
         korb_value mdef = KORB_NIL;
         const struct korb_method *src = korb_class_find_method(slots[0], mid, &mdef);
         if (src == NULL)                                      /* CRuby then looks in Object (rb_mod_modfunc) */
