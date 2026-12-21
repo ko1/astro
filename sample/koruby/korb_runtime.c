@@ -5566,7 +5566,7 @@ korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell,
     const korb_value cref = korb_cvar_scope_of(c, self, entry_cell);
     if (!KORB_CLASS_P(cref))
         return korb_raise(c, slots, KORB_E_RUNTIME, 0, "class variable access from toplevel");
-    { RESULT fr = korb_check_def_frozen(c, slots, cref); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* @@cvar = / class_variable_set on a frozen class → FrozenError */
+    { RESULT fr = korb_check_cvar_frozen(c, slots, cref); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* @@cvar = / class_variable_set on a frozen class → FrozenError */
     const korb_value sym = ID2SYM(sym_id);
     int32_t idx;
     korb_value front;
@@ -5574,13 +5574,13 @@ korb_cvar_set(CTX *c, korb_value *slots, korb_value self, korb_value entry_cell,
     if (entry_cell == KORB_UNDEF && KORB_CLASS_P(self) && VAL2CLASS(self)->is_singleton &&
         (target == KORB_NIL || korb_cvar_own_index(self, sym) >= 0)) {   /* class_variable_set on a singleton: its own, unless the attached chain has it */
         const bool fresh = korb_cvar_own_index(self, sym) < 0;
-        { RESULT fr = korb_check_def_frozen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
+        { RESULT fr = korb_check_cvar_frozen(c, slots, self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
         if (fresh) c->vm->cvar_serial++;
         target = self;                                    /* after the check: nothing runs before it is rooted below */
     }
     else if (target != KORB_NIL) {
         if (UNLIKELY(front != target)) return korb_cvar_check_overtaken(c, slots, front, target, sym_id);   /* raises */
-        if (target != cref) { RESULT fr = korb_check_def_frozen(c, slots, target); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* it lives in a frozen ancestor */
+        if (target != cref) { RESULT fr = korb_check_cvar_frozen(c, slots, target); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* it lives in a frozen ancestor */
     }
     else                  { target = cref; c->vm->cvar_serial++; }   /* a new variable may shadow a cached read below */
 
@@ -9057,7 +9057,7 @@ static RESULT korb_alias_argsym(CTX *c, korb_value *slots, korb_value v, uint32_
 }
 /* Module#alias_method(new, old) → new name symbol. */
 static RESULT korb_m_class_alias_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
+    { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* a singleton: its attached object is named */
     slots[0] = KORB_REF_GET(self);                       /* root self across the coercion dispatches */
     uint32_t newm, oldm;
     { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 0), &newm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
@@ -9200,7 +9200,7 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     }
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2))   /* before the name's type (rb_check_arity) */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
-    KORB_CHECK_FROZEN(c, slots, klass);                  /* def on a frozen module/class → FrozenError */
+    { RESULT fr = korb_check_def_frozen(c, slots, klass); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* def on a frozen module/class → FrozenError (a singleton names its object) */
     korb_value nv = KORB_SLICE_GET(a, 0);
     uint32_t mid;
     if (SYMBOL_P(nv))            mid = SYM2ID(nv);
@@ -12019,7 +12019,9 @@ korb_fprint_class_desc(CTX *c, FILE *fp, korb_value cls)
 void
 korb_class_desc_into(CTX *c, korb_value cls, char *out, size_t outsz)
 {
-    if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym == 0)
+    if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_singleton)
+        korb_desc_inspect(c, cls, out, outsz);   /* #<Class:#<Object:0x…>> */
+    else if (KORB_CLASS_P(cls) && VAL2CLASS(cls)->name_sym == 0)
         snprintf(out, outsz, "#<%s:0x%016lx>",
                  VAL2CLASS(cls)->is_module ? "Module" : "Class", korb_inspect_addr(c, cls));
     else
@@ -17862,6 +17864,7 @@ korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t
         const korb_value a = korb_sklass_attached(vm, definee);
         if (a != KORB_UNDEF) target = a;
     }
+    if (UNLIKELY(korb_numeric_singleton_frozen_p(target))) return korb_raise_frozen_at(c, slots, target, line);   /* a Rational's singleton */
     #define KORB_FROZEN_OBJ_P(v) (AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_FROZEN))
     /* a directly frozen definee counts too (`obj.singleton_class.freeze`), and
      * CRuby still names the attached object in the message */
@@ -17869,6 +17872,18 @@ korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t
         return korb_raise_frozen_at(c, slots, target, line);
     #undef KORB_FROZEN_OBJ_P
     return RESULT_OK(KORB_NIL);
+}
+
+RESULT
+korb_check_cvar_frozen(CTX *c, korb_value *slots, korb_value klass)
+{
+    bool frozen = AROH_IS_GC_OBJECT(klass) && (((const AroObjectHeader *)(uintptr_t)klass)->flags & KORB_FL_FROZEN);
+    if (!frozen && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_singleton) {
+        const korb_value a = korb_sklass_attached(c->vm, klass);
+        frozen = a != KORB_UNDEF && (korb_numeric_singleton_frozen_p(a) ||
+                 (AROH_IS_GC_OBJECT(a) && (((const AroObjectHeader *)(uintptr_t)a)->flags & KORB_FL_FROZEN)));
+    }
+    return frozen ? korb_raise_frozen_at(c, slots, klass, 0) : RESULT_OK(KORB_NIL);
 }
 
 /* etype for `Klass.new` on an exception class (mirrors the `raise Klass` path):
@@ -20632,7 +20647,6 @@ KORB_HASH_ITER_FN(korb_m_hash_one)
 KORB_HASH_ITER_FN(korb_m_hash_sort_by)
 KORB_HASH_ITER_FN(korb_m_hash_min_by)
 KORB_HASH_ITER_FN(korb_m_hash_max_by)
-KORB_HASH_ITER_FN(korb_m_hash_minmax_by)
 KORB_HASH_ITER_FN(korb_m_hash_filter_map)
 KORB_HASH_ITER_FN(korb_m_hash_partition)
 KORB_HASH_ITER_FN(korb_m_hash_find)
@@ -21224,7 +21238,6 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "sort_by", korb_m_hash_sort_by__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "min_by", korb_m_hash_min_by__it, -1);   /* -1: optional count arg */
     korb_def_cmethod_blk(c, KORB_C_HASH, "max_by", korb_m_hash_max_by__it, -1);
-    korb_def_cmethod_blk(c, KORB_C_HASH, "minmax_by", korb_m_hash_minmax_by__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "filter_map", korb_m_hash_filter_map__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "partition", korb_m_hash_partition__it, 0);
     korb_def_cmethod_blk(c, KORB_C_HASH, "find", korb_m_hash_find__it, -1);     /* find([ifnone]) */

@@ -1132,6 +1132,16 @@ RESULT korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t li
 RESULT korb_unchill(CTX *c, korb_value *slots, korb_value v);   /* chilled String: warn once, drop the mark, allow the mutation */
 RESULT korb_check_def_frozen(CTX *c, korb_value *slots, korb_value definee);   /* def on a frozen class / singleton-of-frozen-obj → FrozenError */
 RESULT korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t line);   /* the same, raised at `line` (0: the current statement) */
+/* Rational / Complex / Bignum are frozen in CRuby, but their header flag may not say so */
+static inline bool korb_numeric_obj_frozen_p(const korb_value v) {
+    return KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) || KORB_BIGNUM_P(v);
+}
+/* the ones of those that can have a singleton class (a Bignum cannot: TypeError) */
+static inline bool korb_numeric_singleton_frozen_p(const korb_value v) {
+    return KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v);
+}
+/* class_variable_set / @@x= on a frozen class: unlike a def, CRuby names the (singleton) class itself */
+RESULT korb_check_cvar_frozen(CTX *c, korb_value *slots, korb_value klass);
 /* The genuinely-frozen path stays a plain tail return, so the guard's shape is
  * unchanged for it.  Only a CHILLED String (a Ruby 3.4 literal) takes the second
  * bit test and the warn-then-continue call — and that happens once per object,

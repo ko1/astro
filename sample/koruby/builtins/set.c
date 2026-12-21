@@ -1275,7 +1275,7 @@ RESULT korb_obj_singleton(CTX *c, korb_value *slots, korb_value obj) {
     VAL2CLASS(sing)->is_main = is_main;
     slots[2] = sing;
     ARO_STORE(c, VAL2CLASS(slots[2]), (korb_value *)(uintptr_t)&VAL2CLASS(slots[2])->attached, slots[0]);   /* sing is the holder that scans it */
-    if (((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN)   /* a frozen object's singleton is frozen */
+    if ((((const AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_FROZEN) || korb_numeric_obj_frozen_p(slots[0]))   /* a frozen object's singleton is frozen */
         ((AroObjectHeader *)(uintptr_t)slots[2])->flags |= KORB_FL_FROZEN;
     korb_klass_override_set(c, slots[0], slots[2]);                               /* obj/sing rooted, no GC in set */
     if (UNLIKELY(is_main)) {
@@ -1294,10 +1294,6 @@ static RESULT korb_m_obj_singleton_class(CTX *c, korb_value *slots, korb_ref sel
     if (UNLIKELY(!AROH_IS_GC_OBJECT(sv)))                        /* Integer / Symbol / Float */
         return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");
     return korb_obj_singleton(c, slots, sv);
-}
-/* Rational / Complex / Bignum are frozen in CRuby (rb_check_frozen first in rb_obj_init_copy); here the header flag may not say so */
-static inline bool korb_numeric_obj_frozen_p(const korb_value v) {
-    return KORB_RATIONAL_P(v) || KORB_COMPLEX_P(v) || KORB_BIGNUM_P(v);
 }
 /* Object#initialize_copy / initialize_clone (private) — the default hook: type-
  * check + return self (the actual ivar copy is done by dup/clone). */
@@ -1343,6 +1339,7 @@ static RESULT korb_m_obj_define_singleton_method(CTX *c, korb_value *slots, korb
     RESULT sc = korb_m_obj_singleton_class(c, slots, self, KORB_SLICE_MAKE(NULL, 0));
     if (UNLIKELY(sc.state != KORB_NORMAL)) return sc;
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));    /* the object itself, not its (frozen) singleton class; after the singleton check (a Float: TypeError) */
+    if (UNLIKELY(korb_numeric_singleton_frozen_p(KORB_REF_GET(self)))) return korb_raise_frozen(c, slots, KORB_REF_GET(self));
     slots[0] = sc.value;                                  /* root the singleton class across define_method */
     /* always public, even inside that singleton's own `class << x; private` body (CRuby) */
     const uint8_t sv = VAL2CLASS(slots[0])->cur_visibility;
@@ -1423,6 +1420,7 @@ static RESULT korb_m_obj_extend(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (UNLIKELY(!KORB_CLASS_P(mv) || !VAL2CLASS(mv)->is_module))
             return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)", korb_coerce_name(c, mv));
     }
+    if (UNLIKELY(korb_numeric_singleton_frozen_p(sv))) return korb_raise_frozen(c, slots, sv);   /* Rational / Complex are frozen */
     slots[1] = UNWRAP(korb_obj_singleton(c, slots + 2, sv));                      /* singleton (rooted) */
     const uint32_t extended = korb_intern_lit(c->vm, "extended", 8);
     const uint32_t extend_object = korb_intern_lit(c->vm, "extend_object", 13);
@@ -3058,7 +3056,7 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
         return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), cname, korb_const_err_len(c->vm, id, cname), !SYMBOL_P(KORB_SLICE_GET(a, 0)));
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton)) {   /* a frozen object's singleton: the class itself is the receiver */
         const korb_value att = korb_singleton_attached(c, KORB_REF_GET(self));
-        if (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(att))
+        if (korb_numeric_singleton_frozen_p(att) || (AROH_IS_GC_OBJECT(att) && (((const AroObjectHeader *)(uintptr_t)att)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(att)))
             return korb_raise_frozen_at(c, slots, KORB_REF_GET(self), 0);
     }
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* const_set on a frozen module → FrozenError */
@@ -3165,7 +3163,7 @@ static RESULT korb_m_class_remove_cvar(CTX *c, korb_value *slots, korb_ref self,
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     { RESULT r = korb_cvar_name_check(c, slots, id, KORB_REF_GET(self), KORB_SLICE_GET(a, 0)); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
-    { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
+    { RESULT fr = korb_check_cvar_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }
     const korb_value cls = KORB_REF_GET(self);
     if (UNLIKELY(!KORB_CLASS_P(cls))) return korb_raise(c, slots, KORB_E_TYPE, 0, "not a class/module");
     const korb_value cvars = VAL2CLASS(cls)->cvars;
@@ -3330,7 +3328,7 @@ korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, con
 {
     {
         slots[0] = cls;                               /* the frozen check may warn (Ruby) */
-        KORB_CHECK_FROZEN(c, slots + 1, slots[0]);    /* undef on a frozen class → FrozenError (even for a missing name) */
+        { RESULT fr = korb_check_def_frozen(c, slots + 1, slots[0]); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }    /* undef on a frozen class → FrozenError (even for a missing name; a singleton names its object) */
         cls = slots[0];
         KorbClass *const k = VAL2CLASS(cls);
         korb_value mdef = KORB_NIL;                         /* NameError only when the method exists nowhere (self/ancestors/global/Object/intrinsic) */
@@ -4896,6 +4894,7 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           CHECK(korb_ary_push_val(c, slots + 2, sc, slots[1]));
       } }
     const uint32_t n = VAL2ARY(KORB_REF_GET(mref))->len;
+    if (UNLIKELY(n == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
     /* every argument is type-checked BEFORE anything is imported (CRuby) */
     for (uint32_t i = 0; i < n; i++) {
         const korb_value m = korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i];
@@ -4917,7 +4916,7 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           const bool native = KORB_TRUTHY(korb_class_ivar_get(m, ID2SYM(korb_intern_lit(vm, "__korb_native", 13))));
           for (uint32_t j = 0; j < mk->method_cnt; j++) {
               const uint8_t k = mk->methods[j]->kind;
-              if (native || (k != KORB_METHOD_ISEQ && k != KORB_METHOD_ATTR_R && k != KORB_METHOD_ATTR_W)) {
+              if (native || k != KORB_METHOD_ISEQ || mk->methods[j]->orig_mid != mk->methods[j]->mid) {   /* attr_* and an alias are not Ruby code either (CRuby) */
                   char nm[224]; korb_class_desc_into(c, m, nm, sizeof nm);
                   return korb_raise(c, slots, KORB_E_ARGUMENT, 0,
                                     "Can't import method which is not defined with Ruby code: %s#%s",
