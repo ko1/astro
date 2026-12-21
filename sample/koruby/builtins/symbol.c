@@ -944,7 +944,7 @@ static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (d
 static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
 static korb_sword_t korb_proc_arity_of(CTX *c, const KorbProc *const p) {
     if (p->iseq == NULL) {
-        if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
+        if (p->self != KORB_NIL || p->meth != 0) {        /* Method#to_proc → the bound method's own arity (nil.method(:x) has a nil self) */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
             km = korb_dm_mproc_target(c, km);             /* a define_method(&meth) method reports the captured Method's */
@@ -1020,7 +1020,16 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value *slots, korb_ref 
  * never on the call/yield hot path).  A non-lambda proc reports a required
  * positional as :opt (CRuby semantics); keyreq/rest/block keep their kind. */
 static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km, bool lam);   /* fwd (below) */
+static RESULT korb_param_push(CTX *c, korb_value *slots, korb_ref res, const char *kind);   /* fwd (below) */
 static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx);   /* fwd (korb_runtime.c) */
+/* Proc#__builtin_params(kind) — mark the Proc as a builtin's (1: [[:rest]], 2: [[:req]]) and return it; for the prelude. */
+static RESULT korb_m_proc_builtin_params(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c, slots);
+    (void)c; (void)slots;
+    KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 1);
+    VAL2PROC(KORB_REF_GET(self))->builtin_params = (uint8_t)FIX2LONG(KORB_SLICE_GET(a, 0));
+    return RESULT_OK(KORB_REF_GET(self));
+}
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a) - (KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u), 0, 0);   /* lambda: only */
@@ -1030,6 +1039,7 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
     const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
     const struct korb_param_info *const pi = p->iseq ? (const struct korb_param_info *)p->iseq->u.node_entry.param_info : NULL;
     bool lam = p->is_lambda;
+    const uint8_t bparams = p->builtin_params;
     /* `lambda:` keyword overrides required-vs-optional treatment (nil = ignore). */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));
@@ -1039,6 +1049,12 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
     }
     const bool symproc = (p->iseq == NULL);
     const uint32_t mproc_mid = symproc ? p->sym_mid : 0;
+    const bool mproc = symproc && (p->self != KORB_NIL || p->meth != 0);   /* a Method#to_proc (the receiver may be nil) */
+    const struct korb_method *mproc_km = NULL;              /* looked up before the allocs: korb_method is not moved */
+    if (mproc) {
+        const korb_value dc0 = korb_dispatch_class(c, p->self);
+        mproc_km = KORB_CLASS_P(dc0) ? korb_class_find_method(dc0, mproc_mid, NULL) : NULL;
+    }
     static const char *const knames[] = { "req", "opt", "rest", "keyreq", "key", "keyrest", "block", "nokey", "noblock" };
     const uint32_t n = pi ? pi->n : 0;
     /* A Method#to_proc carries its receiver; that korb_value must be ROOTED, not held
@@ -1047,12 +1063,17 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
     slots[0] = symproc ? p->self : KORB_NIL;              /* non-nil ⇒ a Method#to_proc, not a Symbol#to_proc */
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n ? n : 1));
     korb_ref res = KORB_REF_AT(&slots[1]);
+    if (UNLIKELY(bparams != 0)) {                        /* a builtin's anonymous signature (Proc#__builtin_params) */
+        CHECK(korb_param_push(c, slots + 2, res, bparams == 1 ? "rest" : "req"));
+        return RESULT_OK(KORB_REF_GET(res));
+    }
     if (!pi) {                                            /* symbol proc → [[:req], [:rest]]; no params → [] */
-        if (symproc && slots[0] != KORB_NIL) {            /* Method#to_proc: report the bound method's own signature */
-            const korb_value dc = korb_dispatch_class(c, slots[0]);
-            const struct korb_method *const km =
-                KORB_CLASS_P(dc) ? korb_class_find_method(dc, mproc_mid, NULL) : NULL;
-            return korb_push_method_params(c, slots + 2, res, km, lam);
+        if (mproc) {                                      /* Method#to_proc: report the bound method's own signature */
+            if (mproc_km == NULL) {                       /* Class#new, send ...: variadic with no entry (as Method#parameters) */
+                CHECK(korb_param_push(c, slots + 2, res, "rest"));
+                return RESULT_OK(KORB_REF_GET(res));
+            }
+            return korb_push_method_params(c, slots + 2, res, mproc_km, lam);
         }
         if (symproc) {
             const char *const sp[] = { "req", "rest" };

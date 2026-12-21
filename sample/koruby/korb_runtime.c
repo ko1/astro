@@ -21394,6 +21394,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_UNBOUND_METHOD, "__trace_key", korb_m_tp_target_key, 0);
     korb_def_cmethod(c, KORB_C_PROC, "arity", korb_m_proc_arity, 0);
     korb_def_cmethod(c, KORB_C_PROC, "parameters", korb_m_proc_parameters, -1);
+    korb_def_cmethod(c, KORB_C_PROC, "__builtin_params", korb_m_proc_builtin_params, 1);
     korb_def_cmethod(c, KORB_C_PROC, "source_location", korb_m_proc_source_location, 0);
     korb_def_cmethod(c, KORB_C_PROC, "__source_range_info", korb_m_proc_source_range_info, 0);   /* prelude wraps: Proc#source_range */
     korb_def_cmethod(c, KORB_C_PROC, "==",  korb_m_proc_eq, 1);     /* #eql? is an alias of #== (same rfn) */

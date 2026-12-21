@@ -1162,9 +1162,14 @@ static RESULT korb_m_obj_is_a(CTX *c, korb_value *slots, korb_ref self, korb_sli
     KORB_CINL_OBJ_IS_A(KORB_CINL_FN)
     return korb_raise(c, slots, KORB_E_TYPE, 0, "class or module required");
 }
+/* cold: keeps respond_to?'s prologue small */
+static __attribute__((noinline, cold)) RESULT korb_respond_to_argc_error(CTX *c, korb_value *slots, korb_slice a) {
+    return korb_raise_argc(c, slots, (uint32_t)KORB_SLICE_LEN(a), 1, 2);
+}
 static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     struct korb_vm *const vm = c->vm;
     uint32_t mid;   /* Symbol/String, or #to_str-coercible */
+    if (UNLIKELY((uint32_t)KORB_SLICE_LEN(a) - 1u > 1u)) return korb_respond_to_argc_error(c, slots, a);   /* given 0 or 3+; before the GET */
     { RESULT nr = korb_arg_to_mid(c, slots, KORB_SLICE_GET(a, 0), &mid); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
     const korb_value incv = (KORB_SLICE_LEN(a) >= 2) ? KORB_SLICE_GET(a, 1) : KORB_FALSE;
     const bool include_priv = (incv != KORB_NIL && incv != KORB_FALSE);

@@ -1,5 +1,6 @@
 # Proc#curry — partial application.
 class Proc
+  private def __anon_rest(pr) = pr.__send__(:__builtin_params, 1)
   def self.__curry_arity(n)
     i = Integer.try_convert(n)
     raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" if i.nil?
@@ -90,12 +91,13 @@ class Proc
   # The result is a lambda iff the first-executed proc is (matches CRuby):
   # for >> that is self, for << that is the argument g.
   # A block given to the composition goes to whichever half runs FIRST (CRuby).
-  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; lambda? ? ->(*a, **kw, &b) { pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) }; end
-  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { f.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }; end
+  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; __anon_rest(lambda? ? ->(*a, **kw, &b) { pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| pub ? g.call(f.call(*a, **kw, &b)) : g.__send__(:call, f.call(*a, **kw, &b)) }); end
+  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); f = self; __anon_rest((g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { f.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| f.call(g.call(*a, **kw, &b)) }); end
 end
 # Ruby 4.1 #source_range: where the `def` (or the define_method block) was
 # written, or nil for a method with no Ruby source.
 class Method
+  private def __anon_rest(pr) = pr.__send__(:__builtin_params, 1)
   class << self; undef_method :new; end   # made only by #method (CRuby)
   def clone = super()   # no arguments, not even freeze: (CRuby)
   def box = nil   # the Ruby::Box the method belongs to: koruby has no boxes (CRuby without RUBY_BOX: nil); Method only, UnboundMethod has none
@@ -106,8 +108,8 @@ class Method
     Koruby::BacktraceNode.node_of_range(source_range)   # nil where CRuby keeps no source (-e, eval) or it changed
   end
 
-  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; ->(*a, **kw, &b) { pub ? g.call(m.call(*a, **kw, &b)) : g.__send__(:call, m.call(*a, **kw, &b)) }; end
-  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; (g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { m.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| m.call(g.call(*a, **kw, &b)) }; end
+  def >>(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; __anon_rest(->(*a, **kw, &b) { pub ? g.call(m.call(*a, **kw, &b)) : g.__send__(:call, m.call(*a, **kw, &b)) }); end
+  def <<(g); pub = g.respond_to?(:call); raise TypeError, "callable object is expected" unless pub || g.respond_to?(:call, true); m = self; __anon_rest((g.respond_to?(:lambda?) ? g.lambda? : true) ? ->(*a, **kw, &b) { m.call(g.call(*a, **kw, &b)) } : proc { |*a, **kw, &b| m.call(g.call(*a, **kw, &b)) }); end
   # Method#curry — curry the method's lambda form.  Uses the *method's* arity
   # (Method#to_proc wraps in a variadic forwarder, so its own arity is unreliable).
   def curry(*args)
