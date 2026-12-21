@@ -356,36 +356,13 @@ node_gvar_alias(CTX *c, NODE *n, korb_value *slots, korb_id newname, korb_id old
 
 // `$/ = v` and friends: CRuby warns (verbose mode) when a deprecated separator
 // global is set to a non-nil value.  The write itself is done by the caller.
-// $VERBOSE keeps only nil/true/false; $. coerces through #to_int (kind 1).
+// kind 0 / 1 / 2 ($VERBOSE / $. / $0) pass the value through; kind 3 reads $-W.
 NODE_DEF @noinline
 node_gvar_coerce(CTX *c, NODE *n, korb_value *slots, uint32_t kind, korb_value val@eval)
 {
-    (void)n;
-    if (kind == 0) return RESULT_OK(val == KORB_NIL ? KORB_NIL : (KORB_TRUTHY(val) ? KORB_TRUE : KORB_FALSE));
-    if (kind == 3) return RESULT_OK(LONG2FIX(val == KORB_NIL ? 0 : KORB_TRUTHY(val) ? 2 : 1));   /* reading $-W: the level $VERBOSE stands for */
-    if (kind == 2) {                                   /* $0 / $PROGRAM_NAME: String or #to_str */
-        slots[0] = val;
-        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-        if (!KORB_STRING_P(slots[0]) && KORB_OBJECT_P(slots[0]) && korb_responds_to(c, slots[0], to_str)) {
-            RESULT sr = korb_send(c, slots + 1, to_str, 0, 0);
-            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (KORB_STRING_P(sr.value)) slots[0] = sr.value;
-        }
-        if (KORB_STRING_P(slots[0])) {                 /* CRuby keeps a frozen copy */
-            if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL))   /* ruby_setproctitle: StringValueCStr */
-                return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string contains null byte");
-            korb_set_proctitle(c->vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len);
-            slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 1, &slots[0]));
-            ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_FROZEN;
-            return RESULT_OK(slots[0]);
-        }
-        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String",
-                          korb_coerce_name(c, slots[0]));
-    }
-    if (KORB_FLOAT_P(val)) return RESULT_OK(LONG2FIX((korb_sword_t)korb_float_val(val)));
-    slots[0] = val;
-    CHECK(korb_coerce_to_int_pub(c, slots + 1, &slots[0]));
-    return RESULT_OK(slots[0]);
+    (void)c; (void)n; (void)slots;
+    if (kind < 3) return RESULT_OK(val);               /* $VERBOSE / $. / $0: node_gvar_set's entry setter (korb_gvs_*) converts, and the assignment evaluates to the value as written */
+    return RESULT_OK(LONG2FIX(val == KORB_NIL ? 0 : KORB_TRUTHY(val) ? 2 : 1));   /* reading $-W: the level $VERBOSE stands for */
 }
 
 // `$> = v` / an alias of $stdout or $stderr: the write-method check names the variable as written (CRuby);
@@ -406,7 +383,8 @@ node_deprecated_gvar_warn(CTX *c, NODE *n, korb_value *slots, const char *name, 
 {
     (void)n;
     /* the setter checks the type first, naming the variable as written (an alias too) */
-    if (UNLIKELY(val != KORB_NIL && !KORB_STRING_P(val) && !(regexp_ok && KORB_REGEXP_P(val))))
+    if (UNLIKELY(val != KORB_NIL && !KORB_STRING_P(val) && !(regexp_ok && KORB_REGEXP_P(val)) &&
+                 !(regexp_ok && KORB_OBJECT_P(val) && korb_responds_to(c, val, korb_intern_lit(c->vm, "to_str", 6)))))   /* $; takes #to_str (rb_fs_check); node_gvar_set converts */
         return korb_raise(c, slots, KORB_E_TYPE, line, "value of %s must be String%s", name, regexp_ok ? " or Regexp" : "");
     /* Gated on Warning[:deprecated] and a non-nil $VERBOSE — false still warns
      * (mspec's `complain` matcher sets $VERBOSE=false and expects them). */
@@ -3262,7 +3240,8 @@ korb_gvs_prog(CTX *c, korb_value *slots, const char *gn, const char *shown, korb
         if (KORB_STRING_P(sr.value)) slots[0] = sr.value;
     }
     if (KORB_STRING_P(slots[0])) {                 /* CRuby keeps a frozen copy */
-        if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL))   /* ruby_setproctitle: StringValueCStr */
+        if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL) &&
+            korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(slots[0])))   /* ruby_setproctitle: StringValueCStr (a UTF-16 "a\0" has no NUL char) */
             return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string contains null byte");
         korb_set_proctitle(c->vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len);
         slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 1, &slots[0]));
@@ -3299,8 +3278,16 @@ static RESULT
 korb_gvs_fs(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $; ($-F is the same entry)
 {
     (void)gn;
-    if (val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String or Regexp", shown);
+    if (val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val)) {
+        slots[0] = val;                                   /* rb_fs_check: rb_check_string_type, so #to_str is used (park: the call allocates) */
+        const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+        if (KORB_OBJECT_P(slots[0]) && korb_responds_to(c, slots[0], to_str)) {
+            const RESULT sr = korb_send(c, slots + 1, to_str, 0, 0);
+            if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+            if (KORB_STRING_P(sr.value)) return RESULT_OK(sr.value);
+        }
+        return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "value of %s must be String or Regexp", shown);
+    }
     return RESULT_OK(val);
 }
 static RESULT

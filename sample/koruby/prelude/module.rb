@@ -287,7 +287,7 @@ class Module
   # rb_check_id: a Symbol or String (#to_str too), else TypeError
   private def __autoload_id(name)
     return name if name.is_a?(Symbol)
-    raise TypeError, "#{name.inspect} is not a symbol nor a string" unless name.is_a?(String) || name.respond_to?(:to_str)
+    raise TypeError, "#{name.inspect} is not a symbol nor a string" unless name.is_a?(String) || name.respond_to?(:to_str, true)
     str = name.is_a?(String) ? name : name.to_str
     raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(str)})" unless str.is_a?(String)
     str.to_sym

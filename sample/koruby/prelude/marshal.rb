@@ -649,7 +649,7 @@ module Marshal
     end
     from_io = false
     io = nil
-    str = data.is_a?(String) ? data : (data.respond_to?(:to_str) ? String.try_convert(data) : nil)   # rb_check_string_type (a #to_str answering nil is not a String) comes before the IO test
+    str = data.is_a?(String) ? data : (data.respond_to?(:to_str, true) ? String.try_convert(data) : nil)   # rb_check_string_type (a #to_str answering nil is not a String) comes before the IO test
     unless str || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
       raise TypeError, "instance of IO needed"
     end

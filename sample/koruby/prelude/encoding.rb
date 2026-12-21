@@ -278,7 +278,7 @@ class Encoding
   def self.__to_enc(v, what)
     return v if v.is_a?(Encoding)
     return find(v) if v.is_a?(String)
-    unless v.respond_to?(:to_str)
+    unless v.respond_to?(:to_str, true)
       raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String"
     end
     n = v.to_str
@@ -312,7 +312,7 @@ class Encoding
     # a TypeError, not a name.
     n = if name.is_a?(Encoding) then name.name
         elsif name.is_a?(String) then name
-        elsif name.respond_to?(:to_str)
+        elsif name.respond_to?(:to_str, true)
           String.try_convert(name) || begin
             r = name.to_str
             raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
@@ -1083,7 +1083,7 @@ UTF-8>UTF-32 1e
 
     def self.__strval(v)
       return v if v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
       r = v.to_str
       raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
       r
@@ -1808,7 +1808,7 @@ class String
     return v.name if v.is_a?(Encoding)
     n = v
     unless v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
       n = v.to_str
       raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(n)})" unless n.is_a?(String)
     end
@@ -2152,7 +2152,7 @@ class String
         end
     return nil if v.nil?
     return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
     s = v.to_str
     raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(s)})" unless s.is_a?(String)
     s

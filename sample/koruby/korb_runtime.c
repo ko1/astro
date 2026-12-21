@@ -25371,11 +25371,11 @@ static RESULT korb_bi_gets_impl(CTX *c, korb_value *slots, korb_slice args, cons
         slots[0] = argf;
         in = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "__kernel_io", 11), 0, 0));
     }
-    if (UNLIKELY(!KORB_OBJECT_P(in))) return RESULT_OK(KORB_NIL);
     const uint32_t n = KORB_SLICE_LEN(args);
     slots[0] = in;
     for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(args, i);
-    return korb_send(c, slots + 1 + n, korb_intern(c->vm, meth, mlen), 0, n);
+    /* CRuby rb_funcall's the public method: `$stdin = 1; gets` is NoMethodError (private Kernel#gets) */
+    return korb_send_vis(c, slots + 1 + n, korb_intern(c->vm, meth, mlen), 0, n, KORB_VIS_OUTSIDE);
 }
 static RESULT korb_bi_gets(CTX *c, korb_value *slots, korb_slice args)     { return korb_bi_gets_impl(c, slots, args, "gets", 4); }
 static RESULT korb_bi_readline(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_gets_impl(c, slots, args, "readline", 8); }
