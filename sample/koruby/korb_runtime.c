@@ -17839,7 +17839,7 @@ korb_raise_frozen_at(CTX *c, korb_value *slots, korb_value v, uint32_t line)
     }
     if (UNLIKELY(c->in_frozen_msg))                     /* re-entered from the object's own #inspect */
         return korb_frozen_with_recv(c, slots,
-                   korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s",
+                   korb_raise(c, slots + 1, KORB_E_FROZEN, line, "can't modify frozen %s:  ...",
                               korb_coerce_name(c, slots[0])));
     c->in_frozen_msg = true;
     char *const kbuf = korb_class_label(c, slots + 1, slots[0]);

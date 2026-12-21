@@ -3592,7 +3592,7 @@ static RESULT korb_m_mod_const_source_location(CTX *c, korb_value *slots, korb_r
         }
     }
     if (UNLIKELY(!korb_valid_const_name(vm, nm, nlen, nenc)))
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, korb_wrong_name_as_str(vm, !SYMBOL_P(name), nm, nlen));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), nm, nlen, (nlen == 0 ? !SYMBOL_P(name) : korb_wrong_name_as_str(vm, !SYMBOL_P(name), nm, nlen)));
     const uint32_t sym = SYMBOL_P(name) ? SYM2ID(name) : korb_intern_enc(vm, nm, nlen, nenc);
     const korb_value owner = scope;
     uint32_t idx = korb_const_index_owned(vm, sym, owner);
@@ -3755,7 +3755,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
     korb_value owner = (p != buf) ? KORB_NIL : KORB_REF_GET(self);           /* nil owner = top-level namespace */
     const bool leading_top = (p != buf);
     if (UNLIKELY(p >= end))
-        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf), korb_wrong_name_as_str(vm, !is_sym, buf, (uint32_t)strlen(buf)));
+        return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, (uint32_t)strlen(buf), !is_sym);
     korb_value result = KORB_NIL;
     bool first = true;
     while (p < end) {
@@ -3764,7 +3764,7 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
         else while (q < end && !(q[0] == ':' && q + 1 < end && q[1] == ':')) q++;
         const uint32_t clen = (uint32_t)(q - p);
         if (UNLIKELY((q < end && q + 2 >= end) || clen == 0 || p[0] == ':'))   /* `String::` / `A::::Y` / `Inner:::Foo`: the whole name */
-            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len, korb_wrong_name_as_str(vm, !is_sym, buf, len));   /* len: a NUL stays in the name */
+            return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), buf, len, !is_sym);   /* len: a NUL stays in the name */
         if (UNLIKELY(!korb_valid_const_name(vm, p, clen, nenc)))   /* CRuby names the bad segment: "Inner::foo" → "foo" */
             return korb_raise_wrong_const_name(c, slots, KORB_REF_GET(self), p, clen, korb_wrong_name_as_str(vm, !is_sym, p, clen));
         if (UNLIKELY(!first && !KORB_CLASS_P(owner)))      /* `Math::PI::Foo` */
