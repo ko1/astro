@@ -268,7 +268,8 @@ class Module
     unless path.is_a?(String) || path.respond_to?(:to_path) || path.respond_to?(:to_str)
       raise TypeError, "no implicit conversion of #{path.nil? || path == true || path == false ? path.inspect : path.class} into String"
     end
-    path = path.respond_to?(:to_path) ? path.to_path : (path.is_a?(String) ? path : Kernel.__string_value(path))
+    path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
+    path = Kernel.__string_value(path) unless path.is_a?(String)   # to_path's result is a StringValue too (#to_str ok, else TypeError)
     raise ArgumentError, "path name contains null byte" if path.include?("\0")
     raise ArgumentError, "empty feature name" if path.empty?
     # an already defined constant: nothing to do, even on a frozen module (rb_autoload_str)

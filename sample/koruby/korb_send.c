@@ -2408,7 +2408,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             if (!is_mod) {                                  /* fire superclass.inherited(new_class) before the body block */
                 CHECK(korb_register_subclass(c, slots + 4, slots[0], slots[1]));   /* record in super's subclass list */
                 const uint32_t inh = korb_intern_lit(vm, "inherited", 9);
-                if (korb_responds_to(c, slots[0], inh)) {
+                {                                           /* no responds_to guard: an undef'd inherited is a NoMethodError (CRuby) */
                     slots[2] = slots[0]; slots[3] = slots[1];
                     korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the hook's caller is the .new call site */
                     RESULT hr = korb_send_impl(c, slots + 4, inh, line, 1, NULL, NULL, NULL);

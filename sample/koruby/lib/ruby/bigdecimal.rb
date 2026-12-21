@@ -136,23 +136,29 @@ class BigDecimal < Numeric
       v
     end
 
+    # the string as written: ASCII is inspected, other bytes go in raw (CRuby)
+    def __quoted(str)
+      s = str.to_s
+      s.ascii_only? ? s.inspect : "\"#{s.b}\"".b
+    end
+
     def __parse(str, strict)
-      raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}" if strict && /[.eEdD][^_]*\d_\s*\z/.match?(str.to_s)   # "1_" is fine, "1.5_" / "1e5_" are not (CRuby)
+      raise ArgumentError, "invalid value for BigDecimal(): #{BigDecimal.__quoted(str)}" if strict && /[.eEdD][^_]*\d_\s*\z/.match?(str.to_s)   # "1_" is fine, "1.5_" / "1e5_" are not (CRuby)
       s = str.to_s.strip.gsub(/(?<=\d)_(?=\d|\z)/, '')    # 12_345.67 like Float(); a trailing _ after a digit is dropped too (CRuby)
       s = s.delete_prefix("#") if /\A#[+-]?\.?\d/.match?(s)   # CRuby ignores a leading # before a number
-      m = /\A([+-]?)(Infinity|inf)\z/i.match(s) and
+      m = /\A([+-]?)Infinity\z/.match(s) and
         return __new(m[1] == '-' ? -1 : 1, 0, 0, :inf)
-      if /\ANaN\z/i.match?(s)
+      if /\ANaN\z/.match?(s)
         raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if (@@exceptions & EXCEPTION_NaN) != 0   # a NaN literal
         return __new(1, 0, 0, :nan)
       end
       m = /\A([+-]?)(\d*)(?:\.(\d*))?(?:[eEdD]([+-]?\d+))?/.match(s)
       unless m && (!m[2].empty? || (m[3] && !m[3].empty?))
-        raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}" if strict
+        raise ArgumentError, "invalid value for BigDecimal(): #{BigDecimal.__quoted(str)}" if strict
         return __new(s.start_with?("-") ? -1 : 1, 0, 0)   # the sign survives as -0.0 (CRuby)
       end
       if strict && m.end(0) != s.length
-        raise ArgumentError, "invalid value for BigDecimal(): #{str.inspect}"
+        raise ArgumentError, "invalid value for BigDecimal(): #{BigDecimal.__quoted(str)}"
       end
       int, frac = m[2].to_s, m[3].to_s
       exp = (m[4] || "0").to_i + int.length
@@ -219,7 +225,6 @@ class BigDecimal < Numeric
   end
   def scale = finite? ? [__ndigits - @exp, 0].max : 0
   def precision_scale = [precision, scale]
-  def precs = [precision, precision]
   def n_significant_digits = zero? ? 0 : __ndigits
   def __ndigits = @digits.zero? ? 0 : @digits.to_s.length
   protected :__ndigits
@@ -231,7 +236,10 @@ class BigDecimal < Numeric
   def inspect = __to_s(nil)
 
   private def __to_s(fmt)
-    return (@sign < 0 ? "-Infinity" : "Infinity").force_encoding(Encoding::US_ASCII) if @special == :inf
+    if @special == :inf
+      f = fmt.to_s
+      return ((@sign < 0 ? "-" : f.include?("+") ? "+" : f.include?(" ") ? " " : "") + "Infinity").force_encoding(Encoding::US_ASCII)
+    end
     return "NaN".dup.force_encoding(Encoding::US_ASCII) if nan?
     fmt = fmt.to_s
     group = fmt[/\d+/].to_i                              # "5" / "5F" → a space every 5 digits
@@ -327,10 +335,7 @@ class BigDecimal < Numeric
   private def __coerce_prec
     return 32 unless finite? && !zero?
     n = __ndigits; e = @exp
-    ip = e > 0 ? (e + 8) / 9 : 0
-    fd = n - e
-    fp = fd > 0 ? (fd + 8) / 9 - (e < 0 ? -e / 9 : 0) : 0
-    [(ip + fp) * 9, 32].max
+    [((e - 1).div(9) - (e - n).div(9) + 1) * 9, 32].max   # the 9-digit words the digits span (a->Prec)
   end
 
   private def __from_scaled(iv, e)
@@ -386,7 +391,9 @@ class BigDecimal < Numeric
   def div(other, *rest)
     o = __coerce_operand(other) or return __coerce_fallback(other, :div)
     if rest.empty?                                    # no precision → integer quotient
+      raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if nan? || o.nan?
       raise ZeroDivisionError, "divided by 0" if o.zero?
+      return (zero? || !o.finite? && @sign == o.__sign ? 0 : -1) if finite? && !o.finite?   # finite / ±Infinity floors to 0 or -1
       return __unlimited { self / o }.floor            # the global limit must not truncate it
     end
     prec = rest[0]
@@ -451,8 +458,10 @@ class BigDecimal < Numeric
 
   def %(other)
     o = __coerce_operand(other) or return __coerce_fallback(other, :%)
+    return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan?
     raise ZeroDivisionError, "divided by 0" if o.zero?
-    return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan? || !finite?
+    return BigDecimal.__new(1, 0, 0, :nan) if !finite?
+    return BigDecimal.__new(@sign, 0, 0) if zero?     # -0 % x is -0
     unless o.finite?                                     # bigdecimal 4: as divmod's remainder
       return zero? || @sign == o.__sign ? self : o
     end
@@ -467,8 +476,11 @@ class BigDecimal < Numeric
     o = __coerce_operand(other) or return __coerce_fallback(other, :divmod)
     raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" if nan? || o.nan?
     raise ZeroDivisionError, "divided by 0" if o.finite? && o.zero?
-    raise FloatDomainError, "Computation results in 'Infinity'" if @special == :inf
-    return [0, BigDecimal.__new(1, 0, 0)] if zero?
+    if @special == :inf
+      raise FloatDomainError, "Computation results in 'NaN' (Not a Number)" unless o.finite?
+      raise FloatDomainError, "Computation results in '#{@sign * o.__sign < 0 ? '-' : ''}Infinity'"
+    end
+    return [0, BigDecimal.__new(@sign, 0, 0)] if zero?
     return (@sign == o.__sign ? [0, self] : [-1, o]) unless o.finite?
     # CRuby divides first and floors the (rounded) quotient, so the pair stays
     # consistent with `self / other` even where that division loses digits.
@@ -477,8 +489,10 @@ class BigDecimal < Numeric
   end
   def remainder(other)
     o = __coerce_operand(other) or return __coerce_fallback(other, :remainder)
+    return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan?
     raise ZeroDivisionError, "divided by 0" if o.finite? && o.zero?
-    return BigDecimal.__new(1, 0, 0, :nan) if nan? || o.nan? || !finite?
+    return BigDecimal.__new(1, 0, 0, :nan) if !finite?
+    return self if zero?
     return self unless o.finite?                         # |self| < Infinity: all of it remains
     a, b, e = __aligned(o)
     q = a.abs / b.abs
@@ -489,6 +503,13 @@ class BigDecimal < Numeric
   def **(n)
     return BigDecimal.__new(1, 0, 0, :nan) if nan?
     raise TypeError, "wrong argument type NilClass" if n.nil?
+    if !finite? && !n.is_a?(Integer) && !n.is_a?(BigDecimal)   # Infinity ** fraction (power would call back here)
+      return BigDecimal("1") if n.zero?
+      return self ** n.to_i if n == n.to_i
+      return BigDecimal("0") if n < 0
+      raise Math::DomainError, "Computation results in complex number" if @sign < 0
+      return self
+    end
     return power(n, 0) if n.is_a?(Rational)
     unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(BigDecimal)
       a, b = n.coerce(self)                              # String / Symbol / Complex: the operand decides (CRuby)
@@ -513,11 +534,16 @@ class BigDecimal < Numeric
       return power(n, 0)                                 # a fractional exponent: exp(n·log(self)) at the default precision
     end
     return BigDecimal("1") if n.zero?
+    if zero?                                                # (-0) ** n is +0 for n > 0; for n < 0 -Infinity only for an odd n (CRuby)
+      return BigDecimal("0") if n > 0
+      return BigDecimal.__new(@sign < 0 && n.odd? ? -1 : 1, 0, 0, :inf)
+    end
     if n.negative?
       # CRuby keeps at least ndigits + DOUBLE_FIG digits; a plain #/ would cut
       # the reciprocal down to the default working precision.
-      prec = [__ndigits, DEFAULT_PREC].max + 2 * BigDecimal.double_fig
-      return BigDecimal("1").div(self ** (-n), prec)
+      pw = self ** (-n)
+      prec = [pw.__ndigits + BigDecimal.double_fig, 32].max
+      return BigDecimal("1").div(pw, prec)
     end
     r = BigDecimal("1")
     base = self
@@ -536,8 +562,9 @@ class BigDecimal < Numeric
     raise ArgumentError, "Negative precision for power" if prec.is_a?(Integer) && prec < 0
     prec = __prec_arg(prec)
     return self ** n if nan? || !finite? || (n.is_a?(BigDecimal) && !n.finite?)
-    digits = prec.zero? ? (n.is_a?(Rational) ? 48 : 32) : prec   # CRuby keeps 48 digits for a Rational exponent
-    nb = n.is_a?(BigDecimal) ? n : n.is_a?(Rational) ? BigDecimal(n, digits + 8) : BigDecimal(n.to_s)
+    nb = n.is_a?(BigDecimal) ? n : n.is_a?(Rational) ? BigDecimal(n, prec.zero? ? [__ndigits, 32].max : prec + 8) : BigDecimal(n.to_s)
+    # CRuby: the larger of the base's and the exponent's digits, + 16, at least 32
+    digits = prec.zero? ? [__ndigits + BigDecimal.double_fig, nb.__ndigits + BigDecimal.double_fig, 32].max : prec
     if nb == nb.to_i
       r = self ** nb.to_i
       return prec.zero? ? r : r.__round_sig(prec)
@@ -552,7 +579,7 @@ class BigDecimal < Numeric
     raise FloatDomainError, "sqrt of 'NaN'(Not a Number)" if nan?
     raise FloatDomainError, "sqrt of negative value" if negative?
     return BigDecimal.__new(1, 0, 0, :inf) if @special == :inf
-    return BigDecimal.__new(1, 0, 0) if zero?
+    return BigDecimal.__new(@sign, 0, 0) if zero?
     n = [prec.to_i, DEFAULT_PREC].max + 4
     # integer sqrt of digits scaled so the answer has >= n significant digits
     shift = 2 * n
@@ -649,7 +676,11 @@ class BigDecimal < Numeric
   protected :__rescale
 
   def fix = finite? ? BigDecimal(truncate(0).to_s) : self
-  def frac = finite? ? self - fix : self
+  def frac
+    return self unless finite?
+    r = self - fix
+    r.zero? ? BigDecimal.__new(@sign, 0, 0) : r      # CRuby keeps the sign of a zero fraction
+  end
 
   def add(other, prec)
     prec = __prec_arg(prec)
@@ -761,10 +792,10 @@ class BigDecimal < Numeric
 
   # CRuby writes how many base-10**9 words the digits span, times 9 ("9:0.9e0", "18:0.125e2")
   def _dump(_limit = nil)
-    return "9:#{to_s}" if zero? || nan? || infinite?
+    return "9:#{to_s}".b if zero? || nan? || infinite?    # binary: no encoding ivar in the Marshal bytes (CRuby)
     _, ds, _, e = split
     n = ds.sub(/0+\z/, "").size
-    "#{((e - 1).div(9) - (e - n).div(9) + 1) * 9}:#{to_s}"
+    "#{((e - 1).div(9) - (e - n).div(9) + 1) * 9}:#{to_s}".b
   end
   def split
     return [0, "NaN", 10, 0] if nan?
@@ -892,6 +923,12 @@ module BigMath
     return BigDecimal("Infinity") if x > BigDecimal("1e19")
     return BigDecimal("0") if x < BigDecimal("-1e19")
     n = prec + 10
+    m = 0                                            # a large |x|: exp(x / 2**m) squared m times (the series alone runs out of terms / digits)
+    if x.abs >= 10
+      m = x.exponent + 4
+      n += (m * 0.31).ceil + 5
+      x = x * (BigDecimal(5)**m) * BigDecimal("1e-#{m}")   # exactly x / 2**m
+    end
     term = BigDecimal("1")
     sum = BigDecimal("1")
     (1..(n * 4)).each do |k|
@@ -900,6 +937,7 @@ module BigMath
       sum = sum + term
       break if term.abs < BigDecimal("1e-#{n}")
     end
+    m.times { sum = (sum * sum).__round_sig(n) }
     sum.__round_sig(prec)
   end
 

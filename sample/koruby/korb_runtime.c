@@ -1711,6 +1711,11 @@ static RESULT korb_m_cpx_pow(CTX *c, korb_value *slots, korb_ref self, korb_slic
     /* CRuby rb_complex_pow's canonicalization: n/1 → n, (x+0i) → x */
     if (KORB_RATIONAL_P(ev) && VAL2RAT(ev)->den == LONG2FIX(1)) ev = VAL2RAT(ev)->num;
     if (KORB_COMPLEX_P(ev) && VAL2CPX(ev)->im == LONG2FIX(0)) ev = VAL2CPX(ev)->re;
+    if (KORB_COMPLEX_P(ev)) {                              /* a Complex zero (0.0+0.0i): (1+0i), as for an exact 0 */
+        double zr, zi; const KorbComplex *const w = VAL2CPX(ev);
+        if (korb_num_to_d(w->re, &zr) && korb_num_to_d(w->im, &zi) && zr == 0.0 && zi == 0.0)
+            return korb_cpx_new(c, slots, LONG2FIX(1), LONG2FIX(0));
+    }
     if (ev == LONG2FIX(1)) return korb_cpx_new(c, slots, SELF_CPX->re, SELF_CPX->im);
     if ((FIXNUM_P(ev) && ev != LONG2FIX(0)) || KORB_BIGNUM_P(ev)) {   /* on an axis / a diagonal: CRuby's exact special angle (prelude) */
         double dr, di;
@@ -11870,7 +11875,7 @@ korb_class_body(CTX *c, korb_value *slots, uint32_t name_sym, NODE *body_entry, 
         if (!is_module && slots[0] != KORB_NIL) {    /* fire superclass.inherited(cls) for a new subclass */
             CHECK(korb_register_subclass(c, slots + 2, slots[0], slots[1]));   /* record in super's subclass list */
             const uint32_t inh = korb_intern_lit(c->vm, "inherited", 9);
-            if (korb_responds_to(c, slots[0], inh)) {
+            {                                        /* no responds_to guard: an undef'd inherited is a NoMethodError (CRuby) */
                 slots[2] = slots[0]; slots[3] = slots[1];   /* recv = super, arg0 = new class */
                 korb_flink_stage_at(c, caller_base, caller_line);
                 RESULT hr = korb_send_impl(c, slots + 4, inh, 0, 1, NULL, NULL, NULL);
