@@ -2337,7 +2337,7 @@ node_attr(CTX *c, NODE *n, korb_value *slots, int32_t self_off, void *descs, uin
 {
     korb_value cls = slots[self_off];
     if (UNLIKELY(!KORB_CLASS_P(cls)))
-        return korb_raise(c, slots, KORB_E_RUNTIME, 0, "attr accessor called outside a class body");
+        return korb_raise_op_nomethod(c, slots + 1, line, korb_sym_name(c->vm, attr_mid), cls, KORB_UNDEF);   /* attr_* is a Module method: NoMethodError on any other self */
     { RESULT fr = korb_check_def_frozen(c, slots, cls); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* attr_* in a frozen class → FrozenError */
     cls = slots[self_off];                               /* the check is a may-GC call */
     const struct korb_attr_desc *d = (const struct korb_attr_desc *)descs;

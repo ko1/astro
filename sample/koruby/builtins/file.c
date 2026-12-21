@@ -147,6 +147,8 @@ static RESULT korb_path_coerce(CTX *c, korb_value *slots, korb_slice a, uint32_t
         const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         v = r.value;
+        if (UNLIKELY(i == 0 && !KORB_STRING_P(v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern(c->vm, "to_str", 6))))
+            continue;                              /* to_path gave a #to_str object: StringValue converts it on the next round */
         if (UNLIKELY(!KORB_STRING_P(v)))           /* the wrong type: #to_str names itself, #to_path's result goes through StringValue (CRuby) */
             return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)",
                                        tname, tname, conv[i].name, korb_coerce_name(c, v))
@@ -511,6 +513,8 @@ static RESULT korb_file_join_str(CTX *c, korb_value *slots, korb_value pv, char 
             const RESULT r = korb_send(c, slots + 1, mid, 0, 0);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             pv = r.value;
+            if (UNLIKELY(k == 0 && AROH_IS_GC_OBJECT(pv) && !KORB_STRING_P(pv) && korb_responds_to_coerce_p(c, slots, &pv, korb_intern(c->vm, "to_str", 6))))
+                continue;                          /* to_path gave a #to_str object: converted on the next round */
             if (UNLIKELY(!KORB_STRING_P(pv) && (pv != KORB_NIL || k == 1)))   /* as korb_file_path_arg; #to_str answering nil is a "gives nil" TypeError too */
                 return k == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tname, tname, conv[k], korb_coerce_name(c, pv))
                               : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, pv));
@@ -2428,6 +2432,8 @@ static RESULT korb_file_path_arg(CTX *c, korb_value *slots, korb_value *v) {
         const RESULT pr = korb_send(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
         *v = pr.value;
+        if (UNLIKELY(i == 0 && KORB_OBJECT_P(*v) && !KORB_STRING_P(*v) && korb_responds_to_coerce_p(c, slots, v, korb_intern(c->vm, "to_str", 6))))
+            continue;                                        /* to_path gave a #to_str object: StringValue converts it on the next round */
         if (UNLIKELY(!KORB_STRING_P(*v) && (*v != KORB_NIL || i == 1)))   /* the wrong type (nil from #to_str too): #to_str names itself, #to_path's result goes through StringValue (CRuby) */
             return i == 1 ? korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", cls, cls, conv[i], korb_coerce_name(c, *v))
                           : korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, *v));
