@@ -269,6 +269,24 @@ static RESULT korb_m_env_class(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(korb_builtin_class_obj(c->vm, KORB_C_OBJECT));
 }
 
+/* ARGV is tagged default_external and converted to default_internal; $0 gets the locale (CRuby);
+ * which is known only once the prelude and -E have run, so main re-tags them here. */
+void korb_argv_recode(CTX *c) {
+    korb_value *slots = c->slots;
+    const uint32_t loc = c->vm->enc_locale;
+    for (uint32_t i = 0; ; i++) {
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "ARGV", 4));
+        if (!KORB_ARRAY_P(slots[0]) || i >= VAL2ARY(slots[0])->len) break;
+        slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        if (!KORB_STRING_P(slots[1])) continue;
+        if (UNLIKELY(korb_ext_str_conv(c, slots + 1, c->vm->enc_external).state != KORB_NORMAL)) return;
+        slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "ARGV", 4));
+        korb_ary_store_at(c, slots[0], i, slots[1]);
+    }
+    const korb_value z = korb_const_get(c->vm, korb_intern_lit(c->vm, "$0", 2));
+    if (KORB_STRING_P(z)) KORB_STR_ENC_SET(z, loc == KORB_ENC_USASCII && !korb_str_ascii_only_p(c->vm, z) ? KORB_ENC_BINARY : loc);
+}
+
 /* Define the top-level ARGV array (the script's command-line arguments) and $0.
  * Called from main once the args are known. */
 void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {

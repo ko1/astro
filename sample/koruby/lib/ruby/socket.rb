@@ -1104,8 +1104,8 @@ class Socket < BasicSocket
   def self.getaddrinfo(host, service, family = nil, socktype = nil, protocol = nil,
                        flags = nil, reverse_lookup = nil, timeout: nil)
     host = host.is_a?(Symbol) ? host.to_s : BasicSocket.__str_arg(host) unless host.nil?
-    rows = __sock_getaddrinfo(host, service, family && __family(family),
-                              socktype && __socktype(socktype), flags ? flags.to_int : 0, protocol || 0)
+    rows = __sock_getaddrinfo(host, service, family && __family_strict(family),
+                              socktype && __socktype_strict(socktype), flags ? flags.to_int : 0, protocol || 0)
     # reverse_lookup asks for the PTR name in the host slot instead of the
     # numeric address.  nil (the default) defers to the global setting.
     want = case reverse_lookup
@@ -1127,9 +1127,7 @@ class Socket < BasicSocket
   end
 
   # [hostname, aliases, address_family, packed_address]
-  def self.gethostbyaddr(addr, family = nil)
-    __sock_hostbyaddr(addr, family && __family(family))
-  end
+  # Socket.gethostbyaddr / gethostbyname are gone in CRuby master (NoMethodError).
 
   # The port a named service listens on.
   def self.getservbyname(service, proto = "tcp")
@@ -1370,7 +1368,7 @@ class Socket < BasicSocket
 
   def self.unpack_sockaddr_in(sa)
     a = __unpack(sa)
-    raise ArgumentError, "not an AF_INET/AF_INET6 sockaddr" if a[0] == "AF_UNIX"
+    raise ArgumentError, "not an AF_INET/AF_INET6 sockaddr" unless a[0] == "AF_INET" || a[0] == "AF_INET6"
     [a[1], a[3]]
   end
 
@@ -1521,7 +1519,11 @@ class Addrinfo
       return __init_packed(BasicSocket.__str_arg(sockaddr), pf, st, protocol)
     end
 
-    af = Socket.__family_strict(sockaddr[0])
+    af = begin
+      Socket.__family_strict(sockaddr[0])
+    rescue SocketError
+      raise SocketError, "unknown address family: #{sockaddr[0]}"   # Addrinfo.new's wording (not "socket domain")
+    end
     if af == Socket::AF_UNIX
       return __init_packed(Socket.sockaddr_un(sockaddr[1]), Socket::PF_UNIX, Socket::SOCK_STREAM, 0)
     end
@@ -1882,7 +1884,7 @@ class Addrinfo
       return ai
     end
     if unix?
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+      raise ArgumentError, "UNIX socket needs single path argument but #{args.size} arguments given" unless args.size == 1
       return Addrinfo.unix(args[0].to_s, @socktype == 0 ? Socket::SOCK_STREAM : @socktype)
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2)" unless args.size == 2
