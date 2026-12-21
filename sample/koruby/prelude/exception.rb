@@ -4,7 +4,12 @@ module Kernel
   def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : __cls(v)
   # a BasicObject argument has no #class / #respond_to? / #inspect: C checks (rb_check_funcall, rb_obj_class) never call them, so prelude code goes through these (w78a)
   def self.__cls(v) = (@__um_class ||= Kernel.instance_method(:class)).bind_call(v)
-  def self.__resp(v, m, priv = false) = (@__um_resp ||= Kernel.instance_method(:respond_to?)).bind_call(v, m, priv)
+  # rb_obj_respond_to: a user's #respond_to? is called (arity 1 gets no priv flag); a BasicObject has none, so Kernel's answers
+  def self.__resp(v, m, priv = false)
+    rt = (@__um_resp ||= Kernel.instance_method(:respond_to?))
+    return rt.bind_call(v, m, priv) unless rt.bind_call(v, :respond_to?, true)
+    v.__send__(:respond_to?, *(v.method(:respond_to?).arity == 1 ? [m] : [m, priv]))
+  end
   # StringValue: #to_str once; none is "no implicit conversion", a non-String answer (nil too) "can't convert X into String (X#to_str gives Y)"
   def self.__string_value(v)
     return v if String === v

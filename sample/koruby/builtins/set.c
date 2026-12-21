@@ -1318,11 +1318,12 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
 static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     const korb_value rv = KORB_REF_GET(self), ov = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(!KORB_RANGE_P(rv) || !KORB_RANGE_P(ov))) return korb_m_obj_initialize_copy(c, slots, self, a);
+    if (UNLIKELY(!KORB_RANGE_P(rv))) return korb_m_obj_initialize_copy(c, slots, self, a);
     /* dup / clone leave the copy uninitialized and this fills it (range_initialize_copy): a second call is NameError, and a
      * subclass's initialize_copy that skips super keeps an empty Range */
     if (UNLIKELY(!(((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_RANGE_UNINIT)))
         return korb_raise(c, slots, KORB_E_NAME, 0, "'initialize' called twice");
+    if (UNLIKELY(!KORB_RANGE_P(ov))) return korb_m_obj_initialize_copy(c, slots, self, a);   /* TypeError */
     CHECK(korb_m_obj_initialize_copy(c, slots, self, a));   /* the same-class check; no allocation after it */
     KorbRange *const r = VAL2RANGE(KORB_REF_GET(self));
     const KorbRange *const o = VAL2RANGE(KORB_SLICE_GET(a, 0));
