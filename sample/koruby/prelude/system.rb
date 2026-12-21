@@ -2554,23 +2554,25 @@ class Object
             raise TypeError, "#{name.inspect} is not a symbol nor a string" unless n.is_a?(String)
             n.to_sym
           end
-    m = begin
-          method(sym)
-        rescue NameError
-          nil
-        end
     # nil/true/false answer #singleton_class with NilClass/TrueClass/FalseClass,
-    # which are ordinary classes -- so they never own a singleton method, however
-    # `def nil.foo` looks.  Without this the ancestor walk below accepts them.
-    if m && sc && sc.singleton_class?
+    # which are ordinary classes -- so they never own a singleton method.  The own part
+    # is checked on the tables first: #method would call respond_to_missing? / method_missing.
+    if sc && sc.singleton_class?
       # The singleton class *and* the modules included/prepended into it count; the
       # inherited part of the chain does not -- including a module prepended to a
       # superclass's singleton, which comes before that class in the ancestors.
       sup = sc.superclass
       own = sup ? sc.ancestors - sup.ancestors : sc.ancestors
-      return m if own.any? { |mod| mod.equal?(m.owner) && (mod.method_defined?(sym, false) || mod.private_method_defined?(sym, false)) }   # not a method_missing-made Method
+      if own.any? { |mod| mod.method_defined?(sym, false) || mod.private_method_defined?(sym, false) }
+        m = begin
+              method(sym)
+            rescue NameError
+              nil
+            end
+        return m if m && own.any? { |mod| mod.equal?(m.owner) && (mod.method_defined?(sym, false) || mod.private_method_defined?(sym, false)) }   # not a method_missing-made Method
+      end
     end
-    raise NameError.new("undefined singleton method '#{name}' for '#{inspect}'", sym, receiver: self)
+    raise NameError.new("undefined singleton method '#{sym}' for '#{inspect}'", sym, receiver: self)
   end
 end
 

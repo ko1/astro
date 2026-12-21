@@ -3372,7 +3372,8 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
                     const struct korb_method *const rm = korb_refined_find(c, dcls, rmid, &mdef);   /* a refined private one too */
                     if (rm != NULL && rm->kind != KORB_METHOD_UNDEF) me = rm;
                 }
-                if (me != NULL && me->visibility != 0) {   /* a violation: a user #method_missing takes it, block too (CRuby) */
+                if (me != NULL && me->visibility != 0 &&
+                    !(me->kind == KORB_METHOD_CFUNC && me->rfn == korb_m_obj_method_missing)) {   /* a violation: a user #method_missing takes it, block too (CRuby); the default one, called by hand, is its own ArgumentError */
                     slots[-(korb_sword_t)argc] = self;     /* recv → arg0 slot, as the plain call below stages it */
                     bool mmh = false;
                     const RESULT vr = korb_check_call_vis_blk(c, slots, me, rmid, line, self, KORB_VIS_OUTSIDE, mdef, argc - 1, &mmh, 0,
@@ -3394,7 +3395,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
             korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the re-stage below shifts the cell out of reach */
             return korb_send_impl_vis(c, slots, rmid, line, argc - 1, block, def_env, captured_self,
-                                      sym_name ? self : KORB_UNDEF);   /* a Symbol name: a call on self, a miss is a private call (CRuby) */
+                                      sym_name || KORB_STRING_P(name) ? self : KORB_UNDEF);   /* a Symbol / String name: a call on self, a miss is a private call (CRuby); a #to_str one is not */
         }
     }
 

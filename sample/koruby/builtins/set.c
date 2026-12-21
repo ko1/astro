@@ -1196,7 +1196,7 @@ static RESULT korb_m_obj_respond_to(CTX *c, korb_value *slots, korb_ref self, ko
     if (rtm_m != NULL && rtm_m != vm->rtm_default) {   /* the default answers false: no dispatch (liquid: 750k per run) */
         slots[0] = KORB_REF_GET(self);
         slots[1] = ID2SYM(mid);
-        slots[2] = (KORB_SLICE_LEN(a) >= 2) ? KORB_SLICE_GET(a, 1) : KORB_FALSE;
+        slots[2] = (!KORB_STRING_P(KORB_SLICE_GET(a, 0)) || KORB_SLICE_LEN(a) < 2) ? (include_priv ? KORB_TRUE : KORB_FALSE) : KORB_SLICE_GET(a, 1);   /* a Symbol name: a bool (CRuby); a String name keeps the argument as given (CRuby does so for a name never interned, which koruby cannot tell apart) */
         const RESULT r = korb_send_impl(c, slots + 3, rtm, 0, 2, NULL, NULL, NULL);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_TRUE : KORB_FALSE);   /* #respond_to? answers a boolean (never cached) */

@@ -6041,6 +6041,22 @@ static RESULT korb_m_struct_aset(CTX *c, korb_value *slots, korb_ref self, korb_
     CHECK(korb_ivar_set(c, slots + 1, self, korb_member_ivar_sym(c->vm, korb_ary_ptr(mem)[idx]), slots[0]));
     return RESULT_OK(slots[0]);
 }
+static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
+/* rb_struct_init_copy: Kernel's checks, then the members.  A dup / clone has them already (a write only where they differ). */
+static RESULT korb_m_struct_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const RESULT r = korb_m_obj_initialize_copy(c, slots, self, a);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    slots[0] = KORB_SLICE_GET(a, 0);                    /* orig (rooted) */
+    if (KORB_REF_GET(self) == slots[0]) return r;
+    slots[1] = STRUCT_MEMBERS(self);
+    const uint32_t n = VAL2ARY(slots[1])->len;
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value ivs = korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(slots[1]))[i]);
+        slots[2] = korb_ivar_get(c, slots[0], ivs);
+        if (korb_ivar_get(c, KORB_REF_GET(self), ivs) != slots[2]) CHECK(korb_ivar_set(c, slots + 3, self, ivs, slots[2]));
+    }
+    return RESULT_OK(KORB_REF_GET(self));
+}
 static RESULT korb_enum_new(CTX *c, korb_value *slots, korb_value vals, korb_value desc);                /* fwd (enumerator.c) */
 static RESULT korb_enum_gen_new(CTX *c, korb_value *slots, korb_value proc, korb_value size);            /* fwd (enumerator.c) */
 static RESULT korb_lazy_gen_new(CTX *c, korb_value *slots, korb_value proc, bool src_inf);          /* fwd (enumerator.c) */
@@ -6102,8 +6118,20 @@ static RESULT korb_m_ary_find_all(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_struct_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 0);
     if (block == NULL) REQUIRE_BLOCK("Struct#select");
-    slots[0] = UNWRAP(korb_m_struct_to_a(c, slots, self, a));
-    return korb_m_ary_select(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    slots[0] = STRUCT_MEMBERS(self);                          /* members (rooted); each value is read as the loop reaches it (CRuby is live) */
+    const uint32_t n = VAL2ARY(slots[0])->len;
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, 0));
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value msym = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        slots[2] = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym));
+        const RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (KORB_TRUTHY(r.value)) {                           /* the value is read again after the yield (CRuby) */
+            slots[2] = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym));
+            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
+        }
+    }
+    return RESULT_OK(slots[1]);
 }
 /* Pairs currently being compared, on the C stack — CRuby's paired recursion
  * guard: meeting the same (a, b) again means the cycle matched so far. */
@@ -6312,6 +6340,8 @@ static void korb_def_struct_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "members", korb_m_struct_members, 0);
     korb_class_def_cfn(c, *pk, "[]", korb_m_struct_aref, 1);
     korb_class_def_cfn(c, *pk, "[]=", korb_m_struct_aset, 2);
+    korb_class_def_cfn(c, *pk, "initialize_copy", korb_m_struct_initialize_copy, 1);
+    { struct korb_method *const mi = korb_class_find_method(*pk, korb_intern_lit(c->vm, "initialize_copy", 15), NULL); if (mi) mi->visibility = 1; }
     korb_class_def_cfn(c, *pk, "==", korb_m_struct_eq, 1);
     korb_class_def_cfn(c, *pk, "inspect", korb_m_struct_inspect, 0);
     korb_class_def_cfn(c, *pk, "instance_variables", korb_m_struct_ivars, 0);
