@@ -6102,8 +6102,20 @@ static RESULT korb_m_ary_find_all(CTX *c, korb_value *slots, korb_ref self, korb
 static RESULT korb_m_struct_select(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 0);
     if (block == NULL) REQUIRE_BLOCK("Struct#select");
-    slots[0] = UNWRAP(korb_m_struct_to_a(c, slots, self, a));
-    return korb_m_ary_select(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    slots[0] = STRUCT_MEMBERS(self);                          /* members (rooted); each value is read as the loop reaches it (CRuby is live) */
+    const uint32_t n = VAL2ARY(slots[0])->len;
+    slots[1] = UNWRAP(korb_ary_new(c, slots + 2, 0));
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value msym = korb_ary_ptr(VAL2ARY(slots[0]))[i];
+        slots[2] = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym));
+        const RESULT r = korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (KORB_TRUTHY(r.value)) {                           /* the value is read again after the yield (CRuby) */
+            slots[2] = korb_ivar_get(c, KORB_REF_GET(self), korb_member_ivar_sym(c->vm, msym));
+            CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), slots[2]));
+        }
+    }
+    return RESULT_OK(slots[1]);
 }
 /* Pairs currently being compared, on the C stack — CRuby's paired recursion
  * guard: meeting the same (a, b) again means the cycle matched so far. */

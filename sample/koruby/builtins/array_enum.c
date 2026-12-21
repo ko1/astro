@@ -912,6 +912,7 @@ static RESULT korb_m_ary_sort_by_bang(CTX *c, korb_value *slots, korb_ref self, 
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     slots[0] = sr.value;                                  /* root the sorted array */
     korb_ref sorted = KORB_REF_AT(&slots[0]);
+    KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* frozen by the block: CRuby's replace raises (once, after the sort) */
     VAL2ARY(KORB_REF_GET(self))->len = 0;
     uint32_t n = VAL2ARY(KORB_REF_GET(sorted))->len;
     for (uint32_t i = 0; i < n; i++) {

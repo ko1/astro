@@ -491,7 +491,7 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
     const bool defined = m != NULL || korb_responds_to(c, KORB_REF_GET(self), mid);
     if (!defined) {
         slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(mid); slots[2] = KORB_FALSE;
-        const RESULT rr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "respond_to?", 11), 0, 2, NULL, NULL, NULL);
+        const RESULT rr = korb_send_impl(c, slots + 3, korb_intern_lit(c->vm, "respond_to_missing?", 19), 0, 2, NULL, NULL, NULL);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (!KORB_TRUTHY(rr.value)) {
             /* the probe ran Ruby: name the class from the rooted self cell */
