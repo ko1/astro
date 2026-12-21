@@ -17865,7 +17865,7 @@ korb_check_def_frozen_at(CTX *c, korb_value *slots, korb_value definee, uint32_t
         if (a != KORB_UNDEF) target = a;
     }
     if (UNLIKELY(korb_numeric_singleton_frozen_p(target))) return korb_raise_frozen_at(c, slots, target, line);   /* a Rational's singleton */
-    #define KORB_FROZEN_OBJ_P(v) (AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_FROZEN))
+    #define KORB_FROZEN_OBJ_P(v) (AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)(v))->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(v))   /* an ARY_COW Array carries the bit as its share mark */
     /* a directly frozen definee counts too (`obj.singleton_class.freeze`), and
      * CRuby still names the attached object in the message */
     if (UNLIKELY(KORB_FROZEN_OBJ_P(target) || KORB_FROZEN_OBJ_P(definee)))
@@ -17881,7 +17881,7 @@ korb_check_cvar_frozen(CTX *c, korb_value *slots, korb_value klass)
     if (!frozen && KORB_CLASS_P(klass) && VAL2CLASS(klass)->is_singleton) {
         const korb_value a = korb_sklass_attached(c->vm, klass);
         frozen = a != KORB_UNDEF && (korb_numeric_singleton_frozen_p(a) ||
-                 (AROH_IS_GC_OBJECT(a) && (((const AroObjectHeader *)(uintptr_t)a)->flags & KORB_FL_FROZEN)));
+                 (AROH_IS_GC_OBJECT(a) && (((const AroObjectHeader *)(uintptr_t)a)->flags & KORB_FL_FROZEN) && !korb_ary_cow_p(a)));
     }
     return frozen ? korb_raise_frozen_at(c, slots, klass, 0) : RESULT_OK(KORB_NIL);
 }
