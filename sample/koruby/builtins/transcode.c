@@ -11,6 +11,8 @@ struct korb_tc_sb_ent { const char *name; const uint16_t *tab; };
 struct korb_tc_mb_ent { const char *name; const struct korb_tc_pair *by_bytes, *by_cp; uint32_t nb, n; };   /* nb: by_bytes also holds the many-to-one decodes */
 
 struct korb_gb_range { uint32_t idx, cp, len; };   /* GB18030 four-byte codes: a run of the linear index */
+#include <locale.h>
+#include <langinfo.h>
 #include "transcode_tables.h"
 
 /* IBM037 (EBCDIC): all 256 bytes → codepoint, from CRuby 4.1.0 (EBCDIC is not ASCII-transparent). */
@@ -1146,6 +1148,26 @@ static RESULT korb_ext_str_new(CTX *c, korb_value *sp, const char *p, uint32_t l
 {
     sp[0] = UNWRAP(korb_str_new(c, sp, p, len));
     return korb_ext_str_conv(c, sp, from);
+}
+
+/* The locale's charmap, as CRuby's rb_locale_charmap: setlocale(LC_CTYPE, "") + nl_langinfo(CODESET).  A private locale_t, so the process locale
+ * stays "C"; a locale the machine lacks fails like setlocale does and is "C" (US-ASCII).  Decided once, at run time. */
+const char *korb_locale_charmap(void)
+{
+    static const char *cm;
+    if (!cm) {
+        const locale_t l = newlocale(LC_CTYPE_MASK, "", (locale_t)0);
+        const char *const n = l ? nl_langinfo_l(CODESET, l) : "ANSI_X3.4-1968";
+        char *const d = strdup(n && *n ? n : "ANSI_X3.4-1968");
+        cm = d ? d : "ANSI_X3.4-1968";
+    }
+    return cm;
+}
+
+static RESULT korb_bi_locale_charmap(CTX *c, korb_value *slots, korb_slice a)
+{
+    (void)a;
+    return korb_str_new(c, slots, korb_locale_charmap(), (uint32_t)strlen(korb_locale_charmap()));
 }
 
 /* Encoding.__enc_sync__(locale, internal[, external]) — the prelude hands them

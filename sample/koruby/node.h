@@ -1300,6 +1300,7 @@ RESULT korb_interrupts(CTX *c, korb_value *slots);   /* builtins/thread.c: a pol
 
 /* CTX lifecycle (korb_runtime.c) */
 CTX *korb_ctx_new(void);
+const char *korb_locale_charmap(void);   /* nl_langinfo(CODESET) of the environment locale, "ANSI_X3.4-1968" if unusable */
 void korb_argv_recode(CTX *c);   /* re-tag ARGV / $0 with the locale after -E */
 void korb_define_argv(CTX *c, int n, char *const *args, const char *prog);   /* top-level ARGV + $0 */
 void korb_ctx_free(CTX *c);

@@ -30056,6 +30056,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__warn_raw", korb_bi_warn, -1);
     korb_builtin_define(c, "global_variables", korb_bi_global_variables, 0);
     korb_builtin_define(c, "__set_gvar", korb_bi_set_gvar, 2);
+    korb_builtin_define(c, "__locale_charmap__", korb_bi_locale_charmap, 0);
     korb_builtin_define(c, "__enc_sync__", korb_bi_enc_sync, -1);   /* Encoding hands down locale + default_internal */
     korb_builtin_define(c, "__autoload_feature_loaded?", korb_bi_autoload_feature_loaded, 1);
     korb_builtin_define(c, "__set_ruby2_keywords", korb_bi_set_ruby2_keywords, -1);

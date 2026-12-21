@@ -2747,13 +2747,8 @@ main(int argc, char *argv[])
 
     c->vm->defer_syntax_exit = true;   /* reported after rubygems / -r through SyntaxError#detailed_message (syntax_suggest), as CRuby */
     c->vm->parsing_main = true;
-    /* a -e script is in the locale's encoding (CRuby), a file in UTF-8 */
-    /* (the prelude's LOCALE_CHARMAP__ is not evaluated yet, so the same rule is applied to the environment here) */
-    const char *loc = getenv("LC_ALL");
-    if (!loc || !*loc) loc = getenv("LC_CTYPE");
-    if (!loc || !*loc) loc = getenv("LANG");
-    const bool loc_ascii = !loc || !*loc || strcmp(loc, "C") == 0 || strcmp(loc, "POSIX") == 0;
-    const char *const e_enc = (eval_code && !OPTION.kcode && loc_ascii) ? "US-ASCII" : NULL;
+    const char *const lcm = korb_locale_charmap();   /* a -e script is in the locale's encoding (CRuby), a file in UTF-8 */
+    const char *const e_enc = (eval_code && !OPTION.kcode && strcmp(lcm, "UTF-8") != 0) ? (strcmp(lcm, "ANSI_X3.4-1968") == 0 ? "US-ASCII" : lcm) : NULL;
     NODE *ast = koruby_parse_source_at(c, src, src_len, src_name, koruby_program_first_line, true, e_enc, 0, NULL, 0, false);
     c->vm->parsing_main = false;
     korb_lit_fill(c, c->slots);   /* prelude (parsed or prelude_ast.so), its tail and the program */
