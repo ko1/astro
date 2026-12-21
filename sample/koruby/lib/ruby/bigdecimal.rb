@@ -534,7 +534,10 @@ class BigDecimal < Numeric
       return power(n, 0)                                 # a fractional exponent: exp(n·log(self)) at the default precision
     end
     return BigDecimal("1") if n.zero?
-    return BigDecimal("0") if zero? && n > 0                # (-0) ** n is +0 for any positive n (CRuby)
+    if zero?                                                # (-0) ** n is +0 for n > 0; for n < 0 -Infinity only for an odd n (CRuby)
+      return BigDecimal("0") if n > 0
+      return BigDecimal.__new(@sign < 0 && n.odd? ? -1 : 1, 0, 0, :inf)
+    end
     if n.negative?
       # CRuby keeps at least ndigits + DOUBLE_FIG digits; a plain #/ would cut
       # the reciprocal down to the default working precision.
