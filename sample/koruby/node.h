@@ -511,6 +511,7 @@ void korb_gvar_alias_set(CTX *c, uint32_t nw, uint32_t old);
 bool korb_gvar_readonly_p(const char *name);
 bool korb_gvar_builtin_p(const char *name);
 RESULT korb_gvar_assign(CTX *c, korb_value *slots, uint32_t name_sym, korb_value val);
+RESULT korb_gvar_assign_as(CTX *c, korb_value *slots, uint32_t name_sym, korb_value val, korb_value written);
 uint32_t korb_const_index(const struct korb_vm *vm, uint32_t name_sym);  /* UINT32_MAX if absent */
 uint32_t korb_const_index_owned(const struct korb_vm *vm, uint32_t name_sym, korb_value owner);   /* (name, owner) — owner-aware scoped read */
 void korb_const_index_sync(struct korb_vm *vm);   /* rebuild the (name, owner) index after a tombstone */

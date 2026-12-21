@@ -13991,7 +13991,7 @@ korb_coerce_name(CTX *c, korb_value v)
     if (v == KORB_TRUE)  return "true";
     if (v == KORB_FALSE) return "false";
     if (KORB_CLASS_P(v)) return VAL2CLASS(v)->is_module ? "Module" : "Class";
-    if (KORB_OBJECT_P(v)) {
+    if (KORB_OBJECT_P(v) || KORB_EXC_P(v)) {   /* an exception names its own class (RuntimeError), not "Exception" */
         const korb_value k = korb_obj_real_klass(v);
         if (KORB_CLASS_P(k) && VAL2CLASS(k)->name_sym == 0 && VAL2CLASS(k)->temp_name_sym == 0 && !VAL2CLASS(k)->is_module) {   /* anonymous: rb_obj_class's #<Class:0x…> */
             char ab[48];
@@ -23661,10 +23661,16 @@ korb_gvar_trace_fire(CTX *c, korb_value *slots, const uint32_t name_sym, const k
 RESULT
 korb_gvar_assign(CTX *c, korb_value *slots, const uint32_t name_sym, const korb_value val)
 {
+    return korb_gvar_assign_as(c, slots, name_sym, val, val);
+}
+/* `written` is what trace_var hooks receive (the value as assigned, before the entry's setter converted it: `$VERBOSE = 5` hands 5) */
+RESULT
+korb_gvar_assign_as(CTX *c, korb_value *slots, const uint32_t name_sym, const korb_value val, const korb_value written)
+{
     const uint32_t idx = korb_const_index_owned(c->vm, name_sym, KORB_NIL);
     if (idx != UINT32_MAX) c->vm->const_vals[idx] = val;   /* root cell (scanned); no WB needed */
     else korb_const_define_owned(c, name_sym, val, KORB_NIL);
-    if (UNLIKELY(c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, val);
+    if (UNLIKELY(c->vm->gvar_traced)) return korb_gvar_trace_fire(c, slots, name_sym, written);   /* returns `written` (re-read after the hooks) */
     return RESULT_OK(val);
 }
 
@@ -25907,6 +25913,14 @@ static RESULT korb_bi_trace_var_on(CTX *c, korb_value *slots, korb_slice a) {
     (void)slots;
     c->vm->gvar_traced = KORB_TRUTHY(KORB_SLICE_GET(a, 0));
     return RESULT_OK(KORB_NIL);
+}
+/* __gvar_entry(sym) — the entry name of a global (through `alias` and the built-in aliases), for trace_var */
+uint32_t korb_gvar_seed_resolve(uint32_t id);
+static RESULT korb_bi_gvar_entry(CTX *c, korb_value *slots, korb_slice a) {
+    (void)slots;
+    const korb_value s = KORB_SLICE_GET(a, 0);
+    if (!SYMBOL_P(s)) return RESULT_OK(s);
+    return RESULT_OK(ID2SYM(korb_gvar_seed_resolve(korb_gvar_resolve(c->vm, SYM2ID(s)))));
 }
 /* __syscall(num, *args) — Kernel#syscall: Integer args as is, a String as its byte pointer (rb_f_syscall) */
 static RESULT korb_bi_syscall(CTX *c, korb_value *slots, korb_slice args)
@@ -30054,6 +30068,7 @@ korb_ctx_new(void)
     korb_builtin_define(c, "__korb_mark_native", korb_bi_mark_native, 1);
     korb_builtin_define(c, "__syscall", korb_bi_syscall, -1);
     korb_builtin_define(c, "__trace_var_on", korb_bi_trace_var_on, 1);
+    korb_builtin_define(c, "__gvar_entry", korb_bi_gvar_entry, 1);
     korb_builtin_define(c, "__cov_setup", korb_bi_cov_setup, -1);
     korb_builtin_define(c, "__trace_hooks", korb_bi_trace_hooks, 1);
     korb_builtin_define(c, "__trace_reentry", korb_bi_trace_reentry, 1);

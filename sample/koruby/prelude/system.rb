@@ -2477,15 +2477,15 @@ module Kernel
     return untrace_var(name) if cmd.nil? && !omitted && blk.nil?          # an explicit nil command drops the hooks
     cmd ||= blk
     raise ArgumentError, "tried to create Proc object without a block" if cmd.nil?
-    (($__traced_vars ||= {})[name.to_sym] ||= []) << cmd
+    (($__traced_vars ||= {})[__gvar_entry(name.to_sym)] ||= []) << cmd
     __trace_var_on(true)
     nil
   end
   # Returns the removed commands (CRuby hands back the list it dropped).
   def untrace_var(name, cmd = nil)
     h = ($__traced_vars ||= {})
-    k = name.to_sym
-    raise NameError.new("undefined global variable #{k}", k) unless h.key?(k) || global_variables.include?(k)
+    k = __gvar_entry(name.to_sym)
+    raise NameError.new("undefined global variable #{k}", k) unless h.key?(k) || global_variables.include?(k) || global_variables.include?(name.to_sym)   # an alias's own name is defined too
     list = (h[k] ||= [])                         # a once-traced name stays defined (CRuby), with no hooks
     if cmd
       return nil unless list.delete(cmd)

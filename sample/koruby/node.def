@@ -2565,6 +2565,10 @@ korb_gvar_read_slow(CTX *c, NODE *n, korb_value *slots)
           case '@': return korb_errinfo_bt_read(c, slots);
           default: break;
         }
+        else if (strcmp(rn, "$FILENAME") == 0) {   /* virtual: ARGF.filename, as the direct read (parse.c) */
+            slots[0] = korb_const_get(vm, korb_intern_lit(vm, "ARGF", 4));
+            return korb_send(c, slots + 1, korb_intern_lit(vm, "filename", 8), 0, 0);
+        }
         else if (strcmp(rn, "$-W") == 0) {   /* alias to $-W: 0 / 1 / 2 from $VERBOSE, as the direct read (parse.c) */
             const korb_value vb = korb_const_get(vm, korb_intern_lit(vm, "$VERBOSE", 8));
             return RESULT_OK(LONG2FIX(vb == KORB_NIL ? 0 : KORB_TRUTHY(vb) ? 2 : 1));
@@ -3208,68 +3212,147 @@ node_defined_yield(CTX *c, NODE *n, korb_value *slots, int32_t biseq_off)
 }
 
 #ifndef NODE_SKIP_COLD
-// node_gvar_set: the typed predefined globals are checked on assignment (CRuby).  Returns the value to store.
-RESULT
-korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)
+// node_gvar_set: a predefined global's entry has a setter (CRuby: rb_define_hooked_variable); `alias`ed names
+// share the entry, so the setter is found by the resolved name.  Each returns the value to store.
+typedef RESULT (*korb_gvar_setter_fn)(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val);
+
+static RESULT
+korb_gvs_out(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $stdout / $stderr
 {
-    if (strcmp(gn, "$stdout") == 0 || strcmp(gn, "$stderr") == 0) {
-        slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
-        /* a mock answers through its own #respond_to? / #respond_to_missing?
-         * (rspec doubles are handed to $stdout in tty-screen's specs) */
-        const bool writable = korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "write", 5));
-        val = slots[0];                       /* re-read (the probe may have moved it) */
-        if (!writable) {   /* CRuby names the CLASS: "NilClass given", not "nil given" */
-            const char *const vn = (val == KORB_NIL) ? "NilClass"
-                                 : (val == KORB_TRUE) ? "TrueClass"
-                                 : (val == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, val);
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", shown, vn);
-        }
-    }
-    if (strcmp(gn, "$~") == 0 && val != KORB_NIL && !KORB_MATCHDATA_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)",
-                          korb_coerce_name(c, val));
-    if (strcmp(gn, "$-i") == 0 && val != KORB_NIL && !KORB_STRING_P(val))   /* the in-place suffix: a String or nil */
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, val));
-    if (strcmp(gn, "$,") == 0 && val != KORB_NIL && !KORB_STRING_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
-    if (strcmp(gn, "$;") == 0 && val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String or Regexp", shown);
-    if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0 || strcmp(gn, "$\\") == 0) {
-        /* the record separators take a String (no #to_str) or nil; `$/` also
-         * freezes a copy, so a later mutation cannot change the separator */
-        if (val != KORB_NIL) {
-            if (!KORB_STRING_P(val))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
-            if (gn[1] != '\\' && !(((const AroObjectHeader *)(uintptr_t)val)->flags & KORB_FL_FROZEN)) {
-                slots[0] = val;                     /* park: the copy allocates (the source can move) */
-                RESULT dup = korb_str_dup_pub(c, slots + 1, &slots[0]);
-                if (UNLIKELY(dup.state != KORB_NORMAL)) return dup;
-                ((AroObjectHeader *)(uintptr_t)dup.value)->flags |= KORB_FL_FROZEN;
-                val = dup.value;
-            }
-        }
-        if (strcmp(gn, "$/") == 0 || strcmp(gn, "$-0") == 0) {   /* the two names are one variable */
-            const uint32_t other = korb_intern(c->vm, gn[1] == '/' ? "$-0" : "$/", gn[1] == '/' ? 3 : 2);
-            korb_const_define_owned(c, other, val, KORB_NIL);
-        }
-    }
-    if (strcmp(gn, "$.") == 0 && !FIXNUM_P(val)) {   /* the line counter takes any #to_int */
-        korb_value iv = val;
-        const char *const on = korb_coerce_name(c, iv);
-        RESULT ir = korb_coerce_to_int_pub(c, slots, &iv);
-        if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        if (ir.value == KORB_FALSE)
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
-        val = iv;
+    (void)gn;
+    slots[0] = val;                       /* park: #respond_to_missing? can run Ruby */
+    /* a mock answers through its own #respond_to? / #respond_to_missing?
+     * (rspec doubles are handed to $stdout in tty-screen's specs) */
+    const bool writable = korb_responds_to_coerce_p(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "write", 5));
+    val = slots[0];                       /* re-read (the probe may have moved it) */
+    if (!writable) {   /* CRuby names the CLASS: "NilClass given", not "nil given" */
+        const char *const vn = (val == KORB_NIL) ? "NilClass"
+                             : (val == KORB_TRUE) ? "TrueClass"
+                             : (val == KORB_FALSE) ? "FalseClass" : korb_coerce_name(c, val);
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "%s must have write method, %s given", shown, vn);
     }
     return RESULT_OK(val);
 }
+static RESULT
+korb_gvs_verbose(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $VERBOSE ($-v $-w): nil / true / false
+{
+    (void)c; (void)slots; (void)gn; (void)shown;
+    return RESULT_OK(val == KORB_NIL ? KORB_NIL : (KORB_TRUTHY(val) ? KORB_TRUE : KORB_FALSE));
+}
+static RESULT
+korb_gvs_errat(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $@ = v is $!.set_backtrace(v)
+{
+    (void)gn; (void)shown;
+    const korb_value e = korb_errinfo_top(c);
+    if (!KORB_EXC_P(e)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "$! not set");
+    slots[0] = e;
+    slots[1] = val;
+    CHECK(korb_send(c, slots + 2, korb_intern_lit(c->vm, "set_backtrace", 13), 0, 1));
+    return RESULT_OK(slots[1]);
+}
+static RESULT
+korb_gvs_prog(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $0 ($PROGRAM_NAME): String or #to_str
+{
+    (void)gn; (void)shown;
+    slots[0] = val;
+    const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
+    if (!KORB_STRING_P(slots[0]) && KORB_OBJECT_P(slots[0]) && korb_responds_to(c, slots[0], to_str)) {
+        RESULT sr = korb_send(c, slots + 1, to_str, 0, 0);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (KORB_STRING_P(sr.value)) slots[0] = sr.value;
+    }
+    if (KORB_STRING_P(slots[0])) {                 /* CRuby keeps a frozen copy */
+        if (UNLIKELY(memchr(korb_str_ptr(VAL2STR(slots[0])), '\0', VAL2STR(slots[0])->len) != NULL))   /* ruby_setproctitle: StringValueCStr */
+            return korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "string contains null byte");
+        korb_set_proctitle(c->vm, korb_str_ptr(VAL2STR(slots[0])), VAL2STR(slots[0])->len);
+        slots[0] = UNWRAP(korb_str_dup_pub(c, slots + 1, &slots[0]));
+        ((AroObjectHeader *)(uintptr_t)slots[0])->flags |= KORB_FL_FROZEN;
+        return RESULT_OK(slots[0]);
+    }
+    return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, slots[0]));
+}
+static RESULT
+korb_gvs_backref(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $~
+{
+    (void)gn; (void)shown;
+    if (val != KORB_NIL && !KORB_MATCHDATA_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected MatchData)", korb_coerce_name(c, val));
+    return RESULT_OK(val);
+}
+static RESULT
+korb_gvs_inplace(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $-i: the in-place suffix, a String or nil
+{
+    (void)gn; (void)shown;
+    if (val != KORB_NIL && !KORB_STRING_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, val));
+    return RESULT_OK(val);
+}
+static RESULT
+korb_gvs_ofs(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $,
+{
+    (void)gn;
+    if (val != KORB_NIL && !KORB_STRING_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
+    return RESULT_OK(val);
+}
+static RESULT
+korb_gvs_fs(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $; ($-F is the same entry)
+{
+    (void)gn;
+    if (val != KORB_NIL && !KORB_STRING_P(val) && !KORB_REGEXP_P(val))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String or Regexp", shown);
+    return RESULT_OK(val);
+}
+static RESULT
+korb_gvs_rs(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $/ ($-0 is the same entry) and the output separator
+{
+    /* the record separators take a String (no #to_str) or nil; `$/` also
+     * freezes a copy, so a later mutation cannot change the separator */
+    if (val != KORB_NIL) {
+        if (!KORB_STRING_P(val))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "value of %s must be String", shown);
+        if (gn[1] != '\\' && !(((const AroObjectHeader *)(uintptr_t)val)->flags & KORB_FL_FROZEN)) {
+            slots[0] = val;                     /* park: the copy allocates (the source can move) */
+            RESULT dup = korb_str_dup_pub(c, slots + 1, &slots[0]);
+            if (UNLIKELY(dup.state != KORB_NORMAL)) return dup;
+            ((AroObjectHeader *)(uintptr_t)dup.value)->flags |= KORB_FL_FROZEN;
+            val = dup.value;
+        }
+    }
+    return RESULT_OK(val);
+}
+static RESULT
+korb_gvs_lineno(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)   // $.: any #to_int
+{
+    (void)gn; (void)shown;
+    if (FIXNUM_P(val)) return RESULT_OK(val);
+    korb_value iv = val;
+    const char *const on = korb_coerce_name(c, iv);
+    RESULT ir = korb_coerce_to_int_pub(c, slots, &iv);
+    if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+    if (ir.value == KORB_FALSE)
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on);
+    return RESULT_OK(iv);
+}
+// entry name (after alias resolution) -> setter
+static const struct { const char *name; korb_gvar_setter_fn fn; } korb_gvar_setters[] = {
+    { "$stdout", korb_gvs_out }, { "$stderr", korb_gvs_out }, { "$VERBOSE", korb_gvs_verbose }, { "$@", korb_gvs_errat },
+    { "$0", korb_gvs_prog }, { "$~", korb_gvs_backref }, { "$-i", korb_gvs_inplace }, { "$,", korb_gvs_ofs },
+    { "$;", korb_gvs_fs }, { "$/", korb_gvs_rs }, { "$\\", korb_gvs_rs }, { "$.", korb_gvs_lineno },
+};
+RESULT
+korb_gvar_set_check(CTX *c, korb_value *slots, const char *gn, const char *shown, korb_value val)
+{
+    for (size_t i = 0; i < sizeof korb_gvar_setters / sizeof korb_gvar_setters[0]; i++)
+        if (strcmp(gn, korb_gvar_setters[i].name) == 0) return korb_gvar_setters[i].fn(c, slots, gn, shown, val);
+    return RESULT_OK(val);
+}
 #endif
-// the names korb_gvar_set_check knows start $s $~ $, $; $/ $- $\\ $.
+// first characters of the entries in korb_gvar_setters (a cheap filter before the table scan): $s $V $@ $0 $~ $- $, $; $/ $. and the output separator
 static inline bool
 korb_gvar_checked_name_p(const char *gn)
 {
-    switch (gn[1]) { case 's': case '~': case ',': case ';': case '/': case '-': case '\\': case '.': return true; default: return false; }
+    switch (gn[1]) { case 's': case 'V': case '@': case '0': case '~': case '-': case ',': case ';': case '/': case '\\': case '.': return true; default: return false; }
 }
 // constant write (`FOO = expr`) — stores into the VM const table (libc-backed,
 // root-scanned), returns the value.
@@ -3307,7 +3390,7 @@ node_gvar_set(CTX *c, NODE *n, korb_value *slots, korb_id name, korb_value val@e
         if (UNLIKELY(gr.state != KORB_NORMAL)) return gr;
         val = gr.value;
     }
-    const RESULT ar = korb_gvar_assign(c, slots + 1, rs, val);
+    const RESULT ar = korb_gvar_assign_as(c, slots + 1, rs, val, slots[0]);
     if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
     return RESULT_OK(slots[0]);
 }
