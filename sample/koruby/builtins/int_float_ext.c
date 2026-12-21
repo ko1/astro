@@ -789,6 +789,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         const KorbProc *sp = VAL2PROC(slots[1]);           /* re-read: alloc may have GC-moved the source */
         np->iseq = sp->iseq; np->sym_mid = sp->sym_mid; np->is_lambda = sp->is_lambda;
         np->refined_copy = sp->refined_copy;
+        np->builtin_params = sp->builtin_params;
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->env,  sp->env);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->self, sp->self);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->meth, sp->meth);   /* a Method#to_proc copy keeps its Method (== and #hash) */

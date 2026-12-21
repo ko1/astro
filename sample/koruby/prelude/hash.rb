@@ -26,5 +26,5 @@ class Hash
     end
   end
 
-  def to_proc; h = self; ->(k) { h[k] }; end
+  def to_proc; h = self; ->(k) { h[k] }.__send__(:__builtin_params, 2); end
 end
