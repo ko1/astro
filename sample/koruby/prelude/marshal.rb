@@ -654,7 +654,7 @@ module Marshal
       raise TypeError, "instance of IO needed"
     end
     data = str if str
-    if data.respond_to?(:read) && !String === data
+    if data.respond_to?(:read) && !(String === data)
       from_io = true
       data.binmode if data.respond_to?(:binmode)   # CRuby switches the stream to bytes first
       # NOT `data.read`: a stream can carry several dumps back to back and stay
