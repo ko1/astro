@@ -46,7 +46,7 @@ class Set
   def reject!; return to_enum(:reject!) { size } unless block_given?; n = size; delete_if { |x| yield(x) }; size == n ? nil : self; end
   def select!; return to_enum(:select!) { size } unless block_given?; n = size; keep_if { |x| yield(x) }; size == n ? nil : self; end
   alias filter! select!                    # CRuby: #filter! is the same UnboundMethod as #select!
-  def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; set = self.class.new; each { |o| set << yield(o) }; replace(set); end   # CRuby's own shape: the block runs inside #each (iter_lev), so add / replace / reset / clear in it answer as there
+  def collect!; return to_enum(:collect!) { size } unless block_given?; __check_frozen; set = __same_kind; each { |o| set << yield(o) }; replace(set); end   # CRuby's own shape: the block runs inside #each (iter_lev), so add / replace / reset / clear in it answer as there
   alias map! collect!                      # CRuby: #map! and #collect! share one UnboundMethod
   # the members an enumerable operand yields, driven by `meth` (each_entry / each) the way CRuby's set_i does
   def self.__enum_to_a(o, meth); a = []; o.__send__(meth) { |*x| a << (x.size <= 1 ? x[0] : x) }; a; end

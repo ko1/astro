@@ -3345,9 +3345,14 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         {
             korb_value name = slots[-(korb_sword_t)argc];           /* arg0 */
             const bool sym_name = SYMBOL_P(name);
+            bool str_known = false;   /* a flag, not `name`: a #to_str coercion below may move the object */
             uint32_t rmid;
             if (sym_name) rmid = SYM2ID(name);
-            else if (KORB_STRING_P(name)) rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, KORB_STR_ENC(name));
+            else if (KORB_STRING_P(name)) {
+                /* before interning: CRuby's rb_check_id; a miss is a private call only for a name that already exists */
+                str_known = korb_sym_find(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len) != UINT32_MAX;
+                rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, KORB_STR_ENC(name));
+            }
             else {                                          /* coerce a #to_str name (scratch above the args; args/self are GC-rooted below) */
                 const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);
                 if (UNLIKELY(!(KORB_OBJECT_P(name) && korb_responds_to_coerce_p(c, slots, &name, to_str))))
@@ -3395,7 +3400,7 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             slots[-(korb_sword_t)argc] = self;                 /* recv → arg0 slot; args shift down by one */
             korb_flink_hand_on(c, slots - (korb_sword_t)argc - 3);   /* the re-stage below shifts the cell out of reach */
             return korb_send_impl_vis(c, slots, rmid, line, argc - 1, block, def_env, captured_self,
-                                      sym_name || KORB_STRING_P(name) ? self : KORB_UNDEF);   /* a Symbol / String name: a call on self, a miss is a private call (CRuby); a #to_str one is not */
+                                      sym_name || str_known ? self : KORB_UNDEF);   /* a Symbol / already-interned String name: a call on self, a miss is a private call (CRuby); a never-interned String or a #to_str one is not */
         }
     }
 
