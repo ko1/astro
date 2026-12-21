@@ -534,6 +534,7 @@ class BigDecimal < Numeric
       return power(n, 0)                                 # a fractional exponent: exp(n·log(self)) at the default precision
     end
     return BigDecimal("1") if n.zero?
+    return BigDecimal("0") if zero? && n > 0                # (-0) ** n is +0 for any positive n (CRuby)
     if n.negative?
       # CRuby keeps at least ndigits + DOUBLE_FIG digits; a plain #/ would cut
       # the reciprocal down to the default working precision.
