@@ -1019,6 +1019,13 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value *slots, korb_ref 
 /* Proc#parameters — [[kind, name], ...] from the parse-time param_info (cold;
  * never on the call/yield hot path).  A non-lambda proc reports a required
  * positional as :opt (CRuby semantics); keyreq/rest/block keep their kind. */
+/* the keyword of String#unpack / unpack1 (offset) and Array#pack (buffer), else 0 */
+static uint32_t korb_pack_kw_name(struct korb_vm *const vm, const struct korb_method *const km) {
+    if (km->owner == korb_builtin_class_obj(vm, KORB_C_STRING) && (km->mid == korb_intern_lit(vm, "unpack", 6) || km->mid == korb_intern_lit(vm, "unpack1", 7)))
+        return korb_intern_lit(vm, "offset", 6);
+    if (km->owner == korb_builtin_class_obj(vm, KORB_C_ARRAY) && km->mid == korb_intern_lit(vm, "pack", 4)) return korb_intern_lit(vm, "buffer", 6);
+    return 0;
+}
 static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, const struct korb_method *km, bool lam);   /* fwd (below) */
 static RESULT korb_param_push(CTX *c, korb_value *slots, korb_ref res, const char *kind);   /* fwd (below) */
 static RESULT korb_conv_unknown_kw(CTX *c, korb_value *slots, const KorbHash *const h, const int32_t kx);   /* fwd (korb_runtime.c) */
@@ -1697,6 +1704,10 @@ static RESULT korb_push_method_params(CTX *c, korb_value *slots, korb_ref res, c
     if (km->kind == KORB_METHOD_BUILTIN || km->kind == KORB_METHOD_CFUNC) {
         if (km->params_cnt < 0 && korb_ary_first_last_p(c->vm, km)) {   /* array.rb in CRuby: first(n = unspecified) */
             CHECK(korb_param_push2(c, slots + 1, res, "opt", korb_intern_lit(c->vm, "n", 1)));
+        }
+        else if (km->params_cnt < 0 && korb_pack_kw_name(c->vm, km) != 0) {   /* pack.rb: unpack(fmt, offset: 0) / pack(fmt, buffer: nil) (prism's polyfill looks for :offset) */
+            CHECK(korb_param_push2(c, slots + 1, res, "req", korb_intern_lit(c->vm, "fmt", 3)));
+            CHECK(korb_param_push2(c, slots + 1, res, "key", korb_pack_kw_name(c->vm, km)));
         }
         else if (km->params_cnt < 0) { CHECK(korb_param_push(c, slots + 1, res, "rest")); }
         else for (int32_t i = 0; i < km->params_cnt; i++) CHECK(korb_param_push(c, slots + 1, res, "req"));
