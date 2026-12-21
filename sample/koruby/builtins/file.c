@@ -2518,7 +2518,12 @@ static RESULT korb_m_dir_pwd(CTX *c, korb_value *slots, korb_ref self, korb_slic
     (void)self; (void)a;
     char buf[8192];
     if (!getcwd(buf, sizeof buf)) return RESULT_OK(KORB_NIL);
-    return korb_str_new(c, slots, buf, (uint32_t)strlen(buf));
+    const RESULT r = korb_str_new(c, slots, buf, (uint32_t)strlen(buf));
+    if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) {   /* the filesystem encoding (default_external); CRuby leaves a US-ASCII one binary */
+        const uint32_t e = c->vm->enc_external;
+        KORB_STR_ENC_SET(r.value, e == KORB_ENC_USASCII ? KORB_ENC_BINARY : e);
+    }
+    return r;
 }
 static RESULT korb_m_dir_exist_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)self; return korb_m_file_stat_pred(c, slots, a, 2);

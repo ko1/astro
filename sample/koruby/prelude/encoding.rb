@@ -391,7 +391,7 @@ class Encoding
   private_constant :LOCALE_CHARMAP__
   # CRuby fixes Encoding.find('locale') at startup: default_external= must not
   # move it, and every string that crosses the OS boundary carries it.
-  __enc_sync__(@@__locale = (LOCALE_CHARMAP__ == "ANSI_X3.4-1968" ? US_ASCII : UTF_8), @@__default_internal, @@__default_external)
+  __enc_sync__(@@__locale = (LOCALE_CHARMAP__ == "ANSI_X3.4-1968" ? US_ASCII : UTF_8), @@__default_internal, @@__default_external = @@__locale)   # default_external starts as the locale (-E overrides it afterwards)
   def self.locale_charmap; LOCALE_CHARMAP__ || default_external.name; end
   # This encoding's canonical name plus any aliases pointing to it.
   # This encoding's canonical name plus every alias pointing to it (CRuby lists

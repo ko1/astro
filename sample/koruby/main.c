@@ -2747,7 +2747,14 @@ main(int argc, char *argv[])
 
     c->vm->defer_syntax_exit = true;   /* reported after rubygems / -r through SyntaxError#detailed_message (syntax_suggest), as CRuby */
     c->vm->parsing_main = true;
-    NODE *ast = koruby_parse_source_at(c, src, src_len, src_name, koruby_program_first_line, true, NULL, 0, NULL, 0, false);
+    /* a -e script is in the locale's encoding (CRuby), a file in UTF-8 */
+    /* (the prelude's LOCALE_CHARMAP__ is not evaluated yet, so the same rule is applied to the environment here) */
+    const char *loc = getenv("LC_ALL");
+    if (!loc || !*loc) loc = getenv("LC_CTYPE");
+    if (!loc || !*loc) loc = getenv("LANG");
+    const bool loc_ascii = !loc || !*loc || strcmp(loc, "C") == 0 || strcmp(loc, "POSIX") == 0;
+    const char *const e_enc = (eval_code && !OPTION.kcode && loc_ascii) ? "US-ASCII" : NULL;
+    NODE *ast = koruby_parse_source_at(c, src, src_len, src_name, koruby_program_first_line, true, e_enc, 0, NULL, 0, false);
     c->vm->parsing_main = false;
     korb_lit_fill(c, c->slots);   /* prelude (parsed or prelude_ast.so), its tail and the program */
     c->vm->boot_repo_from = code_repo_count();
@@ -2920,6 +2927,7 @@ main(int argc, char *argv[])
                 }
             }
         }
+        korb_argv_recode(c);
         if (OPTION.verbose_warn != 0) {         /* -w / -W2 → $VERBOSE = true, -W0 → nil (categories off), -W1 → false (categories kept) */
             korb_const_define(c, korb_intern(c->vm, "$VERBOSE", 8),
                               OPTION.verbose_warn > 0 ? (OPTION.verbose_warn == 2 ? KORB_FALSE : KORB_TRUE) : KORB_NIL);
