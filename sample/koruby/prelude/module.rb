@@ -82,7 +82,7 @@ class Module
     # file (once) and retry the constant.  Ancestors are searched too, matching
     # CRuby (an autoload on a superclass answers a subclass's lookup).
     # `A::X` / const_get: not A's lexical parents' autoloads.  A non-name (`const_missing(1)`) only raises.
-    fired = name.is_a?(Symbol) || name.is_a?(String) ? __autoload_fire(name, false) : nil
+    fired = Symbol === name || String === name ? __autoload_fire(name, false) : nil
     if fired
       owner, path = fired
       # koruby の const 表は top-level 定数を Object 所有として持たないので、

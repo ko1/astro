@@ -1,11 +1,19 @@
 # Exception message helpers.
 module Kernel
   # how a TypeError names a value (type_err_cname): nil / true / false by value, else its class
-  def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : v.class
+  def self.__cname(v) = nil.equal?(v) ? "nil" : true.equal?(v) ? "true" : false.equal?(v) ? "false" : __cls(v)
+  # a BasicObject argument has no #class / #respond_to? / #inspect: C checks (rb_check_funcall, rb_obj_class) never call them, so prelude code goes through these (w78a)
+  def self.__cls(v) = (@__um_class ||= Kernel.instance_method(:class)).bind_call(v)
+  # rb_obj_respond_to: a user's #respond_to? is called (arity 1 gets no priv flag); a BasicObject has none, so Kernel's answers
+  def self.__resp(v, m, priv = false)
+    rt = (@__um_resp ||= Kernel.instance_method(:respond_to?))
+    return rt.bind_call(v, m, priv) unless rt.bind_call(v, :respond_to?, true)
+    v.__send__(:respond_to?, *(v.method(:respond_to?).arity == 1 ? [m] : [m, priv]))
+  end
   # StringValue: #to_str once; none is "no implicit conversion", a non-String answer (nil too) "can't convert X into String (X#to_str gives Y)"
   def self.__string_value(v)
     return v if String === v
-    raise TypeError, "no implicit conversion of #{__cname(v)} into String" unless v.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{__cname(v)} into String" unless __resp(v, :to_str)
     r = v.to_str
     raise TypeError, "can't convert #{__cname(v)} into String (#{__cname(v)}#to_str gives #{__cname(r)})" unless String === r
     r
@@ -13,7 +21,7 @@ module Kernel
   # rb_to_int / NUM2LONG: #to_int once; no #to_int is a TypeError (not a NoMethodError), a non-Integer result a TypeError
   def self.__to_int(v)
     return v if Integer === v
-    raise TypeError, "no implicit conversion of #{__cname(v)} into Integer" unless v.respond_to?(:to_int)
+    raise TypeError, "no implicit conversion of #{__cname(v)} into Integer" unless __resp(v, :to_int)
     r = v.to_int
     raise TypeError, "can't convert #{__cname(v)} into Integer (#{__cname(v)}#to_int gives #{__cname(r)})" unless Integer === r
     r
@@ -475,8 +483,8 @@ class Object
   # that raises does so at iteration time, not at to_enum time (matches CRuby).
   def to_enum(meth = :each, *args, &sz_block)
     this = self
-    unless meth.is_a?(Symbol)   # CRuby takes a String or a #to_str object as the name (rb_check_id)
-      s = meth.is_a?(String) ? meth : (meth.respond_to?(:to_str) ? meth.to_str : nil)
+    unless Symbol === meth   # CRuby takes a String or a #to_str object as the name (rb_check_id)
+      s = String === meth ? meth : (Kernel.__resp(meth, :to_str) ? meth.to_str : nil)
       raise TypeError, "#{meth.inspect} is not a symbol nor a string" unless s.is_a?(String)
       meth = s.to_sym
     end

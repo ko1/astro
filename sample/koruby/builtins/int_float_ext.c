@@ -704,11 +704,10 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE) {   /* Range → fresh (unfrozen) copy (literals/Range.new are frozen) */
         slots[1] = v;                                      /* root the source across the alloc */
         KorbRange *nr = korb_alloc(c, slots + 2, sizeof(KorbRange), KORB_OBJ_RANGE);
-        const KorbRange *sr = VAL2RANGE(slots[1]);         /* re-read: alloc may have GC-moved the source */
-        nr->exclude_end = sr->exclude_end;
-        nr->head.flags |= sr->head.flags & KORB_FL_RANGE_UNINIT;   /* dup of Range.allocate stays uninitialized */
-        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rbegin, sr->rbegin);
-        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rend,   sr->rend);
+        nr->exclude_end = 0;
+        nr->head.flags |= KORB_FL_RANGE_UNINIT;            /* Range#initialize_copy fills it (CRuby), so a hook that skips super leaves it empty */
+        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rbegin, KORB_NIL);
+        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rend,   KORB_NIL);
         slots[1] = (korb_value)nr;
         CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
         gen_done = true;

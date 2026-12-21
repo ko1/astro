@@ -808,12 +808,12 @@ class StringIO
   # ---- encoding --------------------------------------------------------------
   def set_encoding(ext, int = nil, **opts)
     __check_frozen
-    enc = if ext.nil?
+    enc = if nil.equal?(ext)
             Encoding.default_external
           else
             (ext.is_a?(Encoding) ? ext : Encoding.find(ext.to_s.split(":", 2)[0]) rescue nil)   # "ext:int": the internal part is ignored
           end
-    warn("Unsupported encoding #{ext.to_s.split(':', 2)[0]} ignored", uplevel: 0) if enc.nil? && !ext.nil?   # CRuby warns, then keeps the old one
+    warn("Unsupported encoding #{ext.to_s.split(':', 2)[0]} ignored", uplevel: 0) if nil.equal?(enc) && !nil.equal?(ext)   # CRuby warns, then keeps the old one
     if enc
       @__enc = enc
       @__buf.force_encoding(enc) unless @__buf.frozen? || @__buf.send(:__chilled?) || !@__writable   # a literal / read-only buffer keeps its own label (CRuby)

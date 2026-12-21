@@ -225,11 +225,11 @@ class IO
       raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 1..2)"
     end
     ext, int = args
-    raise TypeError, "no implicit conversion of nil into String" if ext.nil? && !int.nil?
+    raise TypeError, "no implicit conversion of nil into String" if nil.equal?(ext) && !nil.equal?(int)
     # CRuby's name_for_encoding: the NAME itself must be ASCII-compatible, for
     # either argument (an encoding name is read as a C string).
-    if (ext.is_a?(String) && !ext.encoding.ascii_compatible?) ||
-       (int.is_a?(String) && !int.encoding.ascii_compatible?)
+    if (String === ext && !ext.encoding.ascii_compatible?) ||
+       (String === int && !int.encoding.ascii_compatible?)
       raise ArgumentError, "invalid encoding name (non ASCII)"
     end
     __check_newline_opt(opts[:newline]) unless opts[:newline].nil?
@@ -240,31 +240,31 @@ class IO
     ext = __enc_arg(ext)
     # "-" (or a "ext:-" pair) means "explicitly no internal encoding", which is
     # not the same as leaving it out (that one falls back to the default).
-    int_none = (args.length >= 2 && int.is_a?(String) && int == "-")
+    int_none = (args.length >= 2 && String === int && int == "-")
     int = __enc_arg(int)
-    if int.nil? && ext.is_a?(String) && ext.include?(":")
+    if nil.equal?(int) && String === ext && ext.include?(":")
       ext, int = ext.split(":", 2)
       if int == "-" then int = nil; int_none = true end
     end
     ext_obj = args[0]
     two = args.length == 2
-    ext_unknown = two && ext.is_a?(String) && Encoding.__find_or_nil(ext).nil?
+    ext_unknown = two && String === ext && Encoding.__find_or_nil(ext).nil?
     # the 2-argument form shows each argument as given (#to_s); the 1-argument form the #to_str name
     ext = __open_enc(ext, (!two || ext_obj.nil? || ext_obj.is_a?(String) || ext_obj.is_a?(Encoding) ? ext : ext_obj))
-    int_unknown = two && !int_none && int.is_a?(String) && Encoding.__find_or_nil(int).nil?
+    int_unknown = two && !int_none && String === int && Encoding.__find_or_nil(int).nil?
     int = __open_enc(int, (int_obj.nil? || int_obj.is_a?(String) || int_obj.is_a?(Encoding) ? int : int_obj))
     # CRuby's validate_enc_binmode: an unset external encoding still means
     # default_external here, so `set_encoding(nil)` is checked too.
-    eff = ext.is_a?(Encoding) ? ext : Encoding.default_external
-    if !eff.ascii_compatible? && !__io_binmode_raw? && int.nil? && !__io_writable?
+    eff = Encoding === ext ? ext : Encoding.default_external
+    if !eff.ascii_compatible? && !__io_binmode_raw? && nil.equal?(int) && !__io_writable?
       raise ArgumentError, "ASCII incompatible encoding needs binmode"
     end
     @__enc_done = true          # an explicit set_encoding wins over the mode string
-    if ext_unknown && int.is_a?(Encoding)
+    if ext_unknown && Encoding === int
       @__enc = int                            # CRuby: an unknown external name leaves the internal one as the stream's encoding, no pair
       @__enc2 = nil
       __io_enc_reset
-    elsif int_unknown && ext.is_a?(Encoding) && ext != Encoding::BINARY
+    elsif int_unknown && Encoding === ext && ext != Encoding::BINARY
       # CRuby: an unknown internal name pairs the external with the default external, even when they are the same
       @__enc = Encoding.default_external
       @__enc2 = ext

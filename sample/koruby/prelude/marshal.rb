@@ -644,17 +644,17 @@ module Marshal
   def self.load(data, proc = nil, freeze: false)
     # plain data (nil/true/false/Integer/Float/String/Symbol/Array/Hash) is
     # decoded in C; anything else comes back nil and is read below from scratch
-    if proc.nil? && !freeze && data.instance_of?(String) && (r = __marshal_fast_load(data))
+    if proc.nil? && !freeze && String === data && data.instance_of?(String) && (r = __marshal_fast_load(data))
       return r[0]
     end
     from_io = false
     io = nil
-    str = data.is_a?(String) ? data : (data.respond_to?(:to_str, true) ? String.try_convert(data) : nil)   # rb_check_string_type (a #to_str answering nil is not a String) comes before the IO test
+    str = String === data ? data : (data.respond_to?(:to_str, true) ? String.try_convert(data) : nil)   # rb_check_string_type (a #to_str answering nil is not a String) comes before the IO test
     unless str || (data.respond_to?(:read) && data.respond_to?(:getbyte))   # CRuby: #getbyte + #read
       raise TypeError, "instance of IO needed"
     end
     data = str if str
-    if data.respond_to?(:read) && !data.is_a?(String)
+    if data.respond_to?(:read) && !String === data
       from_io = true
       data.binmode if data.respond_to?(:binmode)   # CRuby switches the stream to bytes first
       # NOT `data.read`: a stream can carry several dumps back to back and stay

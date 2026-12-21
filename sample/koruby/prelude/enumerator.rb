@@ -45,7 +45,7 @@ class Enumerator
     # Enumerator's own iterators read the C enumerator struct as well, which a Ruby subclass lacks
     def with_index(offset = 0, &b)
       return to_enum(:with_index, offset) { size } unless b
-      i = offset.nil? ? 0 : Kernel.__to_int(offset)
+      i = nil.equal?(offset) ? 0 : Kernel.__to_int(offset)
       each { |*x| r = b.call(x.size <= 1 ? x[0] : x, i); i += 1; r }
     end
     def with_object(memo, &b)
@@ -654,7 +654,7 @@ class Enumerator::Lazy
   def uniq(&blk) = super(&blk)
   def compact = super
   def take(n)
-    raise ArgumentError, "attempt to take negative size" if n.is_a?(Integer) && n < 0
+    raise ArgumentError, "attempt to take negative size" if Integer === n && n < 0
     super
   end
   def drop(n) = super
@@ -797,7 +797,7 @@ class Enumerator::Lazy
     # Only something with no way to iterate falls back to the eager
     # Enumerable#zip; an Enumerable argument is pulled lazily, one value per
     # row, so an infinite source still works.
-    unless others.all? { |o| o.is_a?(Array) || o.respond_to?(:to_ary) || o.respond_to?(:each) }
+    unless others.all? { |o| Array === o || Kernel.__resp(o, :to_ary) || Kernel.__resp(o, :each) }
       return super
     end
     lists = others.map { |o| o.is_a?(Array) ? o : (o.respond_to?(:to_ary) ? o.to_ary : nil) }
@@ -887,7 +887,7 @@ class Enumerator::Lazy
   # the block sees each pair and the value passes through unchanged
   def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)
   private def __lazy_with_index(name, offset, &b)
-    off = offset.nil? ? 0 : offset   # CRuby keeps the raw offset for the first pair and converts (NUM2LONG) only to count on
+    off = nil.equal?(offset) ? 0 : offset   # CRuby keeps the raw offset for the first pair and converts (NUM2LONG) only to count on
     src = self
     __lazy_gen(-> { src.size }, [name, offset]) do |y|
       i = off
@@ -993,7 +993,7 @@ class Enumerator
     if !blk && __enum_mode != 2
       # an each-like builtin enumerator stays in C: a to_enum one puts prelude frames between C #map and a
       # refined block, which then loses its refinements (todo: the general case is still open)
-      if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv) && (offset.nil? || (offset.is_a?(Integer) && offset.between?(-(1 << 61), (1 << 61))))
+      if __enum_mode == 0 && __enum_op == 6 && !defined?(@__src_recv) && (nil.equal?(offset) || (Integer === offset && offset.between?(-(1 << 61), (1 << 61))))
         return __live!(to_enum(:with_index, *(wi_omit ? [] : [offset])) { size }) if __values_src?   # an Array's each: C reads the Array as it runs (korb_enum_live_drive)
         e = __with_index_c(offset)
         e.instance_variable_set(:@__insp, [self, :with_index, wi_omit ? [] : [offset]])
@@ -1083,7 +1083,7 @@ class Enumerator::ArithmeticSequence
   # Enumerator's own iterators (CRuby's ArithmeticSequence is an Enumerator subclass)
   def with_index(offset = 0, &b)
     return to_enum(:with_index, offset) { size } unless b
-    offset = offset.nil? ? 0 : Integer(offset)
+    offset = nil.equal?(offset) ? 0 : Integer(offset)
     each_with_index { |x, i| b.call(x, i + offset) }
     self
   end
@@ -1099,7 +1099,7 @@ class Enumerator::ArithmeticSequence
   # no allocator (CRuby): Kernel#dup / clone raise TypeError in C (korb_obj_copy_impl)
   # Two sequences are equal when all four parameters match (CRuby's arith_seq_eq).
   def ==(other)
-    other.is_a?(Enumerator::ArithmeticSequence) &&
+    Enumerator::ArithmeticSequence === other &&
       self.begin == other.begin && self.end == other.end &&
       step == other.step && exclude_end? == other.exclude_end?
   end

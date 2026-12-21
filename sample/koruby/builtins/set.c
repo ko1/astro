@@ -1317,7 +1317,22 @@ static RESULT korb_m_obj_initialize_copy(CTX *c, korb_value *slots, korb_ref sel
 /* Range#initialize_copy: unlike Kernel's, a frozen receiver raises even for `initialize_copy(self)` (CRuby range_modify). */
 static RESULT korb_m_range_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
-    return korb_m_obj_initialize_copy(c, slots, self, a);
+    const korb_value rv = KORB_REF_GET(self), ov = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(!KORB_RANGE_P(rv))) return korb_m_obj_initialize_copy(c, slots, self, a);
+    /* dup / clone leave the copy uninitialized and this fills it (range_initialize_copy): a second call is NameError, and a
+     * subclass's initialize_copy that skips super keeps an empty Range */
+    if (UNLIKELY(!(((const AroObjectHeader *)(uintptr_t)rv)->flags & KORB_FL_RANGE_UNINIT)))
+        return korb_raise(c, slots, KORB_E_NAME, 0, "'initialize' called twice");
+    if (UNLIKELY(!KORB_RANGE_P(ov))) return korb_m_obj_initialize_copy(c, slots, self, a);   /* TypeError */
+    CHECK(korb_m_obj_initialize_copy(c, slots, self, a));   /* the same-class check; no allocation after it */
+    KorbRange *const r = VAL2RANGE(KORB_REF_GET(self));
+    const KorbRange *const o = VAL2RANGE(KORB_SLICE_GET(a, 0));
+    ARO_STORE(c, r, &r->rbegin, o->rbegin);
+    ARO_STORE(c, r, &r->rend,   o->rend);
+    r->exclude_end = o->exclude_end;
+    AroObjectHeader *const h = (AroObjectHeader *)(uintptr_t)r;
+    h->flags = (h->flags & ~(uint32_t)KORB_FL_RANGE_UNINIT) | (((const AroObjectHeader *)(uintptr_t)o)->flags & KORB_FL_RANGE_UNINIT);
+    return RESULT_OK(KORB_REF_GET(self));
 }
 /* Set#initialize_copy: a frozen receiver raises even for `initialize_copy(self)`; a non-Set argument is a typed-data TypeError (CRuby). */
 static RESULT korb_m_set_initialize_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

@@ -1190,19 +1190,19 @@ class File
   # File.path(obj) — the path String an object names: #to_path if it has one,
   # else the String itself (#to_str-coerced).  Pathname is built on this.
   def self.path(obj)
-    s = if obj.is_a?(String) then obj
-        elsif obj.respond_to?(:to_path, true)                 # rb_get_path: rb_check_funcall (private too)
+    s = if String === obj then obj
+        elsif Kernel.__resp(obj, :to_path, true)                 # rb_get_path: rb_check_funcall (private too)
           r = obj.__send__(:to_path)
-          r.is_a?(String) ? r : (r.respond_to?(:to_str, true) ? r.__send__(:to_str) : r)
-        elsif obj.respond_to?(:to_str, true) then obj.__send__(:to_str)
+          String === r ? r : (r.respond_to?(:to_str, true) ? r.__send__(:to_str) : r)
+        elsif Kernel.__resp(obj, :to_str, true) then obj.__send__(:to_str)
         else obj
         end
-    unless s.is_a?(String)
-      nm = ->(v) { v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class }
-      if obj.respond_to?(:to_path)          # CRuby names what #to_path gave
+    unless String === s
+      nm = ->(v) { Kernel.__cname(v) }
+      if Kernel.__resp(obj, :to_path)          # CRuby names what #to_path gave
         raise TypeError, "no implicit conversion of #{nm.(s)} into String"
-      elsif obj.respond_to?(:to_str)
-        raise TypeError, "can't convert #{obj.class} into String (#{obj.class}#to_str gives #{nm.(s)})"
+      elsif Kernel.__resp(obj, :to_str)
+        raise TypeError, "can't convert #{Kernel.__cls(obj)} into String (#{Kernel.__cls(obj)}#to_str gives #{nm.(s)})"
       end
       raise TypeError, "no implicit conversion of #{nm.(obj)} into String"
     end
@@ -2547,10 +2547,10 @@ class Object
   # not defined on the singleton class itself.
   def singleton_method(name)
     sc = (__own_singleton__ rescue nil)   # never materializes one (a later NoMethodError would read "#<Foo:0x..>"); Integer / Float / Symbol have none: NameError below
-    sym = if name.is_a?(Symbol) then name
-          elsif name.is_a?(String) then name.to_sym
+    sym = if Symbol === name then name
+          elsif String === name then name.to_sym
           else
-            n = name.respond_to?(:to_str, true) ? name.__send__(:to_str) : nil   # a #to_str answering nil / a non-String is "not a symbol nor a string"
+            n = Kernel.__resp(name, :to_str, true) ? name.__send__(:to_str) : nil   # a #to_str answering nil / a non-String is "not a symbol nor a string"
             raise TypeError, "#{name.inspect} is not a symbol nor a string" unless n.is_a?(String)
             n.to_sym
           end
@@ -2625,7 +2625,7 @@ class File
     # rb_stat's rb_check_io: an object with #to_io must answer an IO, else "can't convert X into IO (X#to_io gives Y)"; nil = not IO-like (a path)
     private def __chk_io(o)
       return o if IO === o
-      return nil if o.is_a?(String) || !o.respond_to?(:to_io, true)
+      return nil if String === o || !Kernel.__resp(o, :to_io, true)
       r = o.to_io
       return nil if r.nil?
       raise TypeError, "can't convert #{Kernel.__cname(o)} into IO (#{Kernel.__cname(o)}#to_io gives #{Kernel.__cname(r)})" unless IO === r
@@ -2712,8 +2712,8 @@ end
 class Dir
   include Enumerable            # CRuby: Dir is Enumerable over #each
   def self.home(user = nil)
-    unless user.nil? || user.is_a?(String)
-      raise TypeError, "no implicit conversion of #{user.equal?(true) ? 'true' : user.equal?(false) ? 'false' : user.class} into String" unless user.respond_to?(:to_str)
+    unless nil.equal?(user) || String === user
+      raise TypeError, "no implicit conversion of #{user.equal?(true) ? 'true' : user.equal?(false) ? 'false' : Kernel.__cls(user)} into String" unless Kernel.__resp(user, :to_str)
       user = user.to_str
     end
     raise ArgumentError, "string contains null byte" if user&.include?("\0")
@@ -2938,12 +2938,12 @@ class Regexp
   # 返しても実際の実行が線形とは限らない。CRuby と同じ答えを返す互換のための
   # 述語であって、この実装の保証ではない。
   def self.linear_time?(re, opts = nil)
-    if re.is_a?(Regexp)
+    if Regexp === re
       warn "warning: flags ignored" if opts && !$VERBOSE.nil?
       src = re.source
-    elsif re.is_a?(String)
+    elsif String === re
       src = re
-    elsif !re.nil? && !re.equal?(true) && !re.equal?(false) && re.respond_to?(:to_str)
+    elsif !nil.equal?(re) && !re.equal?(true) && !re.equal?(false) && Kernel.__resp(re, :to_str)
       src = re.to_str
     else
       raise TypeError, "no implicit conversion of #{Kernel.__cname(re)} into String"   # StringValue (CRuby)
@@ -3005,8 +3005,8 @@ class Regexp
     sec
   end
   def self.try_convert(obj)
-    return obj if obj.is_a?(Regexp)
-    return nil unless obj.respond_to?(:to_regexp)
+    return obj if Regexp === obj
+    return nil unless Kernel.__resp(obj, :to_regexp)
     r = obj.to_regexp
     raise TypeError, "can't convert #{Kernel.__cname(obj)} into Regexp (#{Kernel.__cname(obj)}#to_regexp gives #{Kernel.__cname(r)})" unless r.is_a?(Regexp) || r.nil?
     r
@@ -3621,8 +3621,8 @@ class << ENV
     k
   end
   private def __env_value(v)
-    return v if v.is_a?(String)
-    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str)
+    return v if String === v
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless Kernel.__resp(v, :to_str)
     s = v.to_str
     raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     s
@@ -3689,7 +3689,7 @@ class << ENV
 
   # A value that is neither a String nor #to_str-convertible answers nil (CRuby).
   def value?(v)
-    v = __env_value(v) unless v.is_a?(String)
+    v = __env_value(v) unless String === v
     values.include?(v)
   rescue TypeError
     nil

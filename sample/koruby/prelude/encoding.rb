@@ -310,9 +310,9 @@ class Encoding
     end
     # CRuby takes an Encoding, a String, or anything with #to_str — a Symbol is
     # a TypeError, not a name.
-    n = if name.is_a?(Encoding) then name.name
-        elsif name.is_a?(String) then name
-        elsif name.respond_to?(:to_str, true)
+    n = if Encoding === name then name.name
+        elsif String === name then name
+        elsif Kernel.__resp(name, :to_str, true)
           String.try_convert(name) || begin
             r = name.to_str
             raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
@@ -1074,10 +1074,10 @@ UTF-8>UTF-32 1e
     end
 
     def self.__strval(v)
-      return v if v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
+      return v if String === v
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless Kernel.__resp(v, :to_str, true)
       r = v.to_str
-      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
+      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(r)})" unless String === r
       r
     end
 
@@ -1682,7 +1682,7 @@ UTF-8>UTF-32 1e
     def putback(max = nil)
       e = @elems[0]
       able = e ? e.ra : 0
-      n = max.nil? ? able : Kernel.__num2int(max)
+      n = nil.equal?(max) ? able : Kernel.__num2int(max)
       n = able if n > able
       r = n > 0 ? e.rbuf.byteslice(e.rec + e.ra - n, n) : "".b
       e.ra -= n if n > 0
@@ -1853,7 +1853,7 @@ class String
 
   def encode(*args, **opts)
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
-    raise TypeError, "no implicit conversion of nil into String" if !args.empty? && args[0].nil?
+    raise TypeError, "no implicit conversion of nil into String" if !args.empty? && nil.equal?(args[0])
     unless opts.empty?                                  # rb_econv_prepare_options, before any early return
       v = opts[:invalid]
       raise ArgumentError, "unknown value for invalid character option" unless v.nil? || v == :replace
