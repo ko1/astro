@@ -4,9 +4,9 @@ class Time
   # difference, so the zone and any digits below one ns are kept as CRuby does).
   # NUM2LONG on the digits (nil is 0; a Float / Rational is truncated)
   private def __time_ndigits(nd)
-    nd = 0 if nd.nil?
-    unless nd.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(nd)} into Integer" unless nd.respond_to?(:to_int)
+    nd = 0 if nil.equal?(nd)
+    unless Integer === nd
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(nd)} into Integer" unless Kernel.__resp(nd, :to_int)
       nd = nd.to_int
     end
     raise RangeError, "bignum too big to convert into 'long'" if nd.bit_length > 63
@@ -47,8 +47,8 @@ class Time
   def deconstruct_keys(keys)
     all = { year: year, month: month, day: day, yday: yday, wday: wday,
             hour: hour, min: min, sec: sec, subsec: subsec, dst: dst?, zone: zone }
-    return all if keys.nil?
-    raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)" unless keys.is_a?(Array)
+    return all if nil.equal?(keys)
+    raise TypeError, "wrong argument type #{Kernel.__cls(keys)} (expected Array or nil)" unless Array === keys
     h = {}
     keys.each { |k| h[k] = all[k] if all.key?(k) }
     h

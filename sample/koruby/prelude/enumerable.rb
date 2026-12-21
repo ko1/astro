@@ -12,8 +12,8 @@ module Enumerable
   def __fbc(blk, w) = w.size > 1 ? blk.call(*w) : blk.call(w[0])
   # rb_to_int: an Integer as-is, else #to_int, else TypeError (not NoMethodError).
   def __as_int(n)
-    unless n.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
+    unless Integer === n
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(n)} into Integer" unless Kernel.__resp(n, :to_int)
       c = n
       n = n.to_int
       raise TypeError, "can't convert #{c.class} into Integer (#{c.class}#to_int gives #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class})" unless n.is_a?(Integer)
@@ -23,7 +23,7 @@ module Enumerable
   end
   # each_slice / each_cons take NUM2LONG: a NaN / Inf Float is a RangeError (Array's C path words it)
   def __as_slice_n(n)
-    [].each_slice(n) if n.is_a?(Float) && !(n.abs < 4.6e18)
+    [].each_slice(n) if Float === n && !(n.abs < 4.6e18)
     __as_int(n)
   end
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
@@ -106,7 +106,7 @@ module Enumerable
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
     n = args[0]
-    unless n.is_a?(Integer)                # coerce via #to_int; a non-numeric arg (incl. nil) is a TypeError
+    unless Integer === n                # coerce via #to_int; a non-numeric arg (incl. nil) is a TypeError
       raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.equal?(true) ? "true" : n.equal?(false) ? "false" : n.class} into Integer" unless n.respond_to?(:to_int)
       n = n.to_int
     end
@@ -128,8 +128,8 @@ module Enumerable
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.empty? || args.size > 2
     if args.size >= 2 then acc = args[0]; op = args[1]; f = false else op = args[0]; acc = nil; f = true end
     # the operator/method-name arg is a Symbol/String, or #to_str-coercible; else TypeError.
-    unless op.is_a?(Symbol) || op.is_a?(String)
-      raise TypeError, "#{op.inspect} is not a symbol nor a string" unless op.respond_to?(:to_str)
+    unless Symbol === op || String === op
+      raise TypeError, "#{op.inspect} is not a symbol nor a string" unless Kernel.__resp(op, :to_str)
       op = op.to_str
     end
     __each_el { |x| if f then acc = x; f = false else acc = acc.public_send(op, x) end }
@@ -517,9 +517,9 @@ module Enumerable
   def zip(*others, &blk)
     lists = []; iters = []                          # to_ary, else pull #each lazily with next (endless sources), else TypeError
     others.each_with_index do |o, k|
-      if o.respond_to?(:to_ary) && (a = o.to_ary) then lists[k] = a   # rb_check_array_type: nil falls through to #each
-      elsif o.respond_to?(:each) then iters[k] = o.to_enum(:each)
-      else raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
+      if Kernel.__resp(o, :to_ary) && (a = o.to_ary) then lists[k] = a   # rb_check_array_type: nil falls through to #each
+      elsif Kernel.__resp(o, :each) then iters[k] = o.to_enum(:each)
+      else raise TypeError, "wrong argument type #{Kernel.__cls(o)} (must respond to :each)"
       end
     end
     r = []; i = 0

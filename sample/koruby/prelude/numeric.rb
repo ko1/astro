@@ -4,9 +4,9 @@ module Comparable
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" unless args.size == 1 || args.size == 2
     return clamp(*args) if args.size == 2
     arg = args[0]
-    if arg.is_a?(Range)
+    if Range === arg
       min, max, excl = arg.begin, arg.end, arg.exclude_end?
-    elsif !arg.is_a?(Enumerator::ArithmeticSequence) && arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)   # rb_range_values: an ArithmeticSequence is no Range
+    elsif !(Enumerator::ArithmeticSequence === arg) && Kernel.__resp(arg, :begin) && Kernel.__resp(arg, :end) && Kernel.__resp(arg, :exclude_end?)   # rb_range_values: an ArithmeticSequence is no Range
       min, max, excl = arg.begin, arg.end, !!arg.exclude_end?
     else
       name = arg.nil? || arg.equal?(true) || arg.equal?(false) ? arg.inspect : arg.class
@@ -73,7 +73,7 @@ class Numeric
     end
   end
   def coerce(other)
-    return [other, self] if other.instance_of?(self.class)
+    return [other, self] if Kernel.__cls(other).equal?(self.class)
     x = Float(self)   # num_coerce: rb_Float(x) of the receiver first, then of the argument
     [Float(other), x]
   end
@@ -140,7 +140,7 @@ class Numeric
   # CRuby num_eql: values of different builtin types (TYPE: a subclass keeps its base's; user Numerics are all
   # T_OBJECT) are never eql?; the same type defers to #==
   def eql?(other)
-    return false unless other.is_a?(Numeric) && __num_type == other.__send__(:__num_type)
+    return false unless Numeric === other && __num_type == other.__send__(:__num_type)
     (self == other) ? true : false
   end
   private def __num_type
@@ -390,7 +390,7 @@ class Rational
       else
         [other, Complex(self, 0)]
       end
-    else raise TypeError, "#{other.class} can't be coerced into #{self.class}"
+    else raise TypeError, "#{Kernel.__cls(other)} can't be coerced into #{self.class}"
     end
   end
 end
@@ -431,9 +431,9 @@ class Complex
     when Complex then [other, self]
     when Numeric
       # CRuby only accepts a *real* Numeric here.
-      raise TypeError, "#{other.class} can't be coerced into Complex" unless other.real?
+      raise TypeError, "#{Kernel.__cls(other)} can't be coerced into Complex" unless other.real?
       [Complex(other, 0), self]
-    else raise TypeError, "#{other.class} can't be coerced into Complex"
+    else raise TypeError, "#{Kernel.__cls(other)} can't be coerced into Complex"
     end
   end
   # CRuby formats through #to_s / #inspect of the two parts (the C version here
@@ -562,13 +562,13 @@ class Range
     min, max = args
     if args.size == 1
       arg = min
-      if arg.is_a?(Range)
+      if Range === arg
         min, max, excl = arg.begin, arg.end, arg.exclude_end?
-      elsif !arg.is_a?(Enumerator::ArithmeticSequence) && arg.respond_to?(:begin) && arg.respond_to?(:end) && arg.respond_to?(:exclude_end?)
+      elsif !(Enumerator::ArithmeticSequence === arg) && Kernel.__resp(arg, :begin) && Kernel.__resp(arg, :end) && Kernel.__resp(arg, :exclude_end?)
         min, max, excl = arg.begin, arg.end, !!arg.exclude_end?   # duck-typed Range (not an ArithmeticSequence: rb_range_values)
       else
         # rb_builtin_class_name spells the singletons out rather than naming their class
-        name = arg.nil? || arg.equal?(true) || arg.equal?(false) ? arg.inspect : arg.class
+        name = nil.equal?(arg) || arg.equal?(true) || arg.equal?(false) ? arg.inspect : Kernel.__cls(arg)
         raise TypeError, "wrong argument type #{name} (expected Range)"
       end
     else
@@ -581,11 +581,11 @@ class Range
     clamp_beg = 0
     clamp_end = 0
 
-    if !min.nil? && !max.nil? && __clamp_cmp(min, max) > 0
+    if !nil.equal?(min) && !nil.equal?(max) && __clamp_cmp(min, max) > 0
       raise ArgumentError, "min argument must be less than or equal to max argument"
     end
 
-    unless min.nil?
+    unless nil.equal?(min)
       if self_beg.nil? || __clamp_cmp(self_beg, min) < 0
         clamp_beg = -1
         self_beg = min
@@ -595,7 +595,7 @@ class Range
         self_end = min
       end
     end
-    unless max.nil?
+    unless nil.equal?(max)
       if clamp_beg == 0 && !self_beg.nil? && __clamp_cmp(self_beg, max) > 0
         clamp_beg = 1
         self_beg = max
@@ -648,7 +648,7 @@ class Complex
 
   # f_divide(self, other, f_fdiv)
   def fdiv(o)
-    if o.is_a?(Complex)
+    if Complex === o
       a, b, c, d = real, imaginary, o.real, o.imaginary
       if c.abs > d.abs
         r = d.fdiv(c); n = __cf_mul(c, __cf_add(1, __cf_mul(r, r)))
@@ -657,7 +657,7 @@ class Complex
         r = c.fdiv(d); n = __cf_mul(d, __cf_add(1, __cf_mul(r, r)))
         Complex.rect(__cf_add(__cf_mul(a, r), b).fdiv(n), __cf_sub(__cf_mul(b, r), a).fdiv(n))
       end
-    elsif o.is_a?(Numeric) && o.real?
+    elsif Numeric === o && o.real?
       Complex.rect(real.fdiv(o), imaginary.fdiv(o))
     else
       __coerce_fdiv(o)

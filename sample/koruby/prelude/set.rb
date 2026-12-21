@@ -36,7 +36,7 @@ class Set
   # subtract — remove every element of the enumerable in place, returning self.
   def subtract(enum)
     __check_frozen
-    raise ArgumentError, "value must be enumerable" unless enum.respond_to?(:each)
+    raise ArgumentError, "value must be enumerable" unless Kernel.__resp(enum, :each)
     enum.each { |x| delete(x) }
     self
   end
