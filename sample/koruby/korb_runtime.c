@@ -6749,6 +6749,7 @@ static void korb_def_data_common(CTX *c, const korb_value *pk) {
     korb_class_def_cfn(c, *pk, "to_s", korb_m_data_inspect, 0);
     korb_class_def_cfn(c, *pk, "initialize", korb_m_data_initialize, -1);
 }
+static RESULT korb_arg_to_mid(CTX *c, korb_value *slots, korb_value v, uint32_t *mid_out);   /* fwd */
 static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     struct korb_vm *const vm = c->vm;
     { korb_value dt = KORB_REF_GET(self);                  /* the receiver: Data, or a subclass whose .define calls super */
@@ -6762,13 +6763,11 @@ static RESULT korb_data_define(CTX *c, korb_value *slots, korb_ref self, korb_sl
     for (uint32_t i = 0; i < KORB_SLICE_LEN(a); i++) {
         korb_value sym = KORB_SLICE_GET(a, i);
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
-        if (!SYMBOL_P(sym)) {   /* a trailing `keyword_init: true` arrives as a Hash member too (CRuby) */
+        if (!SYMBOL_P(sym)) {   /* a trailing `keyword_init: true` arrives as a Hash member too (CRuby): rb_check_id's #to_str, else "... is not a symbol nor a string" */
+            uint32_t mid2;
             slots[2] = KORB_SLICE_GET(a, i);
-            RESULT ir = korb_send_impl(c, slots + 3, korb_intern_lit(vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-            if (!KORB_STRING_P(ir.value)) return korb_raise(c, slots, KORB_E_TYPE, 0, "member is not a symbol nor a string");
-            return korb_raise(c, slots, KORB_E_TYPE, 0, "%.*s is not a symbol nor a string",
-                              (int)VAL2STR(ir.value)->len, korb_str_ptr(VAL2STR(ir.value)));
+            CHECK(korb_arg_to_mid(c, slots + 3, slots[2], &mid2));
+            sym = ID2SYM(mid2);
         }
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
         const size_t nl = strlen(nm);
@@ -9237,14 +9236,12 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     else if (KORB_STRING_P(nv))  mid = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(nv)), VAL2STR(nv)->len, KORB_STR_ENC(nv));
     else {                                               /* coerce via #to_str (a String-like name) */
         const char *const nnm = korb_coerce_name(c, nv);   /* interned: outlives the dispatch (`nv` would go stale) */
-        slots[0] = nv;
-        RESULT sr = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0);
-        if (UNLIKELY(sr.state != KORB_NORMAL)) {
-            if (sr.state == KORB_RAISE && KORB_EXC_P(sr.value) && VAL2EXC(sr.value)->etype == KORB_E_NOMETHOD)
-                return korb_raise_not_sym(c, slots, slots[0]);
-            return sr;
-        }
-        if (UNLIKELY(sr.value == KORB_NIL)) return korb_raise_not_sym(c, slots + 1, slots[0]);   /* CRuby inspects the name */
+        slots[0] = slots[1] = nv;
+        RESULT sr = korb_check_funcall(c, slots + 1, &slots[1], korb_intern_lit(c->vm, "to_str", 6));   /* rb_check_funcall: respond_to?(:to_str, true) first, private ok */
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        if (sr.value == KORB_FALSE) return korb_raise_not_sym(c, slots + 1, slots[0]);
+        sr.value = slots[1];
+        if (UNLIKELY(sr.value == KORB_NIL)) return korb_raise_not_sym(c, slots + 2, slots[0]);   /* CRuby inspects the name */
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_str gives %s)",
                               nnm, nnm, korb_coerce_name(c, sr.value));
@@ -25371,11 +25368,11 @@ static RESULT korb_bi_gets_impl(CTX *c, korb_value *slots, korb_slice args, cons
         slots[0] = argf;
         in = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "__kernel_io", 11), 0, 0));
     }
-    if (UNLIKELY(!KORB_OBJECT_P(in))) return RESULT_OK(KORB_NIL);
     const uint32_t n = KORB_SLICE_LEN(args);
     slots[0] = in;
     for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(args, i);
-    return korb_send(c, slots + 1 + n, korb_intern(c->vm, meth, mlen), 0, n);
+    /* CRuby rb_funcall's the public method: `$stdin = 1; gets` is NoMethodError (private Kernel#gets) */
+    return korb_send_vis(c, slots + 1 + n, korb_intern(c->vm, meth, mlen), 0, n, KORB_VIS_OUTSIDE);
 }
 static RESULT korb_bi_gets(CTX *c, korb_value *slots, korb_slice args)     { return korb_bi_gets_impl(c, slots, args, "gets", 4); }
 static RESULT korb_bi_readline(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_gets_impl(c, slots, args, "readline", 8); }

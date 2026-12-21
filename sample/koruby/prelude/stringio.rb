@@ -394,7 +394,8 @@ class StringIO
 
   def print(*args)
     args = [$_] if args.empty?                    # CRuby: no arguments prints $_
-    args.each { |a| write(a.nil? ? "" : a) }
+    ofs = $,                                      # CRuby: the output field separator goes between arguments
+    args.each_with_index { |a, i| write(ofs) if ofs && i > 0; write(a.nil? ? "" : a) }
     write($\) if $\
     nil
   end

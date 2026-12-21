@@ -1191,10 +1191,10 @@ class File
   # else the String itself (#to_str-coerced).  Pathname is built on this.
   def self.path(obj)
     s = if obj.is_a?(String) then obj
-        elsif obj.respond_to?(:to_path)
-          r = obj.to_path
-          r.is_a?(String) ? r : (r.respond_to?(:to_str) ? r.to_str : r)
-        elsif obj.respond_to?(:to_str) then obj.to_str
+        elsif obj.respond_to?(:to_path, true)                 # rb_get_path: rb_check_funcall (private too)
+          r = obj.__send__(:to_path)
+          r.is_a?(String) ? r : (r.respond_to?(:to_str, true) ? r.__send__(:to_str) : r)
+        elsif obj.respond_to?(:to_str, true) then obj.__send__(:to_str)
         else obj
         end
     unless s.is_a?(String)
@@ -2550,7 +2550,7 @@ class Object
     sym = if name.is_a?(Symbol) then name
           elsif name.is_a?(String) then name.to_sym
           else
-            n = name.respond_to?(:to_str) ? name.to_str : nil   # a #to_str answering nil / a non-String is "not a symbol nor a string"
+            n = name.respond_to?(:to_str, true) ? name.__send__(:to_str) : nil   # a #to_str answering nil / a non-String is "not a symbol nor a string"
             raise TypeError, "#{name.inspect} is not a symbol nor a string" unless n.is_a?(String)
             n.to_sym
           end
