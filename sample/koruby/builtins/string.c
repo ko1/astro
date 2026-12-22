@@ -51,7 +51,8 @@ static uint32_t korb_enc_char_bytes_other(const struct korb_vm *vm, uint32_t enc
  * KOI8-x, Windows-125x, IBM/CP 8-bit code pages, TIS-620, macRoman, …) is a
  * single-byte, ASCII-compatible encoding as far as character indexing goes. */
 static bool korb_enc_name_single_byte(const char *name) {
-    if (korb_mb_by_name(name) != 0) return false;   /* CP949, CP936, PCK, MacJapan …: CRuby's byte-structure table */
+    if (strncasecmp(name, "ISO-2022-JP", 11) == 0 || strncasecmp(name, "CP5022", 6) == 0) return true;   /* dummy: ASCII-8BIT's characters */
+    if (korb_mb_by_name(name) != 0) return false;  /* CP949, CP936, PCK, MacJapan …: CRuby's byte-structure table */
     static const char *const multi[] = {
         "UTF-16", "UTF16", "UTF-32", "UTF32", "UTF-7", "UTF7", "EUC",
         "Shift_JIS", "SJIS", "Windows-31J", "CP932", "CP51932",
@@ -1251,6 +1252,7 @@ static uint32_t korb_enc_char_bytes_other(const struct korb_vm *vm, uint32_t enc
         if (need == 1 || i + need > n) return 1;
         for (uint32_t k = 1; k < need; k++) if ((p[i + k] & 0xC0) != 0x80) return 1;
         if ((b0 == 0xE0 && p[i + 1] < 0xA0) || (b0 == 0xF0 && p[i + 1] < 0x90) || (b0 == 0xF4 && p[i + 1] > 0x8F)) return 1;
+        if (b0 == 0xED && p[i + 1] >= 0xA0) return 1;   /* a lone surrogate (a pair is the 6 above) */
         return need;
     }
     return 0;
@@ -5054,99 +5056,270 @@ static RESULT korb_u8_str_succ(CTX *c, korb_value *slots, korb_ref self) {
     if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_STR_ENC(KORB_REF_GET(self)));
     return r;
 }
-/* CRuby's enc_succ_char: true = found, false = wrapped (p is then all '\0') */
-static bool korb_enc_succ_char(const korb_mb_t trans, unsigned char *const p, const uint32_t len) {
+static RESULT korb_tc_convert(CTX *c, korb_value *slots, korb_value src, const char *fromb, const char *tob, bool *ok);   /* transcode.c */
+/* ---- String#succ outside UTF-8: CRuby's str_succ / enc_succ_alnum_char / enc_succ_char / enc_pred_char,
+ * with the encoding's precise_mbclen, left_adjust_char_head and ctype */
+enum { KES_SB, KES_ASCII, KES_MB, KES_W2, KES_W4, KES_U8 };
+struct korb_esucc {
+    int kind;
+    korb_mb_t mb;
+    bool be, cesu;
+    const uint32_t *heads; uint32_t nheads;      /* KES_MB: the character heads, scanned forward */
+    uint8_t sbct[256];                           /* KES_SB: ctype by byte (0 none, 1 digit, 2 alpha) */
+};
+#include "enc_sb_alpha.h"
+static void korb_enc_sb_ctype_fill(const struct korb_vm *const vm, const uint32_t enc, uint8_t *const tbl) {
+    const char *const nm = korb_enc_name_of(vm, enc);
+    for (size_t i = 0; i < sizeof korb_enc_sb_alpha_tab / sizeof korb_enc_sb_alpha_tab[0]; i++) {
+        if (strcasecmp(nm, korb_enc_sb_alpha_tab[i].name) != 0) continue;
+        for (uint32_t k = 0; k < 0x80; k++) tbl[0x80 + k] = (korb_enc_sb_alpha_tab[i].alpha[k / 8] >> (k % 8)) & 1 ? 2 : 0;
+        return;
+    }
+}
+static uint32_t korb_es_u16(const struct korb_esucc *const e, const unsigned char *const p) {
+    return e->be ? ((uint32_t)p[0] << 8 | p[1]) : ((uint32_t)p[1] << 8 | p[0]);
+}
+static uint32_t korb_es_u32(const struct korb_esucc *const e, const unsigned char *const p) {
+    return e->be ? ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3])
+                 : ((uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]);
+}
+/* Onigmo's UTF-8 / CESU-8 state tables: > 0 a character, 0 more bytes needed, -1 invalid */
+static int korb_es_u8_precise(const bool cesu, const unsigned char *const p, const uint32_t len) {
+    const unsigned char b0 = p[0];
+    if (b0 < 0x80) return 1;
+    uint32_t need; unsigned char lo1 = 0x80, hi1 = 0xBF;
+    if (b0 >= 0xC2 && b0 <= 0xDF) need = 2;
+    else if (b0 >= 0xE0 && b0 <= 0xEF) { need = 3; if (b0 == 0xE0) lo1 = 0xA0; else if (b0 == 0xED) hi1 = cesu ? 0xAF : 0x9F; }
+    else if (!cesu && b0 >= 0xF0 && b0 <= 0xF4) { need = 4; if (b0 == 0xF0) lo1 = 0x90; else if (b0 == 0xF4) hi1 = 0x8F; }
+    else return -1;
+    for (uint32_t k = 1; k < need; k++) {
+        if (k >= len) return 0;
+        if (p[k] < (k == 1 ? lo1 : 0x80) || p[k] > (k == 1 ? hi1 : 0xBF)) return -1;
+    }
+    if (!(cesu && b0 == 0xED && p[1] >= 0xA0)) return (int)need;
+    static const unsigned char lo[3] = { 0xED, 0xB0, 0x80 }, hi[3] = { 0xED, 0xBF, 0xBF };   /* a high surrogate takes a low one */
+    for (uint32_t k = 3; k < 6; k++) {
+        if (k >= len) return 0;
+        if (p[k] < lo[k - 3] || p[k] > hi[k - 3]) return -1;
+    }
+    return 6;
+}
+static int korb_es_precise(const struct korb_esucc *const e, const unsigned char *const p, const uint32_t len) {
+    if (len == 0) return 0;
+    switch (e->kind) {
+    case KES_SB: return 1;
+    case KES_ASCII: return p[0] < 0x80 ? 1 : -1;
+    case KES_MB: return korb_mb_precise(e->mb, p, len);
+    case KES_W2: {
+        if (len < 2) return 0;
+        const uint32_t hi = korb_es_u16(e, p);
+        if (hi >= 0xDC00 && hi <= 0xDFFF) return -1;
+        if (hi < 0xD800 || hi > 0xDBFF) return 2;
+        if (len < 4) return 0;
+        const uint32_t lo = korb_es_u16(e, p + 2);
+        return (lo >= 0xDC00 && lo <= 0xDFFF) ? 4 : -1;
+    }
+    case KES_W4: {
+        if (len < 4) return 0;
+        const uint32_t v = korb_es_u32(e, p);
+        return (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) ? -1 : 4;
+    }
+    default: return korb_es_u8_precise(e->cesu, p, len);
+    }
+}
+/* the scalar of a well-formed character of a Unicode encoding */
+static uint32_t korb_es_scalar(const struct korb_esucc *const e, const unsigned char *const p, const uint32_t len) {
+    if (e->kind == KES_W2) {
+        const uint32_t hi = korb_es_u16(e, p);
+        return len == 4 ? 0x10000u + ((hi - 0xD800u) << 10) + (korb_es_u16(e, p + 2) - 0xDC00u) : hi;
+    }
+    if (e->kind == KES_W4) return korb_es_u32(e, p);
+    if (len == 6) {
+        const uint32_t hi = 0xD000u | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3Fu), lo = 0xD000u | ((uint32_t)(p[4] & 0x3F) << 6) | (p[5] & 0x3Fu);
+        return 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
+    }
+    uint32_t cl;
+    return korb_utf8_decode((const char *)p, len, &cl);
+}
+static int korb_es_ctype(const struct korb_esucc *const e, const unsigned char *const p, const uint32_t len) {
+    switch (e->kind) {
+    case KES_SB: return e->sbct[p[0]];
+    case KES_ASCII: case KES_MB: return len == 1 && p[0] < 0x80 ? korb_u8_ctype(p[0]) : 0;   /* a multi-byte character is no alnum (Onigmo) */
+    default: return korb_u8_ctype(korb_es_scalar(e, p, len));
+    }
+}
+/* UTF-16 / UTF-32: rb_enc_code_to_mbclen and rb_enc_mbcput */
+static int korb_es_code_len(const struct korb_esucc *const e, const uint32_t v) {
+    if (e->kind == KES_W4) return 4;
+    return v > 0x10FFFF ? -1 : v > 0xFFFF ? 4 : 2;
+}
+static void korb_es_put16(const struct korb_esucc *const e, const uint32_t v, unsigned char *const p) {
+    if (e->be) { p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v; } else { p[1] = (unsigned char)(v >> 8); p[0] = (unsigned char)v; }
+}
+static void korb_es_put(const struct korb_esucc *const e, const uint32_t v, unsigned char *const p) {
+    if (e->kind == KES_W4) {
+        for (int k = 0; k < 4; k++) p[e->be ? k : 3 - k] = (unsigned char)(v >> (24 - 8 * k));
+    } else if (v > 0xFFFF) {
+        korb_es_put16(e, 0xD800u + ((v - 0x10000u) >> 10), p);
+        korb_es_put16(e, 0xDC00u + ((v - 0x10000u) & 0x3FFu), p + 2);
+    } else korb_es_put16(e, v, p);
+}
+/* enc_succ_char (dir 1) / enc_pred_char (dir -1) */
+static int korb_es_step(const struct korb_esucc *const e, unsigned char *const p, const uint32_t len, const int dir) {
+    if (e->kind == KES_W2 || e->kind == KES_W4) {
+        if (korb_es_precise(e, p, len) <= 0) return KORB_NB_NOT;
+        uint32_t v = korb_es_scalar(e, p, len);
+        if (dir < 0 && v == 0) return KORB_NB_NOT;
+        v = dir > 0 ? v + 1 : v - 1;
+        const int l = korb_es_code_len(e, v);
+        if (l != (int)len) return KORB_NB_WRAPPED;
+        korb_es_put(e, v, p);
+        return korb_es_precise(e, p, len) > 0 ? KORB_NB_FOUND : KORB_NB_NOT;
+    }
+    const unsigned char edge = dir > 0 ? 0xff : 0x00, fill = dir > 0 ? 0x00 : 0xff;
     for (;;) {
         int i;
-        for (i = (int)len - 1; i >= 0 && p[i] == 0xff; i--) p[i] = 0;
-        if (i < 0) return false;
-        p[i]++;
-        const int l = korb_mb_precise(trans, p, len);
+        for (i = (int)len - 1; i >= 0 && p[i] == edge; i--) p[i] = fill;
+        if (i < 0) return KORB_NB_WRAPPED;
+        p[i] = (unsigned char)(p[i] + dir);
+        const int l = korb_es_precise(e, p, len);
         if (l > 0) {
-            if ((uint32_t)l == len) return true;
-            memset(p + l, 0xff, len - (uint32_t)l);
+            if ((uint32_t)l == len) return KORB_NB_FOUND;
+            memset(p + l, edge, len - (uint32_t)l);
         }
         if (l < 0 && i < (int)len - 1) {
             uint32_t len2;
-            for (len2 = len - 1; len2 > 0; len2--) if (korb_mb_precise(trans, p, len2) >= 0) break;
-            memset(p + len2 + 1, 0xff, len - (len2 + 1));
+            for (len2 = len - 1; len2 > 0; len2--) if (korb_es_precise(e, p, len2) >= 0) break;
+            memset(p + len2 + 1, edge, len - (len2 + 1));
         }
     }
 }
-/* String#succ with no alphanumeric in EUC-JP / Shift_JIS …: step the rightmost character within its length (rb_str_succ) */
-static RESULT korb_mb_str_succ(CTX *c, korb_value *slots, korb_ref self, const korb_mb_t trans) {
+static int korb_es_succ_alnum(const struct korb_esucc *const e, unsigned char *const p, const uint32_t len, unsigned char *const carry) {
+    const int ct = korb_es_ctype(e, p, len);
+    if (ct == 0) return KORB_NB_NOT;
+    unsigned char save[8];
+    memcpy(save, p, len);
+    for (int t = 0; t <= 1; t++)                       /* max_gaps = 1 */
+        if (korb_es_step(e, p, len, 1) == KORB_NB_FOUND && korb_es_ctype(e, p, len) == ct) return KORB_NB_FOUND;
+    memcpy(p, save, len);
+    uint32_t range = 1;                                /* wrap to the first of this run of the same kind */
+    for (;;) {
+        memcpy(save, p, len);
+        if (korb_es_step(e, p, len, -1) != KORB_NB_FOUND || korb_es_ctype(e, p, len) != ct) { memcpy(p, save, len); break; }
+        range++;
+    }
+    if (range == 1) return KORB_NB_NOT;
+    memcpy(carry, p, len);
+    if (ct == 1) (void)korb_es_step(e, carry, len, 1);   /* a digit run carries its "1" */
+    return KORB_NB_WRAPPED;
+}
+/* rb_enc_prev_char: the head of the character before s, -1 at the start */
+static int64_t korb_es_prev(const struct korb_esucc *const e, const unsigned char *const b, const uint32_t n, const int64_t s) {
+    if (s <= 0) return -1;
+    int64_t p = s - 1;
+    switch (e->kind) {
+    case KES_MB: {
+        uint32_t lo = 0, hi = e->nheads;               /* the last head below s */
+        while (lo < hi) { const uint32_t m = lo + (hi - lo) / 2; if ((int64_t)e->heads[m] < s) lo = m + 1; else hi = m; }
+        return lo ? (int64_t)e->heads[lo - 1] : -1;
+    }
+    case KES_W2: {
+        if (p % 2 == 1) p--;
+        const unsigned char second = e->be ? b[p] : (p + 1 < (int64_t)n ? b[p + 1] : 0);
+        const unsigned char first = p >= 2 ? (e->be ? b[p - 2] : b[p - 1]) : 0;
+        if ((second & 0xFC) == 0xDC && p > 1 && (first & 0xFC) == 0xD8) p -= 2;
+        return p;
+    }
+    case KES_W4: return p - p % 4;
+    case KES_U8:
+        while (p > 0 && (b[p] & 0xC0) == 0x80) p--;
+        if (e->cesu && b[p] == 0xED && p + 1 < (int64_t)n && (b[p + 1] & 0xF0) == 0xB0 && p >= 3 && b[p - 3] == 0xED && (b[p - 2] & 0xF0) == 0xA0) p -= 3;
+        return p;
+    default: return p;
+    }
+}
+static __attribute__((noinline, cold)) RESULT korb_enc_str_succ(CTX *c, korb_value *slots, korb_ref self) {
+    const struct korb_vm *const vm = c->vm;
+    const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
     const KorbString *const s0 = VAL2STR(KORB_REF_GET(self));
     const uint32_t n = s0->len;
-    unsigned char *const buf = malloc(n + 1);
-    if (!buf) abort();
-    memcpy(buf + 1, korb_str_ptr(s0), n);
-    uint32_t e = n + 1;                                  /* buf[1..e) is the string; buf[0] is room for the carry */
-    bool done = false;
-    while (e > 1 && !done) {
-        uint32_t st = 1, last = 0, ll = 0;               /* the last character before e */
-        while (st < e) {
-            const int l = korb_mb_precise(trans, buf + st, e - st);
-            if (l > 0 && st + (uint32_t)l <= e) { last = st; ll = (uint32_t)l; st += (uint32_t)l; } else st++;
-        }
-        if (ll == 0) break;
-        if (last + ll != e) { e = last + ll; continue; }   /* invalid bytes at the end stay as they are */
-        unsigned char tmp[8];
-        memcpy(tmp, buf + last, ll);
-        done = korb_enc_succ_char(trans, tmp, ll);
-        memcpy(buf + last, tmp, ll);
-        if (!done && korb_mb_precise(trans, buf + last, ll) != (int)ll) (void)korb_enc_succ_char(trans, buf + last, ll);   /* wrapped to \0…: the next valid one */
-        e = last;
+    unsigned char *const buf = malloc((size_t)n + 8);   /* the carry takes at most 6 bytes in front */
+    uint32_t *const heads = malloc(sizeof(uint32_t) * ((size_t)n + 1));
+    if (!buf || !heads) abort();
+    memcpy(buf, korb_str_ptr(s0), n);
+    struct korb_esucc e = { .kind = KES_SB, .heads = heads };
+    bool be = true;
+    const uint32_t unit = korb_enc_fixed_unit(vm, enc, &be);
+    e.be = be;
+    if (enc == KORB_ENC_USASCII) e.kind = KES_ASCII;
+    else if (unit == 2) e.kind = KES_W2;
+    else if (unit == 4) e.kind = KES_W4;
+    else if (korb_enc_is_utf8_family(vm, enc)) { e.kind = KES_U8; e.cesu = strcasecmp(korb_enc_name_of(vm, enc), "CESU-8") == 0; }
+    else if (!KORB_ENC_SB(vm, enc) && (e.mb = korb_enc_mb_of(vm, enc)) != 0) {
+        e.kind = KES_MB;
+        for (uint32_t i = 0; i < n; ) { heads[e.nheads++] = i; i += korb_mb_adv(e.mb, buf, i, n); }
     }
-    RESULT r;
-    if (!done) { buf[0] = 1; r = korb_str_new(c, slots, (const char *)buf, n + 1); }
-    else r = korb_str_new(c, slots, (const char *)buf + 1, n);
+    if (e.kind == KES_SB) {
+        for (uint32_t k = 0; k < 0x80; k++) e.sbct[k] = (uint8_t)korb_u8_ctype(k);
+        memset(e.sbct + 0x80, 0, 0x80);
+        if (enc != KORB_ENC_BINARY && korb_enc_ascii_compat(vm, enc)) korb_enc_sb_ctype_fill(vm, enc, e.sbct);   /* a dummy has ASCII's */
+    }
+    unsigned char carry[8] = { 1 };
+    uint32_t carry_len = 1, carry_pos = 0;
+    int neighbor = KORB_NB_FOUND;
+    int64_t last_alnum = -1, s = n;
+    bool found = false, done = false;
+    while (!done && (s = korb_es_prev(&e, buf, n, s)) >= 0) {
+        if (neighbor == KORB_NB_NOT && last_alnum >= 0) {   /* a run of letters and one of digits do not carry into each other */
+            const int lt = buf[last_alnum] < 0x80 ? korb_u8_ctype(buf[last_alnum]) : 0, ct = buf[s] < 0x80 ? korb_u8_ctype(buf[s]) : 0;   /* ISALPHA / ISDIGIT */
+            if (lt == 2 ? ct == 1 : lt == 1 ? ct == 2 : false) break;
+        }
+        const int l = korb_es_precise(&e, buf + s, n - (uint32_t)s);
+        if (l <= 0) continue;
+        neighbor = korb_es_succ_alnum(&e, buf + s, (uint32_t)l, carry);
+        if (neighbor == KORB_NB_NOT) continue;
+        if (neighbor == KORB_NB_FOUND) { done = true; break; }
+        last_alnum = s; found = true;
+        carry_pos = (uint32_t)s; carry_len = (uint32_t)l;
+    }
+    if (!done && !found) {                              /* no alnum: step the characters themselves, carrying left */
+        s = n;
+        while ((s = korb_es_prev(&e, buf, n, s)) >= 0) {
+            const int l = korb_es_precise(&e, buf + s, n - (uint32_t)s);
+            if (l <= 0) continue;
+            unsigned char tmp[8];
+            memcpy(tmp, buf + s, (uint32_t)l);
+            const int r = korb_es_step(&e, tmp, (uint32_t)l, 1);
+            if (r != KORB_NB_NOT) memcpy(buf + s, tmp, (uint32_t)l);
+            if (r == KORB_NB_FOUND) { done = true; break; }
+            if (korb_es_precise(&e, buf + s, (uint32_t)l) != l) (void)korb_es_step(&e, buf + s, (uint32_t)l, 1);   /* wrapped to \0…: the next valid one */
+            if (!korb_enc_ascii_compat(vm, enc)) { memcpy(carry, buf + s, (uint32_t)l); carry_len = (uint32_t)l; }
+            carry_pos = (uint32_t)s;
+        }
+    }
+    uint32_t outn = n;
+    if (!done) {
+        memmove(buf + carry_pos + carry_len, buf + carry_pos, n - carry_pos);
+        memcpy(buf + carry_pos, carry, carry_len);
+        outn = n + carry_len;
+    }
+    free(heads);
+    const RESULT r = korb_str_new(c, slots, (const char *)buf, outn);
     free(buf);
-    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_STR_ENC(KORB_REF_GET(self)));
+    if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, enc);
     return r;
-}
-static RESULT korb_tc_convert(CTX *c, korb_value *slots, korb_value src, const char *fromb, const char *tob, bool *ok);   /* transcode.c */
-static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
-/* UTF-16/32: step the characters, not the code-unit bytes (through UTF-8, which has the same alphanumerics). */
-static __attribute__((noinline, cold)) RESULT korb_wide_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool *done) {
-    const char *const en = korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));
-    bool ok;
-    *done = false;
-    slots[0] = UNWRAP(korb_tc_convert(c, slots, KORB_REF_GET(self), en, "UTF-8", &ok));
-    if (!ok) return RESULT_OK(KORB_NIL);
-    slots[1] = UNWRAP(korb_m_str_succ(c, slots + 1, KORB_REF_AT(&slots[0]), a));
-    const korb_value back = UNWRAP(korb_tc_convert(c, slots + 2, slots[1], "UTF-8", en, &ok));
-    *done = ok;
-    return RESULT_OK(back);
 }
 static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const KorbString *s0 = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s0->len;
     if (n == 0) return korb_str_slice_new(c, slots, self, 0, 0);   /* "" in the receiver's encoding */
-    if (UNLIKELY(KORB_STR_ENC(KORB_REF_GET(self)) >= KORB_ENC_OTHER_MIN)) {
-        bool be, done;
-        if (korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &be)) {
-            const korb_value w = UNWRAP(korb_wide_str_succ(c, slots, self, a, &done));
-            if (done) return RESULT_OK(w);
-            s0 = VAL2STR(KORB_REF_GET(self)); n = s0->len;
-        }
-    }
+    if (UNLIKELY(KORB_STR_ENC(KORB_REF_GET(self)) >= KORB_ENC_OTHER_MIN)
+        && (!korb_str_bytes_ascii(KORB_REF_GET(self)) || !korb_enc_ascii_compat(c->vm, KORB_STR_ENC(KORB_REF_GET(self)))))
+        return korb_enc_str_succ(c, slots, self);
     /* non-ASCII UTF-8: CRuby's Unicode-aware rule (7-bit strings keep the byte loop below, which agrees and is faster) */
     if (KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_UTF8 && !korb_str_bytes_ascii(KORB_REF_GET(self)))
         return korb_u8_str_succ(c, slots, self);
-    if (UNLIKELY(KORB_STR_ENC(KORB_REF_GET(self)) >= KORB_ENC_OTHER_MIN) && !korb_str_bytes_ascii(KORB_REF_GET(self))) {
-        const korb_mb_t trans = korb_enc_mb_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self)));
-        if (trans != 0) {                             /* an ASCII alphanumeric is only a one-byte character */
-            const unsigned char *const q = (const unsigned char *)korb_str_ptr(s0);
-            bool alnum = false;
-            for (uint32_t i = 0; i < n && !alnum; ) {
-                const int32_t l = korb_mb_len(trans, q, i, n);
-                if (l == 1 && isalnum(q[i])) alnum = true;
-                i += l > 0 ? (uint32_t)l : 1;
-            }
-            if (!alnum) return korb_mb_str_succ(c, slots, self, trans);
-        }
-    }
     char *buf = malloc(n + 2); memcpy(buf, korb_str_ptr(s0), n);
     bool has_alnum = false;
     for (uint32_t i = 0; i < n; i++) {
@@ -5186,7 +5359,12 @@ static RESULT korb_m_str_succ(CTX *c, korb_value *slots, korb_ref self, korb_sli
         free(starts);
         if (carry) carry_ch = 0x01;              /* inserted at 0 below */
     } else if (!has_alnum) {
-        const unsigned char top = KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_USASCII ? 0x7F : 0xFF;   /* US-ASCII ends at 0x7F */
+        const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
+        if (UNLIKELY(enc == KORB_ENC_USASCII ? !korb_str_bytes_ascii(KORB_REF_GET(self)) : enc >= KORB_ENC_OTHER_MIN && !KORB_ENC_SB(c->vm, enc))) {
+            free(buf);                                  /* bytes over 0x7F are no characters of US-ASCII; "\x7F" of EUC-JP wraps */
+            return korb_enc_str_succ(c, slots, self);
+        }
+        const unsigned char top =KORB_STR_ENC(KORB_REF_GET(self)) == KORB_ENC_USASCII ? 0x7F : 0xFF;   /* US-ASCII ends at 0x7F */
         for (int i = (int)n - 1; i >= 0; i--) {
             unsigned char ch = (unsigned char)buf[i];
             if (ch == top) { buf[i] = 0x00; if (i == 0) carry_ch = 0x01; }
