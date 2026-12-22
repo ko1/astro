@@ -1299,7 +1299,7 @@ static RESULT korb_md_arg_gi(CTX *c, korb_value *slots, korb_value mdv, korb_val
         const char *nm; uint32_t nl;
         if (SYMBOL_P(arg)) { nm = korb_sym_name(c->vm, SYM2ID(arg)); nl = c->vm->sym_lens[SYM2ID(arg)]; }
         else { nm = korb_str_ptr(VAL2STR(arg)); nl = VAL2STR(arg)->len; }
-        int gi = korb_md_key_enc_ok(c, mdv, arg) ? korb_md_name_idx(c, mdv, nm, nl) : -1;
+        int gi = korb_md_name_idx(c, mdv, nm, nl);   /* CRuby compares bytes only here (no encoding check, unlike MatchData#[]) */
         if (gi < 0) return korb_idx_name_err_k(c, slots, nm, nl, arg);
         *gi_out = gi; return RESULT_OK(KORB_TRUE);
     }
@@ -1474,7 +1474,7 @@ static RESULT korb_m_md_named_captures(CTX *c, korb_value *slots, korb_ref self,
             if (!gn) break;
             /* duplicate names → the value of the last group that participated */
             const int best = korb_md_name_idx(c, slots[0], gn, gnl);
-            if (symkeys) slots[2] = ID2SYM(korb_intern(c->vm, gn, gnl));
+            if (symkeys) slots[2] = ID2SYM(korb_intern_enc(c->vm, gn, gnl, korb_re_name_enc(c->vm, VAL2MD(slots[0])->regexp)));
             else { slots[2] = UNWRAP(korb_str_new(c, slots + 2, gn, gnl)); KORB_STR_ENC_SET(slots[2], korb_re_name_enc(c->vm, VAL2MD(slots[0])->regexp)); }
             slots[3] = UNWRAP(korb_md_group(c, slots + 3, slots[0], best));
             CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]));
@@ -1548,7 +1548,7 @@ static RESULT korb_m_md_deconstruct_keys(CTX *c, korb_value *slots, korb_ref sel
         int gi = -1; uint32_t gnl = 0; const char *gn = nf.fn(korb_str_ptr(pat), pat->len, flags, k, &gi, &gnl);
         if (!gn) break;
         const int best = korb_md_name_idx(c, slots[0], gn, gnl);
-        slots[2] = ID2SYM(korb_intern(c->vm, gn, gnl));
+        slots[2] = ID2SYM(korb_intern_enc(c->vm, gn, gnl, korb_re_name_enc(c->vm, VAL2MD(slots[0])->regexp)));
         slots[3] = UNWRAP(korb_md_group(c, slots + 3, slots[0], best));
         CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[2]), slots[3]));
     }
