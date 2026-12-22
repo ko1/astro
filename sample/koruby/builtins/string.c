@@ -5968,7 +5968,13 @@ static RESULT korb_str_graphemes(CTX *c, korb_value *slots, korb_ref self, NODE 
                 if (k == s->len) break;
             }
         }
-        const uint32_t gl = korb_utf8_grapheme_len(korb_str_ptr(s), pos, s->len);
+        uint32_t gl = korb_utf8_grapheme_len(korb_str_ptr(s), pos, s->len);
+        for (uint32_t q = pos; q < pos + gl; ) {   /* the segmenter decodes leniently: an ill-formed byte is a cluster alone (CRuby) */
+            const unsigned char *const u = (const unsigned char *)korb_str_ptr(s) + q;
+            const uint32_t cl = u[0] < 0x80 ? 1 : korb_utf8_valid_len(u, s->len - q);
+            if (UNLIKELY(cl == 0)) { gl = q == pos ? 1 : q - pos; break; }
+            q += cl;
+        }
         slots[1] = UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, gl));
         if (block) { CHECK(korb_block_yield(c, slots + 2, block, def_env, &slots[1], 1, cself)); }
         else       { CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[0]), slots[1])); }
