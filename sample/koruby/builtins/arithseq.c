@@ -57,8 +57,10 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value *slots, korb_ref self) {
     const KorbArithSeq *as = VAL2ASEQ(KORB_REF_GET(self));
     korb_value beginv, limv, stepv; bool excl;
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
-    if (limv == KORB_NIL)
+    if (limv == KORB_NIL) {
+        if (UNLIKELY(KORB_FLOAT_P(stepv) && isnan(korb_float_val(stepv)))) return korb_ary_new(c, slots, 0);   /* (1..).step(NaN).to_a: i < NaN never holds, CRuby does not raise */
         return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot convert endless arithmetic sequence to an array");
+    }
     /* Non-numeric (e.g. String) range stepped by a positive Integer: materialize
      * the whole range via #succ (Range#to_a), then stride by the step.  Numeric
      * ranges fall through to the scalar paths below. */
@@ -144,6 +146,7 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_aseq_generic(c, slots, self, "__generic_size", 0, KORB_NIL);
         return RESULT_OK(KORB_NIL);                                            /* non-numeric (e.g. String range) */
     }
+    if (UNLIKELY(isnan(sd))) return korb_flt_toint(c, slots, sd, 0);         /* step(NaN).size: FloatDomainError */
     if (limv == KORB_NIL) return korb_float_new(c, slots, INFINITY);          /* endless numeric */
     if (UNLIKELY(sd == 0.0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
     if ((KORB_RATIONAL_P(beginv) || KORB_RATIONAL_P(limv) || KORB_RATIONAL_P(stepv))   /* exact Rational count, not through doubles */
@@ -164,6 +167,7 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return RESULT_OK(LONG2FIX((sd > 0 ? bd <= ld : bd >= ld) ? 1 : 0));
     if (isinf(ld)) return ((sd > 0) == (ld > 0)) ? korb_float_new(c, slots, INFINITY) : RESULT_OK(LONG2FIX(0));
     const double cnt = korb_float_step_nd(bd, ld, sd, excl);                  /* CRuby's ruby_float_step_size */
+    if (UNLIKELY(isnan(cnt))) return korb_flt_toint(c, slots, cnt, 0);        /* a NaN operand: FloatDomainError */
     if (UNLIKELY(isinf(cnt))) return korb_float_new(c, slots, cnt);          /* (end - begin) / step overflows: CRuby returns Infinity */
     return korb_flt_toint(c, slots, cnt > 0 ? cnt : 0, 0);                   /* rb_dbl2ival: a Bignum past the Fixnum range */
 }
@@ -206,6 +210,7 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &bv, &lv, &sv, &excl);
         double b, st;
         if (lv == KORB_NIL && (KORB_FLOAT_P(bv) || KORB_FLOAT_P(sv)) && korb_num_to_d(bv, &b) && korb_num_to_d(sv, &st) && st != 0.0) {
+            if (UNLIKELY(isnan(st))) return RESULT_OK(KORB_REF_GET(self));   /* i < NaN never holds: no iteration */
             for (double i = 0;; i++) {
                 slots[0] = UNWRAP(korb_float_new(c, slots, i * st + b));
                 const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
@@ -280,7 +285,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_ref dst = KORB_REF_AT(&slots[0]);
     for (korb_sword_t i = 0; (want_n ? (korb_sword_t)VAL2ARY(KORB_REF_GET(dst))->len < n : i < 1); i++) {
         if (use_float) {
-            if (!endless && i >= korb_float_step_n(s, lim, st, excl)) break;
+            if (!endless && (double)i >= korb_float_step_nd(s, lim, st, excl)) break;   /* NaN count: no break (first(n) yields n NaNs) */
             const double d = endless ? s + (double)i * st : korb_float_step_at(s, lim, st, i, excl);
             slots[1] = UNWRAP(korb_float_new(c, slots + 1, d));
             CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
@@ -308,6 +313,8 @@ static RESULT korb_m_aseq_last(CTX *c, korb_value *slots, korb_ref self, korb_sl
         korb_value b0, l0, s0; bool e0;
         korb_aseq_params(VAL2ASEQ(KORB_REF_GET(self)), &b0, &l0, &s0, &e0);
         if (UNLIKELY(l0 == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the last element of endless arithmetic sequence");
+        if (UNLIKELY(b0 == KORB_NIL && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0) || KORB_RATIONAL_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0) || KORB_RATIONAL_P(s0))))
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(l0));   /* (..5).step(n).last: end - nil in the end's class */
         if ((KORB_INTEGER_P(b0) || KORB_FLOAT_P(b0) || KORB_RATIONAL_P(b0)) && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0) || KORB_RATIONAL_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0) || KORB_RATIONAL_P(s0)) && s0 != LONG2FIX(0))   /* CRuby has one generic closed form */
             return korb_aseq_generic(c, slots, self, "__int_last", KORB_SLICE_LEN(a) >= 1 ? 1 : 0, KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL);
         if (KORB_COMPLEX_P(b0) || KORB_COMPLEX_P(l0) || KORB_COMPLEX_P(s0))
