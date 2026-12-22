@@ -1471,7 +1471,7 @@ korb_blk_inl_tail(CTX *c, NODE *block, korb_value *bf, uint32_t blocals, RESULT 
     if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, false);
     if (UNLIKELY(korb_frame_escaped(bf + 1))) r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
-    return korb_block_preempt(c, r);
+    return korb_block_preempt(c, c->slots_top, r);
 }
 /* COKORUBY-LEGACY(m3): calls-core:korb_blk_cfunc_ret_cold;slots-as-data:KORB_SITE_DEF_ENV;left:_cold(c, r, slots, argv_cnt - | ITE_DEF_ENV(slots, s), &slots */
 

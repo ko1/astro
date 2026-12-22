@@ -18925,17 +18925,16 @@ NODE    *korb_entry_body(NODE *entry)       { return entry->u.node_entry.body; }
 /* Preemption point for C-driven iteration (times/each/...): green threads are
  * cooperative, and a spinning block body with no loop of its own never reaches
  * the while-loop check.  Same guard as there: free in a single-threaded run. */
-static __attribute__((noinline, cold)) RESULT korb_block_preempt_slow(CTX *c, RESULT r) {
-    korb_value sv[1];
+static __attribute__((noinline, cold)) RESULT korb_block_preempt_slow(CTX *c, korb_value *slots, RESULT r) {
     if (r.state != KORB_NORMAL) return r;
-    sv[0] = r.value;                                  /* the block's value, rooted across the switch */
-    CHECK(korb_interrupts(c));
-    r.value = sv[0];
+    slots[0] = r.value;                                  /* the block's value, rooted across the switch */
+    CHECK((KORB_PUBLISH(c, slots + 1), korb_interrupts(c)));
+    r.value = slots[0];
     return r;
 }
-static inline RESULT korb_block_preempt(CTX *c, RESULT r) {
+static inline RESULT korb_block_preempt(CTX *c, korb_value *slots, RESULT r) {
     if (LIKELY(!c->interrupt_flag)) return r;
-    return korb_block_preempt_slow(c, r);
+    return korb_block_preempt_slow(c, slots, r);
 }
 
 /* bp_blk (NULL = none) is a block FORWARDED to this block via `|&b|` — proc.call
@@ -19222,7 +19221,7 @@ korb_block_yield(CTX *c, NODE *block, korb_value *def_env,
             return (KORB_PUBLISH(c, slots), korb_block_yield_full(c, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0));
         }
         if (block->head.kind == &kind_node_entry && korb_entry_symproc(block))   /* no block frame: poll here (a `(0...n).each(&:itself)` never took Timeout / Thread#kill) */
-            return (KORB_PUBLISH(c, slots), korb_block_preempt(c, (KORB_PUBLISH(c, slots), korb_symproc_yield(c, korb_entry_symproc(block), argv, argc))));
+            return korb_block_preempt(c, slots, (KORB_PUBLISH(c, slots), korb_symproc_yield(c, korb_entry_symproc(block), argv, argc)));
         if (!korb_block_shape_simple(block))
             return (KORB_PUBLISH(c, slots), korb_block_yield_full(c, block, def_env, argv, argc, captured_self, NULL, NULL, NULL, 0));   /* is_lam via fwd-detection inside */
         block->head.flags.yield_simple = true;
@@ -19283,7 +19282,7 @@ korb_block_yield(CTX *c, NODE *block, korb_value *def_env,
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, is_lambda);
     if (UNLIKELY(korb_frame_escaped(bf + 1)))
         r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
-    return (KORB_PUBLISH(c, slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, slots, r);
 }
 /* COKORUBY-LEGACY(m3): left:st cursor = slots + 1,;cursor-io */
 
@@ -19331,7 +19330,7 @@ korb_class_body_yield(CTX *const c, NODE *const entry)
         env->closed = 1;
         r.value = top[0];
     }
-    r = (KORB_PUBLISH(c, cursor), korb_block_preempt(c, r));
+    r = korb_block_preempt(c, cursor, r);
     korb_bref_leave(c);
     return r;
 }
@@ -19347,7 +19346,7 @@ korb_block_yield_tail(CTX *c, NODE *block, korb_value *bf1, uint32_t blocals, RE
     if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
     else if (r.state != KORB_NORMAL) r = korb_block_leave_cold(c, r, block, bf1, is_lambda);   /* a lambda's own break / return end it */
     if (UNLIKELY(korb_frame_escaped(bf1))) r = korb_close_ret(c, bf1 + blocals, bf1, r);
-    return (KORB_PUBLISH(c, slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, slots, r);
 }
 /* COKORUBY-LEGACY(m3): left:l(c, block, slots + 4, block-;cursor-io */
 
@@ -19407,7 +19406,7 @@ korb_dm_yield_simple(CTX *c, NODE *block, korb_value prev,
     if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, true);
     if (UNLIKELY(korb_frame_escaped(bf + 1))) r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
-    return (KORB_PUBLISH(c, slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, slots, r);
 }
 
 /* A C iterator's yields (Array#each / #map, Integer#times, Hash#each): korb_block_yield's per-call part (shape test,
@@ -19461,7 +19460,7 @@ korb_yseq_run(CTX *c, const struct korb_yseq *ys, korb_value *const bf)
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, false);
     if (UNLIKELY(korb_frame_escaped(bf + 1)))
         r = korb_close_ret(c, bf + 1 + ys->blocals, bf + 1, r);
-    return (KORB_PUBLISH(c, ys->slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, ys->slots, r);
 }
 /* a forwarded Proc, or one Array spread over `|a, b|` */
 static __attribute__((noinline)) RESULT
@@ -19570,9 +19569,9 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
     /* a send underneath (Symbol / Method#to_proc): an empty `**h` goes away, as in a method call */
     const uint32_t sargc = (argc != 0 && korb_kwargs_hash_p(argv[argc - 1]) && VAL2HASH(argv[argc - 1])->len == 0) ? argc - 1 : argc;
     if (UNLIKELY(block == KORB_BLK_CPROC))               /* forwarded Symbol/Method#to_proc: no frame, dispatch a send (which takes the carry) */
-        return (KORB_PUBLISH(c, slots), korb_block_preempt(c, (KORB_PUBLISH(c, slots), korb_cproc_yield(c, *captured_self, argv, sargc))));   /* no block frame: the poll is here */
+        return korb_block_preempt(c, slots, (KORB_PUBLISH(c, slots), korb_cproc_yield(c, *captured_self, argv, sargc)));   /* no block frame: the poll is here */
     if (UNLIKELY(block->head.kind == &kind_node_entry && korb_entry_symproc(block)))
-        return (KORB_PUBLISH(c, slots), korb_block_preempt(c, (KORB_PUBLISH(c, slots), korb_symproc_yield(c, korb_entry_symproc(block), argv, sargc))));
+        return korb_block_preempt(c, slots, (KORB_PUBLISH(c, slots), korb_symproc_yield(c, korb_entry_symproc(block), argv, sargc)));
     /* The staged link (a `yield` node's own frame) is taken NOW: everything below
      * can raise or run Ruby (`to_ary`), and a carry left armed would be consumed
      * by some unrelated dispatch, aimed at a frame that has since returned. */
@@ -19948,7 +19947,7 @@ korb_block_yield_full(CTX *c, NODE *block, korb_value *def_env,
     else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, block, bf + 1, is_lambda);
     if (UNLIKELY(korb_frame_escaped(bf + 1)))          /* block locals base = bf+1; close its own env if escaped */
         r = korb_close_ret(c, bf + 1 + blocals, bf + 1, r);
-    return (KORB_PUBLISH(c, slots), korb_block_preempt(c, r));
+    return korb_block_preempt(c, slots, r);
 }
 
 __attribute__((cold)) RESULT
