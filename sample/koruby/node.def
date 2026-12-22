@@ -311,7 +311,24 @@ korb_errinfo_bt_read(CTX *c, korb_value *slots)
     if (!KORB_EXC_P(e)) return RESULT_OK(KORB_NIL);
     slots[0] = e;
     const korb_value bt = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0));
-    if (bt == KORB_NIL || KORB_ARRAY_P(bt)) return RESULT_OK(bt);   /* an overridden #backtrace answering anything else (CRuby's rb_check_backtrace) */
+    if (bt == KORB_NIL) return RESULT_OK(bt);
+    if (KORB_STRING_P(bt)) {   /* an overridden #backtrace answering a String: CRuby wraps it (rb_check_backtrace) */
+        slots[1] = bt;
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 1));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+        return RESULT_OK(slots[2]);
+    }
+    if (KORB_ARRAY_P(bt)) {   /* all Strings or all Locations, else TypeError */
+        slots[1] = bt;   /* respond_to? below may run Ruby: re-read from the slot */
+        uint32_t nstr = 0, nloc = 0;
+        for (uint32_t i = 0; i < VAL2ARY(slots[1])->len; i++) {
+            const korb_value el = korb_ary_ptr(VAL2ARY(slots[1]))[i];
+            if (KORB_STRING_P(el)) nstr++;
+            else if (KORB_OBJECT_P(el) && korb_responds_to(c, el, korb_intern_lit(c->vm, "lineno", 6))) nloc++;
+            else { nstr = nloc = 1; break; }
+        }
+        if (!(nstr && nloc)) return RESULT_OK(slots[1]);
+    }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
 }
 #endif
