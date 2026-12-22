@@ -605,6 +605,17 @@ korb_raise_noalloc(CTX *const c, korb_value *const slots, const korb_value cls)
     korb_class_qname_into(c, cls, cnm, sizeof cnm);
     return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", cnm);
 }
+/* A Struct dup / clone with a user copy hook around: the members start nil and Struct#initialize_copy fills them (CRuby
+ * rb_struct_init_copy), so a hook that skips super leaves them nil.  Cold: only when such a hook was ever defined. */
+static __attribute__((noinline, cold)) int
+korb_struct_copy_blank_p(CTX *const c, const korb_value cls, const uint32_t ivar_sym)
+{
+    const korb_value mem = VAL2CLASS(cls)->members;
+    if (!KORB_ARRAY_P(mem)) return 0;
+    for (uint32_t i = 0; i < VAL2ARY(mem)->len; i++)
+        if (korb_member_ivar_sym(c->vm, korb_ary_ptr(VAL2ARY(mem))[i]) == ID2SYM(ivar_sym)) return 1;   /* a Struct member: nil */
+    return 0;
+}
 static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint32_t hook_mid, const korb_value *hook_kw) {
     bool klass_done = false;   /* the copy's class was set before its hook ran */
     bool fin_done = false;   /* finalizers copied (korb_copy_hook does it before the hook) */
@@ -656,12 +667,12 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         ARO_STORE(c, dh, (korb_value *)(uintptr_t)&dh->default_proc, sh->default_proc);
         need_initcopy = true;
     } else if (KORB_SET_P(v)) {                            /* copy a Set (dup returned self before) */
-        const uint32_t sn = VAL2ARY(korb_set_elems_of(v))->len;
+        const uint32_t sn = UNLIKELY(sub) ? 0 : VAL2ARY(korb_set_elems_of(v))->len;   /* a subclass: empty, Set#initialize_copy fills it (a hook that skips super leaves it empty, CRuby) */
         slots[1] = UNWRAP(korb_ary_new(c, slots + 1, sn));   /* fresh element copy */
         korb_ref cp = KORB_REF_AT(&slots[1]);
         for (uint32_t i = 0; i < sn; i++)
             CHECK(korb_ary_push_val(c, slots + 2, cp, korb_ary_ptr(VAL2ARY(korb_set_elems_of(KORB_REF_GET(self))))[i]));
-        RESULT sr = korb_set_from_array_id(c, slots + 2, cp, VAL2SET(KORB_REF_GET(self))->by_identity);
+        RESULT sr = korb_set_from_array_id(c, slots + 2, cp, !sub && VAL2SET(KORB_REF_GET(self))->by_identity);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         slots[1] = sr.value;
         need_initcopy = true;
@@ -829,9 +840,11 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (KORB_OBJECT_P(v)) {                         /* user object → fresh instance, shallow-copy ivars */
         const korb_value rk0 = korb_obj_real_klass(v);
+        bool blank = false;   /* a Struct's members are left to its #initialize_copy */
         if (UNLIKELY(KORB_CLASS_P(rk0) && VAL2CLASS(rk0)->alloc_plain != 1)) {   /* once per class: 3 = no allocator (Encoding) */
             (void)korb_class_alloc_plain(c, rk0);
             if (UNLIKELY(VAL2CLASS(rk0)->alloc_plain == 3)) return korb_raise_noalloc(c, slots, rk0);
+            blank = VAL2CLASS(rk0)->alloc_plain == 5 || (VAL2CLASS(rk0)->alloc_plain == 4 && c->vm->copy_hook_user);
         }
         /* a C extension's T_DATA: a fresh one from the class's allocator (CRuby's rb_obj_alloc) */
         const korb_value copy_class = KORB_OBJ_MAIN_P(v) && hook_kw == NULL
@@ -845,7 +858,16 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             if (UNLIKELY(!syms)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "out of memory");
             for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= nv) syms[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
             for (uint32_t i = 0; i < nv; i++) {
-                slots[2] = korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
+                int bk = 0;
+                if (UNLIKELY(blank)) {
+                    const korb_value bcls = korb_obj_real_klass(KORB_REF_GET(self));
+                    if (VAL2CLASS(bcls)->alloc_plain == 5) {   /* a Time: its hidden "@__" ivars are not copied (Time#initialize_copy fills them) */
+                        const char *const nm = korb_sym_name(c->vm, syms[i]);
+                        if (nm[0] == '@' && nm[1] == '_' && nm[2] == '_') continue;
+                    } else bk = korb_struct_copy_blank_p(c, bcls, syms[i]);
+                }
+                if (UNLIKELY(bk == 2)) continue;
+                slots[2] = UNLIKELY(bk == 1) ? KORB_NIL : korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
                 RESULT ir = korb_ivar_set(c, slots + 3, dst, ID2SYM(syms[i]), slots[2]);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(syms); return ir; }
             }
@@ -938,13 +960,13 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value *slots, korb_ref self, korb_sl
     /* CRuby hands #initialize_clone the freeze: keywords it was given, and only
      * those — a plain clone passes none. */
     slots[0] = (has_kw && !kw_nil) ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
-    const korb_value sv = KORB_REF_GET(self);
-    const bool self_frozen = AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_FROZEN) &&
-                             !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags)) &&   /* locked, not frozen */
-                             !korb_ary_cow_p(sv);
     RESULT r = korb_obj_copy_impl(c, slots + 1, self, korb_intern_lit(c->vm, "initialize_clone", 16), &slots[0]);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    korb_value sv2 = KORB_REF_GET(self);   /* re-fetch: korb_m_obj_dup GC-moved the receiver; `sv` is stale */
+    korb_value sv2 = KORB_REF_GET(self);   /* re-fetch: korb_m_obj_dup GC-moved the receiver */
+    /* the frozen state is read after the copy hooks (CRuby rb_obj_clone: an #initialize_copy that freezes the original makes the clone frozen) */
+    const bool self_frozen = AROH_IS_GC_OBJECT(sv2) && (((const AroObjectHeader *)(uintptr_t)sv2)->flags & KORB_FL_FROZEN) &&
+                             !(KORB_STRING_P(sv2) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv2)->flags)) &&   /* locked, not frozen */
+                             !korb_ary_cow_p(sv2);
     /* clone (unlike dup) carries the singleton class, so singleton methods
      * survive.  A Module/Class copy already got its own from korb_class_dup. */
     const bool self_sub = AROH_IS_GC_OBJECT(sv2) && !KORB_CLASS_P(sv2) &&

@@ -3554,6 +3554,7 @@ class Random
 
   # the state blob is the copy's own: a shallow ivar copy would make both draw from one generator
   def initialize_copy(orig)
+    return self if BasicObject.instance_method(:equal?).bind_call(self, orig)   # CRuby: copying onto itself returns before the frozen check
     super
     mt = orig.instance_variable_get(:@__mt)
     instance_variable_set(:@__mt, mt.dup) if mt
@@ -3570,7 +3571,6 @@ class Random
     seed == other.seed &&
       instance_variable_get(:@__mt).b == other.instance_variable_get(:@__mt).b
   end
-  alias eql? ==
 
   # Marshal: CRuby dumps [state, left, seed], where state is the 624 MT words as
   # one Integer (word 0 lowest) and `left` counts the words not yet consumed
