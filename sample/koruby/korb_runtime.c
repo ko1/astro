@@ -13440,7 +13440,7 @@ korb_hw_check(const CTX *const c)
 /* rb_respond_to(obj, mid), include_all = false: a private method does not count and #respond_to_missing? is
  * asked with false (String#== on a non-String); cold: callers reach it only for a non-String GC object */
 bool __attribute__((cold, noinline))
-korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+korb_respond_to_pe(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid, RESULT *err)
 {
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls)) return false;
@@ -13448,7 +13448,8 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
         slots[0] = *selfp; slots[1] = ID2SYM(mid);
         const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
         *selfp = slots[0];
-        return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+        if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }   /* rb_respond_to lets #respond_to?'s raise through */
+        return KORB_TRUTHY(r.value);
     }
     if (korb_responds_to_public(c, *selfp, mid)) return true;
     korb_value rtm_def = KORB_NIL;
@@ -13458,6 +13459,12 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
     const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
     *selfp = slots[0];
     return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
+bool __attribute__((cold, noinline))
+korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    RESULT err = RESULT_OK(KORB_NIL);
+    return korb_respond_to_pe(c, slots, selfp, mid, &err);   /* a raise is dropped (the callers only want a bool) */
 }
 /* CRuby's rb_check_funcall (the #to_ary probe a block's auto-splat runs) asks
  * the receiver's OWN #respond_to? first whenever it is overridden — before the

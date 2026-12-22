@@ -1635,7 +1635,7 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
             const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
                 ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;
             const bool user_mm = mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
-            if (!done && (user_mm || korb_responds_to_coerce(c, slots + 2, slots[1], each_id))) {   /* #each (or method_missing) → arg.to_enum(:each).first(self.size) */
+            if (!done && ((user_mm && en) || korb_responds_to_coerce(c, slots + 2, slots[1], each_id))) {   /* #each (or method_missing) → arg.to_enum(:each).first(self.size) */
                 slots[2] = ID2SYM(each_id);                   /* the :each argument to #to_enum */
                 RESULT er = korb_send_impl(c, slots + 3, to_enum_id, 0, 1, NULL, NULL, NULL);   /* recv=slots[1], arg=slots[2] */
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;

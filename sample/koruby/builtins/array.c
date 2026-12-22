@@ -680,7 +680,10 @@ static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
     if (!KORB_ARRAY_P(other)) {                            /* Array-like (responds to #to_ary) → delegate other == self */
         korb_value o = other;
-        if (korb_ary_respond_to_pub(c, slots, &o, korb_intern_lit(c->vm, "to_ary", 6))) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
+        RESULT perr = RESULT_OK(KORB_NIL);
+        const bool pub = korb_respond_to_pe(c, slots, &o, korb_intern_lit(c->vm, "to_ary", 6), &perr);
+        if (UNLIKELY(perr.state != KORB_NORMAL)) return perr;
+        if (pub) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
             slots[0] = o; slots[1] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 2, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
         }
