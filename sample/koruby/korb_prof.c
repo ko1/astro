@@ -988,6 +988,7 @@ korb_prof_find_rec(const struct korb_vm *const vm, struct korb_prof *const p, NO
 }
 uint64_t korb_prof_rec_hn(const struct korb_prof_record *const r) { return r->hn; }
 uint64_t korb_prof_rec_h(const struct korb_prof_record *const r) { return r->h; }   /* H0: the body's H before D */
+uint64_t korb_prof_rec_calls(const struct korb_prof_record *const r) { return r->calls; }   /* entries the collecting runs counted */
 /* D from r onto b's own nodes (up to its nested entries); r == NULL clears them.  Returns the marks. */
 int
 korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE *const b, const struct korb_prof_record *const r,
