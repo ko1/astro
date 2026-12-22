@@ -1447,9 +1447,22 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
 
     // Cap parallelism at 2 * nproc — unbounded `-j` spawned hundreds of
     // cc processes on many-core boxes and thrashed the machine.
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpu < 1) ncpu = 1;
-    long jobs = ncpu * 2;
+    // ASTRO_CS_JOBS overrides it, for shared hosts where 2 * nproc is too many.
+    long jobs = 0;
+    const char *const jobs_env = getenv("ASTRO_CS_JOBS");
+    if (jobs_env && *jobs_env) {
+        char *end;
+        jobs = strtol(jobs_env, &end, 10);
+        if (*end != '\0' || jobs < 1) {
+            fprintf(stderr, "astro_cs_build: ignoring bad ASTRO_CS_JOBS=%s\n", jobs_env);
+            jobs = 0;
+        }
+    }
+    if (jobs == 0) {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpu < 1) ncpu = 1;
+        jobs = ncpu * 2;
+    }
 
     char cmd[ASTRO_CS_PATH_MAX * 2];
     // Redirect both stdout AND stderr to /dev/null.  The previous

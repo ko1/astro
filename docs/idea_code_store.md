@@ -108,6 +108,7 @@ extern bool astro_cs_log_compiles;           // compile した SD を記録 (--g
 | `ASTRO_CS_STORE_DIR` | 全部 | ストアの場所を差し替える (書けない場所にバイナリがあるとき・wasm) |
 | `ASTRO_CS_SRC_DIR` | 焼く | 生成 `.c` が `#include` する場所 |
 | `ASTRO_EXTRA_CFLAGS` / `ASTRO_EXTRA_LDFLAGS`、`CC` / `CFLAGS` | 焼く | ストアの Makefile に足す・差し替える |
+| `ASTRO_CS_JOBS=<n>` | 焼く | ストアの `make` の並列度 (既定は `2 * nproc`。共有機で下げる) |
 | `ASTRO_CS_LOADER_ONLY=0` | 焼く | ローダがあっても patch ストアにせず pool ストアで焼く (§2.2) |
 | `ASTRO_CS_PATCH=1` | 焼く | pool ストアに patch SD (`op/`) も一緒に焼く |
 | `ASTRO_CS_NO_SYMIDX=1` | 読む | 名前を GNU hash で直接引かず `dlsym` を使う (検査用) |
