@@ -398,12 +398,15 @@ static __int128 korb_time_sec128(CTX *c, korb_value t) {
     if (UNLIKELY(fabs(e) >= KORB_TIME_WIDE)) return korb_time_sec128_wide(c, t, e);
     return korb_time_sec128_ns(e, korb_time_nsec_of(c, t));
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 /* a new Time's exact seconds when the double cannot hold them */
 static RESULT korb_time_set_wide(CTX *c, korb_value t, const __int128 sec) {
-    korb_value sv[1];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (LIKELY(sec > -(__int128)KORB_TIME_WIDE && sec < (__int128)KORB_TIME_WIDE - 1)) return RESULT_OK(KORB_NIL);
-    sv[0] = UNWRAP(korb_int_from_i128(c, sec));
-    return korb_ivar_set(c, t, korb_time_wsec_sym(c->vm), sv[0]);
+    slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_int_from_i128(c, sec)));
+    return (KORB_PUBLISH(c, slots + 1), korb_ivar_set(c, t, korb_time_wsec_sym(c->vm), slots[0]));
 }
 
 /* ---- the calendar past libc's range ---------------------------------------
@@ -558,12 +561,16 @@ static RESULT korb_time_rest(CTX *const c, korb_mp_t rem, korb_mp_t den)
     korb_mp_clear(gcd);
     return korb_rat_from_reduced_mpz(c, rem, den);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 
 static __attribute__((noinline, cold)) RESULT
 korb_time_split_mp(CTX *const c, const korb_value v,
                    const long unit, const korb_value rest, const int sign,
                    __int128 *const sec, long *const nsec, bool *const fits)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     korb_mq_t q;
     korb_mq_init(q);
     korb_time_mq_set(q, v);
@@ -592,7 +599,7 @@ korb_time_split_mp(CTX *const c, const korb_value v,
     korb_mp_init_set(divisor, den);
     korb_mp_clear(whole);
     korb_mq_clear(q);
-    return korb_time_rest(c, rem, divisor);
+    return (KORB_PUBLISH(c, slots), korb_time_rest(c, rem, divisor));
 }
 /* COKORUBY-LEGACY(m3): calls-core:korb_ary_new_vals;left:new_vals(c, slots + 1, 1)),;cursor-io */
 
@@ -625,11 +632,14 @@ static void korb_time_str_subns(const char *const p, const uint32_t n, const lon
         if (d >= 9 && d < 27) { *rn = *rn * 10 + (p[j] - '0'); *rd *= 10; }
     }
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 static RESULT korb_time_set_subns(CTX *c, korb_value t, int64_t rn, int64_t rd) {
-    korb_value sv[1];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (rn == 0 || rd == 0) return RESULT_OK(KORB_NIL);
-    sv[0] = UNWRAP(korb_rat_new(c, rn, rd));
-    return korb_time_store_rest(c, t, sv[0]);
+    slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_rat_new(c, rn, rd)));
+    return (KORB_PUBLISH(c, slots + 1), korb_time_store_rest(c, t, slots[0]));
 }
 /* COKORUBY-LEGACY(m3): cursor-io */
 
@@ -813,7 +823,11 @@ static bool korb_epoch_parts_w(korb_value v, __int128 *sec, long *nsec, int64_t 
     *sec = s64;
     return true;
 }
-static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* COKORUBY-LEGACY(m3): left: KORB_NIL) *slots++ = rest, | oted_rest ? slots[-1] : KORB_;cursor-io */
+
+static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     __int128 sec = 0; long nsec = 0;
     int64_t rn = 0, rd = 1;                                        /* below one ns (@__subns) */
     korb_value source = KORB_NIL;
@@ -859,7 +873,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     } else if (LIKELY(korb_epoch_parts_w(v, &sec, &nsec, &rn, &rd))) {
         if (LIKELY(alen == 1 && !has_kw && rn == 0 && rd != 0)) {
             /* The split is already normalized when there is no second argument. */
-            slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_time_make_ns(c, KORB_REF_GET(self), (double)sec, nsec, false)));
+            slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_time_make_ns(c, self, (double)sec, nsec, false)));
             CHECK((KORB_PUBLISH(c, slots + 1), korb_time_set_wide(c, slots[0], sec)));
             return RESULT_OK(slots[0]);
         }
@@ -996,7 +1010,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
     if (nsec < 0) { nsec += 1000000000; sec -= 1; }             /* a negative subsec borrows: ns stays in [0, 1e9) */
     const bool has_rest = rest != KORB_NIL;
     if (!has_zone) {
-        slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_time_make_ns(c, KORB_REF_GET(self), (double)sec, nsec, src_utc)));
+        slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_time_make_ns(c, self, (double)sec, nsec, src_utc)));
         if (has_rest) CHECK((KORB_PUBLISH(c, slots + 1), korb_time_store_rest(c, slots[0], slots[-1])));
         CHECK((KORB_PUBLISH(c, slots + 1), korb_time_set_wide(c, slots[0], sec)));
         if (first_is_time && !src_utc) {                         /* Time.at(time) keeps a fixed offset / zone object */
@@ -1009,8 +1023,8 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
         return RESULT_OK(slots[0]);
     }
     korb_sword_t off; bool utcish;                                   /* Time.at(x, in: zone) */
-    CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, korb_time_kw_in(c, a), KORB_REF_GET(self), (double)sec, false, &off, &utcish)));   /* the coercions above may GC */
-    slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, KORB_REF_GET(self), (double)sec, nsec, utcish)));
+    CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, korb_time_kw_in(c, a), self, (double)sec, false, &off, &utcish)));   /* the coercions above may GC */
+    slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, self, (double)sec, nsec, utcish)));
     if (has_rest) CHECK((KORB_PUBLISH(c, slots + 3), korb_time_store_rest(c, slots[2], slots[-1])));
     CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_wide(c, slots[2], sec)));
     return (KORB_PUBLISH(c, slots + 3), korb_time_set_zone(c, slots[2], off, slots[0], slots[1]));
@@ -1039,20 +1053,24 @@ static RESULT korb_time_str_comp(CTX *c, korb_value str, bool is_month, korb_swo
     *out = FIX2LONG(v);
     return RESULT_OK(KORB_TRUE);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 
 /* mon..sec as CRuby's time_arg reads them: obj2ubits' bit width, then validate_vtm's ranges */
 static RESULT korb_time_validate(CTX *c, const korb_sword_t *const comp) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     static const unsigned bits[6] = { 0, 4, 5, 5, 6, 6 };
     static const char *const names[6] = { "year", "mon", "mday", "hour", "min", "sec" };
     for (int i = 1; i < 6; i++) {
-        if (comp[i] > INT32_MAX) return korb_raise(c, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)comp[i]);
-        if (comp[i] < INT32_MIN) return korb_raise(c, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)comp[i]);
+        if (comp[i] > INT32_MAX) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too big to convert to 'int'", (long)comp[i]));
+        if (comp[i] < INT32_MIN) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "integer %ld too small to convert to 'int'", (long)comp[i]));
         const unsigned rv = (unsigned)(int)comp[i];
-        if ((rv & ((1u << bits[i]) - 1)) != rv) return korb_raise(c, KORB_E_ARGUMENT, 0, "argument out of range");
+        if ((rv & ((1u << bits[i]) - 1)) != rv) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "argument out of range"));
     }
     const korb_sword_t lo[6] = { 0, 1, 1, 0, 0, 0 }, hi[6] = { 0, 12, 31, 24, comp[3] == 24 ? 0 : 59, comp[3] == 24 ? 0 : 60 };
     for (int i = 1; i < 6; i++)
-        if (comp[i] < lo[i] || comp[i] > hi[i]) return korb_raise(c, KORB_E_ARGUMENT, 0, "%s out of range", names[i]);
+        if (comp[i] < lo[i] || comp[i] > hi[i]) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "%s out of range", names[i]));
     return RESULT_OK(KORB_NIL);
 }
 /* a Float component as NUM2INT reads it: past a long it names the float */
@@ -1064,13 +1082,16 @@ static RESULT korb_time_float_comp(CTX *c, const double d, korb_sword_t *const o
     *out = (korb_sword_t)d;
     return RESULT_OK(KORB_NIL);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 /* dst_hint: -1 none, else the isdst a repeated wall-clock hour resolves to */
 /* The year..sec components as Time.utc / Time.new read them (#to_int, String, Float, Rational seconds), shared by
  * the plain and the `in:` / positional-zone paths.  slots[0] is the caller's (a rooted class); `defs` = argument count. */
 static RESULT korb_time_read_parts(CTX *c, const korb_slice a, const korb_sword_t defs, const bool cstyle,
                                    korb_sword_t *const comp, __int128 *const yearp, bool *const year_widep, double *const subsecp,
                                    long *const exact_nsp, int64_t *const srnp, int64_t *const srdp) {
-    korb_value sv_[2];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     static const uint32_t cidx[6] = { 5, 4, 3, 2, 1, 0 };
     __int128 year = *yearp; bool year_wide = *year_widep; double subsec = *subsecp;
     long exact_ns = *exact_nsp; int64_t srn = *srnp, srd = *srdp;
@@ -1079,13 +1100,13 @@ static RESULT korb_time_read_parts(CTX *c, const korb_slice a, const korb_sword_
         korb_value cv = KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i);
         if (i == 5 && KORB_OBJECT_P(cv) && korb_responds_to(c, cv, korb_intern_lit(c->vm, "to_r", 4))) {
             /* CRuby's num_exact: a #to_r answer counts only from something that also has #to_int */
-            sv_[1] = cv;
-            const RESULT rr = korb_send_impl(c, sv_[1], korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL, NULL);
+            slots[1] = cv;
+            const RESULT rr = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-            const bool num = korb_responds_to(c, sv_[1], korb_intern_lit(c->vm, "to_int", 6));
+            const bool num = korb_responds_to(c, slots[1], korb_intern_lit(c->vm, "to_int", 6));
             if (num && FIXNUM_P(rr.value)) { comp[5] = FIX2LONG(rr.value); continue; }
             if (!num || !KORB_RATIONAL_P(rr.value))
-                return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, sv_[1]));
+                return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, slots[1])));
             cv = rr.value;
         }
         if (i == 5 && !FIXNUM_P(cv) && (KORB_FLOAT_P(cv) || KORB_RATIONAL_P(cv))) {  /* fractional seconds */
@@ -1094,9 +1115,9 @@ static RESULT korb_time_read_parts(CTX *c, const korb_slice a, const korb_sword_
                 if (UNLIKELY(xd == 0)) {
                     __int128 seconds;
                     bool fits;
-                    rest = UNWRAP(korb_time_split_mp(c, cv, 1000000000, KORB_NIL,
-                                                     1, &seconds, &exact_ns, &fits));
-                    if (!fits) return korb_raise(c, KORB_E_RANGE, 0, "time out of range");
+                    rest = UNWRAP((KORB_PUBLISH(c, slots + 1), korb_time_split_mp(c, cv, 1000000000, KORB_NIL,
+                                                     1, &seconds, &exact_ns, &fits)));
+                    if (!fits) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "time out of range"));
                     comp[5] = (korb_sword_t)seconds;
                 } else {
                     comp[5] = (korb_sword_t)(tt / 1000000000);
@@ -1106,58 +1127,61 @@ static RESULT korb_time_read_parts(CTX *c, const korb_slice a, const korb_sword_
                 }
             } else { double sv = 0; if (korb_num_to_d(cv, &sv)) {
                 if (!(sv > -9223372036854775808.0 && sv < 9223372036854775808.0))   /* divmod makes a Bignum */
-                    return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+                    return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
                 comp[5] = (korb_sword_t)sv; subsec = sv - (double)comp[5]; } }
             continue;
         }
         if (cv == KORB_NIL) {                                /* nil year is a TypeError; later nils keep the default */
-            if (i == 0) return korb_raise_no_int(c, cv);
+            if (i == 0) return (KORB_PUBLISH(c, slots + 1), korb_raise_no_int(c, cv));
             continue;
         }
         if (FIXNUM_P(cv)) { comp[i] = FIX2LONG(cv); continue; }
-        if (KORB_FLOAT_P(cv)) { CHECK(korb_time_float_comp(c, korb_float_val(cv), &comp[i])); continue; }
+        if (KORB_FLOAT_P(cv)) { CHECK((KORB_PUBLISH(c, slots + 1), korb_time_float_comp(c, korb_float_val(cv), &comp[i]))); continue; }
         if (i == 0 && KORB_BIGNUM_P(cv)) {
-            if (!korb_int_to_i128(cv, &year)) return korb_raise(c, KORB_E_RANGE, 0, "year too big");
+            if (!korb_int_to_i128(cv, &year)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "year too big"));
             year_wide = true; continue;
         }
-        if (i > 0 && KORB_BIGNUM_P(cv)) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        if (i > 0 && KORB_BIGNUM_P(cv)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
         if (!KORB_STRING_P(cv)) {                            /* coerce: #to_int, else #to_str → parse */
-            sv_[1] = cv;
-            const bool ask_int = korb_responds_to_coerce_p(c, &sv_[1], korb_intern_lit(c->vm, "to_int", 6));
-            cv = sv_[1];
+            slots[1] = cv;
+            const bool ask_int = (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], korb_intern_lit(c->vm, "to_int", 6)));
+            cv = slots[1];
             if (ask_int) {
-                RESULT r = korb_send_impl(c, sv_[1], korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL, NULL);
+                RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                 if (FIXNUM_P(r.value)) { comp[i] = FIX2LONG(r.value); continue; }
-                if (KORB_FLOAT_P(r.value)) return korb_raise_conv_mismatch(c, sv_[1], r.value, "Integer", "to_int");
+                if (KORB_FLOAT_P(r.value)) return (KORB_PUBLISH(c, slots + 2), korb_raise_conv_mismatch(c, slots[1], r.value, "Integer", "to_int"));
                 if (i == 0 && KORB_BIGNUM_P(r.value)) {
-                    if (!korb_int_to_i128(r.value, &year)) return korb_raise(c, KORB_E_RANGE, 0, "year too big");
+                    if (!korb_int_to_i128(r.value, &year)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "year too big"));
                     year_wide = true; continue;
                 }
-                if (i > 0 && KORB_BIGNUM_P(r.value)) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
-                cv = sv_[1];                               /* re-read: the send can move it */
+                if (i > 0 && KORB_BIGNUM_P(r.value)) return (KORB_PUBLISH(c, slots + 1), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
+                cv = slots[1];                               /* re-read: the send can move it */
             }
-            sv_[1] = cv;
-            const bool ask_str = korb_responds_to_coerce_p(c, &sv_[1], korb_intern_lit(c->vm, "to_str", 6));
-            cv = sv_[1];
+            slots[1] = cv;
+            const bool ask_str = (KORB_PUBLISH(c, slots + 2), korb_responds_to_coerce_p(c, &slots[1], korb_intern_lit(c->vm, "to_str", 6)));
+            cv = slots[1];
             if (ask_str) {
-                RESULT r = korb_send_impl(c, sv_[1], korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL, NULL);
+                RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, sv_[1], r.value, "String", "to_str");
+                if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return (KORB_PUBLISH(c, slots + 2), korb_raise_conv_mismatch(c, (slots + 2)[-1], r.value, "String", "to_str"));
                 if (KORB_STRING_P(r.value)) cv = r.value;
-                else return korb_raise_no_int(c, KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i));
-            } else return korb_raise_no_int(c, cv);
+                else return (KORB_PUBLISH(c, slots + 1), korb_raise_no_int(c, KORB_SLICE_GET(a, cstyle ? cidx[i] : (uint32_t)i)));
+            } else return (KORB_PUBLISH(c, slots + 1), korb_raise_no_int(c, cv));
         }
         if (KORB_STRING_P(cv)) {                             /* String component → parse (month accepts names) */
-            CHECK(korb_time_str_comp(c, cv, i == 1, &comp[i]));
+            CHECK((KORB_PUBLISH(c, slots + 1), korb_time_str_comp(c, cv, i == 1, &comp[i])));
         }
     }
     *yearp = year; *year_widep = year_wide; *subsecp = subsec; *exact_nsp = exact_ns; *srnp = srn; *srdp = srd;
     return RESULT_OK(rest);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 
 static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool utc, int dst_hint) {
-    korb_value sv[3];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     korb_sword_t comp[6] = { 1970, 1, 1, 0, 0, 0 };
     __int128 year = 0; bool year_wide = false;           /* a Bignum year (comp[0] unused then) */
     double subsec = 0.0;                                     /* fractional seconds (Float/Rational sec arg) */
@@ -1166,9 +1190,9 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
     /* The 10-argument form is C's struct tm order (sec, min, hour, mday, month,
      * year, wday, yday, isdst, tz) — the last four are ignored, like CRuby. */
     const bool cstyle = (defs == 10);
-    sv[0] = cls;                                          /* root cls across #to_int/#to_str dispatch */
-    sv[1] = UNWRAP(korb_time_read_parts(c, a, defs, cstyle, comp, &year, &year_wide,
-                                                &subsec, &exact_ns, &srn, &srd));
+    slots[0] = cls;                                          /* root cls across #to_int/#to_str dispatch */
+    slots[1] = UNWRAP((KORB_PUBLISH(c, slots), korb_time_read_parts(c, a, defs, cstyle, comp, &year, &year_wide,
+                                                &subsec, &exact_ns, &srn, &srd)));
     if (defs >= 7 && !cstyle) {                              /* Time.utc/local 7th arg = microseconds */
         korb_value uv = KORB_SLICE_GET(a, 6);
         if (UNLIKELY(KORB_STRING_P(uv))) {                   /* obj2subsecx: a String is a decimal Integer */
@@ -1177,8 +1201,8 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
             const uint32_t ul = us_s->len < sizeof ub ? us_s->len : (uint32_t)sizeof ub - 1;
             memcpy(ub, korb_str_ptr(us_s), ul);
             korb_value iv;
-            if (us_s->len >= sizeof ub || !korb_str_to_int(c, ub, ul, 10, &iv))
-                return korb_raise(c, KORB_E_ARGUMENT, 0, "invalid value for Integer(): \"%.*s\"", (int)ul, ub);
+            if (us_s->len >= sizeof ub || !(KORB_PUBLISH(c, slots + 2), korb_str_to_int(c, ub, ul, 10, &iv)))
+                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "invalid value for Integer(): \"%.*s\"", (int)ul, ub));
             uv = iv;
         }
         double us = 0;
@@ -1188,33 +1212,33 @@ static RESULT korb_time_from_parts(CTX *c, korb_value cls, korb_slice a, bool ut
         __int128 tt; int64_t xn, xd;
         const bool exact = korb_exact_ns(uv, 1000, &tt, &xn, &xd);   /* a Rational just below 1_000_000 rounds up as a double */
         if (UNLIKELY(exact ? (tt < 0 || tt >= 1000000000) : (us < 0 || us >= 1000000)))   /* usec must fit one second */
-            return korb_raise(c, KORB_E_ARGUMENT, 0, "subsecx out of range");
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "subsecx out of range"));
         subsec = us / 1e6;                                   /* an explicit usec REPLACES the seconds fraction */
-        sv[1] = KORB_NIL;
+        slots[1] = KORB_NIL;
         if (exact && UNLIKELY(xd == 0)) {
             __int128 seconds;
             bool fits;
-            sv[1] = UNWRAP(korb_time_split_mp(c, uv, 1000, KORB_NIL,
-                                                 1, &seconds, &exact_ns, &fits));
+            slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_split_mp(c, uv, 1000, KORB_NIL,
+                                                 1, &seconds, &exact_ns, &fits)));
             if (!fits || seconds != 0)
-                return korb_raise(c, KORB_E_ARGUMENT, 0, "subsecx out of range");
+                return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_ARGUMENT, 0, "subsecx out of range"));
             srn = 0;
         } else if (exact) { exact_ns = (long)tt; srn = xn; srd = xd; }
         else { exact_ns = -1; srn = 0; srd = 1; }
     }
     /* CRuby raises ArgumentError for out-of-range components (no mktime rollover). */
-    CHECK(korb_time_validate(c, comp));
+    CHECK((KORB_PUBLISH(c, slots + 2), korb_time_validate(c, comp)));
     if (!year_wide) year = comp[0];
     if (cstyle) dst_hint = KORB_TRUTHY(KORB_SLICE_GET(a, 8)) ? 1 : 0;   /* isdst (arg 8) */
     const __int128 e = korb_time_civil(year, comp, utc, true, dst_hint);
     /* exact nsec from the small fractional part (accurate), not the large epoch. */
     long nsec = exact_ns >= 0 ? exact_ns : (long)(subsec * 1e9 + 0.5);
     if (nsec < 0) nsec = 0; else if (nsec > 999999999) nsec = 999999999;
-    sv[2] = UNWRAP(korb_time_make_ns(c, sv[0], (double)e, nsec, utc));
-    CHECK(korb_time_store_rest(c, sv[2], sv[1]));
-    CHECK(korb_time_set_subns(c, sv[2], srn, srd));
-    CHECK(korb_time_set_wide(c, sv[2], e));
-    return RESULT_OK(sv[2]);
+    slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, slots[0], (double)e, nsec, utc)));
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_time_store_rest(c, slots[2], slots[1])));
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_subns(c, slots[2], srn, srd)));
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_wide(c, slots[2], e)));
+    return RESULT_OK(slots[2]);
 }
 static RESULT korb_m_time_utc(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || KORB_SLICE_LEN(a) == 9 || KORB_SLICE_LEN(a) > 10))   /* 1..8, or the 10-argument form */
@@ -1330,11 +1354,15 @@ static int korb_time_iso_parse(const char *s, uint32_t len, korb_sword_t comp[6]
  * plain one the normal way and adopt its ivars. */
 static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a);
 static RESULT korb_m_time_init_copy(CTX *c, korb_value self, korb_slice a);
+/* COKORUBY-LEGACY(m3): left: *slots++ = rest, |  slots[-1] = UNWRA;cursor-io */
 
-static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
+
+static RESULT korb_m_time_new(CTX *c, korb_value self, korb_slice a) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    if (UNLIKELY(korb_sub_overrides_init_p(c, self,
                                            korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4))))) {
-        slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_obj_new(c, KORB_REF_GET(self))));   /* a Time is all ivars */
+        slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_obj_new(c, self)));   /* a Time is all ivars */
         return (KORB_PUBLISH(c, slots + 1), korb_sub_new_init(c, slots[0], a, NULL, NULL, NULL));
     }
     uint32_t n = KORB_SLICE_LEN(a);
@@ -1358,13 +1386,13 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
     if (UNLIKELY(n > 7)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..7)", (unsigned)n));
     if (n == 0 && !has_in) {
         double sec; long ns; korb_time_now_parts(&sec, &ns);
-        return (KORB_PUBLISH(c, slots), korb_time_make_ns(c, KORB_REF_GET(self), sec, ns, false));
+        return (KORB_PUBLISH(c, slots), korb_time_make_ns(c, self, sec, ns, false));
     }
     if (n == 0) {                                            /* Time.new(in: zone) → now in that zone */
         double sec; long ns; korb_time_now_parts(&sec, &ns);
         korb_sword_t in_off; bool utcish;
-        CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, in_zv, KORB_REF_GET(self), sec, false, &in_off, &utcish)));
-        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, KORB_REF_GET(self), sec, ns, utcish)));
+        CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, in_zv, self, sec, false, &in_off, &utcish)));
+        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, self, sec, ns, utcish)));
         return (KORB_PUBLISH(c, slots + 3), korb_time_set_zone(c, slots[2], in_off, slots[0], slots[1]));
     }
     /* Time.new(String): a single String argument is an ISO-8601-like timestamp. */
@@ -1413,9 +1441,9 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
          * read before korb_time_zone_arg / korb_time_make_ns, whose scratch covers slots[4] */
         int64_t rn = 0, rd = 1;
         korb_time_str_subns(korb_str_ptr(VAL2STR(slots[4])), VAL2STR(slots[4])->len, prec, &rn, &rd);
-        if (eff_has) CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, slots[5], KORB_REF_GET(self), (double)wall, true, &eff_off, &utcish)));
+        if (eff_has) CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, slots[5], self, (double)wall, true, &eff_off, &utcish)));
         const __int128 e = eff_has ? wall - eff_off : korb_time_civil(comp[0], comp, false, false, -1);
-        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, KORB_REF_GET(self), (double)e, nsec, utcish)));
+        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, self, (double)e, nsec, utcish)));
         CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_subns(c, slots[2], rn, rd)));
         CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_wide(c, slots[2], e)));
         if (eff_has) return (KORB_PUBLISH(c, slots + 3), korb_time_set_zone(c, slots[2], eff_off, slots[0], slots[1]));
@@ -1447,7 +1475,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
          * offset is subtracted from */
         const __int128 wall = korb_time_civil(year, comp, true, false, -1);
         korb_sword_t off; bool utcish;
-        CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, pos_off ? KORB_SLICE_GET(a, 6) : korb_time_kw_in(c, a), KORB_REF_GET(self), (double)wall, true, &off, &utcish)));
+        CHECK((KORB_PUBLISH(c, slots), korb_time_zone_arg(c, pos_off ? KORB_SLICE_GET(a, 6) : korb_time_kw_in(c, a), self, (double)wall, true, &off, &utcish)));
         long nsec = exact_ns >= 0 ? exact_ns : (long)(subsec * 1e9 + 0.5);
         if (nsec < 0) nsec = 0; else if (nsec > 999999999) nsec = 999999999;
         __int128 e = wall - off;
@@ -1466,7 +1494,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
             srn = 0;
         }
         const bool exact_rest = has_rest || slots[1] != KORB_NIL;
-        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, KORB_REF_GET(self), (double)e, nsec, utcish)));
+        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_time_make_ns(c, self, (double)e, nsec, utcish)));
         if (exact_rest) CHECK((KORB_PUBLISH(c, slots + 3), korb_time_store_rest(c, slots[2], slots[-1])));
         CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_subns(c, slots[2], srn, srd)));
         CHECK((KORB_PUBLISH(c, slots + 3), korb_time_set_wide(c, slots[2], e)));
@@ -1475,7 +1503,7 @@ static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_sli
     /* Plain local Time.new(y,m,...).  Reached only when no trailing kwargs Hash is
      * present (a Hash carrying `in:` took the offset path above), so `a` holds
      * exactly the positional components.  A 7th (nil zone) is not Time.local's usec. */
-    return (KORB_PUBLISH(c, slots), korb_time_from_parts(c, KORB_REF_GET(self), n == 7 ? KORB_SLICE_MAKE(a.p, 6) : a, false, dst_hint));
+    return (KORB_PUBLISH(c, slots), korb_time_from_parts(c, self, n == 7 ? KORB_SLICE_MAKE(a.p, 6) : a, false, dst_hint));
 }
 
 /* ---- Time#<instance methods> ---------------------------------------------- */
@@ -1687,7 +1715,7 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (!have_arg && KORB_OBJECT_P(korb_ivar_get(c, self, korb_time_tz_sym(c->vm))))
         return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = self;
+    const korb_ref t = KORB_REF_AT(&self);   /* cokoruby: self is a C local; nothing moves */
     CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
     if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */
@@ -1898,11 +1926,11 @@ static RESULT korb_m_time_plus(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         if (er.value != KORB_UNDEF) {
             slots[0] = er.value;
-            return korb_time_shift(c, slots + 1, self, slots[0], +1);
+            return korb_time_shift(c, slots + 1, KORB_REF_AT(&self), slots[0], +1);
         }
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0))));   /* String / non-Numeric */
     }
-    return korb_time_shift(c, slots, self, o, +1);
+    return korb_time_shift(c, slots, KORB_REF_AT(&self), o, +1);
 }
 static __attribute__((noinline, cold)) RESULT
 korb_time_minus_exact(CTX *const c, const korb_value self, const korb_value other)
@@ -1962,11 +1990,11 @@ static RESULT korb_m_time_minus(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         if (er.value != KORB_UNDEF) {
             slots[0] = er.value;
-            return korb_time_shift(c, slots + 1, self, slots[0], -1);
+            return korb_time_shift(c, slots + 1, KORB_REF_AT(&self), slots[0], -1);
         }
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number", korb_coerce_name(c, KORB_SLICE_GET(a, 0))));   /* the probes may GC */
     }
-    return korb_time_shift(c, slots, self, o, -1);
+    return korb_time_shift(c, slots, KORB_REF_AT(&self), o, -1);
 }
 /* Time#<=> with a non-Time: CRuby asks the OTHER object (`other <=> self`) and
  * inverts its sign — that is how a Time-like duck type compares. */
@@ -2518,8 +2546,8 @@ static RESULT korb_m_time_to_s(CTX *c, korb_value self, korb_slice a) {
 /* day-of-week predicates. */
 /* COKORUBY-TODO(m3): macro: left */
 #define TIME_WEEKDAY(name, day) \
-    static RESULT korb_m_time_##name(CTX *const c, korb_value *const slots, const korb_ref self, const korb_slice a) { \
-        const korb_value current = UNWRAP(korb_m_time_wday(c, slots, self, a)); \
+    static RESULT korb_m_time_##name(CTX *const c, const korb_value self, const korb_slice a) { \
+        const korb_value current = UNWRAP(korb_m_time_wday(c, self, a)); \
         return RESULT_OK(current == LONG2FIX(day) ? KORB_TRUE : KORB_FALSE); \
     }
 TIME_WEEKDAY(sunday, 0)
@@ -2671,9 +2699,9 @@ static RESULT korb_m_time_round(CTX *c, korb_value self, korb_slice a) {
     const __int128 sec = korb_time_sec128(c, self) + carry;
     if (nd >= 9) {
         const korb_value rest = korb_time_subns(c, self);
-        if (rest != KORB_NIL) return korb_time_round_exact(c, slots, self, sec, ns, ndl - 9, rest);
+        if (rest != KORB_NIL) return korb_time_round_exact(c, slots, KORB_REF_AT(&self), sec, ns, ndl - 9, rest);
     }
-    return korb_time_shift_result(c, slots, self, sec, ns, KORB_NIL);
+    return korb_time_shift_result(c, slots, KORB_REF_AT(&self), sec, ns, KORB_NIL);
 }
 
 void korb_init_time(CTX *c) {
@@ -2780,7 +2808,7 @@ static RESULT korb_m_time_init_copy(CTX *c, korb_value self, korb_slice a) {
     }
     return RESULT_OK(self);
 }
-/* COKORUBY-LEGACY(m3): calls-core:korb_m_time_new;left:time_new(c, slots + 1, SVPH[0 */
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
@@ -2788,7 +2816,7 @@ static RESULT korb_m_time_initialize(CTX *c, korb_value self, korb_slice a) {
     if (KORB_OBJECT_P(self) && korb_ivar_get(c, self, korb_time_t_sym(c->vm)) != KORB_NIL)
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "already initialized %s", korb_coerce_name(c, self)));
     slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4));   /* Time, not the subclass: that re-enters here */
-    const RESULT tr = korb_m_time_new(c, slots + 1, KORB_REF_AT(&slots[0]), a);
+    const RESULT tr = (KORB_PUBLISH(c, slots + 1), korb_m_time_new(c, slots[0], a));
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     slots[1] = tr.value;
     return (KORB_PUBLISH(c, slots + 2), korb_adopt_ivars(c, self, slots[1]));
