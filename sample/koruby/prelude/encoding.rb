@@ -1899,6 +1899,7 @@ class String
     if to_name.nil?
       di = Encoding.default_internal
       if di.nil?   # no conversion; invalid: :replace still scrubs and xml: still escapes (CRuby)
+        raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description("", "", opts)})" if !opts.empty? && __encode_nl_conflict?(opts)
         s = __encode_decorate(dup, opts).force_encoding(from_name)
         s = s.scrub(*[opts[:replace]].compact) if opts[:invalid] == :replace && !__encode_decorated?(opts)   # decorators alone leave broken bytes (CRuby)
         if (xml = opts[:xml])
@@ -1919,7 +1920,7 @@ class String
     if (r = opts[:replace]) && !(r = Encoding::Converter.__strval(r)).valid_encoding?
       raise ArgumentError, "replacement string is broken: #{r.dump} as #{r.encoding}"
     end
-    if opts[:universal_newline] && (opts[:crlf_newline] || opts[:cr_newline])   # the decorators cannot be chained
+    if !opts.empty? && __encode_nl_conflict?(opts)   # the newline decorators cannot be chained
       raise Encoding::ConverterNotFoundError, "code converter not found (#{same ? __encode_nf_description("", "", opts) : __encode_nf_description(from_name, to_name, opts)})"
     end
     xml = opts[:xml]
@@ -1936,7 +1937,8 @@ class String
       from_name = to_name = "" if from_name.casecmp?(to_name) || (senc && senc == tenc)
       return __encode_econv(src, from_name, to_name, opts).force_encoding(tenc || to_name)
     end
-    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name))
+    # a stateful side with fallback: too: the loop below restarts mid-string (source) / inserts without the shift back (target)
+    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name) || (!opts[:fallback].nil? && (from_name.match?(/\AISO-2022-JP/i) || to_name.match?(/\AISO-2022-JP/i))))
       return __encode_econv(dup.force_encoding(from_name), from_name, to_name, opts)
     end
     if same && senc && !senc.ascii_compatible? && !xml && opts[:invalid] != :replace && __encode_decorated?(opts) &&
@@ -1947,6 +1949,7 @@ class String
 
     if xml
       raise ArgumentError, "unexpected value for xml option: #{xml}" unless xml == :text || xml == :attr
+      unesc = src   # CRuby escapes after decoding: a broken byte is reported against the source as given
       src = __xml_escape(src, xml)
     end
 
@@ -1988,6 +1991,7 @@ class String
     end
 
     fb = opts[:fallback]
+    fb = __encode_fallback_prep(fb) unless fb.nil?   # the common path (no fallback:) makes no call
     out = +""
     pos_src = src
     olen = bytesize
@@ -2000,11 +2004,13 @@ class String
       partial, code, idx, cp, ch = r
       out += partial
       if code == 0 || code == 3
-        __econv_raise(src, from_name, to_name, opts)
+        __econv_raise((xml ? unesc : pos_src), from_name, to_name, opts)   # after a fallback: from where the conversion stopped
         raise Encoding::InvalidByteSequenceError.new("#{ch.b.inspect} on #{senc.name}")
                 .__set_info(senc.name, tenc.name, ch.b, nil, code == 3)
       end
-      rep = __encode_fallback(fb, ch)
+      # CRuby hands the char of the failing leg: UTF-8 unless the source byte itself has no mapping (4) or the converter is direct (5)
+      fbch = (fb.nil? || code == 4 || code == 5 || senc == Encoding::UTF_8) ? ch : (cp ? cp.chr(Encoding::UTF_8) : ch.dup.force_encoding(Encoding::UTF_8))
+      rep = __encode_fallback(fb, fbch)
       raise RuntimeError, "string modified" if bytesize != olen   # transcode_loop (Bug #22330)
       if rep.nil? && code == 5                         # a direct converter (EUC-JP <-> Shift_JIS): the raw char
         raise Encoding::UndefinedConversionError.new("#{ch.b.inspect} from #{senc.name} to #{tenc.name}")
@@ -2042,6 +2048,7 @@ class String
       raise Encoding::Converter.__not_found(from_name, to_name, flags)
     end
     fb = opts[:fallback]
+    fb = __encode_fallback_prep(fb) unless fb.nil?   # the common path (no fallback:) makes no call
     out = "".b
     inp = [src.b, 0, src.bytesize]
     while true
@@ -2097,6 +2104,18 @@ class String
   end
   private :__encode_decorate
 
+  # rb_econv_open: at most one newline decorator (newline: replaces the *_newline flags)
+  def __encode_nl_conflict?(opts)
+    return false unless opts[:newline].nil?
+    n = 0
+    n += 1 if opts[:universal_newline]
+    n += 1 if opts[:crlf_newline]
+    n += 1 if opts[:cr_newline]
+    n += 1 if opts[:lf_newline]
+    n > 1
+  end
+  private :__encode_nl_conflict?
+
   def __encode_decorated?(opts) = !!(opts[:xml] || opts[:newline] || opts[:universal_newline] || opts[:crlf_newline] || opts[:cr_newline] || opts[:lf_newline])
   private :__encode_decorated?
 
@@ -2143,16 +2162,23 @@ class String
   end
   private :__encode_decorate_broken
 
-  # `fallback:` lookup: Hash-like via #[], callable via #call, anything else is
-  # "no replacement" (nil) and the caller raises UndefinedConversionError.
+  # rb_econv_prepare_options: a Hash (to_hash), Proc, Method or anything with a public #[]; else no fallback at all
+  def __encode_fallback_prep(v)
+    return nil if v.nil?
+    h = Hash.try_convert(v)
+    return h unless h.nil?
+    return v if (v.is_a?(Proc) || v.is_a?(Method) || v.is_a?(UnboundMethod) || v.respond_to?(:[]))
+    nil
+  end
+  private :__encode_fallback_prep
+
+  # transcode_loop's fallback_func; nil is "no replacement" and the caller raises UndefinedConversionError
   def __encode_fallback(fb, ch)
     return nil if fb.nil?
-    v = if fb.is_a?(Hash) || (!fb.respond_to?(:call) && fb.respond_to?(:[]))
-          fb[ch]
-        elsif fb.respond_to?(:call)
-          fb.call(ch)
-        else
-          nil
+    v = if fb.is_a?(Hash) then fb[ch]
+        elsif (fb.is_a?(Proc) || fb.is_a?(Method)) then fb.call(ch)
+        elsif fb.is_a?(UnboundMethod) then raise(TypeError, "can't call unbound method; bind first")
+        else fb.public_send(:[], ch)
         end
     return nil if v.nil?
     return v if v.is_a?(String)
