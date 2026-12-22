@@ -312,12 +312,10 @@ class Encoding
     # a TypeError, not a name.
     n = if Encoding === name then name.name
         elsif String === name then name
-        elsif Kernel.__resp(name, :to_str, true)
-          String.try_convert(name) || begin
-            r = name.to_str
-            raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
-            r
-          end
+        elsif Kernel.__resp(name, :to_str, true)   # StringValue: rb_check_funcall, private ok
+          r = name.__send__(:to_str)
+          raise TypeError, "can't convert #{Kernel.__cname(name)} into String (#{Kernel.__cname(name)}#to_str gives #{Kernel.__cname(r)})" unless r.is_a?(String)
+          r
         else raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String"
         end
     raise ArgumentError, "invalid encoding name (non ASCII)" unless n.encoding.ascii_compatible?
@@ -335,7 +333,7 @@ class Encoding
       return @@__find_memo[key] = e if e.is_a?(Encoding) && (e.name == n || e.name.upcase == n.upcase)
     end
     raise ArgumentError, "invalid encoding name (NUL byte)" if n.encoding.ascii_compatible? && n.include?("\0")   # only a miss can have one (StringValueCStr in rb_enc_find_index)
-    raise ArgumentError, "unknown encoding name - #{n}"
+    raise ArgumentError, "unknown encoding name - #{String === name ? n : name}"   # str_to_encindex names the argument itself (its #to_s)
   end
   # Like find, but nil instead of raising (encode turns a miss into
   # ConverterNotFoundError, which is a different exception class).
@@ -397,13 +395,21 @@ class Encoding
   # Encoding.compatible?(obj1, obj2) → the encoding two objects can share, else nil.
   # Follows CRuby's rb_enc_compatible for ASCII-compatible encodings: same encoding
   # wins; otherwise an ASCII-only operand yields to the other's encoding.
+  def self.__enc_of(x)   # rb_enc_get_index: only encoding-capable objects; a user object's #encoding is not asked
+    case x
+    when Encoding then x
+    when String, Symbol, Regexp then x.encoding
+    when IO then x.internal_encoding || x.external_encoding
+    end
+  end
+  private_class_method :__enc_of
   def self.compatible?(a, b)
-    ea = a.is_a?(Encoding) ? a : (a.respond_to?(:encoding) ? a.encoding : nil)
-    eb = b.is_a?(Encoding) ? b : (b.respond_to?(:encoding) ? b.encoding : nil)
+    ea = __enc_of(a)
+    eb = __enc_of(b)
     return nil if ea.nil? || eb.nil?
     return ea if ea == eb
-    sa = a.is_a?(String) ? a : (a.is_a?(Symbol) ? a.to_s : nil)
-    sb = b.is_a?(String) ? b : (b.is_a?(Symbol) ? b.to_s : nil)
+    sa = a.is_a?(String) ? a : nil   # enc_compatible_latter: a Symbol is not a T_STRING
+    sb = b.is_a?(String) ? b : nil
     # An empty operand is decided before the ASCII-compatibility gate, as in
     # rb_enc_compatible: it carries no bytes that could conflict.
     return ea if sb && sb.empty?
@@ -1800,14 +1806,20 @@ class String
     return v.name if v.is_a?(Encoding)
     n = v
     unless v.is_a?(String)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
-      n = v.to_str
-      raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(n)})" unless n.is_a?(String)
+      n = __enc_arg_to_str(v)
+      n = __enc_arg_to_str(v) if Encoding.__find_or_nil(n).nil?   # enc_arg: rb_check_string_type, then StringValueCStr converts again
     end
     raise ArgumentError, "string contains null byte" if n.encoding.ascii_compatible? && n.include?("\0")   # StringValueCStr
     n
   end
   private :__enc_arg
+  def __enc_arg_to_str(v)                     # rb_check_funcall: respond_to?(:to_str, true), private ok
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(v)} into String" unless v.respond_to?(:to_str, true)
+    n = v.__send__(:to_str)
+    raise TypeError, "can't convert #{Kernel.__cname(v)} into String (#{Kernel.__cname(v)}#to_str gives #{Kernel.__cname(n)})" unless n.is_a?(String)
+    n
+  end
+  private :__enc_arg_to_str
 
   # UTF-16 / UTF-32 は BOM で endian を決める dummy encoding。具体的な
   # (BE/LE) 版に読み替えて変換し、出力側には BOM を付ける。

@@ -779,6 +779,7 @@ static bool korb_epoch_parts_w(korb_value v, __int128 *sec, long *nsec, int64_t 
     *sec = s64;
     return true;
 }
+static RESULT korb_time_num_exact(CTX *c, korb_value *slots, const korb_value cand);   /* fwd (below Time#+) */
 static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     __int128 sec = 0; long nsec = 0;
     int64_t rn = 0, rd = 1;                                        /* below one ns (@__subns) */
@@ -850,10 +851,10 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             slots[1] = rr.value;
             const bool numlike = korb_time_rb_respond_to(c, slots + 2, &slots[0], korb_intern_lit(c->vm, "to_int", 6));
             v = slots[0];
+            asked_to_r = true;                             /* without a public #to_int: not a number, no #to_int fallback */
             if (numlike) {
                 got = korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
                 source = slots[1];
-                asked_to_r = true;
             }
         }
         if (!got && !asked_to_r && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_int", 6))) {
@@ -894,24 +895,13 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert Time into an exact number");
         korb_value sv2 = KORB_SLICE_GET(a, 1);
         double subv;
-        if (!korb_num_to_d(sv2, &subv)) {                        /* coerce via #to_r, then #to_int (CRuby's order) */
-            bool ok = false;
-            static const struct { const char *nm; uint32_t len; } conv[] = { { "to_r", 4 }, { "to_int", 6 } };
-            for (size_t k = 0; k < 2 && !ok; k++) {
-                korb_value cand = KORB_SLICE_GET(a, 1);
-                /* only a Numeric's #to_r counts — nil and String have one but are
-                 * not exact numbers (CRuby: TypeError) */
-                if (k == 0 && !korb_obj_is_numeric(c, cand)) continue;
-                if (!korb_responds_to_coerce_p(c, slots, &cand, korb_intern(c->vm, conv[k].nm, conv[k].len))) continue;
-                slots[0] = cand;
-                RESULT cr = korb_send_impl(c, slots + 1, korb_intern(c->vm, conv[k].nm, conv[k].len), 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (korb_num_to_d(cr.value, &subv)) { sv2 = cr.value; ok = true; }
-                else if (k == 0) break;                          /* a #to_r that answers wrongly: no #to_int fallback */
-            }
-            if (!ok)                                             /* nil / String / non-Numeric → TypeError */
+        if (!korb_num_to_d(sv2, &subv)) {                        /* num_exact: #to_r (with a public #to_int), then #to_int */
+            const RESULT er = korb_time_num_exact(c, slots, KORB_SLICE_GET(a, 1));
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+            if (er.value == KORB_UNDEF || !korb_num_to_d(er.value, &subv))   /* nil / String / non-Numeric → TypeError */
                 return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into an exact number",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 1)));
+            sv2 = er.value;
         }
         if (KORB_FLOAT_P(KORB_SLICE_GET(a, 1)) && !isfinite(subv))   /* re-read: sv2 is stale after the coercion's Ruby calls */
             return korb_raise(c, slots, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(subv) ? "NaN" : (subv < 0 ? "-Infinity" : "Infinity"));
@@ -1815,7 +1805,7 @@ static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_val
 /* rb_respond_to (include_all = false): an overridden #respond_to? / #respond_to_missing? is asked with one argument */
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);   /* fwd (array.c) */
 static bool korb_time_rb_respond_to(CTX *c, korb_value *slots, korb_value *const vp, const uint32_t mid) {
-    return korb_ary_respond_to_pub(c, slots, vp, mid);
+    return korb_respond_to_p(c, slots, vp, mid);   /* public only: a private #to_int does not make a number */
 }
 /* CRuby's num_exact for Time#+ / #-: #to_r (rb_check_funcall) counts only from an object that also answers #to_int
  * (rb_respond_to), else #to_int itself.  The exact number, or KORB_UNDEF.  slots needs >= 4 free cells. */

@@ -3447,18 +3447,33 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_value *slots, korb_slice a,
      * Dir.glob's flags argument, not a pattern. */
     for (uint32_t ai = 0; ai < (aref ? na : 1u); ai++) {   /* Dir.glob: the 2nd positional is the flags, already taken */
     slots[1] = KORB_SLICE_GET(a, ai);
+    if (!aref && KORB_OBJECT_P(slots[1])) {             /* dir_s_glob: rb_check_array_type before the path */
+        slots[2] = slots[1];
+        const RESULT ar = korb_check_funcall(c, slots + 3, &slots[2], korb_intern_lit(c->vm, "to_ary", 6));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        if (ar.value == KORB_TRUE && slots[2] != KORB_NIL) {
+            if (UNLIKELY(!KORB_ARRAY_P(slots[2]))) return korb_raise_conv_mismatch(c, slots + 3, slots[1], slots[2], "Array", "to_ary");
+            slots[1] = slots[2];
+        }
+    }
     for (uint32_t i = 0; i < (KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u); i++) {   /* re-read: a #to_path may shrink it */
         korb_value pv = KORB_ARRAY_P(slots[1]) ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : slots[1];
         if (!KORB_STRING_P(pv)) {
-            slots[2] = pv;
+            slots[2] = slots[3] = pv;
             const uint32_t to_path = korb_intern_lit(c->vm, "to_path", 7);
-            const uint32_t mid = korb_responds_to(c, pv, to_path) ? to_path : korb_intern_lit(c->vm, "to_str", 6);
+            uint32_t mid = to_path;
             const char *const tn0 = korb_coerce_name(c, pv);
-            if (!korb_responds_to(c, pv, mid))
-                return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tn0);
-            const RESULT pr = korb_send(c, slots + 3, mid, 0, 0);
+            RESULT pr = korb_check_funcall(c, slots + 4, &slots[3], to_path);   /* rb_get_path: #to_path, then StringValue */
             if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
-            pv = pr.value;
+            if (pr.value == KORB_FALSE) {
+                mid = korb_intern_lit(c->vm, "to_str", 6);
+                slots[3] = slots[2];
+                pr = korb_check_funcall(c, slots + 4, &slots[3], mid);
+                if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+                if (pr.value == KORB_FALSE)
+                    return korb_raise(c, slots + 2, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tn0);
+            }
+            pv = slots[3];
             if (!KORB_STRING_P(pv))
                 return korb_glob_bad_conv(c, slots + 2, tn0, mid == to_path, pv);
         }
