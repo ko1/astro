@@ -930,15 +930,11 @@ static bool korb_sb_enc_cases_p(const struct korb_vm *vm, const uint32_t enc) {
     for (size_t i = 0; names[i]; i++) if (strcmp(n, names[i]) == 0) return true;
     return false;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static RESULT korb_str_transform(CTX *c, korb_value self, int op, int mode) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    CHECK((KORB_PUBLISH(c, slots), korb_str_dummy_check(c, self)));   /* rb_str_check_dummy_enc */
+    CHECK(korb_str_dummy_check(c, self));   /* rb_str_check_dummy_enc */
     if (op >= 0 && op <= 3 && UNLIKELY(korb_str_case_invalid(c, self)) &&
         !(mode == 1 && op != 3 && KORB_STR_ENC(self) == KORB_ENC_UTF8))   /* UTF-8 :ascii up/down/capitalize map bytes, broken or not (swapcase still refuses, as CRuby) */
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "input string invalid"));
+        return korb_raise(c, KORB_E_ARGUMENT, 0, "input string invalid");
     /* ASCII-8BIT / US-ASCII hold no multi-byte characters and no accented
      * repertoire: CRuby maps only the ASCII range and leaves high bytes alone. */
     if (op >= 0 && op <= 3 && mode != 1) {             /* … and so do the single-byte pages CRuby has no case table for */
@@ -948,7 +944,7 @@ static RESULT korb_str_transform(CTX *c, korb_value self, int op, int mode) {
             mode = 1;
     }
     uint32_t len = SELF_STR->len;
-    KorbString *r = (KORB_PUBLISH(c, slots), korb_str_alloc(c, len));
+    KorbString *r = korb_str_alloc(c, len);
     const KorbString *s = SELF_STR;   /* re-read after alloc (GC may have moved it) */
     KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC((korb_value)s));   /* preserve encoding */
     if (op >= 0 && op <= 4) {                       /* the mapped form may be longer, so build it first */
@@ -956,13 +952,13 @@ static RESULT korb_str_transform(CTX *c, korb_value self, int op, int mode) {
         if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, ce_) ||   /* Latin-1 & co.: case-map through UTF-8 and back */
                      (KORB_ENC_SB(c->vm, ce_) && ce_ != KORB_ENC_BINARY && ce_ != KORB_ENC_USASCII && mode != 1 &&
                       !korb_str_bytes_ascii(self)))) {
-            const RESULT wr = (KORB_PUBLISH(c, slots), korb_str_case_wide(c, self, op, mode));
+            const RESULT wr = korb_str_case_wide(c, self, op, mode);
             if (UNLIKELY(wr.state != KORB_NORMAL) || wr.value != KORB_NIL) return wr;
             s = SELF_STR;                           /* declined, possibly after allocating */
         }
         char *buf; uint32_t blen;
         korb_case_transform_buf(c->vm, KORB_STR_ENC(self), korb_str_ptr(s), len, op, mode, &buf, &blen);
-        RESULT nr = (KORB_PUBLISH(c, slots), korb_str_new(c, buf, blen));
+        RESULT nr = korb_str_new(c, buf, blen);
         free(buf);
         if (LIKELY(nr.state == KORB_NORMAL))
             KORB_STR_ENC_SET(nr.value, KORB_STR_ENC(self));
@@ -1847,18 +1843,14 @@ static RESULT korb_str_append_str(CTX *c, korb_value self, korb_value other) {
     korb_str_set_len(s, s->len + (on)); korb_str_ptr_w(s)[s->len] = '\0';
     return RESULT_OK(self);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 /* append one element (String or Integer codepoint) onto self */
 /* self << other (String): both must share an encoding, which self then adopts. */
 static RESULT korb_str_append_negotiated(CTX *c, korb_value self, korb_value other) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     uint32_t renc;
     if (!korb_str_enc_combine(c->vm, self, other, &renc))
-        return (KORB_PUBLISH(c, slots), korb_raise_enc_compat(c, KORB_STR_ENC(self),
-                                     KORB_STR_ENC(other)));
-    const RESULT r = (KORB_PUBLISH(c, slots), korb_str_append_str(c, self, other));
+        return korb_raise_enc_compat(c, KORB_STR_ENC(self),
+                                     KORB_STR_ENC(other));
+    const RESULT r = korb_str_append_str(c, self, other);
     if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(self, renc);
     return r;
 }
@@ -2309,18 +2301,15 @@ static RESULT korb_coerce_to_ary_x(CTX *c, korb_value *v, bool nil_ok) {
 static RESULT korb_coerce_to_ary(CTX *c, korb_value *v) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */ return (KORB_PUBLISH(c, slots), korb_coerce_to_ary_x(c, v, false)); }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 /* If *v isn't a String, try #to_str; returns TRUE (with *v the String) or FALSE (leaves *v). */
 static RESULT korb_coerce_to_str(CTX *c, korb_value *v) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    korb_value sv[1];
     if (KORB_STRING_P(*v)) return RESULT_OK(KORB_TRUE);
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-    slots[0] = *v;                                    /* root the receiver across respond_to?/to_str dispatch */
-    if (!(KORB_PUBLISH(c, slots + 1), korb_responds_to_coerce(c, slots[0], to_str))) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
-    *v = slots[0];
-    return (KORB_PUBLISH(c, slots), korb_coerce_to_str_asked(c, v));
+    sv[0] = *v;                                    /* root the receiver across respond_to?/to_str dispatch */
+    if (!korb_responds_to_coerce(c, sv[0], to_str)) { *v = sv[0]; return RESULT_OK(KORB_FALSE); }
+    *v = sv[0];
+    return korb_coerce_to_str_asked(c, v);
 }
 /* the part after #respond_to? said yes (Kernel#String has asked already) */
 static RESULT korb_coerce_to_str_asked(CTX *c, korb_value *v) {
@@ -5235,26 +5224,22 @@ static __attribute__((noinline, cold)) RESULT korb_wide_str_succ(CTX *c, korb_va
     *done = ok;
     return RESULT_OK(back);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static RESULT korb_m_str_succ(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)a;
     const KorbString *s0 = VAL2STR(self);
     uint32_t n = s0->len;
-    if (n == 0) return (KORB_PUBLISH(c, slots), korb_str_slice_new(c, self, 0, 0));   /* "" in the receiver's encoding */
+    if (n == 0) return korb_str_slice_new(c, self, 0, 0);   /* "" in the receiver's encoding */
     if (UNLIKELY(KORB_STR_ENC(self) >= KORB_ENC_OTHER_MIN)) {
         bool be, done;
         if (korb_enc_fixed_unit(c->vm, KORB_STR_ENC(self), &be)) {
-            const korb_value w = UNWRAP((KORB_PUBLISH(c, slots), korb_wide_str_succ(c, self, a, &done)));
+            const korb_value w = UNWRAP(korb_wide_str_succ(c, self, a, &done));
             if (done) return RESULT_OK(w);
             s0 = VAL2STR(self); n = s0->len;
         }
     }
     /* non-ASCII UTF-8: CRuby's Unicode-aware rule (7-bit strings keep the byte loop below, which agrees and is faster) */
     if (KORB_STR_ENC(self) == KORB_ENC_UTF8 && !korb_str_bytes_ascii(self))
-        return (KORB_PUBLISH(c, slots), korb_u8_str_succ(c, self));
+        return korb_u8_str_succ(c, self);
     if (UNLIKELY(KORB_STR_ENC(self) >= KORB_ENC_OTHER_MIN) && !korb_str_bytes_ascii(self)) {
         const korb_mb_t trans = korb_enc_mb_of(c->vm, KORB_STR_ENC(self));
         if (trans != 0) {                             /* an ASCII alphanumeric is only a one-byte character */
@@ -5265,7 +5250,7 @@ static RESULT korb_m_str_succ(CTX *c, korb_value self, korb_slice a) {
                 if (l == 1 && isalnum(q[i])) alnum = true;
                 i += l > 0 ? (uint32_t)l : 1;
             }
-            if (!alnum) return (KORB_PUBLISH(c, slots), korb_mb_str_succ(c, self, trans));
+            if (!alnum) return korb_mb_str_succ(c, self, trans);
         }
     }
     char *buf = malloc(n + 2); memcpy(buf, korb_str_ptr(s0), n);
@@ -5346,9 +5331,9 @@ static RESULT korb_m_str_succ(CTX *c, korb_value self, korb_slice a) {
         memcpy(out, buf, insert_pos);
         out[insert_pos] = carry_ch;
         memcpy(out + insert_pos + 1, buf + insert_pos, n - insert_pos);
-        r = (KORB_PUBLISH(c, slots), korb_str_new(c, out, n + 1)); free(out);
+        r = korb_str_new(c, out, n + 1); free(out);
     } else {
-        r = (KORB_PUBLISH(c, slots), korb_str_new(c, buf, n));
+        r = korb_str_new(c, buf, n);
     }
     free(buf);
     if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_STR_ENC(self));   /* succ preserves encoding */

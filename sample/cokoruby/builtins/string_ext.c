@@ -2741,13 +2741,9 @@ static RESULT korb_m_str_undump(CTX *c, korb_value self, korb_slice a) {
     return RESULT_OK((korb_value)r);
     #undef UNDUMP_FAIL
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static RESULT korb_m_str_swapcase(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    RESULT oo = (KORB_PUBLISH(c, slots), korb_str_case_opts(c, a, 3)); if (UNLIKELY(oo.state != KORB_NORMAL)) return oo;
-    return (KORB_PUBLISH(c, slots), korb_str_transform(c, self, 3, (int)FIX2LONG(oo.value)));
+    RESULT oo = korb_str_case_opts(c, a, 3); if (UNLIKELY(oo.state != KORB_NORMAL)) return oo;
+    return korb_str_transform(c, self, 3, (int)FIX2LONG(oo.value));
 }
 /* n pad characters, whole characters of pb cycled from its start (each side starts over): their bytes, and writing them */
 static size_t korb_str_pad_bytes(const CTX *c, const uint32_t penc, const char *const pb, const uint32_t pl, const uint32_t n) {

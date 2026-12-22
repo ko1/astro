@@ -574,16 +574,12 @@ static RESULT korb_msort_cmp_block(CTX *c, korb_value a, korb_value b, const voi
     const struct korb_msort_blk *const k = ud;
     return korb_cmp_block(c, a, b, k->block, k->def_env, k->cself, out);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value a, korb_value b, const void *ud, int *out) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)ud;
     if (UNLIKELY(korb_eq_needs_send(a) || korb_eq_needs_send(b) || KORB_CLASS_P(a) || KORB_CLASS_P(b)))
-        return (KORB_PUBLISH(c, slots), korb_cmp_spaceship(c, a, b, out));
+        return korb_cmp_spaceship(c, a, b, out);
     const int r = korb_cmp_full(c, a, b);
-    if (UNLIKELY(r == 2)) return (KORB_PUBLISH(c, slots), korb_raise_cmperr(c, 0, a, b, false));
+    if (UNLIKELY(r == 2)) return korb_raise_cmperr(c, 0, a, b, false);
     *out = r;
     return RESULT_OK(KORB_NIL);
 }

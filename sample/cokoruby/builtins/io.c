@@ -2264,15 +2264,11 @@ static RESULT korb_io_lines_prepare(CTX *c, const korb_value io, const korb_slic
     (KORB_PUBLISH(c, slots + 1), korb_io_line_unit(c, io, &slots[0], la));
     return RESULT_OK(KORB_NIL);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 static inline RESULT korb_io_line_finish(CTX *c, const korb_value io,
                                          korb_value *const line, const struct korb_line_args *const la) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    const uint32_t enc = (KORB_PUBLISH(c, slots), korb_io_read_enc(c, io, korb_io_rep(c, io)));
-    CHECK((KORB_PUBLISH(c, slots), korb_io_apply_read_enc(c, io, line, enc)));
+    const uint32_t enc = korb_io_read_enc(c, io, korb_io_rep(c, io));
+    CHECK(korb_io_apply_read_enc(c, io, line, enc));
     if (!la->limit_hit) {
         const int32_t ln = ++korb_io_rep(c, io)->lineno;
         korb_const_define(c, korb_intern_lit(c->vm, "$.", 2), LONG2FIX((korb_sword_t)ln));
@@ -2955,39 +2951,36 @@ static RESULT korb_m_io_set_enc_by_bom(CTX *c, korb_value self, korb_slice a) {
     rep->rpos += blen;                                            /* the BOM is consumed */
     return korb_str_new(c, name, (uint32_t)strlen(name));
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* The encoding a read result carries: the stream's internal encoding if it has
  * one, else its external one.  Memoized on the rep; #set_encoding clears it. */
 /* The external encoding a transcoding stream reads BYTES in (nil when there is
  * no ext→int pair, in which case the result is just tagged). */
 static RESULT korb_io_apply_read_enc(CTX *c, korb_value io, korb_value *vslot, uint32_t tag) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    korb_value sv[3];
     KORB_STR_ENC_SET(*vslot, tag);
     { const KorbIORep *const rp = korb_io_rep(c, io); if (rp && rp->rconv) return RESULT_OK(*vslot); }   /* converted as read */
-    slots[0] = io;
-    const RESULT xr = korb_send_sp(c, slots + 1, korb_intern_lit(c->vm, "__io_read_xenc_name", 19), 0, 0);
+    sv[0] = io;
+    const RESULT xr = korb_send(c, sv[0], korb_intern_lit(c->vm, "__io_read_xenc_name", 19), 0, 0, NULL);
     if (UNLIKELY(xr.state != KORB_NORMAL)) return xr;
     if (!KORB_STRING_P(xr.value)) return RESULT_OK(*vslot);          /* no transcoding pair */
     char xb[64]; korb_tc_cstr(xr.value, xb, sizeof xb);
     if (strcasecmp(xb, korb_enc_name_of(c->vm, tag)) == 0) return RESULT_OK(*vslot);
     if (UNLIKELY(korb_ivar_get(c, io, ID2SYM(korb_intern_lit(c->vm, "@__ecopts", 9))) != KORB_NIL)) {
         /* invalid: / undef: / replace: given (open or #set_encoding): String#encode applies them */
-        slots[0] = io; slots[1] = *vslot; slots[2] = xr.value;
-        const RESULT er = korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "__rencode", 9), 0, 2);
+        sv[0] = io; sv[1] = *vslot; sv[2] = xr.value;
+        const RESULT er = korb_send(c, sv[0], korb_intern_lit(c->vm, "__rencode", 9), 0, 2, &sv[1]);
         if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         *vslot = er.value;
         return RESULT_OK(*vslot);
     }
     bool ok = false;
-    const RESULT tr = (KORB_PUBLISH(c, slots + 1), korb_tc_convert(c, *vslot, xb, korb_enc_name_of(c->vm, tag), &ok));
+    const RESULT tr = korb_tc_convert(c, *vslot, xb, korb_enc_name_of(c->vm, tag), &ok);
     if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
     if (ok) *vslot = tr.value;
     else if (!strcasestr(xb, "2022") && !strcasestr(xb, "UTF-7")) {   /* a conversion error: String#encode raises it (a stateful source starts mid-state per read) */
-        slots[0] = io; slots[1] = *vslot; slots[2] = xr.value;
-        const RESULT er = korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "__rencode", 9), 0, 2);
+        sv[0] = io; sv[1] = *vslot; sv[2] = xr.value;
+        const RESULT er = korb_send(c, sv[0], korb_intern_lit(c->vm, "__rencode", 9), 0, 2, &sv[1]);
         if (UNLIKELY(er.state != KORB_NORMAL)) return er;
         *vslot = er.value;
     }
@@ -3049,17 +3042,13 @@ static void korb_io_rconv_setup(CTX *c, korb_value io, const uint32_t tag) {
         rep->rpos = rep->rlen = rep->cvt = 0;
     }
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static uint32_t korb_io_read_enc(CTX *c, korb_value io, KorbIORep *rep) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (rep == NULL) return KORB_ENC_UTF8;
     if (rep->enc_idx >= 0) return (uint32_t)rep->enc_idx;
-    const uint32_t idx = (KORB_PUBLISH(c, slots), korb_io_ask_enc(c, io, "__io_read_enc_name", 18));
+    const uint32_t idx = korb_io_ask_enc(c, io, "__io_read_enc_name", 18);
     rep = korb_io_rep(c, io);            /* the dispatch may have moved things */
     if (rep) rep->enc_idx = (int)idx;
-    if (rep && rep->rconv == NULL && (korb_io_rw(c, io) & 1)) (KORB_PUBLISH(c, slots), korb_io_rconv_setup(c, io, idx));
+    if (rep && rep->rconv == NULL && (korb_io_rw(c, io) & 1)) korb_io_rconv_setup(c, io, idx);
     return idx;
 }
 /* The encoding the stream's raw BYTES are in — the external one.  #getc needs
@@ -4377,7 +4366,7 @@ static RESULT korb_m_io_s_new(CTX *c, korb_value self, korb_slice a,
     }
     return korb_m_io_s_new_fd(c, self, a, block, def_env, cself);
 }
-/* COKORUBY-LEGACY(m3): left: slots[2 + i] = KO |  slots[2 + i] = UN;cursor-io */
+/* COKORUBY-LEGACY(m3): left: slots[2 + i] = KO |  slots[2 + i] = UN */
 
 static RESULT korb_io_apply_extracted(CTX *c, const korb_value io,
                                       const korb_value opts, const struct korb_open_args *const o,
