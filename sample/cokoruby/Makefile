@@ -251,15 +251,20 @@ cext-test: cokoruby
 .PHONY: cext-test
 
 # --build: each tools/build_test/*.rb as an exe, its output compared with the interpreter's (plain and STRESS 17)
-test-build: koruby root
+test-build: koruby-link root
 	bash tools/build_test/run.sh
 .PHONY: test-build
 
 # a PGO SD that calls a baked C method: the call is direct and does not add pushes to the SD's entry
 # (tools/sd_entry/check.sh; it rebuilds the SD with the call expanded in place as the negative control)
-test-sd-entry: koruby prelude_ast.so
+test-sd-entry: koruby-link prelude_ast.so
 	bash tools/sd_entry/check.sh
 .PHONY: test-sd-entry
+
+# tools/ is koruby's (a symlink) and runs ./koruby
+koruby-link: cokoruby
+	ln -sfn cokoruby koruby
+.PHONY: koruby-link
 
 # rubyharness (shared differential tests + bench): its own repo, ~/ruby/rubyharness
 RUBYHARNESS ?= $(HOME)/ruby/rubyharness
