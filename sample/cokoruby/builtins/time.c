@@ -1704,15 +1704,15 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (!have_arg && KORB_OBJECT_P(korb_ivar_get(c, self, korb_time_tz_sym(c->vm))))
         return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = KORB_REF_AT(&self);   /* cokoruby: self is a C local; nothing moves */
-    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
-    if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
+    const korb_value t = self;
+    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, t, korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
+    if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, t, off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */
     tzset();                                    /* adopt TZ as it is *now* (see korb_time_make) */
-    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_off_sym(c->vm), KORB_NIL)));
-    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_tz_sym(c->vm), KORB_NIL)));
-    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_offx_sym(c->vm), KORB_NIL)));
-    return RESULT_OK(KORB_REF_GET(t));
+    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, t, korb_time_off_sym(c->vm), KORB_NIL)));
+    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, t, korb_time_tz_sym(c->vm), KORB_NIL)));
+    CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, t, korb_time_offx_sym(c->vm), KORB_NIL)));
+    return RESULT_OK(t);
 }
 /* Time#utc / #gmtime — convert the receiver to UTC in place. */
 static RESULT korb_m_time_utc_bang(CTX *c, korb_value self, korb_slice a) {
