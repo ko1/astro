@@ -1632,10 +1632,14 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
                 else if (UNLIKELY(r.value == KORB_TRUE && cv != KORB_NIL && cv != slots[1]))   /* #to_ary gave a non-Array */
                     return korb_raise_conv_mismatch(c, slots + 2, slots[1], cv, "Array", "to_ary");
             }
-            const struct korb_method *const mm = KORB_CLASS_P(korb_dispatch_class(c, slots[1]))
-                ? korb_class_find_method(korb_dispatch_class(c, slots[1]), c->vm->mid_method_missing, NULL) : NULL;
-            const bool user_mm = mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
-            if (!done && ((user_mm && en) || korb_responds_to_coerce(c, slots + 2, slots[1], each_id))) {   /* #each (or method_missing) → arg.to_enum(:each).first(self.size) */
+            bool each_ok = false, each_sw = false;
+            if (!done) {   /* rb_check_block_call(each): rb_check_funcall — #respond_to? / #respond_to_missing? / a user #method_missing */
+                korb_value ev = slots[1]; RESULT perr; bool sw;
+                const int pr = korb_check_funcall_probe(c, slots + 2, &ev, each_id, &perr, &sw);
+                if (UNLIKELY(pr < 0)) return perr;
+                each_ok = pr > 0; each_sw = sw;
+            }
+            if (!done && each_ok) {   /* #each (or method_missing) → arg.to_enum(:each).first(self.size) */
                 slots[2] = ID2SYM(each_id);                   /* the :each argument to #to_enum */
                 RESULT er = korb_send_impl(c, slots + 3, to_enum_id, 0, 1, NULL, NULL, NULL);   /* recv=slots[1], arg=slots[2] */
                 if (UNLIKELY(er.state != KORB_NORMAL)) return er;
@@ -1645,8 +1649,10 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
                 /* only as many as self has (CRuby take_items): an endless one stops, a shared one resumes (Bug #17814) */
                 slots[3] = LONG2FIX((korb_sword_t)VAL2ARY(KORB_REF_GET(self))->len);
                 RESULT r = korb_send_impl(c, slots + 4, korb_intern_lit(c->vm, "first", 5), 0, 1, NULL, NULL, NULL);   /* recv at slots[2] */
-                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
+                if (UNLIKELY(r.state != KORB_NORMAL)) {   /* check_funcall_failed: a #method_missing-only each that raises NoMethodError means "no #each" */
+                    if (!(each_sw && r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_NOMETHOD)) return r;
+                }
+                else if (KORB_ARRAY_P(r.value)) { slots[1] = r.value; done = true; }
                 }
             }
             if (UNLIKELY(!done))                              /* neither Array-like nor iterable */

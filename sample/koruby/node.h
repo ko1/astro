@@ -1207,6 +1207,7 @@ bool korb_responds_to_coerce(CTX *c, korb_value *slots, korb_value self, uint32_
 bool korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base);
 korb_value korb_sym_proc_cached(CTX *c, korb_value fresh);   /* Symbol#to_proc's per-symbol Proc */   /* a block running as a define_method body */   /* defined in korb_runtime.c; called from node_eval.c (defined?) */
 bool korb_responds_to_coerce_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);
+int korb_check_funcall_probe(CTX *c, korb_value *slots, korb_value *v, uint32_t mid, RESULT *err, bool *swallow);   /* rb_check_funcall up to the send */
 bool korb_respond_to_pe(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid, RESULT *err);   /* same; *err = #respond_to?'s raise (then false) */
 bool korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid);   /* rb_respond_to (public only): an own #respond_to? decides */
 RESULT korb_massign_coerce(CTX *c, korb_value *slots, uint32_t line);   /* to_ary for multiple assignment (node_eval.c) */
