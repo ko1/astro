@@ -1146,7 +1146,8 @@ korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **))
     bool other = false;
     for (const KorbFiberRep *f = c->vm->fiber_list; f; f = f->link) {
         if (f->fstate == 2 && f->fsp) { korb_cons_from(c, ctx, fn, f->fsp); other = true; }
-        if (f->fstate == 1 && f->resume_uctx) { korb_cons_from(c, ctx, fn, *(void *const *)f->resume_uctx); other = true; }
+        /* a finished fiber still allocates (backtrace, LocalJumpError) before it switches back */
+        if ((f->fstate == 1 || f == c->vm->running_fiber) && f->resume_uctx) { korb_cons_from(c, ctx, fn, *(void *const *)f->resume_uctx); other = true; }
     }
     for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next)
         if (t != c->vm->cur_thread && t->started && t->state != KORB_TH_DEAD && t->fsp) { korb_cons_from(c, ctx, fn, t->fsp); other = true; }
