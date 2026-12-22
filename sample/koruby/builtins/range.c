@@ -674,7 +674,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_sword_t n;
         if (KORB_BIGNUM_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* (2**70..).take(n) */
         if (!FIXNUM_P(SELF_RANGE->rbegin)) {             /* ("a"..).take(n): n #succ steps (String, Symbol, any #succ) */
-            { korb_sword_t z; if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &z) && z == 0)) return korb_ary_new(c, slots, 0); }   /* Enumerable#take checks n == 0 before it iterates: (1.0..).take(0) is [] */
+            { korb_sword_t z; if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &z) && z <= 0)) { if (z < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size"); return korb_ary_new(c, slots, 0); } }   /* Enumerable#take checks n == 0 before it iterates: (1.0..).take(0) is [] */
             slots[0] = UNWRAP(korb_range_strish(c, slots, self));
             if (slots[0] == KORB_NIL) slots[0] = SELF_RANGE->rbegin;
             else slots[0] = VAL2RANGE(slots[0])->rbegin;
@@ -1510,6 +1510,11 @@ static int korb_bsearch_dir(korb_value v, bool *cand, bool *valid) {
         const korb_value num = VAL2RAT(v)->num;
         const int sg = FIXNUM_P(num) ? (FIX2LONG(num) > 0) - (FIX2LONG(num) < 0) : korb_mp_sgn(VAL2BIG(num)->z);
         return sg;
+    }
+    if (KORB_COMPLEX_P(v)) {                            /* Complex#<=> 0 compares the real part when the imaginary part is 0 (also 0.0), else nil */
+        const korb_value im = VAL2CPX(v)->im;
+        if (im == LONG2FIX(0) || (KORB_FLOAT_P(im) && korb_float_val(im) == 0.0)) return korb_bsearch_dir(VAL2CPX(v)->re, cand, valid);
+        return 2;
     }
     if (v == KORB_TRUE) { *cand = true; return -1; }   /* find-minimum: true → record + go left */
     if (v == KORB_FALSE || v == KORB_NIL) return 1;    /* go right */
