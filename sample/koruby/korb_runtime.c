@@ -708,7 +708,7 @@ static void korb_cr_shift(korb_mp_ptr x, long n)
 static double korb_cr_big_fdiv(korb_mp_ptr x, korb_mp_srcptr y, long ey)
 {
     long ex = korb_cr_bitlen(x) - 2 * 2 * 32;          /* 2 * DBL_BIGDIG * BITSPERDIG */
-    if (ex > 32) ex -= 32;
+    if (ex > 64) ex -= 64;                             /* BITSPERDIG: 64-bit BDIGITs */
     else if (ex > 0) ex = 0;
     if (ex) korb_cr_shift(x, ex);
     korb_mp_t q, r; korb_mp_init(q); korb_mp_init(r);
@@ -740,11 +740,10 @@ static double korb_cr_mp_fdiv(korb_mp_ptr mx, korb_mp_ptr my)
 static double korb_cr_int_fdiv(korb_value x, korb_value y)
 {
     const korb_sword_t lim = (korb_sword_t)1 << DBL_MANT_DIG;
-    if (FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(y) >= -lim && FIX2LONG(y) <= lim)
+    if (FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(y) > -lim && FIX2LONG(y) < lim && FIX2LONG(x) > -lim && FIX2LONG(x) < lim)   /* int_accurate_in_double(x) too: else the gcd reduction below */
         return (double)FIX2LONG(x) / (double)FIX2LONG(y);
     korb_mp_t mx, my; korb_to_mpz(x, mx); korb_to_mpz(y, my);
-    const bool acc = FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(x) >= -lim && FIX2LONG(x) <= lim;   /* y is not accurate here */
-    if (!acc && korb_mp_sgn(my) != 0) {
+    if (korb_mp_sgn(my) != 0) {
         korb_mp_t g; korb_mp_init(g); korb_mp_gcd(g, mx, my);
         if (korb_mp_cmp_ui(g, 1) > 0) { korb_mp_divexact(mx, mx, g); korb_mp_divexact(my, my, g); }
         korb_mp_clear(g);
@@ -2081,7 +2080,21 @@ korb_float_to_s(double d, char *buf)
             if (sig == 15) snprintf(tmp, sizeof tmp, "%.*e", 14, d);
         } else {
             snprintf(tmp, sizeof tmp, "%.*e", 15, d);
-            if (strtod(tmp, NULL) != d) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
+            if (strtod(tmp, NULL) != d) {
+                /* a power of two has a closer lower neighbour: its shortest reading may be 16 digits that %.15e does not print (2**-97 → ...095, not ...094) */
+                char alt[48]; bool found = false;
+                const char *const ep = strchr(tmp, 'e');
+                uint64_t u = 0; int nn = 0;
+                for (const char *q = tmp; q < ep; q++) if (*q >= '0' && *q <= '9') { u = u * 10 + (uint64_t)(*q - '0'); nn++; }
+                for (int dl = 1; dl >= -1 && !found; dl -= 2) {
+                    const uint64_t u2 = u + (uint64_t)(int64_t)dl;
+                    if (nn != 16 || u2 < 1000000000000000ULL || u2 >= 10000000000000000ULL) continue;
+                    snprintf(alt, sizeof alt, "%s%llu.%015llue%s", tmp[0] == '-' ? "-" : "", (unsigned long long)(u2 / 1000000000000000ULL),
+                             (unsigned long long)(u2 % 1000000000000000ULL), ep + 1);
+                    if (strtod(alt, NULL) == d) { snprintf(tmp, sizeof tmp, "%s", alt); found = true; }
+                }
+                if (!found) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
+            }
         }
         const char *p = tmp;
         if (*p == '-') { *o++ = '-'; p++; }
