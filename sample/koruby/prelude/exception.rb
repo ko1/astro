@@ -61,7 +61,7 @@ class Exception
 
   # koruby keeps an exception's internals in these ivars; CRuby's are hidden (NameError#instance_variables is [])
   KORB_INTERNAL_IVARS__ = %i[@__name @__has_recv @__receiver @__args @__key @__priv_call @__lvars @__status @__path
-                             @__matchee @__callee @__caller @__exc @__bt_locs @__deco_loaded @__utfmt
+                             @__matchee @__callee @__caller @__exc @__bt_locs @__bt_orig @__deco_loaded @__utfmt
                              @__errno @__signo @__signm @__result @__source_encoding_name @__destination_encoding_name
                              @__error_char @__error_bytes @__readagain_bytes @__incomplete_input].freeze
   def instance_variables

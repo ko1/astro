@@ -478,7 +478,7 @@ module Marshal
     out << "o"; _symdump(name.to_sym, out, st)
     uiv = IVARS_OF.bind_call(o)                          # the internal ones too (Exception#instance_variables hides them)
     uiv -= EXC_SKIP_IVARS__ if NameError === o || FrozenError === o   # a KeyError keeps its receiver (CRuby)
-    uiv -= [:@__priv_call]
+    uiv -= [:@__priv_call, :@__bt_locs, :@__bt_orig]   # backtrace_locations memo / the positions kept by set_backtrace: CRuby does not dump them
     cause = (o.cause rescue nil)                       # only set on a raised exception
     _long(2 + (cause ? 1 : 0) + uiv.length, out)
     _symdump(:mesg, out, st); _dump(o.respond_to?(:__raw_mesg, true) ? o.send(:__raw_mesg) : o.message, out, st)
