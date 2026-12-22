@@ -2241,25 +2241,14 @@ static RESULT korb_coerce_to_ary_x(CTX *c, korb_value *slots, korb_value *v, boo
         if (got == KORB_NIL) return RESULT_OK(KORB_FALSE);
         return korb_raise_conv_mismatch(c, slots + 1, slots[0], got, "Array", "to_ary");
     }
-    slots[0] = *v;
-    {   /* a user #respond_to? is asked as rb_check_funcall does (its arity, the deprecated 1-parameter warning) */
-        RESULT err;
-        const int ur = korb_user_respond_to(c, slots + 1, &slots[0], to_ary, &err);
-        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
-        if (ur == 0 || (ur < 0 && !korb_responds_to_coerce(c, slots + 1, slots[0], to_ary))) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
-        if (ur == 1 && !korb_responds_to(c, slots[0], to_ary)) {   /* a yes with no #to_ary: only a user #method_missing can answer (check_funcall_missing) */
-            const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, slots[0]), c->vm->mid_method_missing, NULL);
-            if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }
-        }
+    {   /* rb_convert_type: the same rb_check_funcall probe (an overridden #respond_to?, #respond_to_missing?, a user #method_missing), but a nil answer is an error */
+        const RESULT cr = korb_check_funcall(c, slots, v, to_ary);   /* roots the receiver at slots[0] */
+        if (UNLIKELY(cr.state != KORB_NORMAL) || cr.value == KORB_FALSE) return cr;
+        if (KORB_ARRAY_P(*v)) return RESULT_OK(KORB_TRUE);
+        const korb_value got = *v;
+        *v = slots[0];                                /* the (moved) receiver */
+        return korb_raise_conv_mismatch(c, slots + 1, slots[0], got, "Array", "to_ary");
     }
-    RESULT r = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (!KORB_ARRAY_P(r.value)) {
-        if (nil_ok && r.value == KORB_NIL) { *v = slots[0]; return RESULT_OK(KORB_FALSE); }   /* the (moved) receiver */
-        return korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Array", "to_ary");
-    }
-    *v = r.value;
-    return RESULT_OK(KORB_TRUE);
 }
 static RESULT korb_coerce_to_ary(CTX *c, korb_value *slots, korb_value *v) { return korb_coerce_to_ary_x(c, slots, v, false); }
 /* If *v isn't a String, try #to_str; returns TRUE (with *v the String) or FALSE (leaves *v). */

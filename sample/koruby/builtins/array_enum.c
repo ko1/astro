@@ -288,18 +288,14 @@ static RESULT korb_m_ary_transpose(CTX *c, korb_value *slots, korb_ref self, kor
     if (rows == 0) return korb_ary_new(c, slots, 0);
     /* coerce each row to an Array via #to_ary into a rooted src array. */
     korb_ref src = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, rows)));
-    const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
     for (uint32_t i = 0; i < rows; i++) {
         slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
         if (!KORB_ARRAY_P(slots[0])) {
-            if (KORB_CONV_CANDIDATE_C(c, slots[0]) && korb_responds_to_coerce_p(c, slots + 1, &slots[0], to_ary)) {
-                RESULT r = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                if (UNLIKELY(!KORB_ARRAY_P(r.value))) {   /* rb_convert_type */
-                    const char *const on = korb_coerce_name(c, slots[0]);
-                    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", on, on, korb_coerce_name(c, r.value));
-                }
-                slots[0] = r.value;
+            if (KORB_CONV_CANDIDATE_C(c, slots[0])) {
+                korb_value cv = slots[0];
+                const RESULT cr = korb_coerce_to_ary_x(c, slots + 1, &cv, false);   /* respond_to? / method_missing aware; a wrong-typed answer raises */
+                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+                if (cr.value == KORB_TRUE) slots[0] = cv;
             }
             if (UNLIKELY(!KORB_ARRAY_P(slots[0]))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
         }
@@ -1306,14 +1302,15 @@ static RESULT korb_join_rec(CTX *c, korb_value *slots, struct korb_bb *const ms,
                 if (KORB_STRING_P(r.value)) scalar = r.value;
                 else if (UNLIKELY(r.value != KORB_NIL)) { rr = korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "String", "to_str"); goto done; }   /* rb_check_string_type */
             }
-            if (scalar == KORB_NIL && korb_responds_to_coerce(c, slots + 1, slots[0], to_ary_id)) {   /* #to_ary: Array → recurse */
-                RESULT r = korb_send_impl(c, slots + 1, to_ary_id, 0, 0, NULL, NULL, NULL);
+            if (scalar == KORB_NIL) {   /* #to_ary (rb_check_funcall: #respond_to? / method_missing aware): Array → recurse */
+                korb_value cv = slots[0];
+                const RESULT r = korb_check_funcall(c, slots + 1, &cv, to_ary_id);
                 if (UNLIKELY(r.state != KORB_NORMAL)) { rr = r; goto done; }
-                if (UNLIKELY(r.value != KORB_NIL && !KORB_ARRAY_P(r.value))) { rr = korb_raise_conv_mismatch(c, slots + 1, slots[0], r.value, "Array", "to_ary"); goto done; }
-                if (KORB_ARRAY_P(r.value)) {
+                if (r.value == KORB_TRUE && UNLIKELY(cv != KORB_NIL && !KORB_ARRAY_P(cv))) { rr = korb_raise_conv_mismatch(c, slots + 1, slots[0], cv, "Array", "to_ary"); goto done; }
+                if (r.value == KORB_TRUE && KORB_ARRAY_P(cv)) {
                     /* CRuby detects the recursion on the element itself: a #to_ary that answers a fresh [self] */
                     if (((AroObjectHeader *)(uintptr_t)slots[0])->flags & KORB_FL_JOIN_VISITING) { rr = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "recursive array join"); goto done; }
-                    slots[1] = slots[0]; slots[0] = r.value; recurse = true; conv = true;
+                    slots[1] = slots[0]; slots[0] = cv; recurse = true; conv = true;
                 }
             }
             if (!recurse && scalar == KORB_NIL && AROH_IS_GC_OBJECT(slots[0])) {   /* #to_s last (an immediate's own path below) */
@@ -2261,16 +2258,9 @@ static RESULT korb_m_ary_clear(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_m_ary_intersect_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value ov = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!KORB_ARRAY_P(ov))) {                /* coerce via #to_ary */
-        const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-        if (KORB_CONV_CANDIDATE_C(c, ov) && korb_responds_to_coerce_p(c, slots, &ov, to_ary)) {
-            slots[0] = ov;
-            RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-            if (UNLIKELY(!KORB_ARRAY_P(ar.value))) {         /* rb_convert_type */
-                const char *const on = korb_coerce_name(c, slots[0]);
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", on, on, korb_coerce_name(c, ar.value));
-            }
-            ov = ar.value;
+        if (KORB_CONV_CANDIDATE_C(c, ov)) {
+            const RESULT cr = korb_coerce_to_ary_x(c, slots, &ov, false);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         }
         if (UNLIKELY(!KORB_ARRAY_P(ov))) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
     }

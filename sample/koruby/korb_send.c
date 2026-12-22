@@ -2588,6 +2588,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "%s", kb);
                 }
             }
+            if (UNLIKELY(is_data && argc >= 2 && korb_kwargs_hash_p(slots[-1])))   /* rb_data_s_new: keywords with positionals → arity 0 (the hash counts) */
+                return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc);
             /* Data.new accepts positional OR keyword; the keyword form is a single
              * Hash the call site tagged as keywords (KORB_FL_KWARGS). */
             if (is_data && !(argc == 1 && korb_kwargs_hash_p(slots[-(korb_sword_t)argc])) &&

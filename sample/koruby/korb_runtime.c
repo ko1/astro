@@ -708,7 +708,7 @@ static void korb_cr_shift(korb_mp_ptr x, long n)
 static double korb_cr_big_fdiv(korb_mp_ptr x, korb_mp_srcptr y, long ey)
 {
     long ex = korb_cr_bitlen(x) - 2 * 2 * 32;          /* 2 * DBL_BIGDIG * BITSPERDIG */
-    if (ex > 32) ex -= 32;
+    if (ex > 64) ex -= 64;                             /* BITSPERDIG: 64-bit BDIGITs */
     else if (ex > 0) ex = 0;
     if (ex) korb_cr_shift(x, ex);
     korb_mp_t q, r; korb_mp_init(q); korb_mp_init(r);
@@ -740,11 +740,10 @@ static double korb_cr_mp_fdiv(korb_mp_ptr mx, korb_mp_ptr my)
 static double korb_cr_int_fdiv(korb_value x, korb_value y)
 {
     const korb_sword_t lim = (korb_sword_t)1 << DBL_MANT_DIG;
-    if (FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(y) >= -lim && FIX2LONG(y) <= lim)
+    if (FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(y) > -lim && FIX2LONG(y) < lim && FIX2LONG(x) > -lim && FIX2LONG(x) < lim)   /* int_accurate_in_double(x) too: else the gcd reduction below */
         return (double)FIX2LONG(x) / (double)FIX2LONG(y);
     korb_mp_t mx, my; korb_to_mpz(x, mx); korb_to_mpz(y, my);
-    const bool acc = FIXNUM_P(x) && FIXNUM_P(y) && FIX2LONG(x) >= -lim && FIX2LONG(x) <= lim;   /* y is not accurate here */
-    if (!acc && korb_mp_sgn(my) != 0) {
+    if (korb_mp_sgn(my) != 0) {
         korb_mp_t g; korb_mp_init(g); korb_mp_gcd(g, mx, my);
         if (korb_mp_cmp_ui(g, 1) > 0) { korb_mp_divexact(mx, mx, g); korb_mp_divexact(my, my, g); }
         korb_mp_clear(g);
@@ -2081,7 +2080,23 @@ korb_float_to_s(double d, char *buf)
             if (sig == 15) snprintf(tmp, sizeof tmp, "%.*e", 14, d);
         } else {
             snprintf(tmp, sizeof tmp, "%.*e", 15, d);
-            if (strtod(tmp, NULL) != d) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
+            if (strtod(tmp, NULL) != d) {
+                uint64_t db; memcpy(&db, &d, sizeof db);
+                const bool pow2 = (db & 0xFFFFFFFFFFFFFULL) == 0;   /* only a power of two has a closer lower neighbour */
+                /* a power of two has a closer lower neighbour: its shortest reading may be 16 digits that %.15e does not print (2**-97 → ...095, not ...094) */
+                char alt[48]; bool found = false;
+                const char *const ep = strchr(tmp, 'e');
+                uint64_t u = 0; int nn = 0;
+                for (const char *q = tmp; q < ep; q++) if (*q >= '0' && *q <= '9') { u = u * 10 + (uint64_t)(*q - '0'); nn++; }
+                for (int dl = 1; pow2 && dl == 1 && !found; dl--) {   /* the +1 neighbour only */
+                    const uint64_t u2 = u + (uint64_t)(int64_t)dl;
+                    if (nn != 16 || u2 < 1000000000000000ULL || u2 >= 10000000000000000ULL) continue;
+                    snprintf(alt, sizeof alt, "%s%llu.%015llue%s", tmp[0] == '-' ? "-" : "", (unsigned long long)(u2 / 1000000000000000ULL),
+                             (unsigned long long)(u2 % 1000000000000000ULL), ep + 1);
+                    if (strtod(alt, NULL) == d) { snprintf(tmp, sizeof tmp, "%s", alt); found = true; }
+                }
+                if (!found) snprintf(tmp, sizeof tmp, "%.*e", 16, d);
+            }
         }
         const char *p = tmp;
         if (*p == '-') { *o++ = '-'; p++; }
@@ -2947,13 +2962,13 @@ korb_massign_coerce(CTX *c, korb_value *slots, const uint32_t line)
     const korb_value v = slots[0];
     if (KORB_ARRAY_P(v) || !KORB_CONV_CANDIDATE_C(c, v)) return RESULT_OK(v);
     const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-    if (!korb_check_funcall_respond_to(c, slots + 1, &slots[0], to_ary)) return RESULT_OK(slots[0]);   /* an overridden #respond_to? is asked first (CRuby) */
-    RESULT r = korb_send_impl(c, slots + 1, to_ary, line, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (KORB_ARRAY_P(r.value)) { slots[0] = r.value; return RESULT_OK(r.value); }
-    if (r.value == KORB_NIL) return RESULT_OK(slots[0]);   /* to_ary → nil: keep scalar */
+    korb_value cv = v;                                   /* rb_check_funcall: #respond_to? (its raise propagates), #respond_to_missing?, a user #method_missing */
+    const RESULT cr = korb_check_funcall(c, slots + 1, &cv, to_ary);
+    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+    if (cr.value == KORB_FALSE || cv == KORB_NIL) return RESULT_OK(slots[0]);   /* no #to_ary / to_ary → nil: keep scalar */
+    if (KORB_ARRAY_P(cv)) { slots[0] = cv; return RESULT_OK(cv); }
     return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Array (%s#to_ary gives %s)",
-                      korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
+                      korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, cv));
 }
 
 /* Concatenate two arrays into a fresh one (Array#+ / the `+` binop).  lref/rref
@@ -13440,7 +13455,7 @@ korb_hw_check(const CTX *const c)
 /* rb_respond_to(obj, mid), include_all = false: a private method does not count and #respond_to_missing? is
  * asked with false (String#== on a non-String); cold: callers reach it only for a non-String GC object */
 bool __attribute__((cold, noinline))
-korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+korb_respond_to_pe(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid, RESULT *err)
 {
     const korb_value dcls = korb_dispatch_class(c, *selfp);
     if (!KORB_CLASS_P(dcls)) return false;
@@ -13448,7 +13463,8 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
         slots[0] = *selfp; slots[1] = ID2SYM(mid);
         const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
         *selfp = slots[0];
-        return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+        if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return false; }   /* rb_respond_to lets #respond_to?'s raise through */
+        return KORB_TRUTHY(r.value);
     }
     if (korb_responds_to_public(c, *selfp, mid)) return true;
     korb_value rtm_def = KORB_NIL;
@@ -13458,6 +13474,12 @@ korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
     const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
     *selfp = slots[0];
     return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+}
+bool __attribute__((cold, noinline))
+korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
+{
+    RESULT err = RESULT_OK(KORB_NIL);
+    return korb_respond_to_pe(c, slots, selfp, mid, &err);   /* a raise is dropped (the callers only want a bool) */
 }
 /* CRuby's rb_check_funcall (the #to_ary probe a block's auto-splat runs) asks
  * the receiver's OWN #respond_to? first whenever it is overridden — before the
@@ -13571,37 +13593,58 @@ korb_user_respond_to(CTX *c, korb_value *slots, korb_value *v, const uint32_t mi
     if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return 0; }
     return KORB_TRUTHY(r.value) ? 1 : 0;
 }
+/* does dcls define a user #respond_to_missing? or #method_missing (the only ways a missing conversion method can still answer)? */
+static bool
+korb_conv_hooks_p(struct korb_vm *const vm, const korb_value dcls)
+{
+    korb_value def = KORB_NIL;
+    if (korb_find_method_c(vm, dcls, vm->mid_respond_to_missing, &def) != NULL && def != vm->kernel_mod) return true;
+    const struct korb_method *const mm = korb_find_method_c(vm, dcls, vm->mid_method_missing, &def);
+    return mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
+}
+/* rb_check_funcall up to the send: 1 = call `mid` (*swallow: a NoMethodError from a #method_missing-only answer means "no"),
+ * 0 = not convertible, -1 = a raise in *err.  A yes from #respond_to? / a user #respond_to_missing? lets the NoMethodError through. */
+int
+korb_check_funcall_probe(CTX *c, korb_value *slots, korb_value *v, const uint32_t mid, RESULT *err, bool *swallow)
+{
+    struct korb_vm *const vm = c->vm;
+    bool user_yes = false;
+    *swallow = false;
+    {   /* check_funcall_respond_to: an overridden #respond_to? is asked first, even when the method exists */
+        const int ur = korb_user_respond_to(c, slots, v, mid, err);
+        if (UNLIKELY(err->state != KORB_NORMAL)) return -1;
+        if (ur == 0) return 0;
+        user_yes = ur == 1;                              /* check_funcall_failed */
+    }
+    if (LIKELY(korb_responds_to(c, *v, mid))) return 1;
+    const korb_value dcls = korb_dispatch_class(c, *v);
+    if (!KORB_CLASS_P(dcls)) return 0;
+    korb_value rtm_def = KORB_NIL, mm_def = KORB_NIL;
+    bool rtm_yes = false;
+    if (korb_find_method_c(vm, dcls, vm->mid_respond_to_missing, &rtm_def) != NULL && rtm_def != vm->kernel_mod) {   /* check_funcall_missing: a user #respond_to_missing? decides */
+        slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
+        const RESULT r = korb_send_impl(c, slots + 3, vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
+        *v = slots[0];
+        if (UNLIKELY(r.state != KORB_NORMAL)) { *err = r; return -1; }
+        if (!KORB_TRUTHY(r.value)) return 0;
+        rtm_yes = true;
+    }
+    const struct korb_method *const mm = korb_find_method_c(vm, dcls, vm->mid_method_missing, &mm_def);
+    if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) return 0;
+    *swallow = !rtm_yes && !user_yes;
+    return 1;
+}
 RESULT
 korb_check_funcall(CTX *c, korb_value *slots, korb_value *v, uint32_t mid)
 {
-    struct korb_vm *const vm = c->vm;
-    bool via_mm = false, rtm_yes = false;
-    {   /* check_funcall_respond_to: an overridden #respond_to? is asked first, even when the method exists */
-        RESULT err;
-        const int ur = korb_user_respond_to(c, slots, v, mid, &err);
-        if (UNLIKELY(err.state != KORB_NORMAL)) return err;
-        if (ur == 0) return RESULT_OK(KORB_FALSE);
-    }
-    if (!korb_responds_to(c, *v, mid)) {
-        const korb_value dcls = korb_dispatch_class(c, *v);
-        if (!KORB_CLASS_P(dcls)) return RESULT_OK(KORB_FALSE);
-        korb_value rtm_def = KORB_NIL, mm_def = KORB_NIL;
-        if (korb_class_find_method(dcls, vm->mid_respond_to_missing, &rtm_def) != NULL &&
-            rtm_def != korb_const_get(vm, korb_intern_lit(vm, "Kernel", 6))) {   /* check_funcall_missing: a user #respond_to_missing? decides */
-            slots[0] = *v; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-            const RESULT r = korb_send_impl(c, slots + 3, vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
-            *v = slots[0];
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_TRUTHY(r.value)) return RESULT_OK(KORB_FALSE);
-            rtm_yes = true;                              /* then method_missing's NoMethodError is not swallowed */
-        }
-        const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, *v), vm->mid_method_missing, &mm_def);
-        if (mm == NULL || (mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing)) return RESULT_OK(KORB_FALSE);
-        via_mm = true;
-    }
+    RESULT err;
+    bool swallow;
+    const int pr = korb_check_funcall_probe(c, slots, v, mid, &err, &swallow);
+    if (UNLIKELY(pr < 0)) return err;
+    if (pr == 0) return RESULT_OK(KORB_FALSE);
     slots[0] = *v;                                       /* root the receiver across the dispatch */
     const RESULT r = korb_send_impl(c, slots + 1, mid, 0, 0, NULL, NULL, NULL);
-    if (via_mm && !rtm_yes && r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_NOMETHOD) {
+    if (UNLIKELY(swallow) && r.state == KORB_RAISE && KORB_EXC_P(r.value) && VAL2EXC(r.value)->etype == KORB_E_NOMETHOD) {
         *v = slots[0];                                   /* method_missing declined → not convertible */
         return RESULT_OK(KORB_FALSE);
     }
@@ -19152,23 +19195,18 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             korb_value *const ps = park ? slots + 1 : slots;
             if (park) slots[0] = (korb_value)(uintptr_t)def_env;
             korb_value recv = argv[0];                        /* parked in ps[0] by the probe below */
-            const bool resp = korb_check_funcall_respond_to(c, ps, &recv, to_ary);
+            const RESULT cr = korb_check_funcall(c, ps, &recv, to_ary);   /* rb_check_funcall: roots the receiver at ps[0]; recv = the answer */
             if (park) def_env = (korb_value *)(uintptr_t)slots[0];
-            if (resp) {
-                ps[0] = recv;                            /* re-park: the probe may have moved it */
-                RESULT ar = korb_send_impl(c, ps + 1, to_ary, 0, 0, NULL, NULL, NULL);
-                if (park) def_env = (korb_value *)(uintptr_t)slots[0];
-                if (UNLIKELY(ar.state != KORB_NORMAL))
-                    return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, ar) : ar;
-                if (ar.value != KORB_NIL) {
-                    if (UNLIKELY(!KORB_ARRAY_P(ar.value))) {
-                        const RESULT tr = korb_raise(c, ps + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
-                                                     korb_coerce_name(c, ps[0]), korb_coerce_name(c, ps[0]), korb_coerce_name(c, ar.value));
-                        if (park) def_env = (korb_value *)(uintptr_t)slots[0];
-                        return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, tr) : tr;
-                    }
-                    splat_conv = ar.value;
+            if (UNLIKELY(cr.state != KORB_NORMAL))
+                return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, cr) : cr;
+            if (cr.value == KORB_TRUE && recv != KORB_NIL) {
+                if (UNLIKELY(!KORB_ARRAY_P(recv))) {
+                    const RESULT tr = korb_raise(c, ps + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)",
+                                                 korb_coerce_name(c, ps[0]), korb_coerce_name(c, ps[0]), korb_coerce_name(c, recv));
+                    if (park) def_env = (korb_value *)(uintptr_t)slots[0];
+                    return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, tr) : tr;
                 }
+                splat_conv = recv;
             }
         }
     }
@@ -28076,19 +28114,6 @@ korb_bi_printf(CTX *c, korb_value *slots, korb_slice args)
 }
 
 /* Kernel#Array(arg) — nil→[], Array→itself, else [arg]. */
-/* A user #respond_to_missing?(mid, true) says yes (rb_check_funcall's check_funcall_missing): *selfp re-read */
-static bool
-korb_user_rtm_true_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
-{
-    const korb_value dcls = korb_dispatch_class(c, *selfp);
-    korb_value def = KORB_NIL;
-    if (!KORB_CLASS_P(dcls) || korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &def) == NULL ||
-        def == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return false;
-    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-    const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
-    *selfp = slots[0];
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
-}
 static RESULT
 korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -28102,18 +28127,17 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
     slots[0] = a0;                                        /* root across to_ary/to_a dispatch + alloc */
     const uint32_t conv[2] = { korb_intern_lit(c->vm, "to_ary", 6), korb_intern_lit(c->vm, "to_a", 4) };
     const char *const cname[2] = { "to_ary", "to_a" };
-    const bool ovr = korb_respond_to_overridden_p(c->vm, korb_dispatch_class(c, a0));   /* rb_check_funcall: it decides */
+    const korb_value dcls = korb_dispatch_class(c, a0);
+    const bool plain = KORB_CLASS_P(dcls) && !korb_respond_to_overridden_p(c->vm, dcls) && !korb_conv_hooks_p(c->vm, dcls);   /* nothing user-defined can answer: the method table decides */
     for (int k = 0; k < 2; k++) {                         /* CRuby: to_ary, then to_a; an Array result wins */
-        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], conv[k])
-                : (korb_responds_to(c, slots[0], conv[k]) || korb_user_rtm_true_p(c, slots + 1, &slots[0], conv[k]))) {
-            slots[1] = slots[0];                          /* receiver */
-            const char *const onm = korb_coerce_name(c, slots[0]);   /* the real class, as CRuby names it */
-            const RESULT r = korb_send_impl(c, slots + 2, conv[k], 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_ARRAY_P(r.value)) return RESULT_OK(r.value);
-            if (r.value != KORB_NIL)                      /* non-Array, non-nil result → TypeError */
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#%s gives %s)", onm, onm, cname[k], korb_coerce_name(c, r.value));
-        }
+        if (plain && !korb_responds_to(c, slots[0], conv[k])) continue;
+        korb_value cv = slots[0];                         /* rb_check_funcall: an overridden #respond_to? (its raise propagates), #respond_to_missing?, a user #method_missing */
+        const RESULT cr = korb_check_funcall(c, slots + 1, &cv, conv[k]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE) continue;
+        if (KORB_ARRAY_P(cv)) return RESULT_OK(cv);
+        if (cv != KORB_NIL)                               /* non-Array, non-nil result → TypeError */
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#%s gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), cname[k], korb_coerce_name(c, cv));
     }
     slots[1] = UNWRAP(korb_ary_new(c, slots + 2, 1));     /* otherwise wrap: [a0] */
     CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0]));

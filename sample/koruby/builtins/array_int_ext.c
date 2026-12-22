@@ -67,19 +67,17 @@ static RESULT korb_m_ary_shift(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* assoc (idx 0) / rassoc (idx 1): find the sub-array whose [idx] == key */
 static RESULT korb_ary_assoc(CTX *c, korb_value *slots, korb_ref self, korb_value key, uint32_t idx) {
     slots[0] = key;                                          /* root key across element == dispatches */
-    const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
     const uint32_t n = VAL2ARY(KORB_REF_GET(self))->len;
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
     for (uint32_t i = 0; i < n; i++) {
         slots[1] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* element (rooted; returned on match) */
         if (!KORB_ARRAY_P(slots[1])) {                       /* coerce a non-Array element via #to_ary */
-            if (!KORB_CONV_CANDIDATE_C(c, slots[1]) || !korb_responds_to_coerce(c, slots + 2, slots[1], to_ary)) continue;
-            RESULT cr = korb_send_impl(c, slots + 2, to_ary, 0, 0, NULL, NULL, NULL);
+            if (!KORB_CONV_CANDIDATE_C(c, slots[1])) continue;
+            korb_value cv = slots[1];
+            const RESULT cr = korb_coerce_to_ary_x(c, slots + 2, &cv, true);   /* rb_check_array_type: respond_to? / method_missing aware, nil = not an Array */
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_NIL) continue;
-            if (UNLIKELY(!KORB_ARRAY_P(cr.value)))           /* rb_check_array_type: a non-nil non-Array is a TypeError */
-                return korb_raise_conv_mismatch(c, slots + 2, slots[1], cr.value, "Array", "to_ary");
-            slots[1] = cr.value;
+            if (cr.value == KORB_FALSE) continue;
+            slots[1] = cv;
         }
         if (VAL2ARY(slots[1])->len <= idx) continue;
         const korb_value el = korb_ary_ptr(VAL2ARY(slots[1]))[idx];
@@ -125,20 +123,20 @@ static RESULT korb_m_ary_fetch(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * defines #dig (e.g. a Struct or a user object), else TypeError. */
 static RESULT korb_dig_dispatch(CTX *c, korb_value *slots, korb_value cur, korb_slice a, uint32_t k) {
     const uint32_t dig_id = korb_intern_lit(c->vm, "dig", 3);
-    bool can = korb_responds_to(c, cur, dig_id);
-    if (!can) {                                           /* rb_check_funcall: a user #method_missing answers too */
-        const korb_value cls = korb_dispatch_class(c, cur);
-        korb_value mm_def = KORB_NIL;
-        const struct korb_method *const mm =
-            KORB_CLASS_P(cls) ? korb_mcache_find(c->vm, cls, korb_intern_lit(c->vm, "method_missing", 14), &mm_def) : NULL;
-        can = mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
-    }
-    if (LIKELY(can)) {
+    korb_value pv = cur;
+    RESULT perr;
+    bool swallow = false;
+    const int pr = korb_check_funcall_probe(c, slots, &pv, dig_id, &perr, &swallow);   /* rb_check_funcall(#dig) */
+    if (UNLIKELY(pr < 0)) return perr;
+    cur = pv;
+    if (LIKELY(pr > 0)) {
         const uint32_t rest = KORB_SLICE_LEN(a) - k;
         slots[0] = cur;                                   /* receiver at base[-(rest+1)] */
         for (uint32_t j = 0; j < rest; j++) slots[1 + j] = KORB_SLICE_GET(a, k + j);   /* args at base[-rest..-1] */
         if (rest != 0) korb_kwargs_unmark(slots[rest]);   /* rb_obj_dig passes positionals: a `**h` arrives as a Hash */
-        return korb_send_impl(c, slots + rest + 1, dig_id, 0, rest, NULL, NULL, NULL);
+        const RESULT dr = korb_send_impl(c, slots + rest + 1, dig_id, 0, rest, NULL, NULL, NULL);
+        if (LIKELY(!swallow) || dr.state != KORB_RAISE || !KORB_EXC_P(dr.value) || VAL2EXC(dr.value)->etype != KORB_E_NOMETHOD) return dr;
+        cur = slots[0];                                   /* method_missing declined: fall to the TypeError (the receiver may have moved) */
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "%s does not have #dig method", cur == KORB_TRUE || cur == KORB_FALSE ? korb_type_name(cur) : korb_coerce_name(c, cur));
 }

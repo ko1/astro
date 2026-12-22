@@ -66,16 +66,10 @@ static RESULT korb_m_ary_len(CTX *c, korb_value *slots, korb_ref self, korb_slic
 static RESULT korb_m_ary_empty(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)a; KORB_CINL_ARY_EMPTY(KORB_CINL_FN) }
 static RESULT korb_m_ary_cmp_body(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);
-    if (!KORB_ARRAY_P(o)) {                            /* coerce via #to_ary, else nil */
-        const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-        if (!KORB_CONV_CANDIDATE_C(c, o) || !korb_responds_to_coerce_p(c, slots, &o, to_ary)) return RESULT_OK(KORB_NIL);
-        slots[0] = o;
-        RESULT ar = korb_send_impl(c, slots + 1, to_ary, 0, 0, NULL, NULL, NULL);
-        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-        if (ar.value == KORB_NIL) return RESULT_OK(KORB_NIL);
-        if (UNLIKELY(!KORB_ARRAY_P(ar.value)))            /* rb_check_array_type: a non-nil non-Array is a TypeError */
-            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#to_ary gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, ar.value));
-        o = ar.value;
+    if (!KORB_ARRAY_P(o)) {                            /* coerce via #to_ary (rb_check_array_type), else nil */
+        if (!KORB_CONV_CANDIDATE_C(c, o)) return RESULT_OK(KORB_NIL);
+        const RESULT cr = korb_coerce_to_ary_x(c, slots, &o, true);
+        if (UNLIKELY(cr.state != KORB_NORMAL) || cr.value == KORB_FALSE) return cr.state != KORB_NORMAL ? cr : RESULT_OK(KORB_NIL);
     }
     slots[0] = KORB_REF_GET(self);                    /* root both across any <=> dispatch GC */
     slots[1] = o;
@@ -686,7 +680,10 @@ static RESULT korb_m_ary_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice
     if (KORB_REF_GET(self) == other) return RESULT_OK(KORB_TRUE);
     if (!KORB_ARRAY_P(other)) {                            /* Array-like (responds to #to_ary) → delegate other == self */
         korb_value o = other;
-        if (korb_ary_respond_to_pub(c, slots, &o, korb_intern_lit(c->vm, "to_ary", 6))) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
+        RESULT perr = RESULT_OK(KORB_NIL);
+        const bool pub = korb_respond_to_pe(c, slots, &o, korb_intern_lit(c->vm, "to_ary", 6), &perr);
+        if (UNLIKELY(perr.state != KORB_NORMAL)) return perr;
+        if (pub) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
             slots[0] = o; slots[1] = KORB_REF_GET(self);
             return korb_send_impl(c, slots + 2, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
         }
