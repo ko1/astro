@@ -11267,6 +11267,9 @@ RESULT
 korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT
+korb_call_blk_fwd_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self, NODE *block,
+                     korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);
+RESULT
 korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self);
 static RESULT
 korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,

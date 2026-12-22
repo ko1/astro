@@ -857,7 +857,9 @@ RESULT korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
 RESULT korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                      korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
-                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);   /* node_call_blkfwd */
+                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);   /* node_call_blkfwd_outer */
+RESULT korb_call_blk_fwd_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self, NODE *block,
+                            korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blkfwd */
 
 /* Coerce a `&obj` block argument to a Proc (obj.to_proc), writing it back to *pslot. */
 RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *pslot, uint32_t line);
