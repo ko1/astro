@@ -2,6 +2,7 @@
 
 [done.md](./done.md) は実装済み機能と、解決した項目の記録。ここは **未実装 / 不完全 / 既知バグ** の作業リスト。
 
+- [ ] [P2][S] 2026-12-22 rubyharness の t/hand/cov_branch16_1128.rb と cov_branch26_1128.rb は、比較元の CRuby（master）が 1 本で RSS 16 GB まで使う（/usr/bin/time の最大 RSS 16,795,240 KB・16,810,068 KB、手元）。JOBS=2 だと 2 本が重なり、`systemd-run -p MemoryMax=8G` の下の make test が runner ごと OOM で止まる（cokoruby の同期で 3 回、記録 ~/ruby/src/trials/2026-12-05-coruby/README.md の 12/22 の節）。どの行が 16 GB を取るか（CRuby が大きな確保に成功して、koruby は例外にする差を見ている行か）は未確認。直すなら fixture の確保を小さく（rubyharness 側）。
 
 **[P1] user 判断（2026-12-09）: 互換の議論が要る残り D1〜D19**（~/ruby/src/trials/2026-12-07-koruby-known-fail/design_needed.html、artifact QnSSsVN5uoWBGKCsvpKwJN）
 - D1・D2・D3（再定義を内部が呼ぶ）「互換性重視です。直しましょう。軽量だといいね。」→ agent redef
