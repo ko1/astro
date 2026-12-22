@@ -2064,6 +2064,21 @@ static void korb_time_fraction_digits(char *const out, const size_t len, const k
     korb_mp_clear(digit);
 }
 
+/* %v / %F / %c with a width: the composite as CRuby builds it (its %Y a full year string), padded as a whole */
+static __attribute__((noinline)) void korb_time_composite_pad(char *const efmt, size_t *const op, const size_t ecap, const struct tm *const tm, const __int128 cyc, const char spec, const bool upper, const int width, const char pad)
+{
+    char yb[48], f[96], buf[256];
+    korb_year_str(yb, sizeof yb, korb_tm_year(tm, cyc), spec == 'v' ? 4 : -1, 0, false);
+    const char *const pre = spec == 'v' ? "%e-%^b-" : spec == 'F' ? "" : upper ? "%^a %^b %e %H:%M:%S " : "%a %b %e %H:%M:%S ";
+    snprintf(f, sizeof f, "%s", pre);
+    size_t n = strftime(buf, sizeof buf, f, tm);
+    n += (size_t)snprintf(buf + n, sizeof buf - n, "%s", yb);
+    if (spec == 'F') n += strftime(buf + n, sizeof buf - n, "-%m-%d", tm);
+    size_t o = *op;
+    for (size_t k = n; k < (size_t)width && o + 1 < ecap; k++) efmt[o++] = pad;
+    for (size_t k = 0; k < n && o + 1 < ecap; k++) efmt[o++] = buf[k];
+    *op = o;
+}
 static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(!KORB_STRING_P(KORB_SLICE_GET(a, 0)))) {        /* StringValue: #to_str, else TypeError */
         const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -2208,9 +2223,9 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
         i++;
         bool f_dash = false, f_under = false, f_upper = false, f_swap = false;
         char f_pad = 0;
-        while (i < fl && strchr("-_0^#", fmt[i])) {           /* flags */
+        while (i < fl && fmt[i] && strchr("-_0^#", fmt[i])) {  /* strchr matches the NUL too */           /* flags */
             switch (fmt[i]) {
-              case '-': f_dash = true; break;
+              case '-': f_dash = true; f_pad = 0; break;   /* CRuby: a later - clears the pad char */
               case '_': f_under = true; f_pad = ' '; break;
               case '0': f_pad = '0'; break;     /* the LAST of _ / 0 decides the pad char */
               case '^': f_upper = true; break;
@@ -2236,9 +2251,9 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
                               korb_str_ptr(VAL2STR(KORB_SLICE_GET(a, 0))));
         }
         char spec = fmt[i];
-        const bool eo_bad = (spec == 'E' && !(i + 1 < fl && strchr("cCxXyY", fmt[i + 1]))) ||
-                            (spec == 'O' && !(i + 1 < fl && strchr("deHkIlmMSuUVwWy", fmt[i + 1])));
-        if ((width >= 0 && strchr("-_0^#", spec)) || spec == ':' || eo_bad ||
+        const bool eo_bad = (spec == 'E' && !(i + 1 < fl && fmt[i + 1] && strchr("cCxXyY", fmt[i + 1]))) ||
+                            (spec == 'O' && !(i + 1 < fl && fmt[i + 1] && strchr("deHkIlmMSuUVwWy", fmt[i + 1])));
+        if ((width >= 0 && strchr("-_0^#", spec)) || spec == ':' || spec == '\0' || eo_bad ||
             !strchr("aAbBcCdDeEFgGhHIjklLmMnNOpPrRsStTuUvVwWxXyYzZ%", spec)) {   /* %+ is not a Time directive (copied verbatim) */
             /* a flag after the width, a colon not before z: copied verbatim, the rest read afresh (CRuby) */
             for (uint32_t k = start; k <= i && o + 2 < ecap; k++) { if (fmt[k] == '%') efmt[o++] = '%'; efmt[o++] = fmt[k]; }
@@ -2296,11 +2311,16 @@ static RESULT korb_m_time_strftime(CTX *c, korb_value *slots, korb_ref self, kor
             }
         } else if (spec == 'Z' && has_zname) {               /* the timezone object's own name */
             for (uint32_t zi = 0; zi < zblen && o + 1 < ecap; zi++) efmt[o++] = zbuf[zi];
+        } else if (spec == 'j' && width >= 0 && !f_dash) {   /* glibc pads %j to 3 digits at least; CRuby pads to exactly the width */
+            snprintf(efmt + o, ecap - o, f_pad == ' ' ? "%*d" : "%0*d", width, tm.tm_yday + 1);
+            o += strlen(efmt + o);
+        } else if ((spec == 'v' || spec == 'F' || spec == 'c') && width >= 0) {   /* composites: expanded here, then padded as a whole */
+            korb_time_composite_pad(efmt, &o, ecap, &tm, cyc, spec, f_upper, width, f_pad == '0' ? '0' : ' ');
         } else if (spec == 'v') {                            /* VMS date: " 3-FEB-2001" */
             for (const char *p = "%e-%^b-"; *p && o + 1 < ecap; p++) efmt[o++] = *p;
             char yb[48]; korb_year_str(yb, sizeof yb, korb_tm_year(&tm, cyc), 4, 0, false);   /* width 4 with the sign */
             for (const char *p = yb; *p && o + 1 < ecap; p++) efmt[o++] = *p;
-        } else if ((spec == 'F' || spec == 'c') && width < 0) {   /* composites that contain %Y */
+        } else if (spec == 'F' || spec == 'c') {   /* composites that contain %Y */
             char yb[48]; korb_year_str(yb, sizeof yb, korb_tm_year(&tm, cyc), -1, 0, false);
             const char *const pre = spec == 'F' ? "" : f_upper ? "%^a %^b %e %H:%M:%S " : "%a %b %e %H:%M:%S ";
             const char *const post = spec == 'F' ? "-%m-%d" : "";
