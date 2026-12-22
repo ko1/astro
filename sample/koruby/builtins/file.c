@@ -1951,6 +1951,10 @@ korb_io_line_args(CTX *c, korb_value *slots, korb_slice a, uint32_t from, struct
     } else if (np == 2) {
         sep = KORB_SLICE_GET(a, from);
         lim = KORB_SLICE_GET(a, from + 1);
+        if (UNLIKELY(sep != KORB_NIL && !KORB_STRING_P(sep) && (!AROH_IS_GC_OBJECT(sep) || !korb_responds_to(c, sep, korb_intern_lit(c->vm, "to_str", 6))))) {
+            slots[0] = sep;                                  /* CRuby converts the separator before the limit */
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, sep));
+        }
     }
     if (lim != KORB_NIL) {
         korb_sword_t n2;

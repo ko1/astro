@@ -636,6 +636,11 @@ static RESULT korb_m_kernel_inspect(CTX *c, korb_value *slots, korb_ref self, ko
                        (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_IVARS) &&
                        KORB_OBJ_TYPE(v) != KORB_OBJ_MATCHDATA && KORB_OBJ_TYPE(v) != KORB_OBJ_ARITHSEQ;   /* own #inspect in CRuby */
     const bool bypassed = korb_kernel_bypassed(c, v, "inspect", 7);
+    if (UNLIKELY(KORB_CLASS_P(v) || KORB_EXC_P(v))) {   /* only bind_call / alias / super reach Kernel#inspect with a Module / Exception (own #inspect): rb_obj_inspect lists its ivars */
+        slots[0] = c->vm->kernel_mod;
+        slots[1] = v;
+        return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__obj_inspect_default", 21), 0, 1);
+    }
     if (LIKELY(!bypassed && !ivars)) return korb_m_obj_inspect(c, slots, self, a);
     if (ivars || (bypassed && KORB_OBJECT_P(v))) {
         slots[0] = c->vm->kernel_mod;                    /* rb_obj_inspect with ivars: the prelude lists them */
@@ -1976,7 +1981,7 @@ static RESULT korb_m_class_attr_accessor(CTX *c, korb_value *slots, korb_ref sel
 static RESULT korb_m_class_attr1(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     int writer = 0;
-    if (n >= 1) {                                             /* attr(name, true|false) */
+    if (n == 2) {                                             /* attr(name, true|false): only the 2-argument form (CRuby) */
         const korb_value last = KORB_SLICE_GET(a, n - 1);
         if (last == KORB_TRUE || last == KORB_FALSE) {
             writer = (last == KORB_TRUE) ? 1 : 0; n--;
