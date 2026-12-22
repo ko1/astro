@@ -4605,7 +4605,7 @@ static RESULT korb_m_str_split(CTX *c, korb_value self, korb_slice a, NODE *bloc
                 sv_[0] = sepv;                             /* root receiver across the dispatch */
                 RESULT sr = korb_send_impl(c, sv_[0], to_str, 0, 0, NULL, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, sv_[0], sr.value, "String", "to_str");
+                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, sv_[0], sr.value, "String", "to_str");
                 if (LIKELY(KORB_STRING_P(sr.value))) { KORB_SLICE_SET(a, 0, sr.value); sepv = sr.value; }
                 else sepv = sv_[0];                        /* the send may have moved it */
             }
