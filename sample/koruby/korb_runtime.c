@@ -9819,6 +9819,7 @@ static bool korb_user_enum_subclass_p(const struct korb_vm *vm, korb_value cls) 
     return !vm->boot_done || VAL2CLASS(cls)->serial > vm->boot_class_serial;
 }
 static void korb_klass_override_set(CTX *c, korb_value obj, korb_value cls);   /* fwd */
+static bool korb_class_le(korb_value a, korb_value b);   /* fwd */
 RESULT
 korb_class_dup(CTX *c, korb_value *slots, korb_value src)
 {
@@ -9846,6 +9847,10 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
     d->struct_kwinit = s->struct_kwinit;
     d->exc_etype = s->exc_etype;
     d->no_new = s->no_new;                            /* Integer.dup.new is still undefined (CRuby copies the singleton's undef) */
+    {   /* a copy of Time (or of a copy) is a Time for dup / clone (korb_class_alloc_plain: 5), though Time is not its ancestor */
+        const korb_value tmc = korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4));
+        if (!s->is_module && (s->alloc_plain == 5 || (KORB_CLASS_P(tmc) && korb_class_le(slots[0], tmc)))) d->alloc_plain = 5;
+    }
     d->cur_visibility = 0;                            /* a fresh body starts public */
     ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->members,   s->members);      /* Struct members never change after definition */
     /* no enclosing: the copy is anonymous until a constant names it, under that constant's owner
