@@ -1582,6 +1582,7 @@ static RESULT korb_m_io_write(CTX *c, korb_value *slots, korb_ref self, korb_sli
             v = UNWRAP(korb_io_apply_newline(c, slots + 2, slots[1], nl));
         }
         if (UNLIKELY(rep->xml) && KORB_STRING_P(v)) {   /* xml: escapes (and quotes) the whole stream, transcoding included */
+            if (xcode && KORB_STR_ENC(v) == KORB_ENC_BINARY) CHECK(korb_io_check_ascii_only(c, slots + 1, v, wenc));   /* as the non-xml path below */
             slots[2] = KORB_REF_GET(self); slots[3] = v;
             v = UNWRAP(korb_send(c, slots + 4, korb_intern_lit(c->vm, "__wxml", 6), 0, 1));
         }
@@ -2705,9 +2706,9 @@ static RESULT korb_m_io_pos(CTX *c, korb_value *slots, korb_ref self, korb_slice
     return korb_intptr_to_val(c, slots, (korb_sword_t)korb_io_tell_rep(rep, at));
 }
 static RESULT korb_m_io_pos_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_IO_NEED_OPEN(c, slots, self);
     korb_sword_t off;
-    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));   /* #to_int coercion */
+    CHECK(korb_io_arg_int(c, slots, KORB_SLICE_GET(a, 0), &off));   /* #to_int coercion; CRuby coerces before the closed check */
+    KORB_IO_NEED_OPEN(c, slots, self);
     KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
     if (rep && korb_io_seek_rep(rep, (off_t)off, SEEK_SET) < 0) return korb_raise_write_errno_f(c, slots, rep, errno, "io_setpos");
     return RESULT_OK(KORB_SLICE_GET(a, 0));
@@ -3079,6 +3080,12 @@ static bool korb_io_mode_arg(korb_value mv, char *mode, size_t cap) {
     if (ml == 0 || ml >= cap) return false;
     memcpy(mode, m, ml); mode[ml] = '\0';
     if (strchr("rwa", mode[0]) == NULL) return false;
+    { bool b = false, t = false;                       /* rb_io_modestr_fmode: only + b t x follow, and b with t is invalid */
+      for (const char *q = mode + 1; *q; q++) {
+          if (*q == 'b') b = true; else if (*q == 't') t = true;
+          else if (*q != '+' && *q != 'x') return false;
+      }
+      if (b && t) return false; }
     /* 'x' (O_EXCL) only means anything when the open creates the file */
     if (strchr(mode, 'x') != NULL && mode[0] != 'w') return false;
     return true;

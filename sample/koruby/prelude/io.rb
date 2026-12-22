@@ -297,7 +297,7 @@ class IO
   def __io_write_enc_name
     __resolve_enc
     e = @__enc2 || @__enc
-    (e && e != Encoding::BINARY && (__transcodable?(e.name) || e == Encoding::UTF_16 || e == Encoding::UTF_32)) ? e.name : nil
+    (e && e != Encoding::BINARY && (__transcodable?(e.name) || e == Encoding::UTF_16 || e == Encoding::UTF_32 || e.dummy?)) ? e.name : nil   # a dummy encoding (UTF-7) has no converter: the write raises ConverterNotFoundError like CRuby
   end
   private :__io_write_enc_name
 

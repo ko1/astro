@@ -517,7 +517,13 @@ static uint32_t korb_tc_char_len(const char *const enc, const unsigned char *con
     uint32_t cp;
     const uint32_t n = korb_tc_decode(&tc, p, len, &cp);
     if (n != 0) return n;
-    return korb_tc_truncated(&tc, p, len) ? 0 : 1;
+    if (korb_tc_truncated(&tc, p, len)) return 0;
+    if (tc.kind == KTC_MB) {                             /* a well-formed but unmapped character (SJIS "\xEF\xBB") is still one character */
+        const korb_mb_t k = korb_mb_by_name(enc);
+        const int pl = k ? korb_mb_precise(k, p, (uint32_t)len) : -1;
+        if (pl > 0) return (uint32_t)pl;
+    }
+    return 1;
 }
 
 /* Encode one codepoint.  Returns bytes written to out (>= 8 bytes), or 0 when
