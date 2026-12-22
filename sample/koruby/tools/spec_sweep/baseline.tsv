@@ -1679,7 +1679,7 @@ core/regexp/named_captures_spec.rb	6	0	0	6
 core/regexp/names_spec.rb	6	0	0	6
 core/regexp/new_spec.rb	40	0	0	40
 core/regexp/options_spec.rb	9	0	0	9
-core/regexp/quote_spec.rb	7	0	0	7
+core/regexp/quote_spec.rb	7	1	0	6
 core/regexp/source_spec.rb	8	0	0	8
 core/regexp/timeout_spec.rb	3	0	0	3
 core/regexp/to_s_spec.rb	10	0	0	10
