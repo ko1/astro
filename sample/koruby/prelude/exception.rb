@@ -478,7 +478,7 @@ class Object
   # #initialize_clone, and both default to #initialize_copy.
   private def initialize_dup(orig); initialize_copy(orig); self; end
   private def initialize_clone(orig, freeze: nil)
-    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless nil.equal?(freeze) || true.equal?(freeze) || false.equal?(freeze)
+    ::Kernel.raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless nil.equal?(freeze) || true.equal?(freeze) || false.equal?(freeze)
     initialize_copy(orig); self
   end
 

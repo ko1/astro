@@ -2419,6 +2419,7 @@ static void korb_i128_str(__int128 v, char *buf, size_t sz) {   /* v >= 0 */
     buf[o] = '\0';
 }
 static RESULT korb_m_time_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
     (void)a; struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
     const bool utc = korb_time_is_utc(c, KORB_REF_GET(self));
     const long ns = korb_time_nsec_of(c, KORB_REF_GET(self));
@@ -2478,6 +2479,7 @@ static RESULT korb_m_time_inspect(CTX *c, korb_value *slots, korb_ref self, korb
 }
 
 static RESULT korb_m_time_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
     (void)a; struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
     char out[96];
     const size_t n = korb_strftime_y(out, sizeof out, korb_time_is_utc(c, KORB_REF_GET(self)) ? "%Y-%m-%d %H:%M:%S UTC" : "%Y-%m-%d %H:%M:%S %z", &tm, cyc);
@@ -2734,7 +2736,7 @@ static RESULT korb_m_time_init_copy(CTX *c, korb_value *slots, korb_ref self, ko
         const korb_value sym = ID2SYM(korb_intern(c->vm, nm[i], (uint32_t)strlen(nm[i])));
         const korb_value ov = KORB_SLICE_GET(a, 0);
         if (!fresh) {
-            if (korb_ivar_get(c, KORB_REF_GET(self), sym) != korb_ivar_get(c, ov, sym)) return korb_raise(c, slots, KORB_E_TYPE, 0, "already initialized Time");
+            return korb_raise(c, slots, KORB_E_TYPE, 0, "already initialized %s", korb_coerce_name(c, KORB_REF_GET(self)));
         } else if (korb_ivar_defined(c, ov, sym)) {
             slots[0] = korb_ivar_get(c, ov, sym);
             CHECK(korb_ivar_set(c, slots + 1, self, sym, slots[0]));
