@@ -1815,8 +1815,6 @@ static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv
     while (n > 0 && (p[n] & 0xC0) == 0x80) n--;
     return len - n;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 
 /* alloc a fresh String = self->buf->data[start, start+len); re-reads self after the
@@ -1824,9 +1822,7 @@ static uint32_t korb_str_last_char_bytes(const struct korb_vm *vm, korb_value sv
 static RESULT
 korb_str_slice_new(CTX *c, korb_value sref, uint32_t start, uint32_t len)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    KorbString *r = (KORB_PUBLISH(c, slots), korb_str_alloc(c, len));
+    KorbString *r = korb_str_alloc(c, len);
     const KorbString *s = VAL2STR(sref);   /* re-read: GC may have moved it */
     memcpy(korb_str_ptr_w(r), korb_str_ptr(s) + start, len);
     KORB_STR_ENC_SET((korb_value)r, KORB_STR_ENC(sref));   /* a slice keeps the source encoding */
