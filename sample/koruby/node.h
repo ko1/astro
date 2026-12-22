@@ -135,6 +135,8 @@ struct korb_ivcache {
 #define KORB_IVC_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVC_FROM_P))
 /* an SD's copy whose site saw no transition: the cached-transition test folds away */
 #define KORB_IVC_NO_TR(ic) (__builtin_constant_p((ic)->from_shape) && (ic)->from_shape == 0)
+/* an SD's copy whose site saw a transition (from_shape is a hole, not the constant 0): the transition is tested first */
+#define KORB_IVC_TR_BAKED(ic) (KORB_IVC_BAKED(ic) && !KORB_IVC_NO_TR(ic))
 /* node_cvar_get's: in one method (key = its frame identity, which fixes the lexical cref) the @@x it read —
  * the defining class and the pair's position in its cvars hash.  Valid while no class variable was
  * defined / removed (cvar_serial), no MRO changed and no GC moved the class (method_serial). */
