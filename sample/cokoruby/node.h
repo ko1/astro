@@ -830,7 +830,7 @@ static inline RESULT korb_block_yield2(CTX *c, NODE *block, korb_value *def_env,
     slots[0] = a0; slots[1] = a1;
     return (KORB_PUBLISH(c, slots + 2), korb_block_yield(c, block, def_env, slots, 2, captured_self));
 }
-/* COKORUBY-LEGACY(m3): left:k, def_env, slots, 3, capture;cursor-io */
+/* COKORUBY-LEGACY(m3): left:k, def_env, slots, 3, capture */
 
 static inline RESULT korb_block_yield3(CTX *c, NODE *block, korb_value *def_env,
                                        const korb_value a0, const korb_value a1, const korb_value a2, korb_value *captured_self) {

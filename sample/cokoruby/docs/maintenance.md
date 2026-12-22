@@ -79,3 +79,4 @@ cokoruby のソースは、koruby を変換スクリプトに通した出力と�
   - c6 で規則にした形（m3/conv_fix_1222c6.patch）: legacy 本体で、値になった korb_ref の引数を写す局所 `korb_ref x = p;` も `korb_value` にして `KORB_REF_GET(x)` を外す（korb_m_class_cvar_get の msg_self は error: invalid initializer、Time#localtime の手の `KORB_REF_AT(&self)` も同じ形）。
   - 手で残す形に足す: 構造体のメンバを cokoruby で korb_value にした所の初期化子（korb_glob の arr、`KORB_REF_AT(&slots[0])` → `slots[0]`）。koruby が同じ初期化子に値を足すと 3-way で衝突になる。
   - 戻りの検査は m3/find_stale_1222c6.rb（基準を 03bc35dce と新しい基準にした写し）: 候補は set.c の 137 行だけで、korb_name_error_where を手で natural にした分（koruby 側は不変）。
+- 2026-12-22 team c7（M8、slots の 3 番目の用途を減らす）で変換スクリプトに足した規則（m3/conv_fix_1222c7a.patch・c7b.patch、写し convert.rb.before_1222c7）: (A) reader（カーソルの欄を書く前に読む関数）の呼び先でも、koruby の本体でカーソルの欄に書かない関数（NONWRITER）は legacy にしない。(B) reader が `slots + j`（j > 0）を渡す呼び先は、reader が j 以上の欄を読まず、そこを読む関数にも渡さないなら legacy にしない。`C7DBG=<関数,…>` で判定の理由を出す。

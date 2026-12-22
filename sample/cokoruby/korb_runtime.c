@@ -101,7 +101,7 @@ korb_alloc_inl(CTX *c, const size_t size, const unsigned int type)
     /* Deepest point the mutator has reached on THIS stack.  The root scan's
      * stale-residue zeroing uses it as the upper bound, so it must follow the
      * mutator, not just the tops seen at collections (see AROH_VISIT_ROOTS). */
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
     /* The copy GC overlays each forwarded object's new address at payload
      * offset 0 (= object offset 8, sizeof(AroObjectHeader)).  An object smaller
      * than header+8 = 16 bytes therefore has its forward overlay spill into the
@@ -118,14 +118,10 @@ korb_alloc_inl(CTX *c, const size_t size, const unsigned int type)
     ARO_GC_COMMON(c)->stats.total_objects -= (size_t)((t == KORB_OBJ_VALUE_ARRAY) | (t == KORB_OBJ_STR_BUF));
     return h;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 void *
 korb_alloc(CTX *c, size_t size, unsigned int type)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    return (KORB_PUBLISH(c, slots), korb_alloc_inl(c, size, type));
+    return korb_alloc_inl(c, size, type);
 }
 /* v's decimal digits into b (24 bytes: no NUL), their count; for the places that printf'd "%lld" (§20.41) */
 static uint32_t
@@ -150,7 +146,7 @@ korb_alloc_nofill_inl(CTX *c, const size_t size, const unsigned int type)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
     const size_t asize = size < 16 ? 16 : size;   /* the forward overlay, as korb_alloc */
     AroObjectHeader *const h = aro_gc_alloc_byte_inline_f(c, asize, (uint16_t)type);   /* EXPERIMENT ALLOCINL */
     if (asize > size) memset((char *)h + size, 0, asize - size);
@@ -180,7 +176,7 @@ korb_strbuf_alloc(CTX *c, const size_t size)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (BARUBY_GC == BARUBY_GC_COPY_GEN && UNLIKELY(size >= KORB_STRBUF_PIN_MIN)) {   /* only copy_gen counts them toward a major */
         c->slots_top = slots;                                  /* the alloc may collect */
-        if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+        if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
         KorbStrBuf *const b = aro_gc_alloc_byte_pinned_raw(c, size);
         if (b) { b->head.flags = KORB_OBJ_STR_BUF; return b; }
     }
@@ -231,15 +227,11 @@ korb_str_alloc_capa(CTX *c, const uint32_t len, const uint32_t capa)
     korb_str_ptr_w(s)[len] = '\0';
     return s;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 RESULT
 korb_str_new(CTX *c, const char *bytes, uint32_t len)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    KorbString *s = (KORB_PUBLISH(c, slots), korb_str_alloc(c, len));
+    KorbString *s = korb_str_alloc(c, len);
     memcpy(korb_str_ptr_w(s), bytes, len);
     return RESULT_OK((korb_value)s);
 }
@@ -282,8 +274,6 @@ korb_str_md_cow(CTX *c, korb_value sref)
     if (LIKELY(!(((const AroObjectHeader *)(uintptr_t)VAL2STR(sref)->buf)->flags & KORB_FL_SBUF_MD))) return RESULT_OK(KORB_NIL);
     return korb_str_md_cow_slow(c, sref);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* Append `n` bytes to string `s` (rooted via sref). src must NOT point into a
  * GC-movable buffer across the grow (copy it to a stable place first, or pass a
@@ -291,9 +281,7 @@ korb_str_md_cow(CTX *c, korb_value sref)
 static RESULT
 korb_str_cat(CTX *c, korb_value sref, const char *src, uint32_t n)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    KorbString *s = (KORB_PUBLISH(c, slots), korb_str_ensure(c, sref, VAL2STR(sref)->len + n));
+    KorbString *s = korb_str_ensure(c, sref, VAL2STR(sref)->len + n);
     memcpy(korb_str_ptr_w(s) + s->len, src, n);
     korb_str_set_len(s, s->len + (n));
     korb_str_ptr_w(s)[s->len] = '\0';
@@ -2809,8 +2797,6 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
     korb_ref tref = SLOTS_PUSH(slots, tmp);
     return (KORB_PUBLISH(c, slots), korb_str_interp_add(c, KORB_REF_GET(aref), KORB_REF_GET(tref), owned));
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* ---------------------------------------------------------------------------
  * Array — header + separately-allocated growable korb_value[] payload.
@@ -2819,12 +2805,10 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
 RESULT
 korb_ary_new(CTX *c, uint32_t capa)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (capa <= KORB_ARY_EMBED_MAX) {   /* small: the elements live in the object (one allocation) */
         if (capa < KORB_ARY_EMBED_MIN) capa = KORB_ARY_EMBED_MIN;
         /* EXPERIMENT ALLOCINL: every field is set here, so no generic zero fill */
-        KorbArray *const a = (KORB_PUBLISH(c, slots), korb_alloc_nofill(c, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY));
+        KorbArray *const a = korb_alloc_nofill(c, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value), KORB_OBJ_ARRAY);
         a->len = 0;
         a->capa = capa;
         korb_value *const d = (korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF);
@@ -2834,11 +2818,11 @@ korb_ary_new(CTX *c, uint32_t capa)
         return RESULT_OK((korb_value)a);
     }
     /* items first, rooted while the header is allocated (both may GC). */
-    KorbArrayItems *it = (KORB_PUBLISH(c, slots), korb_alloc(c, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value),
-                                    KORB_OBJ_VALUE_ARRAY));   /* padded so the elements sit where an inline array's do */
-    korb_ref itref = SLOTS_PUSH(slots, (korb_value)it);
-    KorbArray *a = (KORB_PUBLISH(c, slots), korb_alloc_inl(c, KORB_ARY_DATA_OFF + sizeof(korb_value), KORB_OBJ_ARRAY));   /* + the word a shifted one keeps its payload in */
-    it = (KorbArrayItems *)(uintptr_t)KORB_REF_GET(itref);   /* re-read after GC */
+    KorbArrayItems *it = korb_alloc(c, KORB_ARY_DATA_OFF + (size_t)capa * sizeof(korb_value),
+                                    KORB_OBJ_VALUE_ARRAY);   /* padded so the elements sit where an inline array's do */
+    korb_value itref = ((korb_value)it);
+    KorbArray *a = korb_alloc_inl(c, KORB_ARY_DATA_OFF + sizeof(korb_value), KORB_OBJ_ARRAY);   /* + the word a shifted one keeps its payload in */
+    it = (KorbArrayItems *)(uintptr_t)itref;   /* re-read after GC */
     *(korb_value *)(uintptr_t)((char *)a + KORB_ARY_DATA_OFF) = 0;
     a->len = 0;
     a->capa = capa;
@@ -2993,38 +2977,30 @@ korb_ary_unshare(CTX *c, korb_value av)
     korb_ary_own_payload(c, a, nit, ncapa);
     return RESULT_OK(KORB_NIL);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 static RESULT
 korb_ary_ensure(CTX *c, korb_value aref, uint32_t need)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     KorbArray *a = VAL2ARY(aref);
     if ((size_t)a->len + need <= a->capa) return RESULT_OK(aref);
     uint32_t ncapa = a->capa ? a->capa * 2 : 4;
     while ((size_t)ncapa < (size_t)a->len + need) ncapa *= 2;
-    return (KORB_PUBLISH(c, slots), korb_ary_set_capa(c, aref, ncapa));
+    return korb_ary_set_capa(c, aref, ncapa);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 RESULT
 korb_ary_push_val(CTX *c, korb_value aref, korb_value elem)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     KorbArray *a = VAL2ARY(aref);
     if (LIKELY(a->len < a->capa)) {                 /* room available: no grow, no GC → store directly (skip the ensure call + elem rooting) */
         ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[a->len], elem);
         a->len++;
         return RESULT_OK((korb_value)(uintptr_t)a);
     }
-    korb_ref eref = SLOTS_PUSH(slots, elem);       /* grow path: root elem across the alloc/GC */
-    CHECK((KORB_PUBLISH(c, slots), korb_ary_ensure(c, aref, 1)));
+    korb_value eref = elem;       /* grow path: root elem across the alloc/GC */
+    CHECK(korb_ary_ensure(c, aref, 1));
     a = VAL2ARY(aref);
-    ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[a->len], KORB_REF_GET(eref));
+    ARO_STORE(c, korb_ary_owner(a), &korb_ary_ptr(a)[a->len], eref);
     a->len++;
     return RESULT_OK(aref);
 }
@@ -3161,8 +3137,6 @@ korb_ary_plus_ref(CTX *c, korb_value lref, korb_value rref)
     }
     return RESULT_OK(dst);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* ---------------------------------------------------------------------------
  * Hash — header + growable [k0,v0,k1,v1,...] payload (insertion-ordered, linear
@@ -3172,21 +3146,19 @@ korb_ary_plus_ref(CTX *c, korb_value lref, korb_value rref)
 RESULT
 korb_hash_new(CTX *c, uint32_t capa)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (capa < 4) capa = 4;
     if (capa <= KORB_HASH_EMBED_MAX) {   /* small: the pairs follow the object (items_priv = the Hash itself) */
-        KorbHash *const h = (KORB_PUBLISH(c, slots), korb_alloc_inl(c, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH));
+        KorbHash *const h = korb_alloc_inl(c, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value), KORB_OBJ_HASH);
         h->len = 0;
         h->capa = capa;
         ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->items_priv, (korb_value)(uintptr_t)h);
         return RESULT_OK((korb_value)h);
     }
-    KorbArrayItems *it = (KORB_PUBLISH(c, slots), korb_alloc(c, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value),
-                                    KORB_OBJ_VALUE_ARRAY));   /* padded: pairs where an inline Hash's are */
-    korb_ref itref = SLOTS_PUSH(slots, (korb_value)it);
-    KorbHash *h = (KORB_PUBLISH(c, slots), korb_alloc(c, sizeof(KorbHash), KORB_OBJ_HASH));
-    it = (KorbArrayItems *)(uintptr_t)KORB_REF_GET(itref);    /* re-read after GC */
+    KorbArrayItems *it = korb_alloc(c, KORB_HASH_DATA_OFF + (size_t)capa * 2 * sizeof(korb_value),
+                                    KORB_OBJ_VALUE_ARRAY);   /* padded: pairs where an inline Hash's are */
+    korb_value itref = ((korb_value)it);
+    KorbHash *h = korb_alloc(c, sizeof(KorbHash), KORB_OBJ_HASH);
+    it = (KorbArrayItems *)(uintptr_t)itref;    /* re-read after GC */
     h->len = 0;
     h->capa = capa;                       /* default_val already nil (zero-init) */
     ARO_STORE(c, h, (korb_value *)(uintptr_t)&h->items_priv, (korb_value)(uintptr_t)it);
@@ -3839,25 +3811,22 @@ static RESULT korb_hash_key_frozen(CTX *c, korb_value *const kp) {
     if (slot != UINT32_MAX) vm->hkey_cache[slot] = d;
     return RESULT_OK(d);
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 RESULT
 korb_hash_set(CTX *c, korb_value href, korb_value kref, korb_value val)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    korb_ref vref = SLOTS_PUSH(slots, val);          /* root val across grow / eql? GC */
+    korb_value sv[1];
+    korb_value vref = val;          /* root val across grow / eql? GC */
     uint64_t khint = 0;
-    RESULT ferr; int32_t idx = (KORB_PUBLISH(c, slots), korb_hash_find_ctx_h(c, href, kref, &ferr, &khint));
+    RESULT ferr; int32_t idx = korb_hash_find_ctx_h(c, href, kref, &ferr, &khint);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     KorbHash *h = VAL2HASH(href);      /* re-read after possible eql? dispatch GC */
     if (idx >= 0) {
         void *const it = korb_hash_owner(h); korb_value *const it_d = korb_hash_pairs(h);
-        ARO_STORE(c, it, &it_d[2 * idx + 1], KORB_REF_GET(vref));
+        ARO_STORE(c, it, &it_d[2 * idx + 1], vref);
         return RESULT_OK(href);
     }
     if (UNLIKELY(h->iter_lev != 0))
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RUNTIME, 0, "can't add a new key into hash during iteration"));
+        return korb_raise(c, KORB_E_RUNTIME, 0, "can't add a new key into hash during iteration");
     /* CRuby stores a frozen private copy of a mutable String key (rb_hash_aset →
      * rb_str_new_frozen), so mutating the caller's String can't strand the pair
      * in another bucket.  Insert only; compare_by_identity keeps the caller's
@@ -3866,25 +3835,25 @@ korb_hash_set(CTX *c, korb_value href, korb_value kref, korb_value val)
         ({ const uint16_t kf__ = ((const AroObjectHeader *)(uintptr_t)kref)->flags;
            !(kf__ & KORB_FL_FROZEN) || (kf__ & KORB_FL_CHILLED); }) &&   /* chilled is unfrozen, as #frozen? reports */
         korb_exact_class_p(c, kref, KORB_C_STRING)) {     /* a subclass key stays as it is (CRuby) */
-        slots[0] = kref;
-        const RESULT dr = (KORB_PUBLISH(c, slots + 1), korb_hash_key_frozen(c, &slots[0]));
+        sv[0] = kref;
+        const RESULT dr = korb_hash_key_frozen(c, &sv[0]);
         if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
-        kref = KORB_REF_GET(SLOTS_PUSH(slots, dr.value));   /* cokoruby: kref is a value here */
+        kref = dr.value;
     }
-    CHECK((KORB_PUBLISH(c, slots), korb_hash_ensure(c, href, 1)));
+    CHECK(korb_hash_ensure(c, href, 1));
     h = VAL2HASH(href);                /* re-read after grow */
     void *const it = korb_hash_owner(h); korb_value *const it_d = korb_hash_pairs(h);
     uint32_t i = h->len;
     ARO_STORE(c, it, &it_d[2 * i],     kref);
-    ARO_STORE(c, it, &it_d[2 * i + 1], KORB_REF_GET(vref));
+    ARO_STORE(c, it, &it_d[2 * i + 1], vref);
     h->len++;
     if (UNLIKELY(khint != 0) && h->khints == NULL && i > 0) {   /* a #hash-dispatched key joins hint-less pairs: keep its hash (CRuby never asks it again) */
-        CHECK((KORB_PUBLISH(c, slots), korb_hash_khints_zero(c, href, i)));
+        CHECK(korb_hash_khints_zero(c, href, i));
         h = VAL2HASH(href);
     }
     if (!khint && KORB_ARRAY_P(kref))   /* mutable key with a C-computed content hash */
         khint = korb_value_hash(kref) | 1u;
-    if (khint || h->khints) CHECK((KORB_PUBLISH(c, slots), korb_hash_khint_put(c, href, i, khint)));
+    if (khint || h->khints) CHECK(korb_hash_khint_put(c, href, i, khint));
     h = VAL2HASH(href);                /* re-read after khint alloc */
     /* O(1) index maintenance.  An ambiguous key (Float/heap) permanently drops
      * the index; otherwise build at the threshold and incrementally fill,
@@ -3892,11 +3861,11 @@ korb_hash_set(CTX *c, korb_value href, korb_value kref, korb_value val)
     if (h->head.flags & KORB_FL_CMP_BY_ID) {             /* any key: indexed by address */
         if (h->id_mask) {
             if (UNLIKELY(((size_t)h->len + h->off) * 10 > (size_t)(h->id_mask + 1) * 7))
-                CHECK((KORB_PUBLISH(c, slots), korb_hash_index_build(c, href)));
+                CHECK(korb_hash_index_build(c, href));
             else
                 korb_hash_index_put(h, i);
         } else if (h->len >= KORB_HASH_INDEX_THRESHOLD) {
-            CHECK((KORB_PUBLISH(c, slots), korb_hash_index_build(c, href)));
+            CHECK(korb_hash_index_build(c, href));
         }
     } else if (!(h->head.flags & KORB_FL_HASH_NOINDEX)) {
         if (UNLIKELY(!korb_key_indexable(kref))) {
@@ -3904,11 +3873,11 @@ korb_hash_set(CTX *c, korb_value href, korb_value kref, korb_value val)
             ARO_GC_RAW_STORE(&h->index, NULL); h->idx_mask = 0;
         } else if (h->idx_mask) {
             if (UNLIKELY(((size_t)h->len + h->off) * 10 > (size_t)(h->idx_mask + 1) * 7))
-                CHECK((KORB_PUBLISH(c, slots), korb_hash_index_build(c, href)));
+                CHECK(korb_hash_index_build(c, href));
             else
                 korb_hash_index_put(h, i);
         } else if (h->len >= KORB_HASH_INDEX_THRESHOLD) {
-            CHECK((KORB_PUBLISH(c, slots), korb_hash_index_build(c, href)));
+            CHECK(korb_hash_index_build(c, href));
         }
     }
     return RESULT_OK(href);
@@ -4146,24 +4115,20 @@ korb_exc_ivar_get(korb_value exc, korb_value name_sym)
     return idx >= 0 ? korb_hash_pairs(VAL2HASH(h))[2 * idx + 1] : KORB_NIL;
 }
 korb_value korb_exc_ivar_get_pub(korb_value exc, korb_value name_sym) { return korb_exc_ivar_get(exc, name_sym); }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 RESULT
 korb_exc_ivar_set(CTX *c, korb_value excref, korb_value name_sym, korb_value val)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    korb_ref vref = SLOTS_PUSH(slots, val);          /* root across hash alloc/grow */
-    korb_ref nref = SLOTS_PUSH(slots, name_sym);
+    korb_value vref = val;          /* root across hash alloc/grow */
+    korb_value nref = name_sym;
     if (VAL2EXC(excref)->ivars == KORB_NIL) {
-        const korb_value h = UNWRAP((KORB_PUBLISH(c, slots), korb_hash_new(c, 4)));
+        const korb_value h = UNWRAP(korb_hash_new(c, 4));
         ARO_STORE(c, VAL2EXC(excref),
                   (korb_value *)(uintptr_t)&VAL2EXC(excref)->ivars, h);
     }
-    korb_ref href = SLOTS_PUSH(slots, VAL2EXC(excref)->ivars);
-    CHECK((KORB_PUBLISH(c, slots), korb_hash_set(c, KORB_REF_GET(href), KORB_REF_GET(nref), KORB_REF_GET(vref))));
-    return RESULT_OK(KORB_REF_GET(vref));
+    korb_value href = (VAL2EXC(excref)->ivars);
+    CHECK(korb_hash_set(c, href, nref, vref));
+    return RESULT_OK(vref);
 }
 
 /* Raise a KeyError carrying #receiver (recv) and #key (key), as CRuby's
@@ -5096,7 +5061,7 @@ korb_alloc_class(CTX *c)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
 #if ARO_GC_HAS_PIN_SPACE
     AroObjectHeader *const h = aro_gc_alloc_pinned_raw(c, sizeof(KorbClass));
     h->flags = KORB_OBJ_CLASS;
@@ -7307,17 +7272,13 @@ static uint32_t korb_re_u8_flags(const struct korb_vm *const vm, const korb_valu
         r->flags |= KORB_RE_U8CHK | ((!(r->flags & (64u | 128u | 256u)) && korb_re_src_u8fix(vm, r->source)) ? KORB_RE_U8FIX : 0u);
     return r->flags;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 static RESULT korb_re_alloc(CTX *c, korb_value source, uint32_t flags) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    korb_ref sref = SLOTS_PUSH(slots, source);          /* root source across alloc */
-    KorbRegexp *r = (KORB_PUBLISH(c, slots), korb_alloc(c, sizeof(KorbRegexp), KORB_OBJ_REGEXP));
+    korb_value sref = source;          /* root source across alloc */
+    KorbRegexp *r = korb_alloc(c, sizeof(KorbRegexp), KORB_OBJ_REGEXP);
     r->flags = flags;
     r->ci = (flags & 4u) ? 1u : 0u;
     r->to_s = KORB_NIL;
-    ARO_STORE(c, r, (korb_value *)(uintptr_t)&r->source, KORB_REF_GET(sref));
+    ARO_STORE(c, r, (korb_value *)(uintptr_t)&r->source, sref);
     r->head.flags |= KORB_FL_FROZEN;
     return RESULT_OK((korb_value)r);
 }
@@ -10110,9 +10071,7 @@ korb_find_bang_override(CTX *c, korb_value v)
 
 extern const struct NodeKind kind_node_ivar_get;   /* auto-attr detection */
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj);   /* fwd (singleton lookup, no alloc) */
-static korb_value korb_copy_klass(CTX *c, korb_value ov, korb_value src);
-/* COKORUBY-LEGACY(m3): cursor-io */
-                   /* fwd (defined in builtins/int_float_ext.c) */
+static korb_value korb_copy_klass(CTX *c, korb_value ov, korb_value src);                   /* fwd (defined in builtins/int_float_ext.c) */
 
 /* Give `dst` its own singleton class holding copies of `src_sing`'s entries.
  * Sharing the source's singleton instead would let the copy's def/undef reach
@@ -10120,36 +10079,35 @@ static korb_value korb_copy_klass(CTX *c, korb_value ov, korb_value src);
 RESULT
 korb_singleton_copy(CTX *c, korb_value dst, korb_value src_sing)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    slots[0] = dst;
-    slots[1] = src_sing;
+    korb_value sv[5];
+    sv[0] = dst;
+    sv[1] = src_sing;
     /* a singleton made right here is in no cache yet: filling it needs no serial bump
      * (a bump per #clone emptied every method cache; shipit clones ~700/s) */
     const bool fresh = !KORB_CLASS_P(dst) && !(AROH_IS_GC_OBJECT(dst) &&
         (((const AroObjectHeader *)(uintptr_t)dst)->flags & KORB_FL_HAS_KLASS) &&
         KORB_CLASS_P(korb_klass_override_get(c->vm, dst)) && VAL2CLASS(korb_klass_override_get(c->vm, dst))->is_singleton);
-    const RESULT sr = (KORB_PUBLISH(c, slots + 3), korb_obj_singleton(c, slots[0]));
+    const RESULT sr = korb_obj_singleton(c, sv[0]);
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-    slots[2] = sr.value;
+    sv[2] = sr.value;
     for (int li = 0; li < 2; li++) {   /* `extend`ed modules live on the singleton too: copies, not shared */
-        const korb_value lst = li == 0 ? VAL2CLASS(slots[1])->included : VAL2CLASS(slots[1])->prepended;
+        const korb_value lst = li == 0 ? VAL2CLASS(sv[1])->included : VAL2CLASS(sv[1])->prepended;
         if (!KORB_ARRAY_P(lst)) continue;
-        slots[3] = lst;
-        slots[4] = UNWRAP((KORB_PUBLISH(c, slots + 5), korb_ary_new(c, VAL2ARY(slots[3])->len)));
-        for (uint32_t i = 0; i < VAL2ARY(slots[3])->len; i++)
-            CHECK((KORB_PUBLISH(c, slots + 5), korb_ary_push_val(c, slots[4], korb_ary_ptr(VAL2ARY(slots[3]))[i])));
-        KorbClass *const ds = VAL2CLASS(slots[2]);          /* re-read: the allocs above may have moved it */
-        ARO_STORE(c, ds, (korb_value *)(uintptr_t)(li == 0 ? &ds->included : &ds->prepended), slots[4]);
+        sv[3] = lst;
+        sv[4] = UNWRAP(korb_ary_new(c, VAL2ARY(sv[3])->len));
+        for (uint32_t i = 0; i < VAL2ARY(sv[3])->len; i++)
+            CHECK(korb_ary_push_val(c, sv[4], korb_ary_ptr(VAL2ARY(sv[3]))[i]));
+        KorbClass *const ds = VAL2CLASS(sv[2]);          /* re-read: the allocs above may have moved it */
+        ARO_STORE(c, ds, (korb_value *)(uintptr_t)(li == 0 ? &ds->included : &ds->prepended), sv[4]);
         if (!fresh) c->vm->mro_serial++;
     }
-    CHECK((KORB_PUBLISH(c, slots + 5), korb_chain_copy(c, &slots[1], &slots[2])));   /* the iclass chain follows (stage 1) */
-    const uint32_t sn = VAL2CLASS(slots[1])->method_cnt;
+    CHECK(korb_chain_copy(c, &sv[1], &sv[2]));   /* the iclass chain follows (stage 1) */
+    const uint32_t sn = VAL2CLASS(sv[1])->method_cnt;
     for (uint32_t i = 0; i < sn; i++) {
-        const struct korb_method src_m = *VAL2CLASS(slots[1])->methods[i];   /* snapshot: the slot below may realloc */
-        struct korb_method *const dm = korb_class_method_slot(c->vm, VAL2CLASS(slots[2]), src_m.mid);
+        const struct korb_method src_m = *VAL2CLASS(sv[1])->methods[i];   /* snapshot: the slot below may realloc */
+        struct korb_method *const dm = korb_class_method_slot(c->vm, VAL2CLASS(sv[2]), src_m.mid);
         *dm = src_m;
-        dm->owner = slots[2];
+        dm->owner = sv[2];
         /* CRuby fills the copy before flagging it a singleton, so its method
          * table gets the ordinary rule: initialize & co. become private */
         if (dm->visibility == 0 && korb_auto_private_name_p(c->vm, src_m.mid)) dm->visibility = 1;
@@ -10157,20 +10115,20 @@ korb_singleton_copy(CTX *c, korb_value dst, korb_value src_sing)
     /* constants defined in `class << obj` come along too (rubyspec:
      * "copies constants defined in the singleton class") */
     struct korb_vm *const vm = c->vm;
-    const uint32_t cn = VAL2CLASS(slots[1])->owns_consts ? vm->const_cnt : 0;   /* the loop appends; only copy the originals */
+    const uint32_t cn = VAL2CLASS(sv[1])->owns_consts ? vm->const_cnt : 0;   /* the loop appends; only copy the originals */
     for (uint32_t i = 0; i < cn; i++)
-        if (vm->const_owners[i] == slots[1])
-            korb_const_define_owned(c, vm->const_names[i], vm->const_vals[i], slots[2]);
-    if (!KORB_CLASS_P(slots[0]) && (((const AroObjectHeader *)(uintptr_t)slots[1])->flags & KORB_FL_HAS_KLASS)) {   /* an object's: the singleton's own singleton too (not for Class#clone) */
-        const korb_value ss = korb_klass_override_get(vm, slots[1]);
+        if (vm->const_owners[i] == sv[1])
+            korb_const_define_owned(c, vm->const_names[i], vm->const_vals[i], sv[2]);
+    if (!KORB_CLASS_P(sv[0]) && (((const AroObjectHeader *)(uintptr_t)sv[1])->flags & KORB_FL_HAS_KLASS)) {   /* an object's: the singleton's own singleton too (not for Class#clone) */
+        const korb_value ss = korb_klass_override_get(vm, sv[1]);
         if (KORB_CLASS_P(ss) && VAL2CLASS(ss)->is_singleton &&
             (VAL2CLASS(ss)->method_cnt || KORB_ARRAY_P(VAL2CLASS(ss)->included) || KORB_ARRAY_P(VAL2CLASS(ss)->prepended) || VAL2CLASS(ss)->owns_consts)) {
-            slots[3] = ss;
-            CHECK((KORB_PUBLISH(c, slots + 4), korb_singleton_copy(c, slots[2], slots[3])));
+            sv[3] = ss;
+            CHECK(korb_singleton_copy(c, sv[2], sv[3]));
         }
     }
     if (!fresh) korb_caches_flush(vm);
-    return RESULT_OK(slots[2]);
+    return RESULT_OK(sv[2]);
 }
 
 /* Module#dup / Class#dup: an anonymous copy that owns its own method table.
@@ -14641,17 +14599,13 @@ korb_raise_no_int(CTX *c, korb_value v)
     if (KORB_COMPLEX_P(v)) return korb_raise_complex_conv(c, v, "Integer");
     return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, v));
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* convert_type's "no implicit conversion of <class of v> into <to>" (an Integer target goes through NUM2LONG's own errors) */
 RESULT
 korb_raise_no_conv(CTX *c, korb_value v, const char *to)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    if (strcmp(to, "Integer") == 0) return (KORB_PUBLISH(c, slots), korb_raise_no_int(c, v));
-    return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into %s", korb_coerce_name(c, v), to));
+    if (strcmp(to, "Integer") == 0) return korb_raise_no_int(c, v);
+    return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into %s", korb_coerce_name(c, v), to);
 }
 
 /* "1 is not a symbol nor a string" — CRuby names the korb_value, not its class. */
@@ -29082,20 +29036,16 @@ korb_gc_for_fd(CTX *c, const int err)
     aro_gc_collect(c);
     return true;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 /* korb_gc_for_fd for a call on a borrowed path: its bytes go to `buf` first (the collection moves the
  * String they live in).  The copy to retry with, or NULL (no retry). */
 const char *
 korb_gc_for_fd_path(CTX *c, const int err, const char *const path, char *const buf, const size_t bufsz)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (err != EMFILE && err != ENFILE) return NULL;
     const size_t n = strlen(path);
     if (n >= bufsz) return NULL;
     memcpy(buf, path, n + 1);
-    (void)(KORB_PUBLISH(c, slots), korb_gc_for_fd(c, err));
+    (void)korb_gc_for_fd(c, err);
     return buf;
 }
 /* COKORUBY-LEGACY(m3): left:slots_top = slots,  |  if (slots > c->slots_ */
