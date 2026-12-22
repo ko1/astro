@@ -2286,34 +2286,47 @@ class String
   # C methods (which scan ASCII-compatible bytes): run on the UTF-8 form, result back in the string's encoding.
   def __korb_wide_tr(m, *args)
     if empty? && (m.start_with?("tr") || m.start_with?("delete"))   # CRuby returns before reading the sets
-      return m.end_with?("!") ? nil : dup
+      return m.end_with?("!") ? nil : String.new(self)
     end
+    tr = m.start_with?("tr")
     cur = self                                         # the string whose encoding the result takes
+    e1 = nil                                           # that of the receiver and the first set
     args.each do |a|
       unless Encoding.compatible?(cur, a)
         n1, n2 = [cur.encoding, a.encoding].map { |x| x == Encoding::BINARY ? "BINARY (ASCII-8BIT)" : x.name }
         raise Encoding::CompatibilityError, "incompatible character encodings: #{n1} and #{n2}"
       end
-      cur = a if !a.ascii_only? && cur.ascii_only?       # "a".b.tr("a", euc) is EUC-JP
+      cur = a if tr && !a.ascii_only? && cur.ascii_only?   # "a".b.tr("a", euc) is EUC-JP; delete checks each set with self only
+      e1 ||= cur.encoding
     end
-    e = m.start_with?("tr") ? cur.encoding : encoding  # delete / squeeze keep the receiver's
-    raise ArgumentError, "invalid byte sequence in #{encoding}" unless valid_encoding?
-    return m.end_with?("!") ? nil : dup if m.start_with?("tr") && args[0].empty?   # nothing to translate
+    e = tr && !args[1].empty? ? cur.encoding : encoding  # delete (tr with "" too) / squeeze keep the receiver's
+    fz = m.end_with?("!") && frozen?                    # reported after the sets' own errors
+    unless valid_encoding?
+      "a".dup.force_encoding(encoding).__send__(m.to_s.chomp("!"), *args) if encoding.ascii_compatible?   # the sets' errors first
+      replace(self) if fz
+      raise ArgumentError, "invalid byte sequence in #{encoding}"
+    end
+    all = m.start_with?("tr_s") && e != encoding && e != e1   # CRuby's tr_s takes the new encoding (tr_s!: self) with no hit too
+    if tr && args[0].empty? && !all                      # nothing to translate
+      replace(self) if fz
+      return m.end_with?("!") ? nil : String.new(self)
+    end
     args.each { |a| raise ArgumentError, "invalid byte sequence in #{a.encoding}" unless a.valid_encoding? }
-    if !cur.equal?(self) && ascii_only? && cur.encoding.name.match?(/\AUTF-8\z|\AUS-ASCII\z/)
+    if tr && !cur.equal?(self) && ascii_only? && cur.encoding.name.match?(/\AUTF-8\z|\AUS-ASCII\z/)
       u = dup.force_encoding(cur.encoding)               # an ASCII receiver taking a UTF-8 argument's encoding
+      return __korb_wide_tr_hit(m, u, args, fz, all) { |x| x.force_encoding(e) }
+    end
+    if !tr && encoding.ascii_compatible? && ascii_only? &&
+       args.all? { |a| a.ascii_only? || a.encoding == Encoding::UTF_8 || a.encoding == Encoding::BINARY }
+      u = dup.force_encoding(Encoding::BINARY)           # no set can hold more than its ASCII characters
       r = u.__send__(m, *args)
-      unless m.start_with?("tr")                         # delete / squeeze keep the receiver's
-        u.force_encoding(e)
-        r.force_encoding(e) if r.is_a?(String) && !r.equal?(u)
-      end
-      return r unless m.end_with?("!")
-      return nil if r.nil?
-      return replace(u)
+      replace(self) if fz
+      return r unless r.is_a?(String)
+      return r.equal?(u) ? replace(u.force_encoding(e)) : r.force_encoding(e)
     end
     # EUC-JP / Shift_JIS …: each character becomes a stand-in code point in the same order as its own
     # (CRuby compares tr ranges by the encoding's code), so the UTF-8 path does the work; nothing unmapped is lost
-    if e.ascii_compatible? && (st = __korb_mb_standin(self)) && (sargs = args.map { |a| __korb_mb_standin(a, true) }).all?
+    if e.ascii_compatible? && (st = __korb_mb_standin(self)) && (sargs = args.each_with_index.map { |a, i| __korb_mb_standin(a, true, !(tr && i == 1)) }).all?
       u, args = st, sargs
       back = ->(x) { __korb_mb_from_standin(x, e) }
     else
@@ -2321,8 +2334,10 @@ class String
       u = encode(Encoding::UTF_8)
       back = ->(x) { x.encode(e) }
     end
+    return __korb_wide_tr_hit(m, u, args, fz, all, &back) if tr
     r = u.__send__(m, *args)
     if m.end_with?("!")
+      replace(self) if fz
       return nil if r.nil?
       replace(back.(u))
       return self
@@ -2330,6 +2345,15 @@ class String
     r.is_a?(String) ? back.(r) : r
   end
   private :__korb_wide_tr
+  # tr / tr_s of the working copy `u`; when no character was in the set the receiver keeps its encoding too
+  private def __korb_wide_tr_hit(m, u, args, fz, all)
+    bang = m.end_with?("!")
+    hit = u.__send__(bang ? m : :"#{m}!", *args) || all
+    replace(self) if fz
+    return bang ? nil : String.new(self) unless hit
+    r = yield(u)
+    bang ? replace(r) : String.new(r)
+  end
   # code ≤ 0xFF as is, two bytes at +0x10000, EUC's 0x8F three bytes from 0x20000 (nil: a longer character)
   private def __korb_mb_map(cp)
     if cp < 0x100 then cp
@@ -2338,17 +2362,27 @@ class String
     end
   end
   # a tr set's "x-y" between multibyte characters takes only the codes that are characters (Shift_JIS has no 0x837F)
-  private def __korb_mb_standin(str, set = false)
+  private def __korb_mb_standin(str, set = false, neg = false)
     e = str.encoding
     chars = str.each_char.to_a
     cps = []
     i = 0
+    if neg && chars.size > 1 && chars[0] == "^"
+      cps << 0x5E
+      i = 1
+    end
     while i < chars.size
       ch = chars[i]
       cp = (ch.valid_encoding? ? __korb_mb_map(ch.ord) : ch.getbyte(0)) or return nil
       if set && ch == "\\" && i + 1 < chars.size
         c2 = __korb_mb_map(chars[i + 1].valid_encoding? ? chars[i + 1].ord : chars[i + 1].getbyte(0)) or return nil
         cps << cp << c2; i += 2; next
+      end
+      if set && chars[i + 1] == "-" && i + 2 < chars.size && (h = chars[i + 2]) &&
+         ((ch.ascii_only? && h.ascii_only?) || (ch.valid_encoding? && h.valid_encoding? && ch.ord > h.ord))
+        cps << cp << 0x2D << (__korb_mb_map(h.ord) or return nil)   # a range of ASCII, or a descending one, stays as written
+        i += 3
+        next
       end
       if set && chars[i + 1] == "-" && i + 2 < chars.size && !(ch.ascii_only? && chars[i + 2].ascii_only?) &&
          ch.valid_encoding? && chars[i + 2].valid_encoding? && (lo = ch.ord) <= (hi = chars[i + 2].ord)
@@ -2359,6 +2393,7 @@ class String
           b.force_encoding(e)
           next unless b.valid_encoding? && b.length == 1
           m = __korb_mb_map(code) or return nil
+          cps << 0x5C if code == 0x5C || code == 0x2D || code == 0x5E   # spelled out: a literal \ - ^
           cps << m
         end
         i += 3
