@@ -830,7 +830,7 @@ static inline RESULT korb_block_yield2(CTX *c, NODE *block, korb_value *def_env,
     slots[0] = a0; slots[1] = a1;
     return (KORB_PUBLISH(c, slots + 2), korb_block_yield(c, block, def_env, slots, 2, captured_self));
 }
-/* COKORUBY-LEGACY(m3): left:k, def_env, slots, 3, capture;cursor-io */
+/* COKORUBY-LEGACY(m3): left:k, def_env, slots, 3, capture */
 
 static inline RESULT korb_block_yield3(CTX *c, NODE *block, korb_value *def_env,
                                        const korb_value a0, const korb_value a1, const korb_value a2, korb_value *captured_self) {
@@ -1244,7 +1244,7 @@ bool korb_responds_to_coerce(CTX *c, korb_value self, uint32_t mid);
 bool korb_dm_body_frame_p(CTX *c, korb_value entry_cell, const korb_value *frame_base);
 korb_value korb_sym_proc_cached(CTX *c, korb_value fresh);   /* Symbol#to_proc's per-symbol Proc */   /* a block running as a define_method body */   /* defined in korb_runtime.c; called from node_eval.c (defined?) */
 bool korb_responds_to_coerce_p(CTX *c, korb_value *selfp, uint32_t mid);
-bool korb_respond_to_p(CTX *c, korb_value *selfp, uint32_t mid);   /* rb_respond_to: an own #respond_to? decides */
+bool korb_respond_to_p(CTX *c, korb_value *selfp, uint32_t mid);   /* rb_respond_to (public only): an own #respond_to? decides */
 RESULT korb_massign_coerce(CTX *c, korb_value *slots, uint32_t line);   /* to_ary for multiple assignment (node_eval.c) */
 void korb_reg_srcloc(struct korb_vm *vm, struct Node *node, uint32_t file_sym, uint32_t line);
 RESULT korb_raise_line_fill(CTX *c, RESULT r, uint32_t line);   /* a raise that named no line gets `line` */

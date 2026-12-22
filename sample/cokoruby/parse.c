@@ -3152,6 +3152,10 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
     uint32_t line = kp_line(tc, (const pm_node_t *)cn);
     const pm_arguments_node_t *args = cn->arguments;
     size_t argc = args ? args->arguments.size : 0;
+    {   /* Kernel#gets / readline set the caller's `$_`: a method calling them bare parks its caller's */
+        const char *const fname = kp_cid_cstr(tc, cn->name);
+        if (strcmp(fname, "gets") == 0 || strcmp(fname, "readline") == 0) kp_note_lastline(tc);
+    }
 
     /* block_given? — reaches the enclosing METHOD's block, not a nested block's.
      * Walk up to the method frame (like yield); flat read at method level, else

@@ -64,3 +64,19 @@ cokoruby のソースは、koruby を変換スクリプトに通した出力と�
 - `/* COKORUBY-LEGACY(m3): 理由 */`: legacy の関数。
 - `/* COKORUBY-TODO(m3): 理由 */`: 変換できなかった関数・マクロ。マクロ 30 と関数 1 は手で直しました。999b0fdf8 の木には印が 26 か所残っています（直した後に印だけ残っているものがあるかは確かめていない）。
 - `/* cokoruby: … */`: 手で足した cokoruby 固有の処理。
+
+## 7. 同期を 1 本で（2026-12-22 team c3、m3/sync_c3.sh）
+- 次の同期は `m3/sync_c3.sh` を `sync_<日付>.sh` に写し、`WT`（作業用の worktree）・`KSRC`（追う koruby の木、git 付き）・`OLD_BASE`（前回の変換出力の commit）・`OLD_HEAD`（その上に手を入れた commit）・`OUT`・`TAG` を渡す。手の差分（OLD_HEAD − OLD_BASE）→ 変換（m3/conv_c3.sh）→ setup_tree → 基準を commit → 3-way → hand_fix_1222.rb、までを流し、衝突の数と OLD_HEAD との差の hunk 数を出す。基準の commit は捨てる前提（最後に branch を戻す）。
+- c3 で変換スクリプトが自分で出すようにした形（m3/conv_fix_1222c3.patch）: natural な呼び先の cursor が `slots`/`slots + N` 以外の式（`cursor`・`top`・`w + 3`・`slots + 1 + argc`・`kcx_slots(c)`）なら `(KORB_PUBLISH(c, 式), f(c, ...))`。cursor の引数名が slots でなく、その引数を slots を取る呼び先の cursor にしか使わない関数（`sl`）は slots と同じに落とす。legacy にした本体で値になった korb_ref の `kref = SLOTS_PUSH(...)`、CTX の無い関数（korb_msort_rec）には LEGACY の頭を入れない、本体が自分で `slots = c->slots` を持つときはそれを外す。
+- 規則で拾わず手で残す形:
+  - 関数ポインタ越しの呼び出し（`st->cmp(st->c, slots + 2, ...)`・`((korb_method_fn)fn)(c, slots, ...)`）: 呼び先の型から cursor の位置が分からない。
+  - cursor の引数名が slots でなく、`P[k]`・`P + k` にも使う関数（korb_pack_int_val の sc・korb_hash_make_pair の cursor・tracepoint の sc）: 手で legacy（`korb_value *P = c->slots_top;`）にするか引数を残すかを選んでいる。規則は P を根に持つ cursor を書き換えない。
+  - 引き算の cursor（`slots - (pos_argc + kw_argc)`）: フレームより下に publish しうる（d24c9d39d）。規則は書き換えない。
+  - macro の中（PAD_NIL・KORB_CFUNC_SIGS_ENSURE・random.c）: 使う所が core か natural かで形が変わる。
+  - 構造体の初期化子の korb_ref（korb_msort_st の `aref` → `KORB_REF_AT(&aref)`）、出力を cursor の位置に書く呼び先（korb_class_display_name・korb_ext_str_conv の cursor を残す）。
+  - 手と綴りだけ違う所（3-way で衝突になる。中身は同じ）: 手は `KORB_PUBLISH(c, (rcur + 1))` と括弧を付けた所と付けない所がある、`c->slots_top = w + 3; f(...)` の文の形、void の呼び出しを `{ KORB_PUBLISH(c, ns); f(...); }` にした所。規則は括弧なしのコンマ式に揃える。
+- 2026-12-22 team c6（koruby 43a8e81e8 → 33e67e147 の同期、sync_c3.sh をそのまま `WT=… OLD_BASE=03bc35dce OLD_HEAD=7df8a9c62 OUT=m3/out_1222c6 TAG=1222c6` で）: 先に master を branch に merge して sample/koruby（prelude・lib の symlink 先）を新しくしてから流す。手の差分 439 hunks、3-way の衝突 8 ファイル 15 か所、resolve_shape.rb が 8 を解き、残り 7 は cext.c 2（手の korb_send_sp）・env.c と korb_nomethod_recv_desc（変換側、使われない手の scratch 行を消す）・set.c 1（両側同じ）・file.c（koruby が足した初期化子の値に手の `slots[0]` を当てる）・time.c（変換が前方宣言の行末の注釈を LEGACY の注釈の後ろへ送った、手で戻した）。hand_fix_1222.rb の korb_kwargs_unmark_pos は変換が出すようになったので 0 件で正常。
+  - c6 で規則にした形（m3/conv_fix_1222c6.patch）: legacy 本体で、値になった korb_ref の引数を写す局所 `korb_ref x = p;` も `korb_value` にして `KORB_REF_GET(x)` を外す（korb_m_class_cvar_get の msg_self は error: invalid initializer、Time#localtime の手の `KORB_REF_AT(&self)` も同じ形）。
+  - 手で残す形に足す: 構造体のメンバを cokoruby で korb_value にした所の初期化子（korb_glob の arr、`KORB_REF_AT(&slots[0])` → `slots[0]`）。koruby が同じ初期化子に値を足すと 3-way で衝突になる。
+  - 戻りの検査は m3/find_stale_1222c6.rb（基準を 03bc35dce と新しい基準にした写し）: 候補は set.c の 137 行だけで、korb_name_error_where を手で natural にした分（koruby 側は不変）。
+- 2026-12-22 team c7（M8、slots の 3 番目の用途を減らす）で変換スクリプトに足した規則（m3/conv_fix_1222c7a.patch・c7b.patch、写し convert.rb.before_1222c7）: (A) reader（カーソルの欄を書く前に読む関数）の呼び先でも、koruby の本体でカーソルの欄に書かない関数（NONWRITER）は legacy にしない。(B) reader が `slots + j`（j > 0）を渡す呼び先は、reader が j 以上の欄を読まず、そこを読む関数にも渡さないなら legacy にしない。`C7DBG=<関数,…>` で判定の理由を出す。

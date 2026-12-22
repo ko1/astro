@@ -139,7 +139,7 @@ korb_lit_load1(CTX *const c, const uint8_t **const pp, const uint8_t *const end)
     fprintf(stderr, "[BUG] korb_lit_load: malformed literal bytes\n");
     abort();
 }
-/* COKORUBY-LEGACY(m3): left:slots_top = slots, | f (UNLIKELY(slots > c->slots_;cursor-io */
+/* COKORUBY-LEGACY(m3): left:slots_top = slots, | f (UNLIKELY(slots > c->slots_ */
 
 
 #if ARO_GC_HAS_PIN_SPACE

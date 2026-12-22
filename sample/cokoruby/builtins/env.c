@@ -324,7 +324,8 @@ void korb_argv_recode(CTX *c) {
 /* Define the top-level ARGV array (the script's command-line arguments) and $0.
  * Called from main once the args are known. */
 void korb_define_argv(CTX *c, int n, char *const *args, const char *prog) {
-    korb_value *slots = c->slots;
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     slots[0] = (KORB_PUBLISH(c, slots), korb_ary_new(c, (uint32_t)(n > 0 ? n : 1))).value;
     korb_ref arr = KORB_REF_AT(&slots[0]);
     for (int k = 0; k < n; k++) {

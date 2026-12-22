@@ -1141,6 +1141,8 @@ static RESULT korb_ext_str_conv(CTX *c, korb_value *sp, uint32_t from)
     sp[0] = r.value;                               /* left alone when not convertible (CRuby) */
     return RESULT_OK(sp[0]);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 
 /* korb_str_new + korb_ext_str_conv; sp[0..] is scratch and holds the result. */
 static RESULT korb_ext_str_new(CTX *c, const char *p, uint32_t len, uint32_t from)

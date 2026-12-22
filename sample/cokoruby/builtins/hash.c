@@ -475,7 +475,7 @@ static RESULT korb_m_hash_key_q(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     return RESULT_OK(idx >= 0 ? KORB_TRUE : KORB_FALSE);
 }
-/* COKORUBY-LEGACY(m3): left:ck_limit || slots + 64 > c->s;cursor-io */
+/* COKORUBY-LEGACY(m3): left:ck_limit || slots + 64 > c->s */
 
 
 /* Hash#== — same size, same keys (eql?/hash), values compared with #== (so a
@@ -527,7 +527,7 @@ static RESULT korb_m_hash_eq(CTX *c, korb_value self, korb_slice a) {
     VAL2HASH(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;
     return RESULT_OK(result);
 }
-/* COKORUBY-LEGACY(m3): left:ck_limit || slots + 64 > c->s;cursor-io */
+/* COKORUBY-LEGACY(m3): left:ck_limit || slots + 64 > c->s */
 
 /* Hash#eql? — like Hash#== but values compared with #eql? (type-strict). */
 static RESULT korb_m_hash_eql(CTX *c, korb_value self, korb_slice a) {

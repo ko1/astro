@@ -2014,7 +2014,7 @@ korb_call_nomethod(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, ui
                   default: for (uint32_t j = 0; j < n; j++) a[j] = a[j + 1]; break;
                 }
                 korb_value *const ns = slots - 1;
-                if (n != 0) { KORB_PUBLISH(c, ns); korb_kwargs_unmark_pos(c, &ns[-1]); }
+                if (n != 0) (KORB_PUBLISH(c, ns), korb_kwargs_unmark_pos(c, &ns[-1]));
                 korb_id_set(a, (korb_value)((uintptr_t)m | KORB_FID_METHOD));
                 NODE *const e = m->simple_entry;
                 const RESULT r = (*e->head.dispatcher)(c, e, ns);
@@ -4067,7 +4067,7 @@ korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, u
     if (korb_srcloc_find(vm, m->body, &dfs, &dln))
         (KORB_PUBLISH(c, ws), korb_warn_at(c, cfile, line ? line : cln, "the block passed to '%s' defined at %s:%u may be ignored", label, korb_sym_name(vm, dfs), dln));
     else
-        (KORB_PUBLISH(c, (ws)), korb_warn_at(c, cfile, line ? line : cln, "the block may be ignored because '%s' does not use a block", label));
+        (KORB_PUBLISH(c, ws), korb_warn_at(c, cfile, line ? line : cln, "the block may be ignored because '%s' does not use a block", label));
     if (keep) *keep = slots[0];
 }
 
@@ -4247,11 +4247,11 @@ korb_invoke_method(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
         cur[0] = self;
         if (park_block) cur[1] = captured_self;
         korb_value *const rcur = cur + (park_block ? 2 : 1);
-        rcur[0] = UNWRAP((KORB_PUBLISH(c, (rcur)), korb_ary_new(c, surplus ? surplus : 4)));
+        rcur[0] = UNWRAP((KORB_PUBLISH(c, rcur), korb_ary_new(c, surplus ? surplus : 4)));
         korb_ref arr = KORB_REF_AT(&rcur[0]);
         for (uint32_t i = 0; i < surplus; i++)
-            CHECK((KORB_PUBLISH(c, (rcur + 1)), korb_ary_push_val(c, KORB_REF_GET(arr), base[(uint32_t)m->params_cnt + i])));
-        if (fwd_kw) CHECK((KORB_PUBLISH(c, (rcur + 1)), korb_ary_push_val(c, KORB_REF_GET(arr), base[pos_argc])));
+            CHECK((KORB_PUBLISH(c, rcur + 1), korb_ary_push_val(c, KORB_REF_GET(arr), base[(uint32_t)m->params_cnt + i])));
+        if (fwd_kw) CHECK((KORB_PUBLISH(c, rcur + 1), korb_ary_push_val(c, KORB_REF_GET(arr), base[pos_argc])));
         rest_arr = KORB_REF_GET(arr); have_rest = true;   /* C-local; no alloc until stored below */
         self = cur[0];                                  /* re-read: rest allocs may have moved it */
         if (park_block) captured_self = cur[1];

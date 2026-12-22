@@ -1,5 +1,3 @@
-
-/* COKORUBY-LEGACY(m3): cursor-io */
 /* koruby — symbol.c: builtin methods, #included into korb_runtime.c's TU
  * (inherits its includes + korb_runtime.h macros).  Split from korb_runtime.c. */
 /* ---- Symbol methods ------------------------------------------------------ */
@@ -7,15 +5,13 @@
 /* Symbol#name / #to_s / #id2name — the *same* frozen String on every call
  * (CRuby 4.1 rb_sym2str hands back an fstring; to_s was chilled in 3.4/4.0). */
 static RESULT korb_m_sym_name(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)a;
     struct korb_vm *const vm = c->vm;
     const uint32_t id = SYM2ID(self);
     if (LIKELY(id < vm->sym_fstr_cap && vm->sym_fstr[id] != 0)) return RESULT_OK(vm->fstr_vals[vm->sym_fstr[id] - 1]);
     const char *const nm = korb_sym_name(vm, id);
     const uint32_t len = vm->sym_lens[id];             /* the name may hold NUL bytes */
-    const korb_value v = (KORB_PUBLISH(c, slots), korb_fstr_get(c, nm, len, vm->sym_encs[id]));
+    const korb_value v = korb_fstr_get(c, nm, len, vm->sym_encs[id]);
     /* remember the pool slot per symbol: the pool lookup hashed the name each call (railsbench 0.3%) */
     if (id >= vm->sym_fstr_cap) {
         uint32_t cap = vm->sym_fstr_cap ? vm->sym_fstr_cap : 1024;
