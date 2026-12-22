@@ -1,6 +1,6 @@
 # koruby
 
-> 2026-12-05 に koruby_precise から改名した。旧 koruby（libgc の版）は `sample/coruby/backup/koruby/` に退避した。
+> 2026-12-05 に koruby_precise から改名した。旧 koruby（libgc の版）は `sample/cokoruby/backup/koruby/` に退避した。
 
 **ASTro**（AST を辿るインタプリタの部分評価で速くするフレームワーク）の上に作った Ruby 処理系。
 **precise rooting + moving/copy GC**。目標は CRuby の drop-in で、CRuby の rubygems・bundler・stdlib を

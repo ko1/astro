@@ -10,8 +10,8 @@ ASTro でホスト言語を高速化する際にレイヤ横断で再利用で�
 `arjsv` / `ascheme` / `ascheme_precise` / `asml` / `asom` / `astocaml` /
 `astrogre` / `baruby` / `baruby_precise` / `castro` / `jstro` / `koruby` /
 `naruby` / `nuq` / `pascalast` / `pystro` / `wastro`)。`astr` / `calc` /
-`luastro` / `coruby` は持たない。`koruby` は 2026-12-05 に koruby_precise から改名したもので、
-旧 koruby (libgc) の perf.md は `sample/coruby/backup/koruby/docs/perf.md`。
+`luastro` / `cokoruby` は持たない。`koruby` は 2026-12-05 に koruby_precise から改名したもので、
+旧 koruby (libgc) の perf.md は `sample/cokoruby/backup/koruby/docs/perf.md`。
 本ドキュメントから `castro perf.md §N` のように引用する。
 
 本ドキュメントは **「どのレイヤで何を回せば効くか」** の地図として読むことを

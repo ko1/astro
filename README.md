@@ -63,7 +63,7 @@ The samples span a wide range of language families to exercise the framework aga
 | Group | Count | Samples |
 |---|---:|---|
 | Tutorial / calculators | 2 | `calc`, `abc` |
-| Ruby family | 6 | `naruby`, `baruby`, `baruby_precise`, `abruby`, `koruby`, `coruby` |
+| Ruby family | 6 | `naruby`, `baruby`, `baruby_precise`, `abruby`, `koruby`, `cokoruby` |
 | Other dynamic languages | 4 | `luastro`, `pystro`, `jstro`, `anlox` |
 | Functional / OO | 6 | `ascheme`, `ascheme_precise`, `astocaml`, `asml`, `ancaml`, `asom` |
 | Statically typed | 3 | `pascalast`, `castro`, `anpy` |
@@ -83,7 +83,7 @@ The samples span a wide range of language families to exercise the framework aga
 - [`baruby_precise`](./sample/baruby_precise/) — baruby with precise rooting; the testbed for comparing the framework's GC backends.
 - [`abruby`](./sample/abruby/) — *a bit Ruby*: a larger Ruby subset as a CRuby C extension, reusing CRuby's `VALUE` / Prism / GC.
 - [`koruby`](./sample/koruby/) — *kind of Ruby*, **the flagship sample** (named `koruby_precise` until 2026-12-05): a Ruby built from scratch on a slots ABI with precise rooting and a moving GC (`copy_gen` by default), aiming to be a CRuby drop-in. As of 2026-12-03 (`37eb5ab59`, [`docs/status.html`](./sample/koruby/docs/status.html)): ruby/spec via real mspec 32,869 / 32,954 examples (spec tree updated to the 2026-12-02 CRuby master); gem test suites match CRuby on 4,880 / 4,908 spec files; Rails 8.1 railsbench runs (AOT 844 ms per iteration vs CRuby 1.23 s / YJIT 0.70 s); optcarrot AOT 319.8 fps vs YJIT 307.6 / ZJIT 333.7 / CRuby 62.0; on Shopify's ruby-bench AOT is faster than YJIT on 45 of 73 benchmarks. The wasm32-wasip1 build has been broken since 2026-10-09.
-- [`coruby`](./sample/coruby/) — koruby with a **conservative GC**, to compare against koruby's precise rooting (started 2026-12-05). Generated from koruby by a converter script plus hand edits; not yet merged to master (branch `coruby-m3`). It builds and runs, including AOT; `make test` is not clean yet. The old libgc-based koruby is kept, unbuilt, in [`sample/coruby/backup/koruby/`](./sample/coruby/backup/koruby/).
+- [`cokoruby`](./sample/cokoruby/) — koruby with a **conservative GC**, to compare against koruby's precise rooting (started 2026-12-05; named `coruby` until 2026-12-22). Generated from koruby by a converter script plus hand edits; not yet merged to master (branch `coruby-m3`). It builds and runs, including AOT; `make test` is not clean yet. The old libgc-based koruby is kept, unbuilt, in [`sample/cokoruby/backup/koruby/`](./sample/cokoruby/backup/koruby/).
 
 **Other dynamic languages.**
 - [`luastro`](./sample/luastro/) — Lua 5.4 with tagged values, full pattern matcher, weak tables, `__gc`, coroutines, own mark-sweep GC.

@@ -1031,7 +1031,7 @@ LDFLAGS="-fno-lto" \
 ```
 
 `tools/bench-matrix.sh` は今後の compiler 探索を再現可能にするため
-スクリプトを `sample/coruby/backup/koruby/tools/` に commit 済 (cf. `bench-matrix.sh`,
+スクリプトを `sample/cokoruby/backup/koruby/tools/` に commit 済 (cf. `bench-matrix.sh`,
 `bench-summary.sh`, `bench-validate.sh`)。
 
 ### 真 PGO (koruby 本体 instrument → optcarrot 60f profile → 再リンク)

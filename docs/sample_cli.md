@@ -428,7 +428,7 @@ including the run convention.
 |---|---|---|
 | calc | ✅ done | `--no-compile` → `--plain`.  [main.c](../sample/calc/main.c). |
 | naruby | ✅ done | Canonical run convention (`--aot-compile` bakes only; `--run` to also run).  Old `-i`/`-c`/`-p`/`--aot`/`--aot-compile-first`/`--pg` removed; sample-only `--ccs`/`-s`/`-b`/`-j` kept.  [main.c](../sample/naruby/main.c). |
-| coruby/backup/koruby (old koruby, libgc) | ✅ done (archived) | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  Moved out of `sample/koruby/` on 2026-12-05; its build has not been checked since.  [main.c](../sample/coruby/backup/koruby/main.c). |
+| cokoruby/backup/koruby (old koruby, libgc) | ✅ done (archived) | Old `-c`/`--aot-compile` (alone)/`-q`/`-v` removed; `--dump`→`--dump-ast`.  Moved out of `sample/koruby/` on 2026-12-05; its build has not been checked since.  [main.c](../sample/cokoruby/backup/koruby/main.c). |
 | baruby | ⏳ pending | naruby fork — same flag set / mapping as naruby. |
 | baruby_precise | ✅ done | naruby-pattern (canonical run convention).  [main.c](../sample/baruby_precise/main.c). |
 | koruby | ✅ done | Canonical run convention (`--aot-compile` bakes without running — the code repo is populated at *parse* time, so the no-run bake is still complete; `--run` to also run).  `--build OUT` is implemented in main.c (bake + emit + link a standalone executable; checked in the code on 2026-12-06, not run).  Renamed from koruby_precise on 2026-12-05.  [main.c](../sample/koruby/main.c). |

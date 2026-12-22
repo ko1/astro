@@ -11,7 +11,7 @@
 #                                         CRUBY_SRC: its built source tree, default ~/ruby/src/master)
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-K=${KORUBY_BIN:-$HERE/koruby}   # coruby passes its own binary
+K=${KORUBY_BIN:-$HERE/koruby}   # cokoruby passes its own binary
 CRUBY=${1:-$HOME/ruby/install/master/bin/ruby}
 [ -x "$K" ] || { echo "make_root: build koruby first" >&2; exit 1; }
 SRC_LIB=$("$CRUBY" -e 'print RbConfig::CONFIG["rubylibdir"]')

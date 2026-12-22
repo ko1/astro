@@ -18,9 +18,9 @@ JSON Schema の `arjsv`、CEL の `arcel`)。サンプルのうち 3 つ
 > **2026-12-06 の注**: 本文は 2026-05 末の 27 サンプル時点のもの。その後:
 > - `sample/koruby` は 2026-12-05 に koruby_precise を改名したもの (slots ABI の v2 + precise moving GC)。
 >   §3 以降の `koruby` の記述 (libgc・node 数 119・CLI・optcarrot の数字など) は **旧 koruby** の話で、
->   旧 koruby は `sample/coruby/backup/koruby/` に退避した。§1 / §2 の `koruby` の行だけ今のものに直した。
+>   旧 koruby は `sample/cokoruby/backup/koruby/` に退避した。§1 / §2 の `koruby` の行だけ今のものに直した。
 > - 本書に無い sample: `ascheme_precise` (ascheme を precise GC framework に移したもの。§1 / §2 に行を足した)、
->   `coruby` (計画中 2026-12-05: koruby を保守的 GC で作り、正確な GC と比べる)。
+>   `cokoruby` (計画中 2026-12-05: koruby を保守的 GC で作り、正確な GC と比べる)。
 > - precise GC の backend は 15 個 (`copy_gen_inc` と `copy_scramble` は廃止。[gc_runtime.md](./gc_runtime.md))。
 > - 今のサンプル一覧はリポジトリ直下の `CLAUDE.md`。
 
@@ -39,7 +39,7 @@ JSON Schema の `arjsv`、CEL の `arcel`)。サンプルのうち 3 つ
 | `baruby` | Ruby サブセット | 命令型, 動的 | 動 | int64 + Array + String | naruby fork + libgc、 **統一 GC framework testbed の最初の対象** (LSB-tagged VALUE / parse-time method desugar) |
 | `baruby_precise` | Ruby サブセット | 命令型, 動的 | 動 | int64 + Array + String | baruby fork + **precise rooting (sp[] spill)** + framework GC `runtime/precise_gc/` の **15 種類の backend** を `make GC=<name>` で切替えて比較する testbed (iter 74 で sample から framework に extract) |
 | `abruby` | Ruby サブセット | OO, 動的 | 動 | CRuby 互換 | **CRuby C 拡張** (VALUE / Prism / GC を流用) |
-| `koruby` | Ruby | OO, 動的 | 動 | CRuby 互換 | 2026-12-05 に koruby_precise から改名。slots ABI (v2) + **precise moving GC** (既定 `copy_gen`)、CRuby drop-in が目標。optcarrot は CRuby と checksum 一致 (`sample/koruby/README.md`)。旧 koruby (libgc) は `sample/coruby/backup/koruby/` |
+| `koruby` | Ruby | OO, 動的 | 動 | CRuby 互換 | 2026-12-05 に koruby_precise から改名。slots ABI (v2) + **precise moving GC** (既定 `copy_gen`)、CRuby drop-in が目標。optcarrot は CRuby と checksum 一致 (`sample/koruby/README.md`)。旧 koruby (libgc) は `sample/cokoruby/backup/koruby/` |
 | `aforth` | Forth | スタックマシン, 静的 | 動 (cell 単位) | int64 | **すべての word (組み込み + ユーザ定義) が AST NODE** — 伝統的な threaded code を使わず ASTro 流に AST で表現 |
 | `ascheme` | R5RS Scheme | 関数型 | 動 | 完全数値タワー (GMP 含む) | call/cc, multi-value, port, 完全な末尾呼出最適化 |
 | `ascheme_precise` | R5RS Scheme | 関数型 | 動 | (ascheme と同じ) | ascheme fork、libgc → precise GC framework (`runtime/precise_gc/`) に移したもの |
@@ -76,7 +76,7 @@ Ruby サブセット系には階層がある:
 - `baruby` (52 nodes, +Array/String/libgc) ← GC testbed の最初の対象
 - `baruby_precise` (52 nodes, +precise rooting + 15 種類の framework GC (runtime/precise_gc/)) ← GC algorithm 比較 testbed
 - `abruby` (107 nodes) ← CRuby C 拡張、CRuby のサブセット
-- `koruby` (180 nodes、2026-12-06) ← precise GC で CRuby drop-in を目指す主力。旧 koruby (libgc、120 nodes) は `sample/coruby/backup/koruby/`
+- `koruby` (180 nodes、2026-12-06) ← precise GC で CRuby drop-in を目指す主力。旧 koruby (libgc、120 nodes) は `sample/cokoruby/backup/koruby/`
 
 `baruby` / `baruby_precise` は GC framework 試作のために naruby から
 派生したペア。 言語仕様 (`spec.md`) と AST レイアウト (`node.def`) は同一で、
@@ -139,7 +139,7 @@ ASTro が想定外でも嵌まる例になっている。
 ここでは追わない — `sample/<lang>/docs/` を見るのが正確。
 node.def 数値だけ保守する。`koruby` / `ascheme_precise` の行は 2026-12-06 に
 `grep -c '^NODE_DEF' node.def` と `wc -l node.def` で取った。他の行は 2026-05 末の値のまま。
-旧 koruby (`sample/coruby/backup/koruby/node.def`) は同じ数え方で 120 / 2,847。)
+旧 koruby (`sample/cokoruby/backup/koruby/node.def`) は同じ数え方で 120 / 2,847。)
 
 観察:
 - **「ノード数 ≒ 言語の表現力」ではない**。動的言語は call/算術を 1 つに
