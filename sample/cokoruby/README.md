@@ -86,3 +86,7 @@ make test STRESS=1 RUBY=...                        # BARUBY_GC_STRESS=1 など�
 - ucontext による文脈の切り替え（CET の shadow stack が有効なとき）には対応していません。止まっている文脈があると abort します。
 - 変換しきれていない関数が残っています: legacy（koruby の本体のまま値スタックを作業場所に使う関数）541（変換スクリプトの 12/06 08:36 JST の出力 `m3/convert.out`）。999b0fdf8 の木には `COKORUBY-TODO(m3)` の印が 26 か所あります（grep で数えた。直した後に印が残っているだけのものがあるかは確かめていない）。
 - `context.h` などのコメントには koruby の記述（例: `slots_top` は `korb_alloc` だけが書く）が残っていて、cokoruby には当てはまりません。
+
+保守的 GC として想定どおりの差（`make test` で koruby と違う行のうち、直さないもの）:
+- `fiber_gc_suspended_1121` の 1 行: 止めた fiber の C スタックに残った古い語を根と見なし、koruby なら回収されるオブジェクトが残る（12/07、lead の判断）。
+- `gem_w19_finalizer_1027g` の 1 行: 最後に作った `:c` の finalizer が直後の `GC.start` 1 回では走らない（2026-12-22、team c2）。C スタックに残った語が根になるため。`GC.start` をもう 1 回足すか、間に深い再帰（`deep(200)`）を挟んで C スタックを上書きすると走る。CRuby master でも、`GC.start` の後に作ったオブジェクトが次の `GC.start` で回収されない同じ形が出る（手順は trial の `m3/c2_fin/`）。
