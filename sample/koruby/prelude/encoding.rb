@@ -1899,7 +1899,7 @@ class String
     if to_name.nil?
       di = Encoding.default_internal
       if di.nil?   # no conversion; invalid: :replace still scrubs and xml: still escapes (CRuby)
-        raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description("", "", opts)})" if __encode_nl_conflict?(opts)
+        raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description("", "", opts)})" if !opts.empty? && __encode_nl_conflict?(opts)
         s = __encode_decorate(dup, opts).force_encoding(from_name)
         s = s.scrub(*[opts[:replace]].compact) if opts[:invalid] == :replace && !__encode_decorated?(opts)   # decorators alone leave broken bytes (CRuby)
         if (xml = opts[:xml])
@@ -1937,8 +1937,8 @@ class String
       from_name = to_name = "" if from_name.casecmp?(to_name) || (senc && senc == tenc)
       return __encode_econv(src, from_name, to_name, opts).force_encoding(tenc || to_name)
     end
-    # a stateful source with fallback: too: the loop below restarts mid-string and would lose the shift state
-    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name) || (!opts[:fallback].nil? && from_name.match?(/\AISO-2022-JP/i)))
+    # a stateful side with fallback: too: the loop below restarts mid-string (source) / inserts without the shift back (target)
+    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name) || (!opts[:fallback].nil? && (from_name.match?(/\AISO-2022-JP/i) || to_name.match?(/\AISO-2022-JP/i))))
       return __encode_econv(dup.force_encoding(from_name), from_name, to_name, opts)
     end
     if same && senc && !senc.ascii_compatible? && !xml && opts[:invalid] != :replace && __encode_decorated?(opts) &&
