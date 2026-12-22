@@ -2465,6 +2465,14 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
     return false;
 }
 
+/* korb_ic_entry_fits for the argv a splat spread below `top`: a marked Hash last (a splatted ruby2_keywords Hash) is
+ * keywords for the callee's bind, which an entry does not do (a rest entry dropped the mark a ruby2_keywords callee
+ * keeps).  A cache without an entry is the method's only, and serves both. */
+static inline bool korb_ic_splat_fits(const struct korb_inlcache *const ic, const korb_value *const top, const uint32_t argc) {
+    if (ic->ekey == KORB_IC_NONE) return true;
+    return korb_ic_entry_fits(ic, argc) && !(argc != 0 && UNLIKELY(korb_kwargs_hash_p(top[-1])));
+}
+
 /* woven SDs (op/): a call to a miss / error / rare-exit helper is cold, so gcc moves its block to .text.unlikely and the
  * loader to the cold chunk, packing the hit paths (§20.38); the binary's callers keep their layout.  Misses railsbench takes
  * often (call site, ivar get / set, sdi alt) stay hot: in the cold chunk they cost +1.5% cycles per instruction (§20.39) */

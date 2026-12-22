@@ -3515,9 +3515,7 @@ node_call_splat(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flin
     N = korb_splat_spread(slots + 4, arr, N);
     /* EXPERIMENT SPLATIC: node_call's cache; N varies per call, so the entry must be the one for N
      * (the _c invoke: a splatted ruby2_keywords Hash arrives marked) */
-    /* a marked Hash last (a splatted ruby2_keywords Hash): keywords for the callee's bind, which an entry (its rest
-     * entry dropped the mark of a ruby2_keywords callee) and this cache (filled by a call without one) do not do */
-    const bool fits = LIKELY(korb_ic_entry_fits(ic, N)) && !(N != 0 && UNLIKELY(korb_kwargs_hash_p(slots[4 + N - 1])));
+    const bool fits = LIKELY(korb_ic_splat_fits(ic, slots + 4 + N, N));
     if (LIKELY(AROH_IS_GC_OBJECT(self) && ic->ekey == korb_hdr_klass(self)) && fits)
         return korb_invoke_entry_ic(c, slots + 4 + N, ic, N);
     struct korb_inlcache scratch;
@@ -4227,7 +4225,7 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flin
         slots[4 + N] = eh;
         N++;
     }
-    const bool fits = LIKELY(korb_ic_entry_fits(ic, N)) && !(N != 0 && UNLIKELY(korb_kwargs_hash_p(slots[4 + N - 1])));   /* as node_call_splat */
+    const bool fits = LIKELY(korb_ic_splat_fits(ic, slots + 4 + N, N));
     /* node_send's hit, as node_call_splat's: korb_send_cached took 65 instructions more a call (a synthesized send keeps its way) */
     if (LIKELY(AROH_IS_GC_OBJECT(rv) && ic->ekey == korb_hdr_klass(rv)) && fits && self_off != INT32_MIN)
         return korb_invoke_entry_ic(c, slots + 4 + N, ic, N);
@@ -4297,17 +4295,17 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_fl
      * looked the method up on every call (railsbench: 85k an iteration, acct60) */
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;
     N = korb_splat_spread(slots + 4, arr, N);
-    const bool fits = LIKELY(korb_ic_entry_fits(ic, N)) && !(N != 0 && UNLIKELY(korb_kwargs_hash_p(slots[4 + N - 1])));   /* as node_call_splat */
     struct korb_inlcache scratch;   /* see node_send_splat */
-    struct korb_inlcache *const use = fits ? ic : korb_ic_scratch_init(&scratch);
     if (pv == KORB_NIL) {   /* &nil → no block: the site's cache as node_send_splat (korb_send_vis looked the method up at every
                              * delegation called without a block, railsbench: 12% of korb_send_impl_vis's calls) */
+        const bool fits = LIKELY(korb_ic_splat_fits(ic, slots + 4 + N, N));
         if (LIKELY(AROH_IS_GC_OBJECT(rv) && ic->ekey == korb_hdr_klass(rv)) && fits)   /* node_send_splat's hit */
             return korb_invoke_entry_ic(c, slots + 4 + N, ic, N);
-        return korb_send_cached(c, slots + 4 + N, mid, flink, N, use, slots[self_off]);
+        return korb_send_cached(c, slots + 4 + N, mid, flink, N, fits ? ic : korb_ic_scratch_init(&scratch), slots[self_off]);
     }
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], use);
 }
 
