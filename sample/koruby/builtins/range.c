@@ -7,7 +7,7 @@
 double korb_float_step_nd(double beg, double end, double unit, bool excl) {
     if (UNLIKELY(isinf(unit))) return (unit > 0 ? beg <= end : beg >= end) ? 1 : 0;
     double n = (end - beg) / unit;
-    if (UNLIKELY(isnan(n))) return 0;             /* both ends the same infinity */
+    if (UNLIKELY(isnan(n))) return (isnan(unit) || isnan(beg) || isnan(end)) ? NAN : 0;   /* a NaN operand: CRuby's count is NaN; both ends the same infinity: 0 */
     double err = (fabs(beg) + fabs(end) + fabs(end - beg)) / fabs(unit) * DBL_EPSILON;
     if (err > 0.5) err = 0.5;
     if (excl) {
@@ -26,6 +26,7 @@ double korb_float_step_nd(double beg, double end, double unit, bool excl) {
 }
 korb_sword_t korb_float_step_n(double beg, double end, double unit, bool excl) {   /* not long: 32 bits on wasm32 */
     const double r = korb_float_step_nd(beg, end, unit, excl);
+    if (UNLIKELY(isnan(r))) return 0;             /* i < NaN never holds: no iteration */
     return r >= (double)INT64_MAX ? INT64_MAX : (korb_sword_t)r;
 }
 double korb_float_step_at(double beg, double end, double unit, korb_sword_t i, bool excl) {
@@ -673,6 +674,7 @@ static RESULT korb_m_range_take(CTX *c, korb_value *slots, korb_ref self, korb_s
         korb_sword_t n;
         if (KORB_BIGNUM_P(SELF_RANGE->rbegin)) return korb_range_via_enum(c, slots, self, "take", a, NULL, NULL, NULL);   /* (2**70..).take(n) */
         if (!FIXNUM_P(SELF_RANGE->rbegin)) {             /* ("a"..).take(n): n #succ steps (String, Symbol, any #succ) */
+            { korb_sword_t z; if (UNLIKELY(KORB_SLICE_LEN(a) >= 1 && korb_to_index(KORB_SLICE_GET(a, 0), &z) && z <= 0)) { if (z < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to take negative size"); return korb_ary_new(c, slots, 0); } }   /* Enumerable#take checks n == 0 before it iterates: (1.0..).take(0) is [] */
             slots[0] = UNWRAP(korb_range_strish(c, slots, self));
             if (slots[0] == KORB_NIL) slots[0] = SELF_RANGE->rbegin;
             else slots[0] = VAL2RANGE(slots[0])->rbegin;
@@ -1509,6 +1511,11 @@ static int korb_bsearch_dir(korb_value v, bool *cand, bool *valid) {
         const int sg = FIXNUM_P(num) ? (FIX2LONG(num) > 0) - (FIX2LONG(num) < 0) : korb_mp_sgn(VAL2BIG(num)->z);
         return sg;
     }
+    if (KORB_COMPLEX_P(v)) {                            /* Complex#<=> 0 compares the real part when the imaginary part is 0 (also 0.0), else nil */
+        const korb_value im = VAL2CPX(v)->im;
+        if (im == LONG2FIX(0) || (KORB_FLOAT_P(im) && korb_float_val(im) == 0.0)) return korb_bsearch_dir(VAL2CPX(v)->re, cand, valid);
+        return 2;
+    }
     if (v == KORB_TRUE) { *cand = true; return -1; }   /* find-minimum: true → record + go left */
     if (v == KORB_FALSE || v == KORB_NIL) return 1;    /* go right */
     *valid = false; return 1;                          /* Object/String/etc. → invalid (caller raises) */
@@ -1550,7 +1557,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
             korb_value fv = UNWRAP(korb_float_new(c, slots, korb_i2d(mid)));
             RESULT r = korb_block_yield(c, slots + 1, block, def_env, &fv, 1, cself);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
+            bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) { if (KORB_COMPLEX_P(r.value)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value)); }   /* a Complex: 1i <=> 0 is nil */
             if (dir == 0) return korb_float_new(c, slots, korb_i2d(mid));
             if (dir < 0) { high = mid; if (cand) { found = true; ans = korb_i2d(mid); } }
             else low = mid;
@@ -1569,7 +1576,7 @@ static RESULT korb_m_range_bsearch(CTX *c, korb_value *slots, korb_ref self, kor
         korb_value iv = LONG2FIX(mid);
         RESULT r = korb_block_yield(c, slots, block, def_env, &iv, 1, cself);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value));
+        bool cand, valid; int dir = korb_bsearch_dir(r.value, &cand, &valid); if (UNLIKELY(dir == 2)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); if (UNLIKELY(!valid)) { if (KORB_COMPLEX_P(r.value)) return korb_raise_cmperr(c, slots, 0, r.value, LONG2FIX(0), false); return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (must be numeric, true, false or nil)", korb_coerce_name(c, r.value)); }   /* a Complex: 1i <=> 0 is nil */
         if (dir == 0) return RESULT_OK(LONG2FIX(mid));
         if (dir < 0) { hi = mid; if (cand) { found = true; ans = mid; } }
         else lo = mid;
@@ -2191,6 +2198,7 @@ static RESULT korb_range_step_impl(CTX *c, korb_value *slots, korb_ref self, kor
                     return korb_raise(c, slots, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, slots[1]));
                 }
                 if (UNLIKELY(dstep == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "step can't be 0");
+                if (UNLIKELY(isnan(dstep))) return RESULT_OK(KORB_REF_GET(self));   /* i < NaN never holds: no iteration (CRuby) */
                 {                                     /* either direction, forever */
                     for (long i = 0; ; i++) {         /* count-based: no float-error accumulation */
                         slots[0] = UNWRAP(korb_float_new(c, slots + 1, dbeg + (double)i * dstep));

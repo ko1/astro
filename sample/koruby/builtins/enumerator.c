@@ -964,8 +964,13 @@ static RESULT korb_lazy_drive_sink(CTX *c, korb_value *slots, korb_ref self, kor
             const bool excl = VAL2RANGE(src)->exclude_end != 0;
             if (!FIXNUM_P(bv)) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "lazy over a non-integer range");
             korb_sword_t i = FIX2LONG(bv);
-            const bool inf = (ev == KORB_NIL) || KORB_FLOAT_P(ev);   /* nil or Float::INFINITY → unbounded */
-            korb_sword_t end = inf ? 0 : FIX2LONG(ev);
+            const bool inf = (ev == KORB_NIL) || (KORB_FLOAT_P(ev) && (isnan(korb_float_val(ev)) || korb_float_val(ev) == INFINITY));   /* nil or Float::INFINITY → unbounded */
+            korb_sword_t end = 0;
+            if (KORB_FLOAT_P(ev) && !inf) {   /* a finite Float end: i < 2.0 is i < ceil, i <= 2.5 is i <= floor */
+                double d = excl ? ceil(korb_float_val(ev)) : floor(korb_float_val(ev));
+                d = d > 4.0e18 ? 4.0e18 : d < -4.0e18 ? -4.0e18 : d;
+                end = (korb_sword_t)d;
+            } else if (!inf) end = FIX2LONG(ev);
             for (;; i++) {
                 if (!inf) { if (excl ? (i >= end) : (i > end)) break; }
                 else if (limit < 0 && !has_terminator && sink == NULL) return korb_raise(c, slots, KORB_E_NOTIMPL, 0, "lazy.force on an infinite range");
@@ -1387,7 +1392,7 @@ static RESULT korb_m_to_lazy(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[0] = ta.value;
         return korb_lazy_shown(c, korb_lazy_new(c, slots + 1, slots[0], 1), self);
     }
-    if (KORB_RANGE_P(v) && (!FIXNUM_P(VAL2RANGE(v)->rbegin) || (!KORB_PLAIN_BUILTIN(v) && !korb_range_each_own_p(c, self)))) {   /* String / #succ range, or an overridden #each: stream Range#each */
+    if (KORB_RANGE_P(v) && (!FIXNUM_P(VAL2RANGE(v)->rbegin) || !(VAL2RANGE(v)->rend == KORB_NIL || FIXNUM_P(VAL2RANGE(v)->rend) || KORB_FLOAT_P(VAL2RANGE(v)->rend)) || (!KORB_PLAIN_BUILTIN(v) && !korb_range_each_own_p(c, self)))) {   /* String / #succ range, or an overridden #each: stream Range#each */
         slots[0] = v;
         return korb_lazy_shown(c, korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "__lazy_each", 11), 0, 0, NULL, NULL, NULL), self);
     }
