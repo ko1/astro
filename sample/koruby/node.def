@@ -311,7 +311,19 @@ korb_errinfo_bt_read(CTX *c, korb_value *slots)
     if (!KORB_EXC_P(e)) return RESULT_OK(KORB_NIL);
     slots[0] = e;
     const korb_value bt = UNWRAP(korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0));
-    if (bt == KORB_NIL || KORB_ARRAY_P(bt)) return RESULT_OK(bt);   /* an overridden #backtrace answering anything else (CRuby's rb_check_backtrace) */
+    if (bt == KORB_NIL) return RESULT_OK(bt);
+    if (KORB_STRING_P(bt)) {   /* an overridden #backtrace answering a String: CRuby wraps it (rb_check_backtrace) */
+        slots[1] = bt;
+        slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 1));
+        CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
+        return RESULT_OK(slots[2]);
+    }
+    if (KORB_ARRAY_P(bt)) {   /* only Strings pass (CRuby's rb_check_backtrace: a Location Array is a TypeError here) */
+        const KorbArray *const ary = VAL2ARY(bt);
+        uint32_t i = 0;
+        while (i < ary->len && KORB_STRING_P(korb_ary_ptr(ary)[i])) i++;
+        if (i == ary->len) return RESULT_OK(bt);
+    }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
 }
 #endif

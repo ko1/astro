@@ -15026,30 +15026,38 @@ korb_cmperr_operand(CTX *const c, korb_value v, char *buf, size_t cap)
  * picks the Ruby 3.4 reason suffix: a refused numeric coerce, else a nil <=>. */
 /* A class named by its own #to_s, as CRuby's "%"PRIsVALUE does (EnvUtil.labeled_class): only a Ruby-defined one is
  * asked; an error from it keeps the plain description. */
-static void korb_cmperr_class_name(CTX *const c, korb_value *slots, const korb_value v, char *buf, size_t cap)
+static RESULT korb_cmperr_class_name(CTX *const c, korb_value *slots, const korb_value v, char *buf, size_t cap)
 {
     const korb_value cls = korb_class_obj_of(c, v);
     korb_class_desc_into(c, cls, buf, cap);
     const korb_value mk = korb_dispatch_class(c, cls);
     const struct korb_method *const m = KORB_CLASS_P(mk) ? korb_class_find_method(mk, korb_intern_lit(c->vm, "to_s", 4), NULL) : NULL;
-    if (m == NULL || m->kind == KORB_METHOD_CFUNC) return;
+    if (m == NULL || m->kind == KORB_METHOD_CFUNC) return RESULT_OK(KORB_NIL);
     slots[0] = cls;
     const RESULT r = korb_send(c, slots + 1, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
-    if (r.state == KORB_NORMAL && KORB_STRING_P(r.value)) {
+    if (r.state != KORB_NORMAL) return r;                  /* what #to_s raises propagates (rb_obj_as_string) */
+    if (KORB_STRING_P(r.value)) {
         const KorbString *const s = VAL2STR(r.value);
         snprintf(buf, cap, "%.*s", (int)s->len, korb_str_ptr(s));
+    } else {                                               /* not a String: the default "#<Class:0x…>" */
+        snprintf(buf, cap, "#<%s:0x%016zx>", VAL2CLASS(cls)->is_module ? "Module" : "Class", korb_inspect_addr(c, cls));
     }
+    return RESULT_OK(KORB_NIL);
 }
 RESULT
 korb_raise_cmperr(CTX *c, korb_value *slots, uint32_t line, korb_value l, korb_value r, bool coercion)
 {
     char lnm[192], rnm[192];
     slots[0] = l; slots[1] = r;                          /* rooted across the #to_s calls */
-    korb_cmperr_class_name(c, slots + 2, slots[0], lnm, sizeof lnm);
+    const RESULT lr = korb_cmperr_class_name(c, slots + 2, slots[0], lnm, sizeof lnm);
+    if (lr.state != KORB_NORMAL) return lr;
     r = slots[1];
     if (FIXNUM_P(r) || r == KORB_NIL || r == KORB_TRUE || r == KORB_FALSE || SYMBOL_P(r) || KORB_FLOAT_P(r))
         korb_cmperr_operand(c, r, rnm, sizeof rnm);
-    else korb_cmperr_class_name(c, slots + 2, r, rnm, sizeof rnm);
+    else {
+        const RESULT rr = korb_cmperr_class_name(c, slots + 2, r, rnm, sizeof rnm);
+        if (rr.state != KORB_NORMAL) return rr;
+    }
     return korb_raise(c, slots, KORB_E_ARGUMENT, line, "comparison of %s with %s failed: %s",
                       lnm, rnm, coercion ? "coercion was not possible" : "comparator returned nil");
 }
@@ -25478,7 +25486,7 @@ static RESULT korb_bi_erb_html_escape(CTX *c, korb_value *slots, korb_slice args
         const RESULT sr = korb_send(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0);
         if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
         if (UNLIKELY(!KORB_STRING_P(sr.value)))
-            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s to String (%s#to_s gives %s)",
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into String (%s#to_s gives %s)",
                               korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, sr.value));
         slots[0] = sr.value;
     }
@@ -29031,7 +29039,11 @@ korb_bi_raise(CTX *c, korb_value *slots, korb_slice args)
         slots[0] = r.value;
         const struct korb_method *const bm = korb_class_find_method(korb_dispatch_class(c, slots[0]), korb_intern_lit(c->vm, "backtrace", 9), NULL);
         if (bm != NULL && !(bm->kind == KORB_METHOD_CFUNC && bm->rfn == korb_m_exc_backtrace))
-            (void)korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0);   /* what it raises is dropped (setup_exception's tag) */
+        {
+            const RESULT br = korb_send(c, slots + 1, korb_intern_lit(c->vm, "backtrace", 9), 0, 0);   /* what it raises is dropped (setup_exception's tag) */
+            /* an answer (or a raise) other than nil: CRuby sets no positions of its own, so #backtrace_locations stays nil */
+            if (KORB_EXC_P(slots[0]) && (br.state != KORB_NORMAL || br.value != KORB_NIL)) VAL2EXC(slots[0])->bt_user = 2;
+        }
         r.value = slots[0];
     }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_RAISE) && r.state == KORB_NORMAL && !defer) {

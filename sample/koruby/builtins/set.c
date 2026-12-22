@@ -4514,6 +4514,11 @@ static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self,
         return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
     }
     slots[0] = bt;                                        /* the exception may have moved above */
+    if (UNLIKELY(KORB_ARRAY_P(VAL2EXC(KORB_REF_GET(self))->backtrace) && VAL2EXC(KORB_REF_GET(self))->bt_user == 0)) {
+        /* a raised exception keeps its positions for #backtrace_locations (CRuby): the captured list moves to a hidden ivar */
+        slots[1] = VAL2EXC(KORB_REF_GET(self))->backtrace;
+        CHECK(korb_exc_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__bt_orig", 10)), slots[1]));
+    }
     KorbException *const e = VAL2EXC(KORB_REF_GET(self));
     ARO_STORE(c, e, &e->backtrace, slots[0]);
     e->bt_user = 1;
