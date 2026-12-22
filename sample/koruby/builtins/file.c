@@ -3447,6 +3447,15 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_value *slots, korb_slice a,
      * Dir.glob's flags argument, not a pattern. */
     for (uint32_t ai = 0; ai < (aref ? na : 1u); ai++) {   /* Dir.glob: the 2nd positional is the flags, already taken */
     slots[1] = KORB_SLICE_GET(a, ai);
+    if (!aref && KORB_OBJECT_P(slots[1])) {             /* dir_s_glob: rb_check_array_type before the path */
+        slots[2] = slots[1];
+        const RESULT ar = korb_check_funcall(c, slots + 3, &slots[2], korb_intern_lit(c->vm, "to_ary", 6));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        if (ar.value == KORB_TRUE && slots[2] != KORB_NIL) {
+            if (UNLIKELY(!KORB_ARRAY_P(slots[2]))) return korb_raise_conv_mismatch(c, slots + 3, slots[1], slots[2], "Array", "to_ary");
+            slots[1] = slots[2];
+        }
+    }
     for (uint32_t i = 0; i < (KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u); i++) {   /* re-read: a #to_path may shrink it */
         korb_value pv = KORB_ARRAY_P(slots[1]) ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : slots[1];
         if (!KORB_STRING_P(pv)) {

@@ -672,19 +672,7 @@ static inline bool korb_eq_opaque(korb_value v) {
  * korb_responds_to_coerce_p passes the include_all flag too, which an
  * `expects(:respond_to?).with(:to_ary)` stub (mspec's mocks) does not match. */
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid) {
-    const bool has = korb_responds_to(c, *selfp, mid);
-    if (has && LIKELY(!KORB_OBJECT_P(*selfp))) return true;
-    const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls)) return has;
-    if (has && !korb_respond_to_overridden_p(c->vm, dcls)) return true;   /* rb_respond_to asks an overridden #respond_to? even when the method exists */
-    korb_value rtm_def = KORB_NIL;   /* a #respond_to_missing? override answers too (rb_respond_to; a proxy's to_ary: bindata) */
-    const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
-                         rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
-    if (!korb_respond_to_overridden_p(c->vm, dcls) && !has_rtm) return false;   /* the default #respond_to? already said no */
-    slots[0] = *selfp; slots[1] = ID2SYM(mid);
-    const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
-    *selfp = slots[0];                                    /* writeback: the dispatch may have moved it */
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+    return korb_respond_to_p(c, slots, selfp, mid);   /* rb_respond_to: a private method does not count */
 }
 /* Array#== — same length, elements compared with #== (object/array/hash elements
  * dispatch, so user == and nested value-equality are honoured; korb_value_eq alone
