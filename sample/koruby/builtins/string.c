@@ -5425,15 +5425,20 @@ static uint32_t korb_str_line_span(const KorbString *s, uint32_t pos, const char
     return ll;
 }
 /* no explicit separator and $/ == nil → the whole string is one line. */
-static bool korb_line_sep_is_nil(CTX *c, korb_slice a) {
-    if (KORB_SLICE_LEN(a) >= 1 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)))
+/* the trailing Hash is chomp: only when passed as keywords; a braced or splatted Hash is positional */
+static inline uint32_t korb_line_kw_p(const korb_slice a) {
+    const uint32_t n = KORB_SLICE_LEN(a);
+    return n >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1));
+}
+static bool __attribute__((noinline)) korb_line_sep_is_nil(CTX *c, korb_slice a) {   /* out of line as before w82a: keeps each_line / lines small */
+    if (KORB_SLICE_LEN(a) > korb_line_kw_p(a))
         return KORB_SLICE_GET(a, 0) == KORB_NIL;
     return korb_const_get(c->vm, korb_intern_lit(c->vm, "$/", 2)) == KORB_NIL;
 }
 /* lines/each_line `chomp:` keyword (trailing Hash). */
 static bool korb_line_chomp(CTX *c, korb_slice a) {
     const uint32_t n = KORB_SLICE_LEN(a);
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+    if (korb_line_kw_p(a)) {
         const int32_t idx = korb_hash_find(VAL2HASH(KORB_SLICE_GET(a, n - 1)), ID2SYM(korb_intern_lit(c->vm, "chomp", 5)));
         if (idx >= 0) return KORB_TRUTHY(korb_hash_pairs(VAL2HASH(KORB_SLICE_GET(a, n - 1)))[2 * idx + 1]);
     }
@@ -5451,7 +5456,7 @@ static RESULT korb_line_sep_enc_check(CTX *c, korb_value *slots, korb_ref self, 
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_line_kw_check(CTX *c, korb_value *slots, korb_slice a) {
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {   /* the keywords: only chomp: */
+    if (korb_line_kw_p(a)) {   /* the keywords: only chomp: */
         const KorbHash *const hh = VAL2HASH(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));
         const uint32_t cid = korb_intern_lit(c->vm, "chomp", 5);
         for (uint32_t i = 0; i < hh->len; i++) {
@@ -5464,8 +5469,9 @@ static RESULT korb_line_kw_check(CTX *c, korb_value *slots, korb_slice a) {
 static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
     if (KORB_SLICE_LEN(a) < 1) return RESULT_OK(KORB_NIL);
     CHECK(korb_line_kw_check(c, slots, a));
+    if (KORB_SLICE_LEN(a) == korb_line_kw_p(a)) return RESULT_OK(KORB_NIL);
     korb_value s0 = KORB_SLICE_GET(a, 0);
-    if (s0 == KORB_NIL || KORB_STRING_P(s0) || KORB_HASH_P(s0)) return RESULT_OK(KORB_NIL);
+    if (s0 == KORB_NIL || KORB_STRING_P(s0)) return RESULT_OK(KORB_NIL);
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
     if (KORB_OBJECT_P(s0) && korb_responds_to_coerce_p(c, slots, &s0, to_str)) {
         slots[0] = s0;                                   /* root receiver across the dispatch */
@@ -5485,18 +5491,37 @@ static RESULT korb_line_coerce_sep(CTX *c, korb_value *slots, korb_slice a) {
 /* The separator as a private String in slots[0] (the caller's may be mutated by the block), converted to an
  * ASCII-incompatible receiver's encoding when it came from $/ or the default; slots[1] keeps the source String
  * (KORB_NIL for the default) for the "string modified" check. */
+/* $/ == rb_default_rs: CRuby's setter swaps in the default for any $/ equal to "\n" (rb_str_equal) */
+static bool korb_line_default_rs_p(const struct korb_vm *vm, const korb_value rs) {
+    const KorbString *const s = VAL2STR(rs);
+    return s->len == 1 && korb_str_ptr(s)[0] == '\n' && korb_enc_ascii_compat(vm, KORB_STR_ENC(rs));
+}
+static RESULT korb_line_sep_str_slow(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
+static bool korb_line_sep_nl_p(const KorbString *const sep);
 static RESULT korb_line_sep_str(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     slots[1] = KORB_NIL;
     if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) slots[1] = KORB_SLICE_GET(a, 0);
-    else if (KORB_SLICE_LEN(a) == 0 || KORB_HASH_P(KORB_SLICE_GET(a, 0))) {   /* no explicit sep → $/ */
+    else if (KORB_SLICE_LEN(a) == korb_line_kw_p(a)) {   /* no explicit sep → $/ */
         const korb_value rs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$/", 2));
         if (KORB_STRING_P(rs)) slots[1] = rs;
     }
     if (slots[1] != KORB_NIL) slots[0] = UNWRAP(korb_str_slice_new(c, slots + 2, KORB_REF_AT(&slots[1]), 0, VAL2STR(slots[1])->len));
     else slots[0] = UNWRAP(korb_str_new(c, slots + 2, "\n", 1));
+    if (LIKELY(korb_enc_ascii_compat(c->vm, KORB_STR_ENC(KORB_REF_GET(self))))
+        && LIKELY(slots[1] == KORB_NIL || korb_line_sep_nl_p(VAL2STR(slots[1])))) return RESULT_OK(KORB_NIL);
+    return korb_line_sep_str_slow(c, slots, self, a);
+}
+/* korb_line_sep_str past its common exits: a user's $/ is checked, the default converted for UTF-16 / 32 */
+static RESULT __attribute__((noinline, cold)) korb_line_sep_str_slow(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
-    if (LIKELY(korb_enc_ascii_compat(c->vm, enc))) return RESULT_OK(KORB_NIL);
-    if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) return RESULT_OK(KORB_NIL);
+    if (KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) return RESULT_OK(KORB_NIL);   /* checked by korb_line_sep_enc_check */
+    if (slots[1] != KORB_NIL && !korb_line_default_rs_p(c->vm, slots[1])) {   /* a user's $/ is checked, not converted (rs != rb_default_rs) */
+        uint32_t ce;
+        if (VAL2STR(KORB_REF_GET(self))->len > 0 && !korb_str_enc_combine(c->vm, KORB_REF_GET(self), slots[1], &ce))
+            return korb_raise_enc_compat(c, slots + 2, enc, KORB_STR_ENC(slots[1]));
+        return RESULT_OK(KORB_NIL);
+    }
+    if (korb_enc_ascii_compat(c->vm, enc)) return RESULT_OK(KORB_NIL);
     const char *const en = korb_enc_name_of(c->vm, enc);
     slots[2] = slots[0];                                                          /* receiver */
     slots[3] = UNWRAP(korb_str_new(c, slots + 3, en, (uint32_t)strlen(en)));     /* argument */
@@ -5506,9 +5531,9 @@ static RESULT korb_line_sep_str(CTX *c, korb_value *slots, korb_ref self, korb_s
     return RESULT_OK(KORB_NIL);
 }
 /* String#lines / #each_line take no limit, unlike IO#each_line */
-static RESULT korb_str_lines_argc(CTX *c, korb_value *slots, korb_slice a) {
+static RESULT __attribute__((noinline)) korb_str_lines_argc(CTX *c, korb_value *slots, korb_slice a) {
     const uint32_t n = KORB_SLICE_LEN(a);
-    const uint32_t pos = n - (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)));
+    const uint32_t pos = n - korb_line_kw_p(a);
     if (UNLIKELY(pos > 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", pos);
     return RESULT_OK(KORB_NIL);
 }
@@ -5543,6 +5568,84 @@ static bool korb_line_midchar_skip(const struct korb_vm *vm, korb_value sv, uint
     return true;
 }
 static bool korb_line_sep_nl_p(const KorbString *const sep) { return sep->len == 1 && korb_str_ptr(sep)[0] == '\n'; }
+static uint32_t korb_para_unit(const unsigned char *const d, const uint32_t k, const uint32_t w, const bool be) {
+    uint32_t u = 0;
+    for (uint32_t i = 0; i < w; i++) u |= (uint32_t)d[k + i] << (8 * (be ? w - 1 - i : i));
+    return u;
+}
+/* end of a "\n" / "\r\n" at k counted in w-byte units, 0 if none */
+static uint32_t korb_para_term(const unsigned char *const d, const uint32_t len, const uint32_t k, const uint32_t w, const bool be) {
+    if (k + w > len) return 0;
+    const uint32_t u = korb_para_unit(d, k, w, be);
+    if (u == '\n') return k + w;
+    if (u == '\r' && k + 2 * w <= len && korb_para_unit(d, k + w, w, be) == '\n') return k + 2 * w;
+    return 0;
+}
+/* Paragraph mode, and chomp with a "\n" of the receiver's encoding (rsnewline: "\r\n" chomped as a unit), for UTF-16 /
+ * UTF-32: CRuby compares characters, not bytes.  Cold: chosen once at the entry.  block == NULL → push to dst. */
+static RESULT __attribute__((noinline, cold))
+korb_str_para_wide(CTX *c, korb_value *slots, const korb_ref src, const bool chomp, const bool nl, NODE *const block,
+                   korb_value *const def_env, korb_value *const cself, const korb_ref dst) {
+    bool be = true;
+    const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(src));
+    const uint32_t w = korb_enc_fixed_unit(c->vm, enc, &be);
+    for (uint32_t pos = 0; ; ) {
+        const KorbString *const s = VAL2STR(KORB_REF_GET(src));   /* re-read: the yield may move it */
+        if (pos >= s->len) break;
+        const unsigned char *const d = (const unsigned char *)korb_str_ptr(s);
+        uint32_t end = 0;
+        for (uint32_t i = pos; nl && i < s->len; ) {   /* one line, to its "\n" */
+            if (i + w <= s->len && korb_para_unit(d, i, w, be) == '\n') { end = i + w; break; }
+            const uint32_t cl = korb_str_char_bytes(c->vm, enc, d, i, s->len); i += cl ? cl : 1;
+        }
+        for (uint32_t i = pos; !nl && i < s->len; ) {
+            const uint32_t t1 = korb_para_term(d, s->len, i, w, be);
+            if (t1 == 0) { const uint32_t cl = korb_str_char_bytes(c->vm, enc, d, i, s->len); i += cl ? cl : 1; continue; }
+            const uint32_t t2 = korb_para_term(d, s->len, t1, w, be);
+            if (t2 != 0) { end = t2; break; }
+            i = t1;
+        }
+        uint32_t adv, yl;
+        if (end == 0) adv = yl = s->len - pos;   /* last line / paragraph: the rest, not chomped */
+        else if (nl) {
+            adv = yl = end - pos;
+            if (chomp) { yl -= w; if (yl >= w && korb_para_unit(d, pos + yl - w, w, be) == '\r') yl -= w; }
+        }
+        else {
+            uint32_t rune = end;
+            for (uint32_t t; (t = korb_para_term(d, s->len, rune, w, be)) != 0; ) rune = t;
+            adv = rune - pos;
+            yl = end - pos;
+            while (chomp && yl >= w && (korb_para_unit(d, pos + yl - w, w, be) == '\n' || korb_para_unit(d, pos + yl - w, w, be) == '\r')) yl -= w;
+        }
+        slots[0] = UNWRAP(korb_str_slice_new(c, slots, src, pos, yl));
+        if (block != NULL) {
+            CHECK(korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself));
+        }
+        else CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+        pos += adv;
+    }
+    return RESULT_OK(KORB_NIL);
+}
+/* the entry's one cheap test for korb_para_wide_mode */
+static inline bool korb_para_wide_maybe(const korb_value sep, const bool chomp) {
+    const uint32_t n = VAL2STR(sep)->len;
+    return UNLIKELY(n == 0) || UNLIKELY(chomp && n >= 2);
+}
+/* 0 the byte loop, 1 paragraph, 2 chomp on a "\n" not converted from the default $/ — on a UTF-16 / UTF-32 receiver */
+static int __attribute__((noinline, cold)) korb_para_wide_mode(CTX *c, const korb_slice a, const korb_value str, const korb_value sep) {
+    const struct korb_vm *const vm = c->vm;
+    const KorbString *const sp = VAL2STR(sep);
+    if (sp->len != 0 && !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0)))) {
+        const korb_value rs = korb_const_get(c->vm, korb_intern_lit(c->vm, "$/", 2));
+        if (!KORB_STRING_P(rs) || korb_line_default_rs_p(vm, rs)) return 0;   /* converted from the default */
+    }
+    bool be = true;
+    const uint32_t w = korb_enc_ascii_compat(vm, KORB_STR_ENC(str)) ? 0 : korb_enc_fixed_unit(vm, KORB_STR_ENC(str), &be);
+    if (w == 0) return 0;
+    if (sp->len == 0) return 1;
+    return sp->len == w && korb_para_unit((const unsigned char *)korb_str_ptr(sp), 0, w, be) == '\n' ? 2 : 0;
+}
 static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self) {
     if (block == NULL) return korb_str_each_enum(c, slots, self, korb_m_str_lines, "each_line", a);
     CHECK(korb_str_lines_argc(c, slots, a));
@@ -5556,12 +5659,20 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
         return RESULT_OK(KORB_REF_GET(self));
     }
     CHECK(korb_line_sep_str(c, slots, self, a));     /* slots[0] the separator, slots[1] its source */
-    const uint32_t srclen = slots[1] != KORB_NIL ? VAL2STR(slots[1])->len : 0;
     const bool chomp = korb_line_chomp(c, a);
-    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) || korb_line_sep_nl_p(VAL2STR(slots[0]));   /* default $/ or "\n" → \r\n chomped as a unit */
+    if (UNLIKELY(VAL2STR(slots[0])->len == 0)) slots[1] = KORB_NIL;   /* paragraph mode checks only self (CRuby) */
+    const uint32_t srclen = slots[1] != KORB_NIL ? VAL2STR(slots[1])->len : 0;
+    const bool universal = korb_line_sep_nl_p(VAL2STR(slots[0]));   /* rsnewline: "\n" as 1 byte (a converted UTF-16 default is not) → \r\n chomped as a unit */
     /* iterate over a snapshot (CRuby: rb_str_new_frozen): the block may mutate self */
     slots[2] = UNWRAP(korb_str_slice_new(c, slots + 2, self, 0, SELF_STR->len));
     const korb_ref snap = KORB_REF_AT(&slots[2]);
+    if (korb_para_wide_maybe(slots[0], chomp)) {
+        const int wm = korb_para_wide_mode(c, a, KORB_REF_GET(snap), slots[0]);
+        if (wm != 0) {
+            CHECK(korb_str_para_wide(c, slots + 3, snap, chomp, wm == 2, block, def_env, captured_self, snap));
+            return RESULT_OK(KORB_REF_GET(self));
+        }
+    }
     uint32_t pos = 0;
     for (;;) {
         const KorbString *s = VAL2STR(KORB_REF_GET(snap)), *const sep = VAL2STR(slots[0]);
@@ -5592,8 +5703,15 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     const korb_ref sepr = KORB_REF_AT(&slots[0]);
     slots++;
     const bool chomp = korb_line_chomp(c, a);
-    const bool universal = !(KORB_SLICE_LEN(a) >= 1 && KORB_STRING_P(KORB_SLICE_GET(a, 0))) || korb_line_sep_nl_p(VAL2STR(KORB_REF_GET(sepr)));   /* default $/ or "\n" → \r\n chomped as a unit */
+    const bool universal = korb_line_sep_nl_p(VAL2STR(KORB_REF_GET(sepr)));   /* see each_line */
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+    if (korb_para_wide_maybe(KORB_REF_GET(sepr), chomp)) {
+        const int wm = korb_para_wide_mode(c, a, KORB_REF_GET(self), KORB_REF_GET(sepr));
+        if (wm != 0) {
+            CHECK(korb_str_para_wide(c, slots, self, chomp, wm == 2, NULL, NULL, NULL, dst));
+            return RESULT_OK(KORB_REF_GET(dst));
+        }
+    }
     uint32_t pos = 0;
     for (;;) {
         const KorbString *s = SELF_STR, *const sep = VAL2STR(KORB_REF_GET(sepr));
