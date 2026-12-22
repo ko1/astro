@@ -31,8 +31,8 @@ module Enumerable
     return __to_enum_sized(__callee__) unless blk
     r = []
     case blk.arity
-    when 1 then (blk.lambda? ? each { |*a| r << blk.call(*a) } : each { |a| r << blk.call(a) })   # a lambda gets every yielded value (ArgumentError past its arity)
-    when 2 then (blk.lambda? ? each { |*a| r << blk.call(*a) } : each { |a, b| r << blk.call(a, b) })
+    when 1 then each { |a| r << blk.call(a) }
+    when 2 then each { |a, b| r << blk.call(a, b) }
     when 0 then each { r << blk.call }
     else        each { |*a| r << blk.call(*a) }
     end
