@@ -202,7 +202,11 @@ class Exception
   def backtrace_locations
     return @__bt_locs if @__bt_locs
     raw = __backtrace_locations_raw
-    return nil if raw == false   # set_backtrace was given Strings: CRuby keeps no positions
+    if raw == false   # set_backtrace was given Strings: CRuby keeps no positions, except those of an earlier raise
+      orig = instance_variable_get(:@__bt_orig)
+      return nil unless orig
+      raw = orig.map { |s| s.is_a?(String) ? Thread::Backtrace::Location.__new(s) : s }
+    end
     unless raw
       b = Exception.instance_method(:backtrace).bind_call(self)   # CRuby keeps its own positions, not what an overriding #backtrace answers
       return nil if b.nil?

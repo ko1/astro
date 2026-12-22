@@ -782,7 +782,8 @@ typedef struct KorbException {
     korb_value ARO_GC_EDGE ivars; /* instance variables side-hash {sym→val} | nil (custom Exception subclass data) */
     korb_value ARO_GC_EDGE backtrace; /* Array<String> captured when first rescued/set, or nil (never raised) */
     uint8_t bt_user;         /* 1 = #backtrace came from set_backtrace, so there are no real
-                              * positions behind it and #backtrace_locations stays nil (CRuby) */
+                              * positions behind it and #backtrace_locations stays nil (CRuby)
+                              * 2 = an overriding #backtrace answered (non-nil or raised) at the raise: no positions either */
     uint8_t raise_traced;    /* 1 = its :raise event fired (a C method passing it on does not fire it again) */
 } KorbException;
 

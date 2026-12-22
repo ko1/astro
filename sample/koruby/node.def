@@ -318,16 +318,11 @@ korb_errinfo_bt_read(CTX *c, korb_value *slots)
         CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
         return RESULT_OK(slots[2]);
     }
-    if (KORB_ARRAY_P(bt)) {   /* all Strings or all Locations, else TypeError */
-        slots[1] = bt;   /* respond_to? below may run Ruby: re-read from the slot */
-        uint32_t nstr = 0, nloc = 0;
-        for (uint32_t i = 0; i < VAL2ARY(slots[1])->len; i++) {
-            const korb_value el = korb_ary_ptr(VAL2ARY(slots[1]))[i];
-            if (KORB_STRING_P(el)) nstr++;
-            else if (KORB_OBJECT_P(el) && korb_responds_to(c, el, korb_intern_lit(c->vm, "lineno", 6))) nloc++;
-            else { nstr = nloc = 1; break; }
-        }
-        if (!(nstr && nloc)) return RESULT_OK(slots[1]);
+    if (KORB_ARRAY_P(bt)) {   /* only Strings pass (CRuby's rb_check_backtrace: a Location Array is a TypeError here) */
+        const KorbArray *const ary = VAL2ARY(bt);
+        uint32_t i = 0;
+        while (i < ary->len && KORB_STRING_P(korb_ary_ptr(ary)[i])) i++;
+        if (i == ary->len) return RESULT_OK(bt);
     }
     return korb_raise(c, slots, KORB_E_TYPE, 0, "backtrace must be an Array of String or an Array of Thread::Backtrace::Location");
 }
