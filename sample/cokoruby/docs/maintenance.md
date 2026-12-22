@@ -75,3 +75,7 @@ cokoruby のソースは、koruby を変換スクリプトに通した出力と�
   - macro の中（PAD_NIL・KORB_CFUNC_SIGS_ENSURE・random.c）: 使う所が core か natural かで形が変わる。
   - 構造体の初期化子の korb_ref（korb_msort_st の `aref` → `KORB_REF_AT(&aref)`）、出力を cursor の位置に書く呼び先（korb_class_display_name・korb_ext_str_conv の cursor を残す）。
   - 手と綴りだけ違う所（3-way で衝突になる。中身は同じ）: 手は `KORB_PUBLISH(c, (rcur + 1))` と括弧を付けた所と付けない所がある、`c->slots_top = w + 3; f(...)` の文の形、void の呼び出しを `{ KORB_PUBLISH(c, ns); f(...); }` にした所。規則は括弧なしのコンマ式に揃える。
+- 2026-12-22 team c6（koruby 43a8e81e8 → 33e67e147 の同期、sync_c3.sh をそのまま `WT=… OLD_BASE=03bc35dce OLD_HEAD=7df8a9c62 OUT=m3/out_1222c6 TAG=1222c6` で）: 先に master を branch に merge して sample/koruby（prelude・lib の symlink 先）を新しくしてから流す。手の差分 439 hunks、3-way の衝突 8 ファイル 15 か所、resolve_shape.rb が 8 を解き、残り 7 は cext.c 2（手の korb_send_sp）・env.c と korb_nomethod_recv_desc（変換側、使われない手の scratch 行を消す）・set.c 1（両側同じ）・file.c（koruby が足した初期化子の値に手の `slots[0]` を当てる）・time.c（変換が前方宣言の行末の注釈を LEGACY の注釈の後ろへ送った、手で戻した）。hand_fix_1222.rb の korb_kwargs_unmark_pos は変換が出すようになったので 0 件で正常。
+  - c6 で規則にした形（m3/conv_fix_1222c6.patch）: legacy 本体で、値になった korb_ref の引数を写す局所 `korb_ref x = p;` も `korb_value` にして `KORB_REF_GET(x)` を外す（korb_m_class_cvar_get の msg_self は error: invalid initializer、Time#localtime の手の `KORB_REF_AT(&self)` も同じ形）。
+  - 手で残す形に足す: 構造体のメンバを cokoruby で korb_value にした所の初期化子（korb_glob の arr、`KORB_REF_AT(&slots[0])` → `slots[0]`）。koruby が同じ初期化子に値を足すと 3-way で衝突になる。
+  - 戻りの検査は m3/find_stale_1222c6.rb（基準を 03bc35dce と新しい基準にした写し）: 候補は set.c の 137 行だけで、korb_name_error_where を手で natural にした分（koruby 側は不変）。
