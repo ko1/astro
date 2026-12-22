@@ -346,6 +346,11 @@ static bool korb_str_mb_broken_p(const struct korb_vm *const vm, const korb_valu
     const korb_mb_t trans = korb_enc_mb_of(vm, KORB_STR_ENC(sv));
     return trans != 0 && korb_str_trans_broken(vm, sv, trans);
 }
+/* An ASCII-incompatible (UTF-16 / 32) string with broken units: split's mustnot_broken */
+static bool __attribute__((cold, noinline)) korb_str_wide_broken_p(const struct korb_vm *const vm, const korb_value sv) {
+    const uint32_t enc = KORB_STR_ENC(sv);
+    return !korb_enc_ascii_compat_idx(vm, enc) && !korb_str_enc_valid(vm, VAL2STR(sv), enc);
+}
 /* String#valid_encoding? — true for ASCII-8BIT/US-ASCII-tagged (every byte legal)
  * and for a well-formed sequence in the string's own encoding. */
 static RESULT korb_m_str_valid_encoding(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -611,7 +616,8 @@ RESULT korb_str_intern_sym(CTX *c, korb_value *slots, const korb_value sv, const
     const KorbString *const s = VAL2STR(sv);
     const uint32_t enc = KORB_STR_ENC(sv);
     /* CRuby checks coderange only for ASCII-compatible encodings (sym_check_asciionly), so broken UTF-16/32 interns */
-    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc) && korb_enc_ascii_compat_idx(c->vm, enc))) return korb_raise_sym_enc_at(c, slots, sv, line);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc) && korb_enc_ascii_compat_idx(c->vm, enc) && enc != KORB_ENC_USASCII))   /* US-ASCII: interned as is (CRuby) */
+        return korb_raise_sym_enc_at(c, slots, sv, line);
     return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
 }
 static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
@@ -888,6 +894,12 @@ static bool korb_str_case_invalid(CTX *c, korb_value v)
     if (KORB_ENC_SB(c->vm, enc)) return false;
     const KorbString *const s = VAL2STR(v);
     return !korb_str_enc_valid(c->vm, s, enc);         /* as #valid_encoding? (an unmapped EUC-JP code is still valid) */
+}
+/* count / delete: tr_setup_table's codepoint loop also refuses a US-ASCII string with a high byte (is_broken_string) */
+static bool __attribute__((cold, noinline)) korb_str_tr_invalid(CTX *c, korb_value v)
+{
+    if (KORB_STR_ENC(v) == KORB_ENC_USASCII) return !korb_str_bytes_ascii(v);
+    return korb_str_case_invalid(c, v);
 }
 /* The single-byte encodings CRuby case-maps beyond ASCII (Onigmo's ISO-8859 / Windows-125x case tables);
  * KOI8-R, the IBM / mac pages, Windows-1255 ... map ASCII only. */
@@ -2948,7 +2960,7 @@ static RESULT korb_str_delete_into(CTX *c, korb_value *slots, korb_ref self, kor
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
     if (in_place) KORB_STR_MODIFY(c, slots, self);
-    if (UNLIKELY(korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+    if (UNLIKELY(korb_str_tr_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     uint32_t n = s->len;
@@ -3723,7 +3735,7 @@ static RESULT korb_m_str_count(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     KORB_STR_WIDE_TR("count");
     CHECK(korb_str_sets_prepare(c, slots, self, a));   /* #to_str, encoding compatibility, ranges */
-    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_case_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
+    if (UNLIKELY(VAL2STR(KORB_REF_GET(self))->len != 0 && korb_str_tr_invalid(c, KORB_REF_GET(self))))   /* CRuby's codepoint loop */
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(KORB_REF_GET(self))));
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t cnt = 0;
@@ -4453,7 +4465,8 @@ static RESULT korb_m_str_split(CTX *c, korb_value *slots, korb_ref self, korb_sl
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sepv)));
         if (UNLIKELY(KORB_STR_ENC(sv) == KORB_ENC_UTF8 && !korb_str_utf8_valid(VAL2STR(sv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in UTF-8");
-        if (UNLIKELY(korb_str_mb_broken_p(c->vm, sv) || (KORB_STR_ENC(sv) == KORB_ENC_USASCII && !korb_str_bytes_ascii(sv))))
+        if (UNLIKELY(korb_str_mb_broken_p(c->vm, sv) || (KORB_STR_ENC(sv) == KORB_ENC_USASCII && !korb_str_bytes_ascii(sv)) ||
+                     (KORB_STR_ENC(sv) >= KORB_ENC_OTHER_MIN && korb_str_wide_broken_p(c->vm, sv))))
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, KORB_STR_ENC(sv)));
     }
     /* limit: 0/omitted = unlimited + drop trailing empties; <0 = unlimited keep;
@@ -4898,7 +4911,7 @@ static RESULT korb_m_str_each_codepoint(CTX *c, korb_value *slots, korb_ref self
     (void)a;
     if (block == NULL) {
         const korb_value v = KORB_REF_GET(self);
-        if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(v), KORB_STR_ENC(v)))) {   /* made fine, raises when run (CRuby) */
+        if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(v), KORB_STR_ENC(v)) && KORB_STR_ENC(v) != KORB_ENC_USASCII)) {   /* made fine, raises when run (CRuby) */
             slots[0] = v; slots[1] = ID2SYM(korb_intern_lit(c->vm, "each_codepoint", 14));
             return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
         }
@@ -4907,7 +4920,7 @@ static RESULT korb_m_str_each_codepoint(CTX *c, korb_value *slots, korb_ref self
     {   /* with a block CRuby validates the whole string before yielding */
         const korb_value v = KORB_REF_GET(self);
         const uint32_t enc = KORB_STR_ENC(v);
-        if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(v), enc)))
+        if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(v), enc) && enc != KORB_ENC_USASCII))   /* US-ASCII: the bytes */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
     }
     const uint32_t cenc = KORB_STR_ENC(KORB_REF_GET(self));
@@ -5317,7 +5330,7 @@ static RESULT korb_str_codepoints_impl(CTX *c, korb_value *slots, korb_ref self,
     if (check) {                                      /* CRuby scans before yielding anything */
         const korb_value v = KORB_REF_GET(self);
         const uint32_t enc = KORB_STR_ENC(v);
-        if (!korb_str_enc_valid(c->vm, VAL2STR(v), enc))
+        if (!korb_str_enc_valid(c->vm, VAL2STR(v), enc) && enc != KORB_ENC_USASCII)   /* US-ASCII: single_byte_optimizable, the bytes */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid byte sequence in %s", korb_enc_name_of(c->vm, enc));
     }
     const uint32_t cenc = KORB_STR_ENC(KORB_REF_GET(self));
