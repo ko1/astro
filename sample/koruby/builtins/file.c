@@ -3008,6 +3008,8 @@ struct korb_glob {
     bool has_base;                     /* an explicit base: is itself a double-star hit, spelled "/" */
     const korb_value *link;            /* the caller's link cell: where a sys_warning is positioned */
     char *tmp;                         /* PATH_MAX: a level's fs paths, dead by its recursion (a frame each would be 16 KB) */
+    uint8_t base_kind;                 /* 0: no base: or a directory, 1: base: is not a directory, 2: base: is missing */
+    uint8_t trail;                     /* the pattern's trailing '/' run, echoed after a dir hit ("sub//" → "sub//") */
 };
 
 /* the filesystem path for a result path (which is relative to base) */
@@ -3033,7 +3035,7 @@ static RESULT korb_glob_stat_warn(struct korb_glob *g, korb_value *slots, const 
 }
 static RESULT korb_glob_emit(struct korb_glob *g, korb_value *slots, const char *rel, bool dir_only) {
     char buf[PATH_MAX];
-    if (dir_only) snprintf(buf, sizeof buf, "%s/", rel);      /* empty rel becomes "./", for a dot double-star */
+    if (dir_only) snprintf(buf, sizeof buf, "%s%.*s", rel, (int)g->trail, "////////////////////////////////");   /* empty rel becomes "./", for a dot double-star */
     else if (rel[0] == '\0') return RESULT_OK(KORB_NIL);
     else snprintf(buf, sizeof buf, "%s", rel);
     if (dir_only && rel[0] == '\0') snprintf(buf, sizeof buf, g->has_base ? "/" : "./");
@@ -3217,6 +3219,9 @@ korb_glob_walk(struct korb_glob *g, korb_value *slots, char *rel, size_t rlen,
                  * a `**` only when FNM_DOTMATCH asked for dot entries at all */
                 if (!at_base) continue;
                 if (via_star2 && !g->dotmatch) continue;
+                bool prior_magic = false;                  /* nor below a level a magic segment listed (CRuby) */
+                for (int j = 0; j < si && !prior_magic; j++) prior_magic = !korb_glob_rec_p(segs[j]) && strpbrk(segs[j], "*?[") != NULL;
+                if (prior_magic) continue;
             }
             if (seg_unclosed || fnmatch(seg, nm, g->fnm) != 0) continue;
             const size_t nl = strlen(nm);
@@ -3291,8 +3296,15 @@ static RESULT korb_glob_one(struct korb_glob *g, korb_value *slots, const char *
     }
     if (nseg == 0) {   /* "/" and "//" name the root itself (CRuby) */
         if (absolute && *p == '\0') CHECK(korb_glob_emit(g, slots, segbuf, false));
+        else if (!absolute && plen == 0 && g->has_base && g->base_kind != 2) {   /* "" under an existing base: is "" itself */
+            slots[0] = UNWRAP(korb_str_new(g->c, slots, "", 0));
+            CHECK(korb_ary_push_val(g->c, slots + 1, g->arr, slots[0]));
+        }
         return RESULT_OK(KORB_NIL);
     }
+    if (!absolute && g->base_kind != 0) return RESULT_OK(KORB_NIL);   /* a base: that is not a directory matches nothing */
+    gl.trail = (uint8_t)(dir_only && !korb_glob_rec_p(segs[nseg - 1]) && slashed[nseg - 1] > 1
+                         ? (slashed[nseg - 1] > 32 ? 32 : slashed[nseg - 1]) : 1);
     char rel[PATH_MAX]; rel[0] = '\0';
     char tmp[PATH_MAX];
     gl.tmp = tmp;
@@ -3443,11 +3455,11 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_value *slots, korb_slice a,
     }
     if (UNLIKELY(!aref && (na < 1 || na > 2)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na);
-    /* a base: that is not a directory matches nothing */
-    if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return korb_ary_new(c, slots, 0); }
+    uint8_t base_kind = 0;                             /* a base: that is not a directory: korb_glob_one */
+    if (basebuf[0]) { struct stat bst; base_kind = stat(basebuf, &bst) != 0 ? 2 : !S_ISDIR(bst.st_mode) ? 1 : 0; }
 
     slots[0] = UNWRAP(korb_ary_new(c, slots, 8));
-    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
+    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL, base_kind, 1 };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     /* FNM_CASEFOLD does nothing in Dir.glob on Linux (CRuby: only on case-insensitive filesystems) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;           /* no FNM_DOTMATCH → '*' skips a leading '.' */

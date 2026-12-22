@@ -969,6 +969,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             }
             else if (KORB_STRING_P(arg)) {
                 const KorbString *cs = VAL2STR(arg);
+                if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, src_enc)) && cs->len > 0 && KORB_STR_ENC(arg) != src_enc &&
+                    korb_str_ascii_only_p(c->vm, arg)) {   /* a wide result takes only its own encoding, as for %s */
+                    enc_a = src_enc; enc_b = KORB_STR_ENC(arg);
+                    enc_err = true; err = true; break;
+                }
                 if (!korb_str_ascii_only_p(c->vm, arg)) {     /* the character's encoding decides, as for %s */
                     uint32_t ne;
                     if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty || ftell(ms) == 0, src_asc, arg, &ne))) {
