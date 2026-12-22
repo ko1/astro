@@ -1527,20 +1527,21 @@ node_nil_guard(CTX *c, NODE *n, korb_value *slots, korb_value cond@eval, NODE *b
     return EVAL_ARG(c, body);
 }
 
-// && / || — rhs is lazy (evaluated only when needed).
-NODE_DEF @nogc
-node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count_profile)
+// && / || — rhs is lazy (evaluated only when needed).  PGARM: lhs is counted too (the node's own count), so P has both
+// paths of the node: the `arm` hint is the hot one of {rhs run, rhs skipped} (korb_prof_arm).
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
+node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval@count_profile, NODE *rhs@count_profile)
 {
     (void)n;
-    if (!KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
+    if (!KORB_ARM(arm, KORB_TRUTHY(lhs))) return RESULT_OK(lhs);
     return EVAL_ARG(c, rhs);
 }
 
-NODE_DEF @nogc
-node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count_profile)
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
+node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval@count_profile, NODE *rhs@count_profile)
 {
     (void)n;
-    if (KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
+    if (!KORB_ARM(arm, !KORB_TRUTHY(lhs))) return RESULT_OK(lhs);
     return EVAL_ARG(c, rhs);
 }
 
@@ -1548,11 +1549,11 @@ node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count
 
 // Branches are lazy NODE *; the parser supplies node_lit(nil) for a missing
 // else (NODE * operands must never be NULL — dispatcher pre-fetch).
-NODE_DEF @nogc
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
 node_if(CTX *c, NODE *n, korb_value *slots, korb_value cond@eval, NODE *then_b@count_profile, NODE *else_b@count_profile)
 {
     (void)n;
-    if (KORB_TRUTHY(cond)) return EVAL_ARG(c, then_b);
+    if (KORB_ARM(arm, KORB_TRUTHY(cond))) return EVAL_ARG(c, then_b);
     return EVAL_ARG(c, else_b);
 }
 
@@ -5465,19 +5466,27 @@ node_ivar_set(CTX *c, NODE *n, korb_value *slots, int32_t self_off, korb_id name
         KorbObject *const o = VAL2OBJ(slots[self_off]);
         if (KORB_OBJ_TYPE(slots[self_off]) != KORB_OBJ_OBJECT) __builtin_unreachable();   /* as node_ivar_arith */
         const uint32_t sh = o->shape_id;
-        /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
-         * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
-         * the frozen test gcc split the | back into a jump over the hit test, §20.31) */
-        /* no object has shape 0 (an empty from_shape never matches), and a values array exists whenever ivar_capa > 0 */
-        const bool tr = KORB_IVC_NO_TR(ic) ? false : (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
-        if (LIKELY((sh == ic->shape_id) | tr)) {
-            if (!KORB_IVC_NO_TR(ic)) o->shape_id = ic->shape_id;
-            /* an immediate needs no barrier: a literal's test folds away in the SD (EXPERIMENT IVIMM) */
-            if (AROH_IS_GC_OBJECT(val)) KORB_FIELD_STORE(c, o, &korb_obj_iv(o)[ic->slot], val);
-            else korb_obj_iv(o)[ic->slot] = val;
+        if (KORB_IVC_TR_BAKED(ic)) {
+            /* an SD's site that transitioned (an `initialize`'s): the transition is tested first, a hit second; one store for both */
+            if (LIKELY(((sh ^ ic->from_shape) | (uint32_t)((uint32_t)ic->slot >= o->ivar_capa)) == 0)) o->shape_id = ic->shape_id;   /* one test */
+            else if (UNLIKELY(sh != ic->shape_id)) goto ivar_set_miss;
+            KORB_FIELD_STORE_ANY(c, o, &korb_obj_iv(o)[ic->slot], val);
             return RESULT_OK(val);
+        } else {
+            /* a hit (existing ivar at its known slot) or the cached transition (an `initialize` adding it, when the values
+             * array has room) is the same store: one test with & so a site of either kind falls through (§20.30; with && before
+             * the frozen test gcc split the | back into a jump over the hit test, §20.31) */
+            /* no object has shape 0 (an empty from_shape never matches), and a values array exists whenever ivar_capa > 0 */
+            const bool tr = KORB_IVC_NO_TR(ic) ? false : (sh == ic->from_shape) & ((uint32_t)ic->slot < o->ivar_capa);
+            if (LIKELY((sh == ic->shape_id) | tr)) {
+                if (!KORB_IVC_NO_TR(ic)) o->shape_id = ic->shape_id;
+                /* an immediate needs no barrier; the holder is tested first, the value only for an old clean holder (a literal's test folds away in the SD) */
+                KORB_FIELD_STORE_ANY(c, o, &korb_obj_iv(o)[ic->slot], val);
+                return RESULT_OK(val);
+            }
         }
     }
+ivar_set_miss:
     if (KORB_SCK_BAKED(ic, KORB_SCK_LEAD)) return korb_selfck_leave(c, slots, self_off, KORB_SCK_HOME(ic));   /* §13.7, as node_ivar_get */
     /* refill, class / other selves: shared (sdi22); an SD's copy is read only */
     if (KORB_IVC_BAKED(ic)) return korb_ivar_set_ro(c, slots, &slots[self_off], name, val, line);

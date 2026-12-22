@@ -135,6 +135,8 @@ struct korb_ivcache {
 #define KORB_IVC_BAKED(ic) (__builtin_constant_p((ic)->flags) && ((ic)->flags & KORB_IVC_FROM_P))
 /* an SD's copy whose site saw no transition: the cached-transition test folds away */
 #define KORB_IVC_NO_TR(ic) (__builtin_constant_p((ic)->from_shape) && (ic)->from_shape == 0)
+/* an SD's copy whose site saw a transition (from_shape is a hole, not the constant 0): the transition is tested first */
+#define KORB_IVC_TR_BAKED(ic) (KORB_IVC_BAKED(ic) && !KORB_IVC_NO_TR(ic))
 /* node_cvar_get's: in one method (key = its frame identity, which fixes the lexical cref) the @@x it read —
  * the defining class and the pair's position in its cvars hash.  Valid while no class variable was
  * defined / removed (cvar_serial), no MRO changed and no GC moved the class (method_serial). */
@@ -309,6 +311,8 @@ const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, stru
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);
 void korb_prof_site(struct korb_prof_walk *w, struct Node *n);
+void korb_prof_arm(struct korb_prof_walk *w, struct Node *n, const uint32_t *ai, uint32_t nai, bool total_first);
+void korb_prof_arm_report(const struct korb_prof *p);
 void korb_prof_ic(struct korb_prof_walk *w, const struct Node *n, struct korb_inlcache *ic, uint32_t mid);
 node_hash_t korb_ic_hash(const struct Node *n, const struct korb_inlcache *ic);
 RESULT korb_cfn_unbound(CTX *c, korb_value *slots, korb_ref self, korb_slice args);   /* korb_runtime.c: a name that did not resolve */
@@ -2208,6 +2212,17 @@ extern const struct NodeKind kind_node_call;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
 enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3 };
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
+/* EXPERIMENT PGARM: an if / and / or's hot arm, from the counts of its @count_profile children in P (D; korb_prof_arm).
+ * 0 = unknown (the interp, an SD without P, a tie): the body keeps its order.  Only the layout changes, never the result. */
+typedef uint32_t korb_armhint_t;
+enum { KORB_ARM_NONE = 0, KORB_ARM_TRUE = 1, KORB_ARM_FALSE = 2 };
+static inline korb_armhint_t korb_armhint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
+/* the condition `x` of an if / and / or body: the plain value here; the generator (koruby_gen.rb build_eval_body) writes the
+ * body again as EVAL_<node>_A1 / _A2 with this redefined to __builtin_expect(x, 1 / 0), and an SD with the hint calls that one.
+ * (A ternary on __builtin_constant_p(arm) around the expect loses it: gcc drops a predict hint that is not directly the
+ * condition before the inliner has folded the ternary, so f(arm = 1) and f(arm = 2) came out the same.) */
+#define KORB_ARM(arm, x) (!!(x))
+static inline const char *korb_arm_sfx(const korb_armhint_t h) { return h == KORB_ARM_TRUE ? "_A1" : h == KORB_ARM_FALSE ? "_A2" : ""; }
 /* the SD of this site takes a constant copy of its cache (koruby_gen.rb COMPILED_TYPES): the plain node_send's C-method hint */
 static inline bool korb_ic_bake_p(const struct Node *const n, const struct korb_inlcache *const ic)
 {

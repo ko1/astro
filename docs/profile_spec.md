@@ -128,6 +128,13 @@ node_send(..., struct korb_inlcache *ic@ref, ...)
   - 呼び出しの種類（node_call / node_send の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
   - 初期値の `= 値` の書き方は入れていない（全部 0）。
 
+### 3.3 腕の向き（koruby の試作 PGARM、2026-12-22）
+
+`NODE_DEF @kind_profile(arm, korb_armhint_t)` の `arm` は、`@count_profile` の回数から決まる「どちらの腕が熱いか」の 2 bit（0 = 不明、1 = 条件が真の側、2 = 偽の側）。P のスロットは増やさない（`korb_prof_arm` が 2 つの回数のスロットを読んで、比が `KORB_ARM_K`（8）倍以上のときだけ決める）。node_if は (then, else)、node_and / node_or は lhs（そのノード自身の回数）と rhs の回数から (rhs が走る, 飛ばす) を求める（このため lhs にも `@count_profile` が付き、P の schema は 4）。
+- 本体は条件を `KORB_ARM(arm, x)` で包むだけ。生成器が本体を `EVAL_<node>_A1` / `_A2`（`KORB_ARM` が `__builtin_expect(x, 1 / 0)`）としても出し、向きのある SD はそれを呼ぶ。`__builtin_constant_p(arm)` の三項で包む形は gcc が expect を落とすため使えない。
+- 向きは H に混ぜる（0 は混ぜない）。解釈器と P の無い SD は 0 = 今の並びのまま。`KORUBY_PROFILE_ARM=0` で焼くときに付けない。
+- 取った数は `KORUBY_PROFILE_VERBOSE=1` の bake の stderr（`koruby: arm node_if: ...`）。
+
 ## 4. kind スロット
 
 見方（user 2026-12-08「言語が使えるキャッシュって感じだなあ」）: kind スロットは、ASTro が各ノードに用意する「言語が値の意味を決められる 1 語のキャッシュ」。interp では前回の種類から近道を選ぶキャッシュ（B が既定）、焼くときは定数、P では次の走行への引き継ぎ、と 3 通りに使う。1 つの値に落ち着く性質のもの（演算の型、呼び出しの種類）は kind スロットに、中身が入れ替わるもの（メソッドのキャッシュ本体）は言語の `@ref` のキャッシュに置く。

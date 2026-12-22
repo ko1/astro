@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #define KORB_PROF_FMT    2u   /* 2: the shapes' ivar names (shapes_off) */
-#define KORB_PROF_SCHEMA 3u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions) */
+#define KORB_PROF_SCHEMA 4u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions, 4: node_and / node_or count their lhs) */
 #define KORB_PROF_RULE   1u   /* decide / plan */
 
 static const char korb_prof_magic[8] = {'K', 'O', 'R', 'B', 'P', 'R', 'O', 'F'};
@@ -29,7 +29,7 @@ struct korb_prof_record {
 /* the settings a bake decided D with, at the header's strtab_off: an app's P is P + these, so a run decides the same D */
 struct korb_prof_frozen {
     char     magic[8];
-    uint32_t rule_version, flags;   /* flags: 1 = kind slots, 2 = send-site slots, 4 = ivar shapes */
+    uint32_t rule_version, flags;   /* flags: 1 = kind slots, 2 = send-site slots, 4 = ivar shapes, 8 = LEAD, 16 = arm hints */
     uint64_t min, k;
 };
 _Static_assert(sizeof(struct korb_prof_header) == 80, "P header layout");
@@ -49,6 +49,10 @@ struct korb_prof_set { const NODE **t; uint32_t mask; };
 struct korb_sck_ent { const void *k; NODE *root; uint32_t fs; };
 struct korb_sck_map { struct korb_sck_ent *t; uint32_t mask, n; };
 
+/* PGARM: the arms' counts of the sites D was put on, by node (if / and / or) and by the ratio of the hotter to the colder path
+ * (< 2, < 8, >= 8 = a hint); exec = t + f of P.  Bake-time numbers for KORUBY_PROFILE_VERBOSE only */
+#define KORB_ARM_K 8u
+struct korb_prof_armstat { uint64_t site[3][3], exec[3][3], ran[3], hot_true[3], hot_false[3], nosite[3]; };
 struct korb_prof {
     char *path;
     uint64_t app_key;
@@ -59,6 +63,7 @@ struct korb_prof {
     struct korb_prof_frozen rule;        /* fixed at open: the app's P's own, or a bake's environment */
     struct korb_prof_set bake_entries;   /* the entry set of a bake / consuming run (korb_prof_entries_sync) */
     uint32_t entries_gen;                /* code_repo_gen() when bake_entries was built */
+    struct korb_prof_armstat arm_st;     /* PGARM numbers of the bake's marks (korb_prof_arm_report) */
 };
 
 /* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
@@ -69,6 +74,8 @@ struct korb_prof_shname { uint64_t dig; uint32_t nn, blen; char *b; };
 struct korb_prof_shnames { struct korb_prof_shname *v; uint32_t n, capa; };
 
 struct korb_prof_walk {
+    struct korb_prof_armstat *arm_st;    /* MARK: where korb_prof_arm counts (NULL: not counted) */
+    bool arm_on;                         /* MARK: put arm hints on if / and / or (KORUBY_PROFILE_ARM=0 leaves them out) */
     const struct korb_vm *vm;
     struct korb_vm *bind_vm;             /* MARK: binding a shape's names may create the shape */
     struct korb_prof_shnames *shout;     /* RECORD: the names of the digests written */
@@ -87,6 +94,7 @@ struct korb_prof_walk {
     bool sck_on;    /* MARK: a copy keeps the parser's LEAD (KORUBY_PROFILE_SELFCK=0 drops it, §13.7) */
 };
 extern const struct NodeKind kind_node_ivar_arith;   /* node_alloc.c */
+extern const struct NodeKind kind_node_if, kind_node_and, kind_node_or;   /* node_alloc.c */
 
 static uint64_t
 korb_prof_fnv(const char *const restrict s, const size_t len)
@@ -236,6 +244,50 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
         w->nslots++;
         break;
       }
+    }
+}
+/* PGARM: the hot path of an if / and / or from the counts of its two @count_profile children (slots ai[0], ai[1] of P).
+ * t = the path that takes the `true` side of the node's condition, f = the other: if: then / else; and / or: rhs run
+ * (the counted lhs is the node's own count, so rhs skipped = lhs - rhs).  A path at least KORB_ARM_K times the other's is
+ * the hint (1 = true, 2 = false); a tie or an uncounted / never run site stays 0 (the body keeps its order). */
+void
+korb_prof_arm(struct korb_prof_walk *const w, NODE *const n, const uint32_t *const ai, const uint32_t nai, const bool total_first)
+{
+    (void)nai;
+    if (w->mode != KORB_PROF_MARK) return;
+    n->head.flags.pg_hint = 0;
+    if (ai[1] + 1 >= w->pnslots) return;   /* no record (or a short one): D is cleared */
+    const uint64_t a = w->pslot[ai[0]], b = w->pslot[ai[1]];
+    if (a == KORB_PROF_UNCOUNTED || b == KORB_PROF_UNCOUNTED) return;
+    const uint64_t t = total_first ? b : a;
+    const uint64_t f = total_first ? (a > b ? a - b : 0) : b;
+    struct korb_prof_armstat *const st = w->arm_st;
+    const unsigned ki = n->head.kind == &kind_node_if ? 0 : n->head.kind == &kind_node_and ? 1 : 2;
+    const uint64_t hi = t > f ? t : f, lo = t > f ? f : t;
+    if (st) {
+        if (hi == 0) st->nosite[ki]++;
+        else {
+            const unsigned cl = lo <= hi / KORB_ARM_K ? 2 : lo <= hi / 2 ? 1 : 0;   /* hi >= K * lo, without overflow */
+            st->ran[ki]++; st->site[ki][cl]++; st->exec[ki][cl] += hi + lo;
+            if (cl == 2) { if (t > f) st->hot_true[ki]++; else st->hot_false[ki]++; }
+        }
+    }
+    if (!w->arm_on || hi == 0 || lo > hi / KORB_ARM_K) return;
+    n->head.flags.pg_hint = t > f ? KORB_ARM_TRUE : KORB_ARM_FALSE;
+}
+void
+korb_prof_arm_report(const struct korb_prof *const p)
+{
+    static const char *const nm[3] = {"node_if", "node_and", "node_or"};
+    for (unsigned k = 0; k < 3; k++) {
+        const struct korb_prof_armstat *const s = &p->arm_st;
+        const uint64_t ex = s->exec[k][0] + s->exec[k][1] + s->exec[k][2], st = s->ran[k];
+        fprintf(stderr, "koruby: arm %s: sites that ran %llu (never ran / uncounted %llu); ratio < 2: %llu sites %llu exec, 2..8: %llu sites %llu exec, "
+                ">= 8: %llu sites %llu exec (%.1f%% of sites, %.1f%% of exec; true hot %llu, false hot %llu)\n",
+                nm[k], (unsigned long long)st, (unsigned long long)s->nosite[k],
+                (unsigned long long)s->site[k][0], (unsigned long long)s->exec[k][0], (unsigned long long)s->site[k][1], (unsigned long long)s->exec[k][1],
+                (unsigned long long)s->site[k][2], (unsigned long long)s->exec[k][2], st ? 100.0 * (double)s->site[k][2] / (double)st : 0.0,
+                ex ? 100.0 * (double)s->exec[k][2] / (double)ex : 0.0, (unsigned long long)s->hot_true[k], (unsigned long long)s->hot_false[k]);
     }
 }
 /* ---- a send site's C function (spec §14): 1 kind slot = digest | blk << 2 | 1, the digest naming "i<class path>" /
@@ -747,6 +799,7 @@ korb_prof_open(const char *const path, const uint64_t app_key, const int mode)
     if (p->rule.flags && korb_prof_env_u64("KORUBY_PROFILE_SITE", 1) != 0) p->rule.flags |= 2u;
     if (korb_prof_env_u64("KORUBY_PROFILE_SHAPE", 1) != 0) p->rule.flags |= 4u;
     if ((p->rule.flags & 4u) && korb_prof_env_u64("KORUBY_PROFILE_SELFCK", 1) != 0) p->rule.flags |= 8u;   /* §13.7 */
+    if (korb_prof_env_u64("KORUBY_PROFILE_ARM", 1) != 0) p->rule.flags |= 16u;   /* PGARM */
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         size_t len = 0;
@@ -935,6 +988,7 @@ korb_prof_apply(const struct korb_vm *const vm, struct korb_prof *const p, NODE 
     m.shape_on = r && (p->rule.flags & 4u);
     m.pmap = p->map;
     m.sck_on = (p->rule.flags & 8u) != 0;
+    m.arm_on = (p->rule.flags & 16u) != 0; m.arm_st = &p->arm_st;
     m.bind_vm = (struct korb_vm *)(uintptr_t)vm;   /* binding D's shapes may create them (libc, no GC) */
     korb_prof_visit(&m, b);
     if (ncount) *ncount += m.ncount;

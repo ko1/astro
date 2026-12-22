@@ -216,17 +216,24 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
     # the typed operands' names go into Hn (OPERAND_TYPES prof)
     def build_prof_func
+      # a korb_armhint_t operand (PGARM) is D from the counts of this node's @count_profile children: the slot index of
+      # each is kept (their subtrees' slots sit between), and an @eval child counted first is the node's own count
+      arm = @operands.find { it.type == 'korb_armhint_t' }
+      cnts = @operands.select { it.node? && it.count_profile? }
+      raise "#{@name}: korb_armhint_t needs two @count_profile children, the second lazy (an @eval first one = the node's own count)" if arm && (cnts.size != 2 || cnts[1].child?)
+      ci = -1
       lines = @operands.filter_map do |op|
         # @kind_profile (docs/profile_spec.md §3.2): a korb_tyhint_t operand is this node's kind slot
         next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
         next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
+        next "    korb_prof_arm(w, n, _ai, 2, #{cnts[0].child? ? 'true' : 'false'});" if arm && op.type == 'korb_armhint_t'
         next if op.storageless?
         next if @pg_base && %w[cond body].include?(op.name)   # the walk is the base's: P's slots do not move when a site is turned
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?
           "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
         elsif op.node? && op.count_profile?
-          "    korb_prof_count_child(w, #{fld});"
+          "    #{arm ? "_ai[#{ci += 1}] = w->nslots; " : ''}korb_prof_count_child(w, #{fld});"
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
         elsif op.compiled_const?
@@ -240,7 +247,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       PROF_#{name}(NODE *n, struct korb_prof_walk *w)
       {
           (void)n; (void)w;
-      #{lines.join("\n")}
+      #{arm ? "    uint32_t _ai[2] = {0, 0};\n" : ''}#{lines.join("\n")}
       }
       C
     end
@@ -306,6 +313,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
     # The _H twin of EVAL_<node>: the same body with each lazy operand read at each use; SD translation units only.
     def build_eval_body
       s = super
+      s = arm_variants(s) if arm_op
       return s unless lazy_flink?
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
       lazy_ops.each do |op|
@@ -317,6 +325,20 @@ class KorubyNodeDef < ASTroGen::NodeDef
         h = "#{sig}\n{\n#{body.gsub(/(?<!->)(?<![.\w])#{op.name}\b/) { "#{lz[:get]}(#{op.name})" }}"
       end
       "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#endif"
+    end
+
+    # PGARM: the node's korb_armhint_t operand (a storageless D slot, KORB_ARM in its body)
+    def arm_op = @operands.find { it.type == 'korb_armhint_t' }
+
+    # The body again as EVAL_<node>_A1 / _A2, with KORB_ARM(arm, x) the expectation x == 1 / x == 0 (node.h); the SD of a site
+    # with the hint calls that one, so gcc sees __builtin_expect straight in the branch (all in one place, 3 copies of the text)
+    def arm_variants(s)
+      out = [s]
+      [[1, 1], [2, 0]].each do |h, e|
+        out << "#undef KORB_ARM\n#define KORB_ARM(arm, x) __builtin_expect(!!(x), #{e})\n#{s.sub("EVAL_#{@name}(", "EVAL_#{@name}_A#{h}(")}"
+      end
+      out << "#undef KORB_ARM\n#define KORB_ARM(arm, x) (!!(x))"
+      out.join("\n")
     end
 
     # The base suffixes (@ref / @eval_all / @eval_seq / @eval) plus `@count_profile`.
@@ -691,7 +713,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           '          fprintf(fp, "    return EVAL_' + @name + '(' + prefix_call_args.join(', ') + ');\\n");'
         else
           <<~INNER.chomp
-                  fprintf(fp, "    return #{sd_eval_name}(#{prefix_call_args.join(', ')}, \\n");
+                  fprintf(fp, "    return #{sd_eval_name}#{arm_op ? '%s' : ''}(#{prefix_call_args.join(', ')}, \\n"#{arm_op ? ", korb_arm_sfx(korb_armhint_of(n))" : ''});
               #{ args.join("\n    fprintf(fp, \",\\n\");\n") }
                   fprintf(fp, "\\n    );\\n");
           INNER
@@ -969,8 +991,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
       def count_profile? = @count_profile
       attr_writer :count_profile
       # `korb_tyhint_t ty` is storageless — the interp's slot in DISPATCH, korb_tyhint_of(n) (D) baked by SPECIALIZE and in H
-      def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
-      def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
+      def tyhint? = %w[korb_tyhint_t korb_sitehint_t korb_armhint_t].include?(@type)   # EXPERIMENT PGSITE / PGARM: the site and arm hints ride the same path
+      def hint_fn = { 'korb_sitehint_t' => 'korb_sitehint_of', 'korb_armhint_t' => 'korb_armhint_of' }.fetch(@type, 'korb_tyhint_of')
       def storageless? = tyhint? || super
       def dispatch_default_expr = tyhint? ? (@type == 'korb_tyhint_t' ? 'KORB_DISPATCH_KIND(n)' : '0') : super
 

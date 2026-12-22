@@ -900,6 +900,7 @@ korb_prof_mark_range(const struct korb_vm *vm, struct korb_prof *p, uint32_t fro
     astro_hash_memo_end();
     for (uint32_t i = from; i < to; i++)
         if (m[i - from].r) m[i - from].marks = (uint32_t)korb_prof_apply(vm, p, code_repo_body_at(i), m[i - from].r, ncount, nkind);
+    if (ncount && getenv("KORUBY_PROFILE_VERBOSE")) korb_prof_arm_report(p);   /* a bake: PGARM numbers, before the .c are emitted */
     return m;
 }
 /* KORUBY_PROFILE_CHECK=<file>: "<B|R> Hn H0 marks H bound" per body with a P record, so a bake and a run match body by body */

@@ -878,6 +878,15 @@ typedef struct KorbObject {
 static inline korb_field_value *korb_obj_iv(const KorbObject *o) { return (korb_field_value *)(uintptr_t)((char *)o->ivars + KORB_OBJ_IV_OFF); }
 /* an ivar store with the write barrier (ARO_STORE writes as korb_value) */
 #define KORB_FIELD_STORE(c, o, p, v) do { *(p) = (v); ARO_WB_HOLDER((c), (o)); } while (0)
+/* the same for a value that may be an immediate (no barrier): store, test the holder (old and clean: rare), then look at the value */
+#if defined(ARO_GC_HAS_WB) && defined(ARO_GC_WB_OLD_MASK)
+#define KORB_FIELD_STORE_ANY(c, o, p, v) do { \
+    *(p) = (v); \
+    if (UNLIKELY((((const AroObjectHeader *)(o))->gc_flags & (ARO_GC_WB_OLD_MASK | ARO_GC_WB_DIRTY_MASK)) == ARO_GC_WB_OLD_MASK) && AROH_IS_GC_OBJECT(v)) \
+        aro_gc_remember((c), (AroObjectHeader *)(o)); } while (0)
+#else
+#define KORB_FIELD_STORE_ANY(c, o, p, v) do { if (AROH_IS_GC_OBJECT(v)) KORB_FIELD_STORE(c, o, p, v); else *(p) = (v); } while (0)
+#endif
 
 /* Object shape: a node in the ivar-layout transition tree (VM-side, libc-stable;
  * objects hold an integer shape_id so the GC can't invalidate it).  Adding an
