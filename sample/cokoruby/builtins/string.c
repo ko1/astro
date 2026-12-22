@@ -5940,7 +5940,7 @@ static RESULT korb_m_str_crypt(CTX *c, korb_value self, korb_slice a) {
             sv_[0] = sv;
             RESULT sr = korb_send_impl(c, sv_[0], to_str, 0, 0, NULL, NULL, NULL, NULL);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, sv_[0], sr.value, "String", "to_str");
+            if (UNLIKELY(!KORB_STRING_P(sr.value))) return korb_raise_conv_mismatch(c, sv_[0], sr.value, "String", "to_str");
             if (KORB_STRING_P(sr.value)) KORB_SLICE_SET(a, 0, sr.value);
         }
         if (!KORB_STRING_P(KORB_SLICE_GET(a, 0)))
