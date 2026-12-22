@@ -308,7 +308,7 @@ static RESULT kj_value(CTX *c, struct kj_state *st);
  * a container is made at its exact size once it closes. */
 static RESULT kj_push(CTX *c, struct kj_state *const st, const korb_value v)
 {
-    return korb_ary_push_val(c, KORB_REF_AT(st->stack), v);
+    return korb_ary_push_val(c, *(st->stack), v);
 }
 
 static RESULT kj_array(CTX *c, struct kj_state *const st)

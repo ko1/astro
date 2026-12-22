@@ -515,8 +515,8 @@ static RESULT korb_cext_tramp_run(CTX *c, korb_value self, korb_slice a, NODE *b
 /* i is a 6-digit base-4 string; pasted as hex, each nibble is one digit */
 #define KCX_B4(h) ((((h) >> 20) & 15) * 1024 + (((h) >> 16) & 15) * 256 + (((h) >> 12) & 15) * 64 + \
                    (((h) >> 8) & 15) * 16 + (((h) >> 4) & 15) * 4 + ((h) & 15))
-#define KCX_T(i) static RESULT kcx_t##i(CTX *c, korb_value *s, korb_ref self, korb_slice a, NODE *b, korb_value *e, korb_value *cs) \
-    { return korb_cext_tramp_run(c, s, self, a, b, e, cs, KCX_B4(0x##i)); }
+#define KCX_T(i) static RESULT kcx_t##i(CTX *c, korb_value self, korb_slice a, NODE *b, korb_value *e, korb_value *cs) \
+    { return korb_cext_tramp_run(c, self, a, b, e, cs, KCX_B4(0x##i)); }
 #define KCX_T4(i)   KCX_T(i##0) KCX_T(i##1) KCX_T(i##2) KCX_T(i##3)
 #define KCX_T16(i)  KCX_T4(i##0) KCX_T4(i##1) KCX_T4(i##2) KCX_T4(i##3)
 #define KCX_T64(i)  KCX_T16(i##0) KCX_T16(i##1) KCX_T16(i##2) KCX_T16(i##3)
@@ -603,7 +603,7 @@ kcx_send(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *argv)
     korb_value *const s = kcx_slots(c);
     s[0] = recv;
     for (int i = 0; i < argc; i++) s[1 + i] = K(argv[i]);
-    return kcx_check(c, korb_send(c, s + 1 + argc, mid, 0, (uint32_t)argc));
+    return kcx_check(c, korb_send_sp(c, s + 1 + argc, mid, 0, (uint32_t)argc));
 }
 
 static inline uint32_t kcx_id(CTX *c, const char *name) { return korb_intern(c->vm, name, strlen(name)); }
@@ -1025,7 +1025,7 @@ rb_int2inum(intptr_t n)
     char buf[32]; const int l = snprintf(buf, sizeof buf, "%ld", (long)n);
     korb_value *const s = kcx_slots(c);
     s[0] = kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_str_new(c, buf, (uint32_t)l)));
-    return W(kcx_check(c, korb_send(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
+    return W(kcx_check(c, korb_send_sp(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
 }
 KCX_API KVALUE
 rb_uint2inum(uintptr_t n)
@@ -1035,7 +1035,7 @@ rb_uint2inum(uintptr_t n)
     char buf[32]; const int l = snprintf(buf, sizeof buf, "%lu", (unsigned long)n);
     korb_value *const s = kcx_slots(c);
     s[0] = kcx_check(c, (KORB_PUBLISH(c, s + 1), korb_str_new(c, buf, (uint32_t)l)));
-    return W(kcx_check(c, korb_send(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
+    return W(kcx_check(c, korb_send_sp(c, s + 1, kcx_id(c, "to_i"), 0, 0)));
 }
 KCX_API KVALUE rb_ll2inum(long long n) { return rb_int2inum((intptr_t)n); }
 KCX_API KVALUE rb_ull2inum(unsigned long long n) { return rb_uint2inum((uintptr_t)n); }
@@ -2255,7 +2255,7 @@ rb_obj_call_init_kw(KVALUE obj, int argc0, const KVALUE *argv0, int kw_splat)
     for (int i = 0; i < argc; i++) s[1 + i] = K(argv[i]);
     const uint32_t mid = kcx_id(c, "initialize");
     if (f->block) (void)kcx_check(c, korb_send_blk(c, s + 1 + argc, mid, 0, (uint32_t)argc, f->block, f->def_env, f->captured_self, 0, KORB_UNDEF));
-    else (void)kcx_check(c, korb_send(c, s + 1 + argc, mid, 0, (uint32_t)argc));
+    else (void)kcx_check(c, korb_send_sp(c, s + 1 + argc, mid, 0, (uint32_t)argc));
 }
 KCX_API void rb_obj_call_init(KVALUE obj, int argc, const KVALUE *argv) { rb_obj_call_init_kw(obj, argc, argv, 0); }
 KCX_API KVALUE
@@ -2310,7 +2310,7 @@ kcx_builtin(korb_method_fn fn, KVALUE self, int argc, const KVALUE *argv)
     korb_value *const s = kcx_slots(c);
     for (int i = 0; i < argc; i++) s[i] = K(argv[i]);
     s[argc] = K(self);
-    return W(kcx_check(c, fn(c, s + argc + 1, KORB_REF_AT(&s[argc]), KORB_SLICE_MAKE(s, (uint32_t)argc))));
+    return W(kcx_check(c, (KORB_PUBLISH(c, s + argc + 1), fn(c, s[argc], KORB_SLICE_MAKE(s, (uint32_t)argc)))));
 }
 KCX_API KVALUE rb_obj_freeze(KVALUE o) { if (!kcx_imm_p(o)) (void)kcx_builtin(korb_m_obj_freeze, o, 0, NULL); return o; }
 KCX_API KVALUE rb_obj_frozen_p(KVALUE o) { return kcx_imm_p(o) ? KQtrue : kcx_builtin(korb_m_obj_frozen_q, o, 0, NULL); }

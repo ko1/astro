@@ -1,4 +1,5 @@
 /cokoruby
+/koruby
 /cokoruby_epoll
 /cokoruby_uring
 /code_store/
@@ -32,3 +33,4 @@ bench-report/
 /prelude_ast.c
 /prelude_ast.so
 /node_prof.c
+stage.stamp

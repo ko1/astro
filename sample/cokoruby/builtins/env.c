@@ -78,8 +78,8 @@ ARO_BORROW static const char *korb_env_value_arg(CTX *c, korb_value v, RESULT *e
  * The bytes are copied before any of that runs, so the caller's environ /
  * getenv pointer is not held across it.  sp[0..] is scratch and holds the
  * result. */
-static RESULT korb_env_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len) {
-    const RESULT r = korb_ext_str_new(c, sp, p, len, c->vm->enc_locale);
+static RESULT korb_env_str_new(CTX *c, const char *p, uint32_t len) {
+    const RESULT r = korb_ext_str_new(c, p, len, c->vm->enc_locale);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value))
         ((AroObjectHeader *)(uintptr_t)r.value)->flags |= KORB_FL_FROZEN;   /* CRuby: every ENV name / value is frozen */
     return r;
@@ -311,7 +311,7 @@ void korb_argv_recode(CTX *c) {
         if (!KORB_ARRAY_P(slots[0]) || i >= VAL2ARY(slots[0])->len) break;
         slots[1] = korb_ary_ptr(VAL2ARY(slots[0]))[i];
         if (!KORB_STRING_P(slots[1])) continue;
-        if (UNLIKELY((KORB_PUBLISH(c, slots + 1), korb_ext_str_conv(c, c->vm->enc_external)).state != KORB_NORMAL)) return;
+        if (UNLIKELY((KORB_PUBLISH(c, slots + 1), korb_ext_str_conv(c, slots + 1, c->vm->enc_external)).state != KORB_NORMAL)) return;
         slots[0] = korb_const_get(c->vm, korb_intern_lit(c->vm, "ARGV", 4));
         korb_ary_store_at(c, slots[0], i, slots[1]);
     }

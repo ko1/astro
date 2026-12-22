@@ -823,9 +823,8 @@ static bool korb_epoch_parts_w(korb_value v, __int128 *sec, long *nsec, int64_t 
     *sec = s64;
     return true;
 }
-static RESULT korb_time_num_exact(CTX *c, const korb_value cand);
+static RESULT korb_time_num_exact(CTX *c, const korb_value cand);   /* fwd (below Time#+) */
 /* COKORUBY-LEGACY(m3): left: KORB_NIL) *slots++ = rest, | oted_rest ? slots[-1] : KORB_;cursor-io */
-   /* fwd (below Time#+) */
 static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
@@ -1705,7 +1704,7 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (!have_arg && KORB_OBJECT_P(korb_ivar_get(c, self, korb_time_tz_sym(c->vm))))
         return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = self;
+    const korb_ref t = KORB_REF_AT(&self);   /* cokoruby: self is a C local; nothing moves */
     CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
     if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */
@@ -2558,8 +2557,8 @@ static RESULT korb_m_time_to_s(CTX *c, korb_value self, korb_slice a) {
 /* day-of-week predicates. */
 /* COKORUBY-TODO(m3): macro: left */
 #define TIME_WEEKDAY(name, day) \
-    static RESULT korb_m_time_##name(CTX *const c, korb_value *const slots, const korb_ref self, const korb_slice a) { \
-        const korb_value current = UNWRAP(korb_m_time_wday(c, slots, self, a)); \
+    static RESULT korb_m_time_##name(CTX *const c, const korb_value self, const korb_slice a) { \
+        const korb_value current = UNWRAP(korb_m_time_wday(c, self, a)); \
         return RESULT_OK(current == LONG2FIX(day) ? KORB_TRUE : KORB_FALSE); \
     }
 TIME_WEEKDAY(sunday, 0)

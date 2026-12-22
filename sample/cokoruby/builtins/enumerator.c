@@ -72,16 +72,18 @@ static void korb_enum_mark_multi(const korb_value v) {
     if (KORB_ARRAY_P(v)) ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_ENUM_MULTI;
 }
 static RESULT
-korb_enum_yield_el(CTX *c, korb_value *const cur, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
+korb_enum_yield_el(CTX *c, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
 {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *cur = c->slots_top; /* COKORUBY-LEGACY(m3): hand */
     if (UNLIKELY(korb_enum_el_multi(el))) {
         const KorbArray *const a = VAL2ARY(el);
         const uint32_t n = a->len <= 8 ? a->len : 8;
         for (uint32_t i = 0; i < n; i++) cur[i] = korb_ary_ptr(a)[i];
-        return korb_block_yield(c, cur + n, block, def_env, cur, n, cself);
+        return (KORB_PUBLISH(c, cur + n), korb_block_yield(c, block, def_env, cur, n, cself));
     }
     cur[0] = el;
-    return korb_block_yield(c, cur + 1, block, def_env, cur, 1, cself);
+    return (KORB_PUBLISH(c, cur + 1), korb_block_yield(c, block, def_env, cur, 1, cself));
 }
 
 /* Enumerator::Yielder#yield / #<< — append the yielded value(s) to the collector
@@ -1611,7 +1613,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block,
     RESULT av = (KORB_PUBLISH(c, slots), korb_m_enum_to_a(c, self, a));             /* eager (0/2/3): materialize + Array#grep */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
-    return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
+    c->slots_top = slots + 1; return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots[0], a, block, def_env, cself);
 }
 static RESULT korb_m_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)   { return korb_enum_grep(c, self, a, block, def_env, cself, "grep"); }
 static RESULT korb_m_enum_grep_v(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_enum_grep(c, self, a, block, def_env, cself, "grep_v"); }
