@@ -105,4 +105,4 @@
 ### 統一 GC 基盤
 - libgc (Boehm) を使う sample が多い (2026-12-06 に Makefile とソースを grep: abc / ancaml / anlox / anpy / arawk / ascheme / asom / astocaml / astr / baruby / pystro)。自前 mark-sweep が一部 (luastro)、CRuby GC 流用 (abruby)。
 - precise GC framework は実装済み: `runtime/precise_gc/` に 15 backend、使う sample は `baruby_precise` (最小の reference) / `ascheme_precise` / `koruby` (既定 `copy_gen`)。設計は [gc_design.md](./gc_design.md)、各 backend は [gc_runtime.md](./gc_runtime.md)、移行手順は [precise_gc_quickstart.md](./precise_gc_quickstart.md)。
-- 次は coruby (計画中 2026-12-05): koruby を保守的な GC で作り、正確な GC と比べる (`sample/coruby/README.md`)。
+- 次は cokoruby (計画中 2026-12-05): koruby を保守的な GC で作り、正確な GC と比べる (`sample/cokoruby/README.md`)。

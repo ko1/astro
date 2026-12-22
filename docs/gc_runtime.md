@@ -114,7 +114,7 @@ sample (abc / anlox / ancaml / anpy など) は入っていない。 2026-12-01 
 リンク時に `-lgc` で `libgc` を呼び出し、 `GC_MALLOC` で alloc。 mark phase は stack を保守的に scan するため precise rooting 不要。
 
 `arawk` / `ascheme` / `asom` / `astocaml` / `astr` / `baruby` / `nuq` / `pascalast` / `pystro`
-(旧 `koruby` は 2026-12-05 に `sample/coruby/backup/koruby/` へ退避。 今の Ruby 実装は §1.3.1 の `koruby`、 旧名 koruby_precise)
+(旧 `koruby` は 2026-12-05 に `sample/cokoruby/backup/koruby/` へ退避。 今の Ruby 実装は §1.3.1 の `koruby`、 旧名 koruby_precise)
 
 備考:
 - `baruby` は `baruby_precise` の libgc 比較対象 (= bench v11 で `libgc` 列として並列)
@@ -219,7 +219,7 @@ payload から `LargeObj` の mmap の終わりまでにあれば payload、 外
 言語側が決める。 backend は「番地 → object」 の写像だけを持つ。 他の backend は
 `gc_common.c` の weak 既定で、 呼ぶと abort する (NULL を返すと根が黙って落ちるため)。
 単体試験は `runtime/precise_gc/test/` (`sh test/run.sh mark`)。 用途は保守的に根を探す言語
-(計画中の `sample/coruby`)。
+(計画中の `sample/cokoruby`)。
 未確認 (open): この変更の後、 GC=mark で 1 つの test が 1.4〜3.8% 遅くなった。 原因の候補は
 16 KiB 揃えの page による cache の衝突だが、 確かめていない。
 

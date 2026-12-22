@@ -1,5 +1,5 @@
 /* Minimal sample contract for the framework unit tests (test/ in this directory).  Roots are a word array the test fills, found
- * conservatively through aro_gc_object_containing — the way a conservative language (coruby) will find them. */
+ * conservatively through aro_gc_object_containing — the way a conservative language (cokoruby) will find them. */
 #ifndef ARO_TEST_CONTEXT_H
 #define ARO_TEST_CONTEXT_H
 #include <stdint.h>
