@@ -2906,7 +2906,12 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
     slots[0] = KORB_REF_GET(self); slots[1] = re; slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 0));
     korb_ref res = KORB_REF_AT(&slots[2]);
     const long len0 = (long)VAL2STR(slots[0])->len;
-    if (len0 == 0) return RESULT_OK(KORB_REF_GET(res));      /* "".split(x) → [] (any limit) */
+    /* CRuby's split by chars (`//`) runs no search, so only a non-empty pattern sets `$~` */
+    const bool set_bref = !KORB_STRING_P(VAL2RE(slots[1])->source) || VAL2STR(VAL2RE(slots[1])->source)->len != 0;   /* re moved: the Array above allocated */
+    if (len0 == 0) {                                          /* "".split(x) → [] (any limit) */
+        if (set_bref) korb_re_set_lastmatch(c, KORB_NIL);
+        return RESULT_OK(KORB_REF_GET(res));
+    }
     /* empty_count: 0 → defer/suppress trailing empties (limit omitted/0);
      * -1 → push all empties immediately (negative or positive limit). */
     long empty_count = (limit == 0) ? 0 : -1;
@@ -2914,10 +2919,10 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
     int last_null = 0;
     for (;;) {
         const KorbString *s = VAL2STR(slots[0]); const long len = (long)s->len;
-        if (start > len) break;
+        if (start > len) { if (set_bref) korb_re_set_lastmatch(c, KORB_NIL); break; }   /* CRuby searches past the end and fails */
         KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, slots + 5, slots[1], slots[0], (size_t)start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-        if (rr.value != KORB_TRUE) break;
+        if (rr.value != KORB_TRUE) { if (set_bref) korb_re_set_lastmatch(c, KORB_NIL); break; }   /* the last search failed */
         const long b0 = m.starts[0], e0 = m.ends[0];
         if (start == b0 && b0 == e0) {                       /* zero-width match at the search start */
             const unsigned char *d = (const unsigned char *)korb_str_ptr(VAL2STR(slots[0]));
@@ -2940,7 +2945,10 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
             if (m.starts[g] < 0) continue;
             CHECK(korb_re_split_emit(c, slots + 5, res, &slots[0], m.starts[g], m.ends[g] - m.starts[g], &empty_count));
         }
-        if (limit > 0 && limit <= ++i) break;
+        if (limit > 0 && limit <= ++i) {   /* stopped on a match: it is `$~` */
+            if (set_bref) { slots[3] = UNWRAP(korb_re_build_md(c, slots + 5, slots[0], slots[1], &m)); korb_re_set_lastmatch(c, slots[3]); }
+            break;
+        }
     }
     const long len = (long)VAL2STR(slots[0])->len;          /* trailing field */
     if (len > 0 && (limit != 0 || len > beg))

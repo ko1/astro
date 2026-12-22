@@ -2121,7 +2121,9 @@ node_def(CTX *c, NODE *n, korb_value *slots, korb_id mid, NODE *body, NODE *entr
     if (UNLIKELY(KORB_CLASS_P(definee) && c->def_definee == KORB_NIL && dc_off != INT32_MIN && korb_def_in_method_scope_p(c->vm, KORB_FBASE_AT(slots, dc_off))))
         nested = true;
     if (UNLIKELY(!KORB_CLASS_P(definee) && c->def_definee != KORB_NIL))
-        return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* instance_eval on a value with no singleton */
+        return (KORB_RATIONAL_P(definee) || KORB_COMPLEX_P(definee))   /* a frozen Rational / Complex has a singleton it cannot take */
+            ? korb_raise_frozen_at(c, slots, definee, korb_def_line(c->vm, body, entry))
+            : korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* instance_eval on a value with no singleton */
     /* A def with no class to define in is an Object method: private as written for main, public after a bare
      * `public`, nested in a method body, or in a block run with another self (whose cref koruby does not track). */
     bool main_priv = false;

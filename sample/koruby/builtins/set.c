@@ -3184,6 +3184,7 @@ static korb_value korb_cvar_front(CTX *c, const korb_value cls) {
 static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t id;   /* Symbol/String, or #to_str-coercible */
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id); if (UNLIKELY(nr.state != KORB_NORMAL)) return nr; }
+    const korb_ref msg_self = self;   /* the receiver the NameError names (the front below only decides where to look) */
     {   /* a Class/Module's singleton reads its own, then the attached one's class variables */
         const int32_t oi = korb_cvar_own_index(KORB_REF_GET(self), ID2SYM(id));
         if (oi >= 0) return RESULT_OK(korb_hash_pairs(VAL2HASH(VAL2CLASS(KORB_REF_GET(self))->cvars))[2 * oi + 1]);
@@ -3198,7 +3199,7 @@ static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, ko
     if (owner != KORB_NIL) CHECK(korb_cvar_check_overtaken(c, slots, front, owner, id));
     if (owner == KORB_NIL) {
         char cn[192];
-        if (KORB_CLASS_P(cls)) korb_cvar_class_name(c, cls, cn, sizeof cn);
+        if (KORB_CLASS_P(cls)) korb_cvar_class_name(c, KORB_REF_GET(msg_self), cn, sizeof cn);
         else                   snprintf(cn, sizeof cn, "%s", korb_type_name(cls));
         slots[0] = cls;                                   /* root the class across raise + ivar_set */
         RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "uninitialized class variable %s in %s",

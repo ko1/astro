@@ -969,6 +969,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
             }
             else if (KORB_STRING_P(arg)) {
                 const KorbString *cs = VAL2STR(arg);
+                if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, src_enc)) && cs->len > 0 && KORB_STR_ENC(arg) != src_enc &&
+                    korb_str_ascii_only_p(c->vm, arg)) {   /* a wide result takes only its own encoding, as for %s */
+                    enc_a = src_enc; enc_b = KORB_STR_ENC(arg);
+                    enc_err = true; err = true; break;
+                }
                 if (!korb_str_ascii_only_p(c->vm, arg)) {     /* the character's encoding decides, as for %s */
                     uint32_t ne;
                     if (UNLIKELY(!korb_str_enc_combine_lraw(c->vm, src_enc, src_empty || ftell(ms) == 0, src_asc, arg, &ne))) {
@@ -1295,6 +1300,11 @@ static RESULT korb_m_str_byteslice(CTX *c, korb_value *slots, korb_ref self, kor
         if (korb_mp_sgn(VAL2BIG(lv)->z) < 0) return RESULT_OK(KORB_NIL);
     }
     if (UNLIKELY(!korb_to_index(iv, &i))) {              /* coerce index via #to_int (self via korb_ref; bn is a value) */
+        if (KORB_SLICE_LEN(a) == 1 && KORB_OBJECT_P(iv)) {   /* rb_range_beg_len: a duck Range before #to_int */
+            slots[0] = UNWRAP(korb_duck_range(c, slots, iv));
+            if (slots[0] != KORB_NIL) return korb_m_str_byteslice(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));
+            iv = KORB_SLICE_GET(a, 0);
+        }
         RESULT cr = korb_coerce_to_int(c, slots, &iv);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (!korb_to_index(iv, &i)) return korb_raise_no_int(c, slots, iv);
