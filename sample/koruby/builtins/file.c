@@ -1649,7 +1649,7 @@ static RESULT korb_file_read_impl(CTX *c, korb_value *slots, korb_slice a, const
         if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {
             const int e = errno;
             close(fd);
-            return korb_raise_errno(c, slots + 1, e, "rb_io_seek", korb_str_cstr_len(slots[0], &plen));
+            return korb_raise_errno(c, slots + 1, e, "io_setpos", korb_str_cstr_len(slots[0], &plen));
         }
     }
     if (na > 3) {
@@ -1684,8 +1684,16 @@ static RESULT korb_file_read_impl(CTX *c, korb_value *slots, korb_slice a, const
     if (has_len) {                                                    /* bounded read */
         char *const b = malloc((size_t)want + 1);
         if (!b) { close(fd); return korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "out of memory"); }
-        const size_t got = korb_fd_read_n(fd, b, (size_t)want); close(fd);
-        if (got == 0 && want > 0) { free(b); return RESULT_OK(KORB_NIL); }   /* EOF */
+        const size_t got = korb_fd_read_n(fd, b, (size_t)want);
+        if (UNLIKELY(got == 0 && want > 0)) {         /* EOF, or a failed read(2) (an offset past the file system's limit: EINVAL) */
+            errno = 0;
+            const ssize_t n = read(fd, b, 1);
+            const int e = n < 0 ? errno : 0;
+            close(fd); free(b);
+            if (e != 0) return korb_raise_errno(c, slots + 1, e, "io_fread", korb_str_cstr_len(slots[0], &plen));
+            return RESULT_OK(KORB_NIL);
+        }
+        close(fd);
         r = korb_str_new(c, slots + 1, b, (uint32_t)got);
         free(b);
         if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);   /* a sized read counts bytes */
@@ -1693,7 +1701,9 @@ static RESULT korb_file_read_impl(CTX *c, korb_value *slots, korb_slice a, const
     }
     size_t len = 0;
     char *const buf = korb_fd_slurp(fd, &len);
+    const int slurp_errno = errno;
     close(fd);
+    if (!buf && slurp_errno != ENOMEM && slurp_errno != 0) return korb_raise_errno(c, slots + 1, slurp_errno, "io_fread", korb_str_cstr_len(slots[0], &plen));
     if (!buf) return korb_raise(c, slots + 1, KORB_E_RUNTIME, 0, "out of memory reading %s", path);
     int enc = oa.enc;
     if (enc < 0) enc = (int)c->vm->enc_external;   /* Encoding.default_external, read from the VM as CRuby does (no Ruby call) */
@@ -1794,7 +1804,7 @@ static RESULT korb_file_write_impl(CTX *c, korb_value *slots, korb_slice a, cons
         if (lseek(fd, (off_t)off, SEEK_SET) < 0) {
             const int e = errno;
             close(fd);
-            return korb_raise_errno(c, slots + 1, e, "rb_io_seek", korb_str_cstr_len(slots[0], &plen));
+            return korb_raise_errno(c, slots + 1, e, "io_setpos", korb_str_cstr_len(slots[0], &plen));
         }
     }
     slots[1] = KORB_SLICE_GET(a, 1);
@@ -2018,7 +2028,7 @@ static RESULT korb_m_file_binread(CTX *c, korb_value *slots, korb_ref self, korb
         KORB_PATH_ARG(c, slots, a, 0, pv);
         char pb[PATH_MAX];
         snprintf(pb, sizeof pb, "%.*s", (int)VAL2STR(pv)->len, korb_str_ptr(VAL2STR(pv)));
-        return korb_raise_errno(c, slots, EINVAL, "rb_io_seek", pb);
+        return korb_raise_errno(c, slots, EINVAL, "io_setpos", pb);
     }
     RESULT r = korb_file_read_impl(c, slots, a, true);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);

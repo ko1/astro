@@ -1903,6 +1903,18 @@ static RESULT korb_m_time_minus(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 /* Time#<=> with a non-Time: CRuby asks the OTHER object (`other <=> self`) and
  * inverts its sign — that is how a Time-like duck type compares. */
+/* Time.allocate on either side of ==, eql?, <=> raises TypeError (cold: only reached when an operand lacks @__t) */
+static __attribute__((noinline, cold)) RESULT
+korb_time_uninit_chk(CTX *const c, korb_value *const slots, const korb_ref self, const korb_value o)
+{
+    const korb_value tsym = korb_time_t_sym(c->vm);
+    if (korb_ivar_get(c, KORB_REF_GET(self), tsym) == KORB_NIL)
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, KORB_REF_GET(self)));
+    if (KORB_OBJECT_P(o) && korb_ivar_get(c, o, tsym) == KORB_NIL &&
+        korb_kind_of_p(c, o, korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4))))
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, o));
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_time_cmp_other(CTX *c, korb_value *slots, korb_ref self, korb_value o) {
     const uint32_t cmp = korb_intern_lit(c->vm, "<=>", 3);
     slots[0] = o;
@@ -1931,8 +1943,11 @@ static int korb_time_subns_cmp(CTX *const c, const korb_value x, const korb_valu
 }
 static RESULT korb_m_time_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
-    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL)
+    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, slots, self, o));
         return korb_time_cmp_other(c, slots, self, o);
+    }
+    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, o));
     const double x = korb_time_epoch(c, KORB_REF_GET(self)), y = korb_time_epoch(c, o);
     if (x != y && fabs(x - y) > 1.0) return RESULT_OK(LONG2FIX(x < y ? -1 : 1));
     {   /* within a second the double may round X.999999999 up to X+1: the exact whole seconds decide */
@@ -1944,8 +1959,12 @@ static RESULT korb_m_time_cmp(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(LONG2FIX(korb_time_subns_cmp(c, KORB_REF_GET(self), o)));
 }
 static RESULT korb_m_time_eql(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots; const korb_value o = KORB_SLICE_GET(a, 0);
-    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) return RESULT_OK(KORB_FALSE);
+    const korb_value o = KORB_SLICE_GET(a, 0);
+    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, slots, self, o));
+        return RESULT_OK(KORB_FALSE);
+    }
+    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, o));
     /* the epoch double loses sub-second bits for present-day stamps, so the
      * exact @__ns decides ties */
     if (korb_time_epoch(c, KORB_REF_GET(self)) != korb_time_epoch(c, o)) return RESULT_OK(KORB_FALSE);
@@ -1974,6 +1993,7 @@ korb_time_eq_subclass(CTX *const c, korb_value *const slots, const korb_ref self
 static RESULT korb_m_time_eq_plain(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, slots, self, o));
         if (!AROH_IS_GC_OBJECT(o)) return RESULT_OK(KORB_FALSE);   /* an immediate has no <=> with a Time */
         const RESULT r = korb_time_cmp_other(c, slots, self, o);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;

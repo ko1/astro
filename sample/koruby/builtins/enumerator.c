@@ -1547,6 +1547,33 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
 /* Enumerator::Lazy#flat_map / #collect_concat — lazy: chain (korb_lazy_run fans
  * out an Array block result one level); eager: delegate to Array#flat_map. */
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
+static RESULT korb_flat_map_to_ary(CTX *c, korb_value *slots);   /* fwd (array_enum.c) */
+static bool korb_enum_has_multi(const korb_value ary) {
+    const KorbArray *const v = VAL2ARY(ary);
+    for (uint32_t i = 0; i < v->len; i++) if (korb_enum_el_multi(korb_ary_ptr(v)[i])) return true;
+    return false;
+}
+/* Enumerator#flat_map over materialized values that include multi-value yields: re-yield each spread (cold) */
+__attribute__((noinline, cold)) static RESULT
+korb_enum_flat_map_multi(CTX *c, korb_value *slots, const korb_ref src, NODE *block, korb_value *def_env, korb_value *cself) {
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+    for (uint32_t i = 0; ; i++) {
+        const KorbArray *const v = VAL2ARY(KORB_REF_GET(src));
+        if (i >= v->len) break;
+        slots[0] = korb_ary_ptr(v)[i];
+        const RESULT r = korb_enum_yield_el(c, slots + 1, block, def_env, cself, slots[0]);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        slots[1] = r.value;
+        CHECK(korb_flat_map_to_ary(c, slots + 2));
+        if (KORB_ARRAY_P(slots[1])) {
+            for (uint32_t k = 0; k < VAL2ARY(slots[1])->len; k++)
+                CHECK(korb_ary_push_val(c, slots + 2, dst, korb_ary_ptr(VAL2ARY(slots[1]))[k]));
+        } else {
+            CHECK(korb_ary_push_val(c, slots + 2, dst, slots[1]));
+        }
+    }
+    return RESULT_OK(KORB_REF_GET(dst));
+}
 static RESULT korb_m_enum_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     if (UNLIKELY(block == NULL)) {
@@ -1567,6 +1594,8 @@ static RESULT korb_m_enum_flat_map(CTX *c, korb_value *slots, korb_ref self, kor
     RESULT av = korb_m_enum_to_a(c, slots, self, a);             /* eager (0/3): materialize + Array#flat_map */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
+    if (UNLIKELY(korb_enum_has_multi(slots[0])))                 /* a multi-value yield: the block gets the values spread */
+        return korb_enum_flat_map_multi(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, cself);
     return korb_m_ary_flat_map(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_enum_reject(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
