@@ -1691,7 +1691,7 @@ korb_cfunc_call_fn(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, ui
 /* A hinted site's C call (node_send) is a function of its own in a patch SD (koruby_gen.rb site_fn): inlined, what the
  * call keeps across is saved at the entry of the whole SD; in one helper shared by the SD's sites, gcc calls through a
  * register when they name different functions. */
-typedef RESULT (*korb_cfn_out_t)(CTX *c, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
+typedef RESULT (*korb_cfn_out_t)(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, uint32_t argc, const struct korb_method *m);
 #if defined(ASTRO_SD_PATCH) && !defined(KORB_CFN_SITE_INLINE)   /* KORB_CFN_SITE_INLINE: make test-sd-entry's negative control */
 /* COKORUBY-TODO(m3): macro: calls-core:korb_cfunc_call_fn;left */
 #define KORB_CFN_SITE_DEF(sd, e, blk) \
