@@ -101,7 +101,7 @@ korb_alloc_inl(CTX *c, const size_t size, const unsigned int type)
     /* Deepest point the mutator has reached on THIS stack.  The root scan's
      * stale-residue zeroing uses it as the upper bound, so it must follow the
      * mutator, not just the tops seen at collections (see AROH_VISIT_ROOTS). */
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
     /* The copy GC overlays each forwarded object's new address at payload
      * offset 0 (= object offset 8, sizeof(AroObjectHeader)).  An object smaller
      * than header+8 = 16 bytes therefore has its forward overlay spill into the
@@ -146,7 +146,7 @@ korb_alloc_nofill_inl(CTX *c, const size_t size, const unsigned int type)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
     const size_t asize = size < 16 ? 16 : size;   /* the forward overlay, as korb_alloc */
     AroObjectHeader *const h = aro_gc_alloc_byte_inline_f(c, asize, (uint16_t)type);   /* EXPERIMENT ALLOCINL */
     if (asize > size) memset((char *)h + size, 0, asize - size);
@@ -176,7 +176,7 @@ korb_strbuf_alloc(CTX *c, const size_t size)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (BARUBY_GC == BARUBY_GC_COPY_GEN && UNLIKELY(size >= KORB_STRBUF_PIN_MIN)) {   /* only copy_gen counts them toward a major */
         c->slots_top = slots;                                  /* the alloc may collect */
-        if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+        if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
         KorbStrBuf *const b = aro_gc_alloc_byte_pinned_raw(c, size);
         if (b) { b->head.flags = KORB_OBJ_STR_BUF; return b; }
     }
@@ -5061,7 +5061,7 @@ korb_alloc_class(CTX *c)
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     ASTRO_ASSERT(slots >= c->slots && slots <= c->slots_limit);
     c->slots_top = slots;
-    if (UNLIKELY(slots > c->slots_high_water)) c->slots_high_water = slots;
+    if (UNLIKELY(slots + 1 > c->slots_high_water)) c->slots_high_water = slots + 1;   /* cokoruby: the caller stores the result at the cursor (koruby's SLOTS_PUSH raised it) */
 #if ARO_GC_HAS_PIN_SPACE
     AroObjectHeader *const h = aro_gc_alloc_pinned_raw(c, sizeof(KorbClass));
     h->flags = KORB_OBJ_CLASS;
