@@ -779,6 +779,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         ARO_STORE(c, nb, (korb_value *)(uintptr_t)&nb->refine_set, sb->refine_set);
         ARO_STORE(c, nb, (korb_value *)(uintptr_t)&nb->cvar, sb->cvar);
         nb->method_mid = sb->method_mid;
+        nb->nest = sb->nest; nb->nest_cnt = sb->nest_cnt;
         slots[1] = (korb_value)nb;
         if (VAL2BIND(KORB_REF_GET(self))->extra != KORB_NIL) {   /* own Hash, shared boxes (korb_bind_extra_set) */
             slots[2] = UNWRAP(korb_hash_new(c, slots + 2, 4));

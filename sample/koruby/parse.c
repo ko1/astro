@@ -60,6 +60,7 @@ struct kp_frame {
     bool anon_class_block;    /* a block written in such a body: self (the class) names the cref */
     bool dyn_base_body;       /* `class expr::C`: C is found by the frame's class, not by name (node_nesting) */
     bool sclass_of_self;      /* `class << self`: Module.nesting shows the enclosing class's singleton (node_nesting) */
+    bool sclass_of_obj;       /* any other `class << expr`: its class is the frame's (node_nesting) */
     uint32_t method_params;   /* enclosing def's positional param count — for forwarding super */
     bool depth_shift;         /* END { } body: prism resolved its locals against the ENCLOSING scope
                                * (depth 0), but the body runs as a closure, so every reference is one
@@ -165,6 +166,7 @@ struct kp_ctx {
      * resolve, but a `binding` the source takes must NOT report it as its cref
      * (pry's Object#__binding__ is `class_eval("binding")` on a Class.new). */
     bool seed_cref_is_caller;
+    struct korb_eval_nest *eval_nest;   /* eval(String): the nesting outside the string; NULL = the seeded cref names it */
     bool inst_eval_head;      /* instance_eval(String): Module.nesting at the top is headed by the receiver (node_nesting dyn_inner 2) */
     uint32_t seed_class_name;
     const uint32_t *seed_chain;
@@ -206,8 +208,8 @@ kp_is_eval_alias(const struct kp_ctx *tc, pm_constant_id_t name)
 static bool
 kp_enc_comment_first_line(const char *const src, const size_t len)
 {
-    size_t i = 0;
-    if (len >= 2 && src[0] == '#' && src[1] == '!') {          /* a shebang lets it slip to line 2 */
+    size_t i = len >= 3 && memcmp(src, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;   /* past a BOM */
+    if (len >= i + 2 && src[i] == '#' && src[i + 1] == '!') {  /* a shebang lets it slip to line 2 */
         while (i < len && src[i] != '\n') i++;
         if (i < len) i++;
     }
@@ -311,10 +313,7 @@ static uint64_t kp_flink(const struct kp_ctx *tc, uint32_t line) { return kp_fli
 static uint32_t kp_body_label(const struct kp_ctx *tc, char kind, uint32_t name_sym)
 {
     if (kind == 's') return korb_intern(tc->c->vm, "singleton class", 15);
-    char buf[288];
-    const int len = snprintf(buf, sizeof buf, "<%s:%s>", kind == 'c' ? "class" : "module",
-                             korb_sym_name(tc->c->vm, name_sym));
-    return korb_intern(tc->c->vm, buf, (size_t)(len >= (int)sizeof buf ? (int)sizeof buf - 1 : len));
+    return korb_intern_fmt(tc->c->vm, "<%s:%s>", kind == 'c' ? "class" : "module", korb_sym_name(tc->c->vm, name_sym));
 }
 
 /* The label of a block whose lexical chain reaches a class / module / singleton
@@ -331,11 +330,9 @@ static uint32_t kp_block_label(const struct kp_ctx *tc, uint32_t *const top_leve
     *top_level = 0;
     for (const struct kp_frame *f = tc->frame; f != NULL; f = f->prev, level++) {
         if (f->body_label != 0) {
-            char buf[352];
             const char *const owner = korb_sym_name(tc->c->vm, f->body_label);
-            const int len = (level == 1) ? snprintf(buf, sizeof buf, "block in %s", owner)
-                                         : snprintf(buf, sizeof buf, "block (%u levels) in %s", level, owner);
-            return korb_intern(tc->c->vm, buf, (size_t)(len >= (int)sizeof buf ? (int)sizeof buf - 1 : len));
+            return level == 1 ? korb_intern_fmt(tc->c->vm, "block in %s", owner)
+                              : korb_intern_fmt(tc->c->vm, "block (%u levels) in %s", level, owner);
         }
         if (!f->block_body) {
             if (f->prev != NULL) return 0;   /* a method body: the owner is a run-time question */
@@ -561,6 +558,29 @@ kp_intern_cid(struct kp_ctx *tc, pm_constant_id_t cid)
     return id;
 }
 
+/* "A::B::C" of `n` names, outermost first, whatever their length */
+static uint32_t
+kp_join_syms(struct korb_vm *const vm, const uint32_t *const syms, const uint32_t n)
+{
+    size_t need = 0;
+    for (uint32_t k = 0; k < n; k++) need += strlen(korb_sym_name(vm, syms[k])) + 2;
+    char few[512];
+    char *const buf = need <= sizeof few ? few : malloc(need);
+    if (!buf) abort();
+    buf[0] = '\0';
+    size_t len = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        const char *const nm = korb_sym_name(vm, syms[k]);
+        const size_t nl = strlen(nm);
+        if (len) { buf[len++] = ':'; buf[len++] = ':'; }
+        memcpy(buf + len, nm, nl);
+        len += nl;
+    }
+    const uint32_t r = korb_intern(vm, buf, (uint32_t)len);
+    if (buf != few) free(buf);
+    return r;
+}
+
 /* Full dotted name of a constant-path parent ("Net::HTTP" for `class Net::HTTP::Get`),
  * interned as one symbol.  The rightmost component alone is ambiguous — URI::HTTP
  * and Net::HTTP both end in "HTTP" — so the whole path is baked and walked at run
@@ -568,29 +588,25 @@ kp_intern_cid(struct kp_ctx *tc, pm_constant_id_t cid)
 static uint32_t
 kp_intern_cpath(struct kp_ctx *tc, const pm_node_t *node)
 {
-    const pm_node_t *chain[32];
     uint32_t n = 0;
-    for (const pm_node_t *p = node; p != NULL && n < 32; ) {
-        if (PM_NODE_TYPE_P(p, PM_CONSTANT_READ_NODE)) { chain[n++] = p; break; }
+    for (const pm_node_t *p = node; p != NULL; p = ((const pm_constant_path_node_t *)p)->parent) {
+        n++;
+        if (PM_NODE_TYPE_P(p, PM_CONSTANT_READ_NODE)) break;
         if (!PM_NODE_TYPE_P(p, PM_CONSTANT_PATH_NODE)) return 0;      /* dynamic parent */
-        chain[n++] = p;
-        p = ((const pm_constant_path_node_t *)p)->parent;
     }
-    if (n == 0 || n == 32) return 0;
-    char buf[512];
-    uint32_t len = 0;
-    for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
-        const pm_constant_id_t cid = PM_NODE_TYPE_P(chain[i], PM_CONSTANT_READ_NODE)
-            ? ((const pm_constant_read_node_t *)chain[i])->name
-            : ((const pm_constant_path_node_t *)chain[i])->name;
-        const pm_constant_t *const ct = pm_parser_constant(tc->parser, cid);
-        const size_t clen = pm_constant_length(ct);
-        if (len + clen + 2 >= sizeof buf) return 0;
-        if (len) { buf[len++] = ':'; buf[len++] = ':'; }
-        memcpy(buf + len, pm_constant_start(ct), clen);
-        len += (uint32_t)clen;
+    if (n == 0) return 0;
+    uint32_t few[8];
+    uint32_t *const syms = n <= 8 ? few : malloc(sizeof(uint32_t) * n);
+    if (!syms) abort();
+    uint32_t i = n;                                                   /* outermost at [0] */
+    for (const pm_node_t *p = node; i > 0; p = ((const pm_constant_path_node_t *)p)->parent) {
+        const bool rd = PM_NODE_TYPE_P(p, PM_CONSTANT_READ_NODE);
+        syms[--i] = kp_intern_cid(tc, rd ? ((const pm_constant_read_node_t *)p)->name : ((const pm_constant_path_node_t *)p)->name);
+        if (rd) break;
     }
-    return korb_intern(tc->c->vm, buf, len);
+    const uint32_t r = kp_join_syms(tc->c->vm, syms, n);
+    if (syms != few) free(syms);
+    return r;
 }
 
 /* ---- 起動時から別名の gvar（CRuby 組み込み）— parse 時に解決する固定の表 ----
@@ -721,6 +737,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->anon_cref_method = false;
     f->anon_class_block = false;
     f->sclass_of_self = false;
+    f->sclass_of_obj = false;
     f->dyn_base_body = false;
     f->max_ref_depth = 0;
     f->yield_depth = 0;
@@ -816,6 +833,26 @@ static uint32_t kp_cref_owner(struct kp_ctx *tc) {
     return 0;
 }
 
+/* The class / module names of `f` and the frames outside it, under `seed` (outermost first), as one path; 0 = none */
+static uint32_t
+kp_frames_path(struct kp_ctx *tc, const struct kp_frame *const f0, const uint32_t *const seed, const uint32_t seed_len)
+{
+    uint32_t depth = seed_len;
+    for (const struct kp_frame *f = f0; f; f = f->prev)
+        if (f->class_name_sym != 0) depth++;
+    if (depth == 0) return 0;
+    uint32_t few[32];
+    uint32_t *const syms = depth <= 32 ? few : malloc(sizeof(uint32_t) * depth);
+    if (!syms) abort();
+    uint32_t i = depth;                               /* fill innermost→outermost, store outermost at [0] */
+    for (const struct kp_frame *f = f0; f; f = f->prev)
+        if (f->class_name_sym != 0) syms[--i] = f->class_name_sym;
+    for (uint32_t k = 0; k < seed_len; k++) syms[k] = seed[k];
+    const uint32_t r = kp_join_syms(tc->c->vm, syms, depth);
+    if (syms != few) free(syms);
+    return r;
+}
+
 /* The lexically-enclosing class/module as a full constant path ("Outer::A").
  * kp_cref_owner answers only the innermost name, which any same-named module in
  * the flat constant table also answers to — so a `binding` taken in Outer::A#m
@@ -823,25 +860,7 @@ static uint32_t kp_cref_owner(struct kp_ctx *tc) {
 static uint32_t
 kp_cref_owner_path(struct kp_ctx *tc)
 {
-    uint32_t syms[32], depth = 0;
-    for (const struct kp_frame *f = tc->frame; f; f = f->prev)
-        if (f->class_name_sym != 0) depth++;
-    if (depth == 0) return 0;
-    if (depth > 32) return kp_cref_owner(tc);
-    uint32_t i = depth;                               /* fill innermost→outermost, store outermost at [0] */
-    for (const struct kp_frame *f = tc->frame; f && i > 0; f = f->prev)
-        if (f->class_name_sym != 0) syms[--i] = f->class_name_sym;
-    char buf[512];
-    size_t len = 0;
-    for (uint32_t k = 0; k < depth; k++) {
-        const char *const nm = korb_sym_name(tc->c->vm, syms[k]);
-        const size_t nl = strlen(nm);
-        if (len + nl + 3 > sizeof buf) return kp_cref_owner(tc);
-        if (len) { buf[len++] = ':'; buf[len++] = ':'; }
-        memcpy(buf + len, nm, nl);
-        len += nl;
-    }
-    return korb_intern(tc->c->vm, buf, (uint32_t)len);
+    return kp_frames_path(tc, tc->frame, NULL, 0);
 }
 
 /* Register `cell` to be fixed up by `+= frame_size` when frame `f` pops — for a
@@ -1425,6 +1444,21 @@ static NODE *assign_target_from_synth(struct kp_ctx *tc, const pm_node_t *t, uin
 static NODE *assign_target_from_synth_r(struct kp_ctx *tc, const pm_node_t *t, uint32_t src_local, int32_t recv_local);
 static uint32_t alloc_synth_local(struct kp_ctx *tc);
 static uint32_t *kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n);
+/* The nesting level a frame is: its name, KORB_NEST_* when it has none, 0 = no level */
+static uint32_t
+kp_nest_level(const struct kp_frame *const f)
+{
+    return f->class_name_sym != 0 ? f->class_name_sym : f->sclass_of_obj ? KORB_NEST_OBJ : f->sclass_of_self ? KORB_NEST_SELF : 0u;
+}
+/* Written in `f`, is `class << self` surely of the class one level out?  Not in a def, a block or at the top level; right in
+ * another `class << self` the class by name is too far out, while the run-time walk from an outer `class << obj` finds it */
+static bool
+kp_sclass_self_named(const struct kp_ctx *const tc, const struct kp_frame *const f)
+{
+    if (f->sclass_of_self || f->sclass_of_obj) return f->sclass_of_obj;
+    if (f->prev != NULL) return f->class_name_sym != 0;
+    return tc->eval_nest ? tc->eval_nest->self_level : tc->in_eval && !tc->inst_eval_head && tc->seed_class_name != 0;
+}
 static NODE *bake_lset(struct kp_ctx *tc, uint32_t idx, NODE *val);
 
 /* Build a node_resbody chain from a prism rescue-clause list (one clause per
@@ -2019,25 +2053,7 @@ kp_lexical_class_owner(struct kp_ctx *tc, uint32_t *owner)
     /* The WHOLE nesting path, not just the innermost name: the constant table is
      * flat, so a bare `A` would also answer for an unrelated `M2::A`
      * (`Temple::ERB` answered the `ERB` of `class ERB::Compiler`). */
-    uint32_t syms[32], depth = tc->seed_chain_len;   /* eval(String): what encloses the seeded cref */
-    for (const struct kp_frame *f = inner; f; f = f->prev)
-        if (f->class_name_sym != 0) depth++;
-    if (depth == 0 || depth > 32) { *owner = inner->class_name_sym; return in_block || seeded; }
-    uint32_t i = depth;
-    for (const struct kp_frame *f = inner; f && i > tc->seed_chain_len; f = f->prev)
-        if (f->class_name_sym != 0) syms[--i] = f->class_name_sym;
-    for (uint32_t k = tc->seed_chain_len; k-- > 0; ) syms[--i] = tc->seed_chain[k];
-    char buf[512];
-    size_t len = 0;
-    for (uint32_t k = 0; k < depth; k++) {
-        const char *const nm = korb_sym_name(tc->c->vm, syms[k]);
-        const size_t nl = strlen(nm);
-        if (len + nl + 3 > sizeof buf) { *owner = inner->class_name_sym; return in_block || seeded; }
-        if (len) { buf[len++] = ':'; buf[len++] = ':'; }
-        memcpy(buf + len, nm, nl);
-        len += nl;
-    }
-    *owner = korb_intern(tc->c->vm, buf, (uint32_t)len);
+    *owner = kp_frames_path(tc, inner, tc->seed_chain, tc->seed_chain_len);   /* eval(String): under what encloses the seeded cref */
     return in_block || seeded;
 }
 
@@ -3711,13 +3727,19 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         uint32_t n;
         const uint32_t *const baked = kp_nesting_baked(tc, &n);
         /* levels no name finds, taken from the frame's class at run time (node_nesting): (k << 2) | 1 = a `class expr::C`
-         * body at level k; (k << 2) | 2 = instance_eval(String)'s receiver, just outside the string's k levels */
+         * or `class << obj` body at level k; (k << 2) | 2 = instance_eval(String)'s receiver, just outside the string's k levels;
+         * (k << 2) | 3 = an unnamed class at level k around the string whose self heads it (class_eval's receiver) */
         uint32_t dyn_inner = 0, lv = 0;
-        bool sc = false;
         for (const struct kp_frame *f = tc->frame; f; f = f->prev) {
-            if (f->class_name_sym == 0 && !f->sclass_of_self) continue;
-            sc |= f->sclass_of_self;
-            if (f->dyn_base_body) { if (!sc) dyn_inner = (lv << 2) | 1u; break; }
+            const struct korb_eval_nest *const en = tc->eval_nest;
+            if (f->prev == NULL && en != NULL) {                              /* the levels outside the eval'd string */
+                for (uint32_t j = 0; en->self_head && !tc->inst_eval_head && j < en->cnt; j++)
+                    if (en->ids[j] == KORB_NEST_OBJ) { dyn_inner = ((lv + j) << 2) | 3u; break; }
+                break;
+            }
+            const uint32_t id = kp_nest_level(f);
+            if (id == 0) continue;
+            if (f->dyn_base_body || id == KORB_NEST_OBJ) { dyn_inner = (lv << 2) | 1u; break; }
             lv++;
         }
         if (tc->inst_eval_head && dyn_inner == 0) {
@@ -3729,7 +3751,8 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             }
             if (ok) dyn_inner = (lv << 2) | 2u;
         }
-        const bool dc = dyn_inner && (tc->frame->anon_cref_method || tc->frame->method_mid != 0);
+        const bool dc = dyn_inner && (tc->frame->anon_cref_method || tc->frame->method_mid != 0 ||
+                                      (tc->frame->block_body && n != 0 && baked[0] >= KORB_NEST_OBJ));   /* a block: its home method's class */
         NODE *nn = ALLOC_node_nesting(tc->na, (const char *)(const void *)baked, n, dyn_inner,
                                       dyn_inner ? -1 - tc->chain : INT32_MIN, dc ? -4 - tc->chain : INT32_MIN);
         if (dyn_inner) bake_add(tc, &nn->u.node_nesting.self_off);
@@ -4731,11 +4754,8 @@ static uint32_t
 kp_join_path(struct kp_ctx *tc, uint32_t head, uint32_t tail)
 {
     if (head == 0) return tail;
-    char buf[512];
-    const int n = snprintf(buf, sizeof buf, "%s::%s", korb_sym_name(tc->c->vm, head),
-                           korb_sym_name(tc->c->vm, tail));
-    if (n <= 0 || n >= (int)sizeof buf) return tail;
-    return korb_intern(tc->c->vm, buf, (uint32_t)n);
+    const uint32_t syms[2] = { head, tail };
+    return kp_join_syms(tc->c->vm, syms, 2);
 }
 static uint32_t
 kp_nesting_sym(struct kp_ctx *tc, uint32_t path_owner, uint32_t name_sym)
@@ -5445,12 +5465,16 @@ build_call_args(struct kp_ctx *tc, struct pm_node **elems, size_t n)
 static uint32_t *
 kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
 {
-    struct kp_frame *levels[64];
+    uint32_t Lmax = tc->eval_outer_cnt;
+    for (const struct kp_frame *f = tc->frame; f; f = f->prev) Lmax++;
+    struct kp_frame *few[32];
+    struct kp_frame **const levels = Lmax <= 32 ? few : malloc(sizeof *levels * Lmax);
+    if (!levels) abort();
     uint32_t L = 0;
-    for (struct kp_frame *f = tc->frame; f && L < 64; f = f->prev) {
+    for (struct kp_frame *f = tc->frame; f; f = f->prev) {
         levels[L++] = f;
         if (f->prev == NULL && tc->eval_outer_cnt != 0) {   /* eval top: the binding's own levels follow */
-            for (uint32_t v = 0; v < tc->eval_outer_cnt && L < 64; v++) levels[L++] = &tc->eval_outer[v];
+            for (uint32_t v = 0; v < tc->eval_outer_cnt; v++) levels[L++] = &tc->eval_outer[v];
             break;
         }
         if (f->method_mid || f->class_name_sym || f->anon_class_body) break;   /* scope barrier */
@@ -5502,6 +5526,7 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
             cnt++;
         }
     }
+    if (levels != few) free(levels);
     *out_name_cnt = cnt;
     /* the binding walks L-1 env links at runtime: force full-depth capture so
      * enclosing procs materialize the whole chain (pop propagates upward) */
@@ -5509,24 +5534,31 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
     return tbl;
 }
 
-/* The lexically enclosing class / module bodies, innermost first (UINT32_MAX = `class << self`), as an immortal array
+/* The lexically enclosing class / module bodies, innermost first (KORB_NEST_* = no name), as an immortal array
  * for a node operand: node_nesting, and node_binding for eval's constant scope */
 static uint32_t *
 kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n)
 {
-    uint32_t syms[64]; uint32_t n = 0;
-    for (const struct kp_frame *f = tc->frame; f && n < 64; f = f->prev) {
-        if (f->class_name_sym != 0) syms[n++] = f->class_name_sym;
-        else if (f->sclass_of_self) syms[n++] = UINT32_MAX;   /* the next outer class's singleton (node_nesting) */
-    }
-    for (uint32_t k = tc->seed_chain_len; k-- > 0 && n < 64; ) syms[n++] = tc->seed_chain[k];   /* eval(String) cref */
+    struct korb_eval_nest *const en = tc->eval_nest;           /* replaces the program frame's seeded name */
+    if (en && !en->filled) korb_eval_nest_fill(tc->c, en);
+    const bool recv = en && tc->inst_eval_head;                /* instance_eval's receiver, a level only the frame knows */
+    uint32_t n = en ? en->cnt + recv : tc->seed_chain_len;
+    for (const struct kp_frame *f = tc->frame; f && !(en && f->prev == NULL); f = f->prev)
+        if (kp_nest_level(f) != 0) n++;
     /* calloc, not malloc: the operand is typed `const char *`, so the node
      * hash runs hash_cstr over these bytes.  At top level n == 0 and the
      * one-element padding would be uninitialized — a per-process hash, which
      * makes --compiled-only miss the SD the bake produced. */
     uint32_t *const baked = korb_node_unit_alloc(tc->na, (n ? n : 1) * sizeof(uint32_t));
     if (!baked) abort();
-    for (uint32_t i = 0; i < n; i++) baked[i] = syms[i];
+    uint32_t i = 0;
+    for (const struct kp_frame *f = tc->frame; f && !(en && f->prev == NULL); f = f->prev) {
+        const uint32_t id = kp_nest_level(f);
+        if (id != 0) baked[i++] = id;
+    }
+    if (recv) baked[i++] = KORB_NEST_OBJ;
+    if (en) for (uint32_t k = 0; k < en->cnt; k++) baked[i++] = en->ids[k];
+    else for (uint32_t k = tc->seed_chain_len; k-- > 0; ) baked[i++] = tc->seed_chain[k];   /* eval(String) cref */
     *out_n = n;
     return baked;
 }
@@ -5557,7 +5589,8 @@ kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch)
         if (f->dm_body || f->method_mid) eval_mid = 0;
     uint32_t nest_cnt;
     const uint32_t *const nest = kp_nesting_baked(tc, &nest_cnt);
-    if (tc->frame->anon_class_body) user_dispatch |= 2u;   /* self is the cref (node_binding) */
+    if (tc->frame->anon_class_body && !(tc->inst_eval_head && tc->frame->prev == NULL))   /* right in an instance_eval(String): the singleton is */
+        user_dispatch |= 2u;   /* self is the cref (node_binding) */
     NODE *nb = ALLOC_node_binding(tc->na, -tc->chain, self_off, (const char *)(const void *)tbl, cnt, cref_name, user_dispatch, eval_mid,
                                   (const char *)(const void *)nest, nest_cnt);
     bake_add(tc, &nb->u.node_binding.def_env_off);    /* frame base shifts with frame_size */
@@ -7965,6 +7998,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         push_frame(tc, &sc->locals);
         tc->frame->anon_class_body = true;        /* self IS the (unnamed) singleton class here */
         tc->frame->sclass_of_self = PM_NODE_TYPE_P(sc->expression, PM_SELF_NODE);
+        tc->frame->sclass_of_obj = !(tc->frame->sclass_of_self && kp_sclass_self_named(tc, tc->frame->prev));
         const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 's', 0);
         NODE *body;
         if (sc->body == NULL)
@@ -8770,7 +8804,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller);
+                          bool cref_is_caller, struct korb_eval_nest *const nest);
 
 /* one parse = one node unit */
 static NODE *
@@ -8779,11 +8813,11 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller)
+                          bool cref_is_caller, struct korb_eval_nest *const nest)
 {
     struct korb_node_unit *const prev = korb_node_unit_begin(c->vm->node_arena, true, len);
     NODE *const ast = kp_parse_binding_eval_body(c, src, len, fname, first_line, src_enc, name_syms, name_cnt, outer_names, outer_cnt,
-                                                 outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller);
+                                                 outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller, nest);
     c->parsed_unit = korb_node_unit_parsed(c->vm->node_arena);
     korb_node_unit_end(c->vm->node_arena, prev);
     return ast;
@@ -8818,7 +8852,7 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller, const char *zsuper_args)
+                          bool cref_is_caller, struct korb_eval_nest *const nest, const char *zsuper_args)
 {
     if (zsuper_args != NULL) {
         pm_options_t *const options = pm_options_new();
@@ -8848,14 +8882,14 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
             free(z.pos);
             NODE *const r = kp_parse_binding_eval_src(c, ns, o, fname, first_line, src_enc, name_syms, name_cnt, outer_names,
                                                       outer_cnt, outer_levels, method_mid, cref_name, cref_chain, cref_chain_len,
-                                                      cref_is_caller);
+                                                      cref_is_caller, nest);
             free(ns);
             return r;
         }
         free(z.pos);
     }
     return kp_parse_binding_eval_src(c, src, len, fname, first_line, src_enc, name_syms, name_cnt, outer_names, outer_cnt,
-                                     outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller);
+                                     outer_levels, method_mid, cref_name, cref_chain, cref_chain_len, cref_is_caller, nest);
 }
 
 static NODE *
@@ -8864,7 +8898,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller)
+                          bool cref_is_caller, struct korb_eval_nest *const nest)
 {
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
@@ -8960,7 +8994,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                          .fsl_false = kp_fsl_false(src, len) || OPTION.fsl_off, .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
                          .eval_method_mid = method_mid,
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
-                         .seed_cref_is_caller = cref_is_caller,
+                         .seed_cref_is_caller = cref_is_caller, .eval_nest = nest,
                          .in_eval = true, .eval_outer = outer, .eval_outer_cnt = outer_levels,
                          .eval_trio = c->vm->parse_eval_trio, .inst_eval_head = c->vm->parse_inst_eval };
     c->vm->parse_inst_eval = false;                  /* this parse only, not an eval the string runs */

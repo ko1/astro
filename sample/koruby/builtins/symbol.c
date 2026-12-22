@@ -82,12 +82,8 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value *slots, korb_ref self
     const korb_value name = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!SYMBOL_P(name)))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "method name must be a Symbol but %s is given", korb_coerce_name(c, name));
-    char nmbuf[256];   /* copy the method name: korb_recv_desc may dispatch #name → GC → move a String arg */
-    if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_msg_name(c->vm, SYM2ID(name)));
-    else if (KORB_STRING_P(name)) snprintf(nmbuf, sizeof nmbuf, "%.*s", (int)VAL2STR(name)->len, korb_str_ptr(VAL2STR(name)));
-    else                      snprintf(nmbuf, sizeof nmbuf, "(unknown)");
-    const char *const nm = nmbuf;
-    const uint32_t nid = SYMBOL_P(name) ? (uint32_t)SYM2ID(name) : 0;   /* before anything runs Ruby */
+    const uint32_t nid = (uint32_t)SYM2ID(name);           /* before anything runs Ruby */
+    const char *const nm = korb_sym_msg_name(c->vm, nid);  /* interned */
     const korb_value recv = KORB_REF_GET(self);
     char buf[256];   /* CRuby-shaped: "class Foo" / "module Bar" / "an instance of Foo" / … */
     const char *tn = korb_nomethod_recv_desc(c, slots, recv, buf, sizeof buf);

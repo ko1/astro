@@ -551,7 +551,7 @@ RESULT korb_definee_class(CTX *c, korb_value *slots);   /* c->def_definee, an in
 #define KORB_UB_BLOCKARG 1u
 #define KORB_UB_METHOD_CALL 2u
 /* "method redefined; discarding old m": worded from the old entry before the replacement, sent by korb_redef_send after it */
-struct korb_redef_msg { int len; char msg[1600]; };
+struct korb_redef_msg { int len; char *big; char msg[1600]; };   /* big: malloc'd when msg is too short; korb_redef_send frees it */
 RESULT korb_redef_send(CTX *c, korb_value *slots, const struct korb_redef_msg *rm);
 void korb_warn_method_redef_caller(CTX *c, struct korb_redef_msg *rm, korb_value klass, uint32_t mid, const korb_value *link, uint32_t line);   /* define_method / attr_* over one; link names the caller */
 void korb_warn_method_redef_frame(CTX *c, struct korb_redef_msg *rm, korb_value klass, uint32_t mid, const korb_value *fbase, uint32_t line);
@@ -689,6 +689,7 @@ bool   korb_value_eq(korb_value a, korb_value b);
 enum korb_class korb_class_of(korb_value v);
 bool korb_autoload_in_ancestry_p(CTX *c, korb_value cls, uint32_t sym);   /* defined?(A) of a superclass's autoload */
 bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
+korb_value korb_nesting_inner(CTX *c, korb_value self, const korb_value *ecell, uint32_t mode);   /* the class of the innermost Module.nesting level of the running frame */
 RESULT korb_eval_nesting_head(CTX *c, korb_value *slots, korb_value recv);   /* instance_eval(String)'s innermost Module.nesting level */
 korb_value korb_cref_step_out(const struct korb_vm *vm, korb_value o, uint32_t e);   /* o's lexical outer class when e names o */
 korb_value korb_class_obj_of(CTX *c, korb_value self);   /* the class object of a value (NilClass for nil, etc.) */
@@ -1193,6 +1194,7 @@ bool korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int
 
 /* symbols */
 uint32_t korb_intern(struct korb_vm *vm, const char *name, size_t len);
+uint32_t korb_intern_fmt(struct korb_vm *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));   /* the formatted name, any length */
 /* korb_intern for a C string literal: the same literal is the same name, so its address keys a per-vm cache
  * (Array#join interned "to_str" / "to_ary" per element; railsbench: 1.5% of its instructions in the symbol table) */
 static inline uint32_t
@@ -1314,12 +1316,26 @@ void korb_ctx_free(CTX *c);
 /* parser entry (parse.c).  `fname` is used for diagnostics only; the
  * caller (main.c) reads the source (file / -e / stdin). */
 NODE *koruby_parse_source(CTX *c, const char *src, size_t len, const char *fname, bool exit_on_error);
+/* A nesting level with no name (node_nesting / node_binding's ids): `class << self`, and a class only the running frame knows
+ * (`class << obj`, class_eval's unnamed receiver) */
+#define KORB_NEST_SELF UINT32_MAX
+#define KORB_NEST_OBJ  (UINT32_MAX - 1u)
+/* The nesting an eval(String) starts from, innermost first; self_head: its self is the innermost level.  Few strings ask for it:
+ * korb_eval_nest_fill makes those three from the rest at the parse's first need (no GC during a parse, so b and recv stay put) */
+struct korb_eval_nest {
+    uint32_t *ids; uint32_t cnt; bool self_head;
+    bool filled, plain;                    /* plain: no self of its own (not class_eval / instance_eval) */
+    bool self_level;                       /* self is the class of the innermost level: `class << self` there is that class's */
+    korb_value recv;                       /* class_eval's receiver, else nil */
+    const struct KorbBinding *b;
+};
+void korb_eval_nest_fill(CTX *c, struct korb_eval_nest *n);
 NODE *koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
                                 const uint32_t *name_syms, uint32_t name_cnt,
                                 const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                                 uint32_t method_mid,
                                 uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                                bool cref_is_caller, const char *zsuper_args);
+                                bool cref_is_caller, struct korb_eval_nest *nest, const char *zsuper_args);
 extern uint32_t koruby_toplevel_locals_cnt;
 extern const uint32_t *koruby_toplevel_local_syms;   /* toplevel local-name table (for TOPLEVEL_BINDING) */
 extern uint32_t koruby_toplevel_local_cnt;
