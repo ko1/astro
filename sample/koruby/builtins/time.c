@@ -7,13 +7,13 @@
 /* @__t holds Float epoch seconds, wrapped in an Array when @__subns is present. */
 static bool korb_time_rb_respond_to(CTX *c, korb_value *slots, korb_value *const vp, const uint32_t mid);   /* fwd */
 static uint32_t korb_time_iv(struct korb_vm *vm, int k) {
-    static const char *const nm[3] = { "@__t", "@__ns", "@__subns" };
+    static const char *const nm[8] = { "@__t", "@__ns", "@__subns", "@__utc", "@__off", "@__tz", "@__offx", "@__s" };
     if (UNLIKELY(vm->time_iv[k] == 0)) vm->time_iv[k] = korb_intern(vm, nm[k], (uint32_t)strlen(nm[k]));
     return vm->time_iv[k];
 }
 static korb_value korb_time_t_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 0)); }
-static korb_value korb_time_utc_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__utc", 6)); }
-static korb_value korb_time_off_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__off", 6)); }
+static korb_value korb_time_utc_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 3)); }
+static korb_value korb_time_off_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 4)); }
 
 /* If this Time was built with an explicit numeric utc_offset, its value (seconds);
  * false for a plain local/UTC time. */
@@ -99,7 +99,7 @@ static RESULT korb_raise_bad_utc_offset(CTX *c, korb_value *slots, korb_value v)
 /* @__tz: the timezone object a Time was built with (CRuby's timezone protocol),
  * kept so #zone can hand it back.  @__off still holds the offset it resolved to,
  * so every renderer keeps working off the numeric offset alone. */
-static korb_value korb_time_tz_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__tz", 5)); }
+static korb_value korb_time_tz_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 5)); }
 
 static RESULT korb_time_make(CTX *c, korb_value *slots, korb_value cls, double epoch, bool utc);
 static bool korb_obj_is_numeric(CTX *c, korb_value v);
@@ -277,7 +277,7 @@ range:
 }
 
 /* @__offx: the exact (non-whole-second) utc_offset, when there is one. */
-static korb_value korb_time_offx_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__offx", 7)); }
+static korb_value korb_time_offx_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 6)); }
 
 /* Stamp the resolved zone onto a freshly built Time.  Every argument is a rooted
  * slot: korb_ivar_set can grow the ivar table, i.e. it is a GC point. */
@@ -336,7 +336,7 @@ static void korb_time_nsec_digits(char out[static 10], const long nsec) {
  * present-day X.999999999 has no room in the double and rounds to X+1, so take
  * the exact sub-second back out first. */
 #define KORB_TIME_WIDE 9007199254740992.0           /* 2**53: whole seconds past it live in @__s */
-static korb_value korb_time_wsec_sym(struct korb_vm *vm) { return ID2SYM(korb_intern_lit(vm, "@__s", 4)); }
+static korb_value korb_time_wsec_sym(struct korb_vm *vm) { return ID2SYM(korb_time_iv(vm, 7)); }
 #define KORB_TIME_I128_LIM ((__int128)1 << 126)
 /* z as 128 bits; false past 2**126 (z is left as it was) */
 static bool korb_mpz_to_i128(korb_mp_t z0, __int128 *const out) {
@@ -1915,6 +1915,10 @@ korb_time_uninit_chk(CTX *const c, korb_value *const slots, const korb_ref self,
         return korb_raise(c, slots, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, o));
     return RESULT_OK(KORB_NIL);
 }
+/* A set-up Time has several instant ivars; fewer is the only case worth the exact @__t test (no ivar read on the usual path) */
+static inline bool korb_time_few_ivars_p(CTX *const c, const korb_value v) {
+    return !KORB_OBJECT_P(v) || c->vm->shapes[VAL2OBJ(v)->shape_id].ivar_count < 3;
+}
 static RESULT korb_time_cmp_other(CTX *c, korb_value *slots, korb_ref self, korb_value o) {
     const uint32_t cmp = korb_intern_lit(c->vm, "<=>", 3);
     slots[0] = o;
@@ -2419,7 +2423,7 @@ static void korb_i128_str(__int128 v, char *buf, size_t sz) {   /* v >= 0 */
     buf[o] = '\0';
 }
 static RESULT korb_m_time_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
+    if (UNLIKELY(korb_time_few_ivars_p(c, KORB_REF_GET(self)))) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
     (void)a; struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
     const bool utc = korb_time_is_utc(c, KORB_REF_GET(self));
     const long ns = korb_time_nsec_of(c, KORB_REF_GET(self));
@@ -2479,7 +2483,7 @@ static RESULT korb_m_time_inspect(CTX *c, korb_value *slots, korb_ref self, korb
 }
 
 static RESULT korb_m_time_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
+    if (UNLIKELY(korb_time_few_ivars_p(c, KORB_REF_GET(self)))) CHECK(korb_time_uninit_chk(c, slots, self, KORB_NIL));   /* a copy whose #initialize_copy skipped super */
     (void)a; struct tm tm; __int128 cyc; korb_time_tmx(c, KORB_REF_GET(self), &tm, &cyc);
     char out[96];
     const size_t n = korb_strftime_y(out, sizeof out, korb_time_is_utc(c, KORB_REF_GET(self)) ? "%Y-%m-%d %H:%M:%S UTC" : "%Y-%m-%d %H:%M:%S %z", &tm, cyc);

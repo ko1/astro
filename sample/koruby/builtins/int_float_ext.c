@@ -610,7 +610,6 @@ korb_raise_noalloc(CTX *const c, korb_value *const slots, const korb_value cls)
 static __attribute__((noinline, cold)) int
 korb_struct_copy_blank_p(CTX *const c, const korb_value cls, const uint32_t ivar_sym)
 {
-    if (VAL2CLASS(cls)->alloc_plain == 5) return strncmp(korb_sym_name(c->vm, ivar_sym), "@__", 3) == 0 ? 2 : 0;   /* a Time: its instant (time.c's hidden ivars) is not copied, Time#initialize_copy fills it */
     const korb_value mem = VAL2CLASS(cls)->members;
     if (!KORB_ARRAY_P(mem)) return 0;
     for (uint32_t i = 0; i < VAL2ARY(mem)->len; i++)
@@ -860,7 +859,13 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
             for (uint32_t sid = sid0; sid; ) { const struct korb_shape *s = &c->vm->shapes[sid]; if (s->ivar_count >= 1 && s->ivar_count <= nv) syms[s->ivar_count - 1] = s->edge_sym; sid = s->parent; }
             for (uint32_t i = 0; i < nv; i++) {
                 int bk = 0;
-                if (UNLIKELY(blank)) bk = korb_struct_copy_blank_p(c, korb_obj_real_klass(KORB_REF_GET(self)), syms[i]);
+                if (UNLIKELY(blank)) {
+                    const korb_value bcls = korb_obj_real_klass(KORB_REF_GET(self));
+                    if (VAL2CLASS(bcls)->alloc_plain == 5) {   /* a Time: its hidden "@__" ivars are not copied (Time#initialize_copy fills them) */
+                        const char *const nm = korb_sym_name(c->vm, syms[i]);
+                        if (nm[0] == '@' && nm[1] == '_' && nm[2] == '_') continue;
+                    } else bk = korb_struct_copy_blank_p(c, bcls, syms[i]);
+                }
                 if (UNLIKELY(bk == 2)) continue;
                 slots[2] = UNLIKELY(bk == 1) ? KORB_NIL : korb_obj_iv(VAL2OBJ(KORB_REF_GET(self)))[i];   /* re-read self (ivar_set GCs) */
                 RESULT ir = korb_ivar_set(c, slots + 3, dst, ID2SYM(syms[i]), slots[2]);

@@ -1676,7 +1676,7 @@ struct korb_vm {
     uint32_t *eval_locals_epoch;      /* the last major GC that saw a frame / env with this number */
     uint32_t *eval_locals_free; uint32_t eval_locals_nfree, eval_locals_free_cap;
     struct korb_shtrans_ent { uint32_t shape, sym, child; } *shtrans;   /* (shape, ivar) → child shape (korb_shape_transition) */
-    uint32_t time_iv[3];        /* @__t / @__ns / @__subns: interned once (every Time method reads them) */
+    uint32_t time_iv[8];        /* @__t / @__ns / @__subns / @__utc / @__off / @__tz / @__offx / @__s: interned once (every Time method reads them; korb_intern_lit's address-keyed cache can thrash on two of them) */
     bool num_to_f_redefined;        /* Integer#to_f / Rational#to_f reopened: Math sends it (rb_to_float's basic_to_f_p) */
     bool exc_backtrace_redefined;   /* some Exception class reopened #backtrace: raise sends it (rb_get_backtrace) */
     bool exc_set_backtrace_redefined;   /* … or #set_backtrace: the captured backtrace is handed to it (setup_exception) */
