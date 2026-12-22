@@ -2229,6 +2229,7 @@ struct korb_vm {
     korb_re_exec_sch_fn_t re_exec_sch_fn;
     korb_nogc_re_scheme_of re_scheme_of_fn;
     int8_t re_enc_sch[KORB_STR_ENC_MAX];
+    char *desc_big;         /* a receiver text too long for its caller's buffer (korb_desc_put); valid until the next one */
 };
 #define KORB_PTAB_N 4096u
 void korb_ic_flush_all(struct korb_vm *vm);   /* korb_runtime.c */

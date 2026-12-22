@@ -4833,19 +4833,16 @@ NODE_DEF @noinline
 node_nesting(CTX *c, NODE *n, korb_value *slots, korb_id_list name_syms, uint32_t name_cnt, uint32_t dyn_inner, int32_t self_off, int32_t dc_off)
 {
     (void)n;
-    const uint32_t *const ids = (const uint32_t *)(const void *)name_syms;   /* innermost first; UINT32_MAX = `class << self` */
+    const uint32_t *const ids = (const uint32_t *)(const void *)name_syms;   /* innermost first; KORB_NEST_* = no name */
     slots[0] = UNWRAP(korb_ary_new(c, slots, name_cnt));
     korb_ref arr = KORB_REF_AT(&slots[0]);
     /* each level is the chain from the outermost down to it, as the constant
      * lookup resolves it (a bare `T` must not find some other namespace's T) */
-    uint32_t chain[64], prefix[64];
-    const uint32_t cnt = name_cnt < 64 ? name_cnt : 64;
+    const uint32_t cnt = name_cnt;
+    uint32_t chain[cnt + 1];                                                  /* bounded by the source's own nesting */
     uint32_t nn = 0;
-    for (uint32_t i = 0; i < cnt; i++) {                                      /* outermost first, the names only */
-        const uint32_t id = ids[cnt - 1 - i];
-        if (id != UINT32_MAX) chain[nn++] = id;
-        prefix[cnt - 1 - i] = nn;                                             /* names up to and including level ids[cnt-1-i] */
-    }
+    for (uint32_t i = cnt; i-- > 0; )                                         /* outermost first, the names only */
+        if (ids[i] < KORB_NEST_OBJ) chain[nn++] = ids[i];
     korb_value prev = KORB_NIL;
     const uint32_t kind = dyn_inner & 3u, k = dyn_inner >> 2;                 /* see transduce_call */
     uint32_t from = 0;                                                        /* ids[from..] resolve by name */
@@ -4856,21 +4853,25 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, korb_id_list name_syms, uint32_
         else
             slots[1] = UNWRAP(korb_eval_nesting_head(c, slots + 2, slots[self_off]));
         if (KORB_CLASS_P(slots[1])) CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
-        if (!AROH_IS_GC_OBJECT(slots[self_off])) prev = slots[1];             /* nil / Integer: the seed names that class too, once is enough */
+        if (!AROH_IS_GC_OBJECT(slots[self_off]) && !(cnt != 0 && ids[0] == KORB_NEST_OBJ)) prev = slots[1];   /* nil / Integer under a seeded name: it names that class too */
     } else if (kind != 0) {                                                   /* the levels from the frame's class out, by each class's lexical parent */
-        const korb_value self = slots[self_off];
-        slots[1] = KORB_CLASS_P(self) ? self : dc_off != INT32_MIN ? korb_body_cref(c, self, slots[dc_off], 0) : KORB_NIL;
-        const uint32_t nlv = kind == 1 ? k + 1 : k;
-        if (KORB_CLASS_P(slots[1]) || kind == 1) from = nlv;                  /* else (kind 2) by name, with no receiver level */
+        const uint32_t sing = cnt == 0 || ids[0] < KORB_NEST_OBJ ? 0u : ids[0] == KORB_NEST_OBJ && kind == 3 ? 2u : 1u;
+        slots[1] = korb_nesting_inner(c, slots[self_off], dc_off != INT32_MIN ? &slots[dc_off] : NULL, sing);
+        const uint32_t nlv = kind == 2 ? k : k + 1;
+        const bool by_name = sing != 0 || kind == 3 || (k < cnt && ids[k] == KORB_NEST_OBJ);   /* an unknown inner class: the levels that have names */
+        if (KORB_CLASS_P(slots[1]) || (kind == 1 && !by_name)) from = nlv;    /* else by name, with no receiver level */
         for (uint32_t i = 0; i < nlv && i < cnt && KORB_CLASS_P(slots[1]); i++) {
             CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));
             slots[1] = (i + 1 < nlv || kind == 2) ? korb_cref_step_out(c->vm, slots[1], ids[i]) : KORB_NIL;
+            if (by_name && i + 1 < nlv && !KORB_CLASS_P(slots[1])) from = i + 1;
         }
         if (kind == 2 && KORB_CLASS_P(slots[1]) && from == nlv) CHECK(korb_ary_push_val(c, slots + 2, arr, slots[1]));   /* the receiver's level */
     }
+    for (uint32_t i = 0; i < from && i < cnt; i++) if (ids[i] < KORB_NEST_OBJ) nn--;   /* nn: names up to and including the level */
     for (uint32_t i = from; i < cnt; i++) {
-        if (ids[i] == UINT32_MAX) {                                           /* `class << self` in the class one level out */
-            const korb_value outer = prefix[i] ? korb_cref_resolve(c->vm, chain, prefix[i], 0) : KORB_NIL;
+        if (ids[i] == KORB_NEST_OBJ) continue;
+        if (ids[i] == KORB_NEST_SELF) {                                       /* `class << self` in the class one level out */
+            const korb_value outer = nn ? korb_cref_resolve(c->vm, chain, nn, 0) : KORB_NIL;
             if (!KORB_CLASS_P(outer)) continue;
             slots[1] = outer;
             slots[2] = UNWRAP(korb_obj_singleton(c, slots + 3, slots[1]));
@@ -4878,9 +4879,9 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, korb_id_list name_syms, uint32_
             prev = KORB_NIL;
             continue;
         }
-        const korb_value cls = korb_cref_resolve(c->vm, chain, prefix[i], 0);   /* the level ids[i] */
+        const korb_value cls = korb_cref_resolve(c->vm, chain, nn--, 0);      /* the level ids[i] */
         if (KORB_CLASS_P(cls) && cls != prev) CHECK(korb_ary_push_val(c, slots + 1, arr, cls));
-        prev = cls;
+        prev = KORB_NIL;
     }
     return RESULT_OK(KORB_REF_GET(arr));
 }

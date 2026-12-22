@@ -116,6 +116,7 @@ koruby_emit_syms(FILE *fp, const char *ptr, uint32_t cnt)
     fprintf(fp, "(const char *)korb_embed_syms(_ectx, %uU", cnt);
     for (uint32_t i = 0; i < cnt; i++) {
         fprintf(fp, ", ");
+        if (ids[i] >= KORB_NEST_OBJ) { fprintf(fp, "(const char *)0, %uU", ids[i]); continue; }   /* a level with no name: as is */
         koruby_emit_sym_args(fp, ids[i]);
     }
     fprintf(fp, ")");
