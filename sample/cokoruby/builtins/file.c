@@ -149,7 +149,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     korb_value sv[1];
     korb_value v = KORB_SLICE_GET(a, idx);
     if (LIKELY(KORB_STRING_P(v))) {
-        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_SLICE_SET(a, idx, v); }
+        if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) { v = UNWRAP(korb_path_to_os(c, v)); KORB_REF_SET(KORB_SLICE_GET(a, idx), v); }
         CHECK(korb_path_enc_check(c, v)); return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
     }
     const char *const tname = korb_coerce_name(c, v);   /* interned: capture before any dispatch can move `v` */
@@ -171,7 +171,7 @@ static RESULT korb_path_coerce(CTX *c, korb_slice a, uint32_t idx) {
     if (UNLIKELY(!KORB_STRING_P(v)))
         return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tname);
     if (UNLIKELY(c->vm->enc_internal != UINT32_MAX)) v = UNWRAP(korb_path_to_os(c, v));
-    KORB_SLICE_SET(a, idx, v);     /* keep the coerced String where the caller reads it */
+    KORB_REF_SET(KORB_SLICE_GET(a, idx), v);     /* keep the coerced String where the caller reads it */
     CHECK(korb_path_enc_check(c, v));
     return korb_path_nul_check(c, KORB_SLICE_GET(a, idx));
 }
@@ -662,7 +662,7 @@ static RESULT korb_m_file_basename(CTX *c, korb_value self, korb_slice a) {
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
         if (UNLIKELY(cr.value != KORB_TRUE))
             return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", cls);
-        KORB_SLICE_SET(a, 1, sv_[0]);
+        KORB_REF_SET(KORB_SLICE_GET(a, 1), sv_[0]);
         KORB_PATH_ARG(c, a, 0, pv);              /* re-read: the coercion may have moved it */
     }
     if (KORB_SLICE_LEN(a) >= 2 && KORB_STRING_P(KORB_SLICE_GET(a, 1))) {   /* the suffix: ASCII-compatible, no NUL */
@@ -890,7 +890,7 @@ static RESULT korb_m_file_fnmatch(CTX *c, korb_value self, korb_slice a) {
                     sv[0] = cv;
                     RESULT sr = korb_send_impl(c, sv[0], korb_intern(c->vm, mids[m], (uint32_t)strlen(mids[m])), 0, 0, NULL, NULL, NULL, NULL);
                     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                    if (KORB_STRING_P(sr.value)) { KORB_SLICE_SET(a, i, sr.value); break; }
+                    if (KORB_STRING_P(sr.value)) { KORB_REF_SET(KORB_SLICE_GET(a, i), sr.value); break; }
                     if (sr.value != KORB_NIL || m == 1) {   /* #to_str's nil is "gives nil" too (StringValue) */
                         const char *const tn = korb_coerce_name(c, sv[0]);
                         return m == 1 ? korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into String (%s#%s gives %s)", tn, tn, mids[m], korb_coerce_name(c, sr.value))
@@ -1699,7 +1699,7 @@ static RESULT korb_file_read_impl(CTX *c, korb_slice a, const bool binary) {
         if (has_off && lseek(fd, (off_t)off, SEEK_SET) < 0) {
             const int e = errno;
             close(fd);
-            return korb_raise_errno(c, e, "rb_io_seek", korb_str_cstr_len(sv[0], &plen));
+            return korb_raise_errno(c, e, "io_setpos", korb_str_cstr_len(sv[0], &plen));
         }
     }
     if (na > 3) {
@@ -1734,8 +1734,16 @@ static RESULT korb_file_read_impl(CTX *c, korb_slice a, const bool binary) {
     if (has_len) {                                                    /* bounded read */
         char *const b = malloc((size_t)want + 1);
         if (!b) { close(fd); return korb_raise(c, KORB_E_RUNTIME, 0, "out of memory"); }
-        const size_t got = korb_fd_read_n(fd, b, (size_t)want); close(fd);
-        if (got == 0 && want > 0) { free(b); return RESULT_OK(KORB_NIL); }   /* EOF */
+        const size_t got = korb_fd_read_n(fd, b, (size_t)want);
+        if (UNLIKELY(got == 0 && want > 0)) {         /* EOF, or a failed read(2) (an offset past the file system's limit: EINVAL) */
+            errno = 0;
+            const ssize_t n = read(fd, b, 1);
+            const int e = n < 0 ? errno : 0;
+            close(fd); free(b);
+            if (e != 0) return korb_raise_errno(c, e, "io_fread", korb_str_cstr_len(sv[0], &plen));
+            return RESULT_OK(KORB_NIL);
+        }
+        close(fd);
         r = korb_str_new(c, b, (uint32_t)got);
         free(b);
         if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);   /* a sized read counts bytes */
@@ -1743,7 +1751,9 @@ static RESULT korb_file_read_impl(CTX *c, korb_slice a, const bool binary) {
     }
     size_t len = 0;
     char *const buf = korb_fd_slurp(fd, &len);
+    const int slurp_errno = errno;
     close(fd);
+    if (!buf && slurp_errno != ENOMEM && slurp_errno != 0) return korb_raise_errno(c, slurp_errno, "io_fread", korb_str_cstr_len(sv[0], &plen));
     if (!buf) return korb_raise(c, KORB_E_RUNTIME, 0, "out of memory reading %s", path);
     int enc = oa.enc;
     if (enc < 0) enc = (int)c->vm->enc_external;   /* Encoding.default_external, read from the VM as CRuby does (no Ruby call) */
@@ -1848,7 +1858,7 @@ static RESULT korb_file_write_impl(CTX *c, korb_slice a, const bool binw) {
         if (lseek(fd, (off_t)off, SEEK_SET) < 0) {
             const int e = errno;
             close(fd);
-            return (KORB_PUBLISH(c, slots + 1), korb_raise_errno(c, e, "rb_io_seek", korb_str_cstr_len(slots[0], &plen)));
+            return (KORB_PUBLISH(c, slots + 1), korb_raise_errno(c, e, "io_setpos", korb_str_cstr_len(slots[0], &plen)));
         }
     }
     slots[1] = KORB_SLICE_GET(a, 1);
@@ -2078,7 +2088,7 @@ static RESULT korb_m_file_binread(CTX *c, korb_value self, korb_slice a) {
         KORB_PATH_ARG(c, a, 0, pv);
         char pb[PATH_MAX];
         snprintf(pb, sizeof pb, "%.*s", (int)VAL2STR(pv)->len, korb_str_ptr(VAL2STR(pv)));
-        return korb_raise_errno(c, EINVAL, "rb_io_seek", pb);
+        return korb_raise_errno(c, EINVAL, "io_setpos", pb);
     }
     RESULT r = korb_file_read_impl(c, a, true);
     if (LIKELY(r.state == KORB_NORMAL) && KORB_STRING_P(r.value)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
@@ -3036,9 +3046,10 @@ static RESULT korb_m_dir_path(CTX *c, korb_value self, korb_slice a) {
  * #to_s, which is Object's. */
 static RESULT korb_m_dir_inspect(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
-    (void)a; korb_value *slots = c->slots_top; /* COKORUBY-LEGACY(m3): hand */
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    (void)a;
     const korb_value pv = korb_ivar_get(c, self, ID2SYM(korb_dir_path_id(c)));
-    if (!KORB_STRING_P(pv)) return korb_send_impl(c, self, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL, NULL);
+    if (!KORB_STRING_P(pv)) return korb_send_impl_sp(c, slots, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
     char nm[192];
     korb_cvar_class_name(c, korb_dispatch_class(c, self), nm, sizeof nm);
     slots[0] = pv;                                   /* root the path across the alloc below */
@@ -3114,13 +3125,15 @@ static RESULT korb_m_dir_i_children(CTX *c, korb_value self, korb_slice a) {
  * separate. */
 struct korb_glob {
     CTX *c;
-    korb_value arr;                     /* the result array (rooted by the caller) */
+    korb_ref arr;                     /* the result array (rooted by the caller) */
     int fnm;                           /* fnmatch(3) flags */
     bool dotmatch;
     const char *base;                  /* "" = the process cwd */
     bool has_base;                     /* an explicit base: is itself a double-star hit, spelled "/" */
     const korb_value *link;            /* the caller's link cell: where a sys_warning is positioned */
     char *tmp;                         /* PATH_MAX: a level's fs paths, dead by its recursion (a frame each would be 16 KB) */
+    uint8_t base_kind;                 /* 0: no base: or a directory, 1: base: is not a directory, 2: base: is missing */
+    uint8_t trail;                     /* the pattern's trailing '/' run, echoed after a dir hit ("sub//" → "sub//") */
 };
 
 /* the filesystem path for a result path (which is relative to base) */
@@ -3147,7 +3160,7 @@ static RESULT korb_glob_stat_warn(struct korb_glob *g, const char *what, const c
 static RESULT korb_glob_emit(struct korb_glob *g, const char *rel, bool dir_only) {
     korb_value sv[1];
     char buf[PATH_MAX];
-    if (dir_only) snprintf(buf, sizeof buf, "%s/", rel);      /* empty rel becomes "./", for a dot double-star */
+    if (dir_only) snprintf(buf, sizeof buf, "%s%.*s", rel, (int)g->trail, "////////////////////////////////");   /* empty rel becomes "./", for a dot double-star */
     else if (rel[0] == '\0') return RESULT_OK(KORB_NIL);
     else snprintf(buf, sizeof buf, "%s", rel);
     if (dir_only && rel[0] == '\0') snprintf(buf, sizeof buf, g->has_base ? "/" : "./");
@@ -3332,6 +3345,9 @@ korb_glob_walk(struct korb_glob *g, char *rel, size_t rlen,
                  * a `**` only when FNM_DOTMATCH asked for dot entries at all */
                 if (!at_base) continue;
                 if (via_star2 && !g->dotmatch) continue;
+                bool prior_magic = false;                  /* nor below a level a magic segment listed (CRuby) */
+                for (int j = 0; j < si && !prior_magic; j++) prior_magic = !korb_glob_rec_p(segs[j]) && strpbrk(segs[j], "*?[") != NULL;
+                if (prior_magic) continue;
             }
             if (seg_unclosed || fnmatch(seg, nm, g->fnm) != 0) continue;
             const size_t nl = strlen(nm);
@@ -3407,8 +3423,15 @@ static RESULT korb_glob_one(struct korb_glob *g, const char *pat) {
     }
     if (nseg == 0) {   /* "/" and "//" name the root itself (CRuby) */
         if (absolute && *p == '\0') CHECK(korb_glob_emit(g, segbuf, false));
+        else if (!absolute && plen == 0 && g->has_base && g->base_kind != 2) {   /* "" under an existing base: is "" itself */
+            sv[0] = UNWRAP(korb_str_new(g->c, "", 0));
+            CHECK(korb_ary_push_val(g->c, g->arr, sv[0]));
+        }
         return RESULT_OK(KORB_NIL);
     }
+    if (!absolute && g->base_kind != 0) return RESULT_OK(KORB_NIL);   /* a base: that is not a directory matches nothing */
+    gl.trail = (uint8_t)(dir_only && !korb_glob_rec_p(segs[nseg - 1]) && slashed[nseg - 1] > 1
+                         ? (slashed[nseg - 1] > 32 ? 32 : slashed[nseg - 1]) : 1);
     char rel[PATH_MAX]; rel[0] = '\0';
     char tmp[PATH_MAX];
     gl.tmp = tmp;
@@ -3483,7 +3506,7 @@ static RESULT korb_glob_flags(CTX *c, const korb_value fv, long *const out) {
     *out = FIX2LONG(sv[0]);
     return RESULT_OK(KORB_NIL);
 }
-/* COKORUBY-LEGACY(m3): calls-core:korb_fprint_inspect_s;left:nspect_s(c, slots, ms, key),  | nspect_s(c, slots, ms, sv), f */
+/* COKORUBY-LEGACY(m3): calls-core:korb_fprint_inspect_s;left:nspect_s(c, slots, ms, key),  | nspect_s(c, slots, ms, sv), f;cursor-io */
 
 static RESULT korb_dir_glob_impl(CTX *c, korb_slice a,
                                  struct Node *block, korb_value *def_env, korb_value *captured_self, const bool aref) {
@@ -3564,11 +3587,11 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_slice a,
     }
     if (UNLIKELY(!aref && (na < 1 || na > 2)))
         return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", na));
-    /* a base: that is not a directory matches nothing */
-    if (basebuf[0]) { struct stat bst; if (stat(basebuf, &bst) != 0 || !S_ISDIR(bst.st_mode)) return (KORB_PUBLISH(c, slots), korb_ary_new(c, 0)); }
+    uint8_t base_kind = 0;                             /* a base: that is not a directory: korb_glob_one */
+    if (basebuf[0]) { struct stat bst; base_kind = stat(basebuf, &bst) != 0 ? 2 : !S_ISDIR(bst.st_mode) ? 1 : 0; }
 
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, 8)));
-    struct korb_glob g = { c, slots[0], 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL };
+    struct korb_glob g = { c, KORB_REF_AT(&slots[0]), 0, (rflags & 4) != 0, basebuf, basebuf[0] != '\0', a.p + KORB_FLINK_OFF, NULL, base_kind, 1 };
     if (rflags & 1) g.fnm |= FNM_NOESCAPE;             /* Ruby's bits differ from glibc's */
     /* FNM_CASEFOLD does nothing in Dir.glob on Linux (CRuby: only on case-insensitive filesystems) */
     if (!(rflags & 4)) g.fnm |= FNM_PERIOD;           /* no FNM_DOTMATCH → '*' skips a leading '.' */
@@ -3578,18 +3601,33 @@ static RESULT korb_dir_glob_impl(CTX *c, korb_slice a,
      * Dir.glob's flags argument, not a pattern. */
     for (uint32_t ai = 0; ai < (aref ? na : 1u); ai++) {   /* Dir.glob: the 2nd positional is the flags, already taken */
     slots[1] = KORB_SLICE_GET(a, ai);
+    if (!aref && KORB_OBJECT_P(slots[1])) {             /* dir_s_glob: rb_check_array_type before the path */
+        slots[2] = slots[1];
+        const RESULT ar = (KORB_PUBLISH(c, slots + 3), korb_check_funcall(c, &slots[2], korb_intern_lit(c->vm, "to_ary", 6)));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        if (ar.value == KORB_TRUE && slots[2] != KORB_NIL) {
+            if (UNLIKELY(!KORB_ARRAY_P(slots[2]))) return (KORB_PUBLISH(c, slots + 3), korb_raise_conv_mismatch(c, slots[1], slots[2], "Array", "to_ary"));
+            slots[1] = slots[2];
+        }
+    }
     for (uint32_t i = 0; i < (KORB_ARRAY_P(slots[1]) ? VAL2ARY(slots[1])->len : 1u); i++) {   /* re-read: a #to_path may shrink it */
         korb_value pv = KORB_ARRAY_P(slots[1]) ? korb_ary_ptr(VAL2ARY(slots[1]))[i] : slots[1];
         if (!KORB_STRING_P(pv)) {
-            slots[2] = pv;
+            slots[2] = slots[3] = pv;
             const uint32_t to_path = korb_intern_lit(c->vm, "to_path", 7);
-            const uint32_t mid = korb_responds_to(c, pv, to_path) ? to_path : korb_intern_lit(c->vm, "to_str", 6);
+            uint32_t mid = to_path;
             const char *const tn0 = korb_coerce_name(c, pv);
-            if (!korb_responds_to(c, pv, mid))
-                return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tn0));
-            const RESULT pr = korb_send_sp(c, slots + 3, mid, 0, 0);
+            RESULT pr = (KORB_PUBLISH(c, slots + 4), korb_check_funcall(c, &slots[3], to_path));   /* rb_get_path: #to_path, then StringValue */
             if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
-            pv = pr.value;
+            if (pr.value == KORB_FALSE) {
+                mid = korb_intern_lit(c->vm, "to_str", 6);
+                slots[3] = slots[2];
+                pr = (KORB_PUBLISH(c, slots + 4), korb_check_funcall(c, &slots[3], mid));
+                if (UNLIKELY(pr.state != KORB_NORMAL)) return pr;
+                if (pr.value == KORB_FALSE)
+                    return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", tn0));
+            }
+            pv = slots[3];
             if (!KORB_STRING_P(pv))
                 return (KORB_PUBLISH(c, slots + 2), korb_glob_bad_conv(c, tn0, mid == to_path, pv));
         }

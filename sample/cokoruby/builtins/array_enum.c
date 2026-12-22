@@ -525,7 +525,7 @@ static bool korb_msort_rec(struct korb_msort_st *const st, uint32_t *const b, co
         slots[0] = korb_ary_ptr(ar)[*b1];
         slots[1] = korb_ary_ptr(ar)[*b2];
         int r = 0;
-        const RESULT cr = (KORB_PUBLISH(st->c, slots + 2), st->cmp(st->c, slots[0], slots[1], st->ud, &r));
+        const RESULT cr = st->cmp(st->c, slots + 2, slots[0], slots[1], st->ud, &r);
         if (UNLIKELY(cr.state != KORB_NORMAL)) { st->err = cr; return false; }
         if (r <= 0) { *tmp++ = *b1++; r1--; }
         else        { *tmp++ = *b2++; r2--; }
@@ -544,7 +544,7 @@ static uint32_t *korb_ary_msort_perm(CTX *c, korb_value aref, korb_msort_cmp_fn 
     uint32_t *const perm = malloc(sizeof(uint32_t) * 2u * (n ? n : 1));
     if (!perm) { *err = (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RUNTIME, 0, "out of memory")); return NULL; }
     for (uint32_t i = 0; i < n; i++) perm[i] = i;
-    struct korb_msort_st st = { c, slots, KORB_REF_AT(&aref), cmp, ud, perm + n, RESULT_OK(KORB_NIL) };   /* cokoruby: a C local; nothing moves */
+    struct korb_msort_st st = { c, slots, aref, cmp, ud, perm + n, RESULT_OK(KORB_NIL) };
     if (!korb_msort_rec(&st, perm, n)) { free(perm); *err = st.err; return NULL; }
     return perm;
 }

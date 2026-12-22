@@ -72,18 +72,16 @@ static void korb_enum_mark_multi(const korb_value v) {
     if (KORB_ARRAY_P(v)) ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_ENUM_MULTI;
 }
 static RESULT
-korb_enum_yield_el(CTX *c, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
+korb_enum_yield_el(CTX *c, korb_value *const cur, NODE *block, korb_value *def_env, korb_value *cself, const korb_value el)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *cur = c->slots_top; /* COKORUBY-LEGACY(m3): hand */
     if (UNLIKELY(korb_enum_el_multi(el))) {
         const KorbArray *const a = VAL2ARY(el);
         const uint32_t n = a->len <= 8 ? a->len : 8;
         for (uint32_t i = 0; i < n; i++) cur[i] = korb_ary_ptr(a)[i];
-        return (KORB_PUBLISH(c, cur + n), korb_block_yield(c, block, def_env, cur, n, cself));
+        return korb_block_yield(c, cur + n, block, def_env, cur, n, cself);
     }
     cur[0] = el;
-    return (KORB_PUBLISH(c, cur + 1), korb_block_yield(c, block, def_env, cur, 1, cself));
+    return korb_block_yield(c, cur + 1, block, def_env, cur, 1, cself);
 }
 
 /* Enumerator::Yielder#yield / #<< — append the yielded value(s) to the collector
@@ -1613,7 +1611,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block,
     RESULT av = (KORB_PUBLISH(c, slots), korb_m_enum_to_a(c, self, a));             /* eager (0/2/3): materialize + Array#grep */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
-    c->slots_top = slots + 1; return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots[0], a, block, def_env, cself);
+    return (op[4] == '\0' ? korb_m_ary_grep : korb_m_ary_grep_v)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_enum_grep(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)   { return korb_enum_grep(c, self, a, block, def_env, cself, "grep"); }
 static RESULT korb_m_enum_grep_v(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_enum_grep(c, self, a, block, def_env, cself, "grep_v"); }
@@ -1639,6 +1637,37 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value self, korb_slice a, NODE *bloc
 /* Enumerator::Lazy#flat_map / #collect_concat — lazy: chain (korb_lazy_run fans
  * out an Array block result one level); eager: delegate to Array#flat_map. */
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
+static RESULT korb_flat_map_to_ary(CTX *c, korb_value *slots);   /* fwd (array_enum.c) */
+static bool korb_enum_has_multi(const korb_value ary) {
+    const KorbArray *const v = VAL2ARY(ary);
+    for (uint32_t i = 0; i < v->len; i++) if (korb_enum_el_multi(korb_ary_ptr(v)[i])) return true;
+    return false;
+}
+/* COKORUBY-LEGACY(m3): calls-core:korb_flat_map_to_ary;left:p_to_ary(c, slots + 2)), */
+
+/* Enumerator#flat_map over materialized values that include multi-value yields: re-yield each spread (cold) */
+__attribute__((noinline, cold)) static RESULT
+korb_enum_flat_map_multi(CTX *c, const korb_value src, NODE *block, korb_value *def_env, korb_value *cself) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, 4))));
+    for (uint32_t i = 0; ; i++) {
+        const KorbArray *const v = VAL2ARY(src);
+        if (i >= v->len) break;
+        slots[0] = korb_ary_ptr(v)[i];
+        const RESULT r = (KORB_PUBLISH(c, slots + 1), korb_enum_yield_el(c, block, def_env, cself, slots[0]));
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        slots[1] = r.value;
+        CHECK(korb_flat_map_to_ary(c, slots + 2));
+        if (KORB_ARRAY_P(slots[1])) {
+            for (uint32_t k = 0; k < VAL2ARY(slots[1])->len; k++)
+                CHECK((KORB_PUBLISH(c, slots + 2), korb_ary_push_val(c, KORB_REF_GET(dst), korb_ary_ptr(VAL2ARY(slots[1]))[k])));
+        } else {
+            CHECK((KORB_PUBLISH(c, slots + 2), korb_ary_push_val(c, KORB_REF_GET(dst), slots[1])));
+        }
+    }
+    return RESULT_OK(KORB_REF_GET(dst));
+}
 static RESULT korb_m_enum_flat_map(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     korb_value sv[2];
     KORB_ENUM_INIT_CHECK(c, self);
@@ -1660,6 +1689,8 @@ static RESULT korb_m_enum_flat_map(CTX *c, korb_value self, korb_slice a, NODE *
     RESULT av = korb_m_enum_to_a(c, self, a);             /* eager (0/3): materialize + Array#flat_map */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     sv[0] = av.value;
+    if (UNLIKELY(korb_enum_has_multi(sv[0])))                 /* a multi-value yield: the block gets the values spread */
+        return korb_enum_flat_map_multi(c, sv[0], block, def_env, cself);
     return korb_m_ary_flat_map(c, sv[0], a, block, def_env, cself);
 }
 static RESULT korb_m_enum_reject(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {

@@ -696,81 +696,62 @@ static inline bool korb_eq_opaque(korb_value v) {
         return true;
     }
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* CRuby's rb_respond_to: a *public* check that hands #respond_to? the name only.
  * korb_responds_to_coerce_p passes the include_all flag too, which an
  * `expects(:respond_to?).with(:to_ary)` stub (mspec's mocks) does not match. */
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
-    const bool has = korb_responds_to(c, *selfp, mid);
-    if (has && LIKELY(!KORB_OBJECT_P(*selfp))) return true;
-    const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls)) return has;
-    if (has && !korb_respond_to_overridden_p(c->vm, dcls)) return true;   /* rb_respond_to asks an overridden #respond_to? even when the method exists */
-    korb_value rtm_def = KORB_NIL;   /* a #respond_to_missing? override answers too (rb_respond_to; a proxy's to_ary: bindata) */
-    const bool has_rtm = korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) != NULL &&
-                         rtm_def != korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
-    if (!korb_respond_to_overridden_p(c->vm, dcls) && !has_rtm) return false;   /* the default #respond_to? already said no */
-    slots[0] = *selfp; slots[1] = ID2SYM(mid);
-    const RESULT r = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
-    *selfp = slots[0];                                    /* writeback: the dispatch may have moved it */
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+    return korb_respond_to_p(c, selfp, mid);   /* rb_respond_to: a private method does not count */
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 /* Array#== — same length, elements compared with #== (object/array/hash elements
  * dispatch, so user == and nested value-equality are honoured; korb_value_eq alone
  * cannot dispatch without a CTX). */
 /* A C method that recurses through element #== / #eql? runs no Ruby frame, so it checks the stacks itself */
 /* COKORUBY-TODO(m3): macro: left */
-#define KORB_ARY_RECUR_GUARD(c) do { \
-        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (c)->slots_top + 64 > (c)->slots_limit)) \
-            return korb_raise((c), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
+#define KORB_ARY_RECUR_GUARD(c, slots) do { \
+        if (UNLIKELY(KORB_STACK_ADDR() < (c)->cstack_limit || (slots) + 64 > (c)->slots_limit)) \
+            return korb_raise((c), (slots), KORB_E_SYSSTACK, 0, "stack level too deep"); } while (0)
 static RESULT korb_m_ary_eq(CTX *c, korb_value self, korb_slice a) {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    korb_value sv[4];
     const korb_value other = KORB_SLICE_GET(a, 0);
     if (self == other) return RESULT_OK(KORB_TRUE);
     if (!KORB_ARRAY_P(other)) {                            /* Array-like (responds to #to_ary) → delegate other == self */
         korb_value o = other;
-        if ((KORB_PUBLISH(c, slots), korb_ary_respond_to_pub(c, &o, korb_intern_lit(c->vm, "to_ary", 6)))) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
-            slots[0] = o; slots[1] = self;
-            return korb_send_impl_sp(c, slots + 2, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
+        if (korb_ary_respond_to_pub(c, &o, korb_intern_lit(c->vm, "to_ary", 6))) {   /* any receiver: a class, a String reopened, … (rb_respond_to) */
+            sv[0] = o; sv[1] = self;
+            return korb_send_impl(c, sv[0], c->vm->mid_eq, 0, 1, &sv[1], NULL, NULL, NULL);
         }
         return RESULT_OK(KORB_FALSE);
     }
     if (VAL2ARY(self)->len != VAL2ARY(other)->len) return RESULT_OK(KORB_FALSE);
     if (VAL2ARY(self)->head.flags & KORB_FL_JOIN_VISITING) return RESULT_OK(KORB_TRUE);   /* recursive: CRuby assumes equal */
-    do { KORB_PUBLISH(c, slots); KORB_ARY_RECUR_GUARD(c); } while (0);
-    slots[0] = self; slots[1] = other;     /* root both across element == dispatch */
-    uint32_t n = VAL2ARY(slots[0])->len;
-    VAL2ARY(slots[0])->head.flags |= KORB_FL_JOIN_VISITING;
+    KORB_ARY_RECUR_GUARD(c);
+    sv[0] = self; sv[1] = other;     /* root both across element == dispatch */
+    uint32_t n = VAL2ARY(sv[0])->len;
+    VAL2ARY(sv[0])->head.flags |= KORB_FL_JOIN_VISITING;
     korb_value result = KORB_TRUE;
     const bool eqr = KORB_EQ_REDEF(c);   /* read once: the loop calls out of line */
     for (uint32_t i = 0; i < n; i++) {
-        const korb_value v = korb_ary_ptr(VAL2ARY(slots[0]))[i], v2 = korb_ary_ptr(VAL2ARY(slots[1]))[i];
+        const korb_value v = korb_ary_ptr(VAL2ARY(sv[0]))[i], v2 = korb_ary_ptr(VAL2ARY(sv[1]))[i];
         if (v == v2) continue;                                            /* rb_equal's identity shortcut ([NaN] == [NaN] is true) */
         if (korb_eq_send_p_(eqr, v, v2)) {   /* dispatch == (recurses for nested) */
-            slots[2] = v; slots[3] = v2;
-            RESULT r = korb_send_impl_sp(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
+            sv[2] = v; sv[3] = v2;
+            RESULT r = korb_send_impl(c, sv[2], c->vm->mid_eq, 0, 1, &sv[3], NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(sv[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
-            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
-            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
+            n = VAL2ARY(sv[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(sv[1])->len) { result = KORB_FALSE; break; }
         } else if (!korb_value_eq(v, v2)) {
             if (!korb_eq_opaque(v) && !korb_eq_opaque(v2)) { result = KORB_FALSE; break; }
-            slots[2] = v; slots[3] = v2;
-            RESULT r = korb_send_impl_sp(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
+            sv[2] = v; sv[3] = v2;
+            RESULT r = korb_send_impl(c, sv[2], c->vm->mid_eq, 0, 1, &sv[3], NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) { VAL2ARY(sv[0])->head.flags &= ~KORB_FL_JOIN_VISITING; return r; }
             if (!KORB_TRUTHY(r.value)) { result = KORB_FALSE; break; }
-            n = VAL2ARY(slots[0])->len;                  /* the element's method may resize either array */
-            if (n != VAL2ARY(slots[1])->len) { result = KORB_FALSE; break; }
+            n = VAL2ARY(sv[0])->len;                  /* the element's method may resize either array */
+            if (n != VAL2ARY(sv[1])->len) { result = KORB_FALSE; break; }
         }
     }
-    VAL2ARY(slots[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: dispatch may have moved self */
+    VAL2ARY(sv[0])->head.flags &= ~KORB_FL_JOIN_VISITING;   /* re-deref: dispatch may have moved self */
     return RESULT_OK(result);
 }
 /* Array#eql? — same length, elements compared with #eql? (type-strict: 1 ≠ 1.0).

@@ -823,8 +823,9 @@ static bool korb_epoch_parts_w(korb_value v, __int128 *sec, long *nsec, int64_t 
     *sec = s64;
     return true;
 }
+static RESULT korb_time_num_exact(CTX *c, const korb_value cand);
 /* COKORUBY-LEGACY(m3): left: KORB_NIL) *slots++ = rest, | oted_rest ? slots[-1] : KORB_;cursor-io */
-
+   /* fwd (below Time#+) */
 static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
@@ -887,7 +888,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
             RESULT rr = korb_send_impl_sp(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             v = slots[0];                                  /* the send may have moved it */
-            got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
+            got = (KORB_INTEGER_P(rr.value) || KORB_RATIONAL_P(rr.value)) && korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);   /* num_exact: a Float / String #to_r is no exact number */
             source = rr.value;
             asked_to_r = true;                             /* a #to_r that answers wrongly is the end: no #to_int fallback */
         }
@@ -898,10 +899,10 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
             slots[1] = rr.value;
             const bool numlike = (KORB_PUBLISH(c, slots + 2), korb_time_rb_respond_to(c, &slots[0], korb_intern_lit(c->vm, "to_int", 6)));
             v = slots[0];
+            asked_to_r = true;                             /* without a public #to_int: not a number, no #to_int fallback */
             if (numlike) {
-                got = korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
+                got = (KORB_INTEGER_P(slots[1]) || KORB_RATIONAL_P(slots[1])) && korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
                 source = slots[1];
-                asked_to_r = true;
             }
         }
         if (!got && !asked_to_r && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, korb_intern_lit(c->vm, "to_int", 6)))) {
@@ -942,24 +943,13 @@ static RESULT korb_m_time_at(CTX *c, korb_value self, korb_slice a) {
             return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert Time into an exact number"));
         korb_value sv2 = KORB_SLICE_GET(a, 1);
         double subv;
-        if (!korb_num_to_d(sv2, &subv)) {                        /* coerce via #to_r, then #to_int (CRuby's order) */
-            bool ok = false;
-            static const struct { const char *nm; uint32_t len; } conv[] = { { "to_r", 4 }, { "to_int", 6 } };
-            for (size_t k = 0; k < 2 && !ok; k++) {
-                korb_value cand = KORB_SLICE_GET(a, 1);
-                /* only a Numeric's #to_r counts — nil and String have one but are
-                 * not exact numbers (CRuby: TypeError) */
-                if (k == 0 && !korb_obj_is_numeric(c, cand)) continue;
-                if (!(KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &cand, korb_intern(c->vm, conv[k].nm, conv[k].len)))) continue;
-                slots[0] = cand;
-                RESULT cr = korb_send_impl_sp(c, slots + 1, korb_intern(c->vm, conv[k].nm, conv[k].len), 0, 0, NULL, NULL, NULL);
-                if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-                if (korb_num_to_d(cr.value, &subv)) { sv2 = cr.value; ok = true; }
-                else if (k == 0) break;                          /* a #to_r that answers wrongly: no #to_int fallback */
-            }
-            if (!ok)                                             /* nil / String / non-Numeric → TypeError */
+        if (!korb_num_to_d(sv2, &subv)) {                        /* num_exact: #to_r (with a public #to_int), then #to_int */
+            const RESULT er = (KORB_PUBLISH(c, slots), korb_time_num_exact(c, KORB_SLICE_GET(a, 1)));
+            if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+            if (er.value == KORB_UNDEF || !korb_num_to_d(er.value, &subv))   /* nil / String / non-Numeric → TypeError */
                 return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into an exact number",
                                   korb_coerce_name(c, KORB_SLICE_GET(a, 1))));
+            sv2 = er.value;
         }
         if (KORB_FLOAT_P(KORB_SLICE_GET(a, 1)) && !isfinite(subv))   /* re-read: sv2 is stale after the coercion's Ruby calls */
             return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(subv) ? "NaN" : (subv < 0 ? "-Infinity" : "Infinity")));
@@ -1715,7 +1705,7 @@ static RESULT korb_m_time_localtime_bang(CTX *c, korb_value self, korb_slice a) 
     if (!have_arg && KORB_OBJECT_P(korb_ivar_get(c, self, korb_time_tz_sym(c->vm))))
         return RESULT_OK(self);
     do { KORB_PUBLISH(c, slots + 2); KORB_CHECK_FROZEN(c, self); } while (0);
-    const korb_ref t = KORB_REF_AT(&self);   /* cokoruby: self is a C local; nothing moves */
+    const korb_ref t = self;
     CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, KORB_REF_GET(t), korb_time_utc_sym(c->vm), utcish ? KORB_TRUE : KORB_FALSE)));
     if (have_arg) return (KORB_PUBLISH(c, slots + 2), korb_time_set_zone(c, KORB_REF_GET(t), off, slots[0], slots[1]));
     /* no argument: back to the process time zone — drop any fixed offset */
@@ -1892,7 +1882,7 @@ static RESULT korb_time_shift(CTX *c, korb_value *slots, korb_ref self, korb_val
 /* rb_respond_to (include_all = false): an overridden #respond_to? / #respond_to_missing? is asked with one argument */
 static bool korb_ary_respond_to_pub(CTX *c, korb_value *selfp, uint32_t mid);   /* fwd (array.c) */
 static bool korb_time_rb_respond_to(CTX *c, korb_value *const vp, const uint32_t mid) {
-    return korb_ary_respond_to_pub(c, vp, mid);
+    return korb_respond_to_p(c, vp, mid);   /* public only: a private #to_int does not make a number */
 }
 /* CRuby's num_exact for Time#+ / #-: #to_r (rb_check_funcall) counts only from an object that also answers #to_int
  * (rb_respond_to), else #to_int itself.  The exact number, or KORB_UNDEF.  slots needs >= 4 free cells. */
@@ -1904,7 +1894,9 @@ static RESULT korb_time_num_exact(CTX *c, const korb_value cand) {
         const RESULT rr = korb_send_impl(c, sv[0], to_r, 0, 0, NULL, NULL, NULL, NULL);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         sv[1] = rr.value;
-        if (korb_time_rb_respond_to(c, &sv[0], to_int) && korb_time_delta_ok(c, sv[1])) return RESULT_OK(sv[1]);
+        const bool exact = KORB_INTEGER_P(sv[1]) || KORB_RATIONAL_P(sv[1]);
+        if (korb_time_rb_respond_to(c, &sv[0], to_int) && exact && korb_time_delta_ok(c, sv[1])) return RESULT_OK(sv[1]);
+        return RESULT_OK(KORB_UNDEF);                   /* #to_r answered: no #to_int fallback (num_exact) */
     }
     if (korb_time_rb_respond_to(c, &sv[0], to_int)) {
         const RESULT ir = korb_send_impl(c, sv[0], to_int, 0, 0, NULL, NULL, NULL, NULL);
@@ -1998,6 +1990,18 @@ static RESULT korb_m_time_minus(CTX *c, korb_value self, korb_slice a) {
 }
 /* Time#<=> with a non-Time: CRuby asks the OTHER object (`other <=> self`) and
  * inverts its sign — that is how a Time-like duck type compares. */
+/* Time.allocate on either side of ==, eql?, <=> raises TypeError (cold: only reached when an operand lacks @__t) */
+static __attribute__((noinline, cold)) RESULT
+korb_time_uninit_chk(CTX *const c, const korb_value self, const korb_value o)
+{
+    const korb_value tsym = korb_time_t_sym(c->vm);
+    if (korb_ivar_get(c, self, tsym) == KORB_NIL)
+        return korb_raise(c, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, self));
+    if (KORB_OBJECT_P(o) && korb_ivar_get(c, o, tsym) == KORB_NIL &&
+        korb_kind_of_p(c, o, korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4))))
+        return korb_raise(c, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, o));
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_time_cmp_other(CTX *c, korb_value self, korb_value o) {
     korb_value sv[3];
     const uint32_t cmp = korb_intern_lit(c->vm, "<=>", 3);
@@ -2027,8 +2031,11 @@ static int korb_time_subns_cmp(CTX *const c, const korb_value x, const korb_valu
 }
 static RESULT korb_m_time_cmp(CTX *c, korb_value self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
-    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL)
+    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, self, o));
         return korb_time_cmp_other(c, self, o);
+    }
+    if (UNLIKELY(korb_ivar_get(c, self, korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, self, o));
     const double x = korb_time_epoch(c, self), y = korb_time_epoch(c, o);
     if (x != y && fabs(x - y) > 1.0) return RESULT_OK(LONG2FIX(x < y ? -1 : 1));
     {   /* within a second the double may round X.999999999 up to X+1: the exact whole seconds decide */
@@ -2041,7 +2048,11 @@ static RESULT korb_m_time_cmp(CTX *c, korb_value self, korb_slice a) {
 }
 static RESULT korb_m_time_eql(CTX *c, korb_value self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
-    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) return RESULT_OK(KORB_FALSE);
+    if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, self, o));
+        return RESULT_OK(KORB_FALSE);
+    }
+    if (UNLIKELY(korb_ivar_get(c, self, korb_time_t_sym(c->vm)) == KORB_NIL)) CHECK(korb_time_uninit_chk(c, self, o));
     /* the epoch double loses sub-second bits for present-day stamps, so the
      * exact @__ns decides ties */
     if (korb_time_epoch(c, self) != korb_time_epoch(c, o)) return RESULT_OK(KORB_FALSE);
@@ -2070,6 +2081,7 @@ korb_time_eq_subclass(CTX *const c, const korb_value self,
 static RESULT korb_m_time_eq_plain(CTX *c, korb_value self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
+        CHECK(korb_time_uninit_chk(c, self, o));
         if (!AROH_IS_GC_OBJECT(o)) return RESULT_OK(KORB_FALSE);   /* an immediate has no <=> with a Time */
         const RESULT r = korb_time_cmp_other(c, self, o);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -2546,8 +2558,8 @@ static RESULT korb_m_time_to_s(CTX *c, korb_value self, korb_slice a) {
 /* day-of-week predicates. */
 /* COKORUBY-TODO(m3): macro: left */
 #define TIME_WEEKDAY(name, day) \
-    static RESULT korb_m_time_##name(CTX *const c, const korb_value self, const korb_slice a) { \
-        const korb_value current = UNWRAP(korb_m_time_wday(c, self, a)); \
+    static RESULT korb_m_time_##name(CTX *const c, korb_value *const slots, const korb_ref self, const korb_slice a) { \
+        const korb_value current = UNWRAP(korb_m_time_wday(c, slots, self, a)); \
         return RESULT_OK(current == LONG2FIX(day) ? KORB_TRUE : KORB_FALSE); \
     }
 TIME_WEEKDAY(sunday, 0)

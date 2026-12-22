@@ -900,7 +900,7 @@ static RESULT korb_re_slice(CTX *c, korb_value *subjslot, long b, long e) {
     const long n = (long)VAL2STR(*subjslot)->len;        /* a subject shortened since the match: stay inside it */
     if (e > n) e = n;
     if (b > e) b = e;
-    return korb_str_slice_new(c, *subjslot, (uint32_t)b, (uint32_t)(e - b));
+    return korb_str_slice_new(c, KORB_REF_AT(subjslot), (uint32_t)b, (uint32_t)(e - b));
 }
 
 /* byte offset → character index within `s`.  For single-byte encodings
@@ -2976,11 +2976,16 @@ static RESULT korb_re_split_emit(CTX *c, korb_value res, korb_value *subj, long 
     return RESULT_OK(KORB_NIL);
 }
 RESULT korb_re_str_split(CTX *c, korb_value self, korb_value re, long limit) {
-    korb_value sv[3];
+    korb_value sv[4];
     sv[0] = self; sv[1] = re; sv[2] = UNWRAP(korb_ary_new(c, 0));
     korb_value res = sv[2];
     const long len0 = (long)VAL2STR(sv[0])->len;
-    if (len0 == 0) return RESULT_OK(res);      /* "".split(x) → [] (any limit) */
+    /* CRuby's split by chars (`//`) runs no search, so only a non-empty pattern sets `$~` */
+    const bool set_bref = !KORB_STRING_P(VAL2RE(sv[1])->source) || VAL2STR(VAL2RE(sv[1])->source)->len != 0;   /* re moved: the Array above allocated */
+    if (len0 == 0) {                                          /* "".split(x) → [] (any limit) */
+        if (set_bref) korb_re_set_lastmatch(c, KORB_NIL);
+        return RESULT_OK(res);
+    }
     /* empty_count: 0 → defer/suppress trailing empties (limit omitted/0);
      * -1 → push all empties immediately (negative or positive limit). */
     long empty_count = (limit == 0) ? 0 : -1;
@@ -2988,10 +2993,10 @@ RESULT korb_re_str_split(CTX *c, korb_value self, korb_value re, long limit) {
     int last_null = 0;
     for (;;) {
         const KorbString *s = VAL2STR(sv[0]); const long len = (long)s->len;
-        if (start > len) break;
+        if (start > len) { if (set_bref) korb_re_set_lastmatch(c, KORB_NIL); break; }   /* CRuby searches past the end and fails */
         KORB_RE_MATCH(m); RESULT rr = korb_re_run(c, sv[1], sv[0], (size_t)start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
-        if (rr.value != KORB_TRUE) break;
+        if (rr.value != KORB_TRUE) { if (set_bref) korb_re_set_lastmatch(c, KORB_NIL); break; }   /* the last search failed */
         const long b0 = m.starts[0], e0 = m.ends[0];
         if (start == b0 && b0 == e0) {                       /* zero-width match at the search start */
             const unsigned char *d = (const unsigned char *)korb_str_ptr(VAL2STR(sv[0]));
@@ -3014,7 +3019,10 @@ RESULT korb_re_str_split(CTX *c, korb_value self, korb_value re, long limit) {
             if (m.starts[g] < 0) continue;
             CHECK(korb_re_split_emit(c, res, &sv[0], m.starts[g], m.ends[g] - m.starts[g], &empty_count));
         }
-        if (limit > 0 && limit <= ++i) break;
+        if (limit > 0 && limit <= ++i) {   /* stopped on a match: it is `$~` */
+            if (set_bref) { sv[3] = UNWRAP(korb_re_build_md(c, sv[0], sv[1], &m)); korb_re_set_lastmatch(c, sv[3]); }
+            break;
+        }
     }
     const long len = (long)VAL2STR(sv[0])->len;          /* trailing field */
     if (len > 0 && (limit != 0 || len > beg))
@@ -3621,7 +3629,7 @@ static RESULT korb_m_re_union(CTX *c, korb_value self, korb_slice a) {
     uint32_t n = KORB_SLICE_LEN(a);
     if (n == 1 && KORB_ARRAY_P(KORB_SLICE_GET(a, 0))) { sv[3] = KORB_SLICE_GET(a, 0); n = VAL2ARY(sv[3])->len; }
     /* COKORUBY-TODO(m3): macro: left */
-#define KORB_UNION_ITEM(i) (sv[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(sv[3]))[(i)] : KORB_SLICE_GET(a, (i)))
+#define KORB_UNION_ITEM(i) (slots[3] != KORB_NIL ? korb_ary_ptr(VAL2ARY(slots[3]))[(i)] : KORB_SLICE_GET(a, (i)))
     if (n == 0) fputs("(?!)", ms);
     if (n == 1) {                                       /* a single Regexp argument IS the union (CRuby) */
         sv[4] = KORB_UNION_ITEM(0);

@@ -2992,9 +2992,9 @@ main(int argc, char *argv[])
         /* TOPLEVEL_BINDING: a Binding over the (persistent) toplevel frame. */
         {
             /* no locals yet: -r libraries run before the main script is parsed in CRuby (filled in below) */
-            RESULT tb = (KORB_PUBLISH(c, toplevel_cursor), korb_make_binding(c, c->slots,
+            RESULT tb = korb_make_binding(c, toplevel_cursor, c->slots,
                                           korb_binding_tbl_flat(main_local_syms, 0), 0,
-                                          c->slots[-1], 0));
+                                          c->slots[-1], 0);
             if (tb.state == KORB_NORMAL)
                 korb_const_define(c, korb_intern(c->vm, "TOPLEVEL_BINDING", 16), tb.value);
         }
@@ -3123,9 +3123,9 @@ main(int argc, char *argv[])
         RESULT r = EVAL(c, ast, toplevel_cursor);
         clock_gettime(CLOCK_MONOTONIC, &t1);
         {   /* the main thread's Fiber scheduler runs to completion before at_exit (CRuby) */
-            extern RESULT korb_fiber_thread_end(CTX *);
+            extern RESULT korb_fiber_thread_end(CTX *, korb_value *);
             toplevel_cursor[0] = r.value;
-            const RESULT fr = (KORB_PUBLISH(c, toplevel_cursor + 4), korb_fiber_thread_end(c));
+            const RESULT fr = korb_fiber_thread_end(c, toplevel_cursor + 4);
             r.value = toplevel_cursor[0];
             if (UNLIKELY(fr.state == KORB_RAISE) && r.state != KORB_RAISE) r = fr;
         }
