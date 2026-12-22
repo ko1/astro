@@ -716,16 +716,12 @@ korb_fiber_root_rep_alloc(CTX *c)
     c->vm->fiber_list = rp;
     return rp;
 }
-/* COKORUBY-LEGACY(m3): cursor-io */
-
 
 /* Fiber.current — the running fiber, or the current thread's root stand-in
  * (vm->root_fiber follows the running thread: thread ctx_save / ctx_load). */
 static RESULT
 korb_m_fiber_s_current(CTX *c, korb_value self, korb_slice a)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)a;
     const KorbFiberRep *const rep = c->vm->running_fiber;
     if (rep) return RESULT_OK(rep->fibobj);
@@ -734,7 +730,7 @@ korb_m_fiber_s_current(CTX *c, korb_value self, korb_slice a)
      * Fiber.  It is permanently "running", so #resume reports a double resume
      * exactly as resuming the current fiber does. */
     if (c->vm->root_fiber != NULL) return RESULT_OK(c->vm->root_fiber->fibobj);
-    c->vm->root_fiber = (KORB_PUBLISH(c, slots), korb_fiber_root_rep_alloc(c));
+    c->vm->root_fiber = korb_fiber_root_rep_alloc(c);
     (void)self;
     return RESULT_OK(c->vm->root_fiber->fibobj);
 }
@@ -1141,6 +1137,7 @@ __attribute__((noinline)) void
 korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **))
 {
     jmp_buf jb;
+    __builtin_unwind_init();   /* spill every callee-saved register here: glibc's setjmp keeps rbp mangled in jb */
     setjmp(jb);
     korb_cons_from(c, ctx, fn, &jb);
     bool other = false;
