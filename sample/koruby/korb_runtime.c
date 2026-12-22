@@ -2947,13 +2947,13 @@ korb_massign_coerce(CTX *c, korb_value *slots, const uint32_t line)
     const korb_value v = slots[0];
     if (KORB_ARRAY_P(v) || !KORB_CONV_CANDIDATE_C(c, v)) return RESULT_OK(v);
     const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
-    if (!korb_check_funcall_respond_to(c, slots + 1, &slots[0], to_ary)) return RESULT_OK(slots[0]);   /* an overridden #respond_to? is asked first (CRuby) */
-    RESULT r = korb_send_impl(c, slots + 1, to_ary, line, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (KORB_ARRAY_P(r.value)) { slots[0] = r.value; return RESULT_OK(r.value); }
-    if (r.value == KORB_NIL) return RESULT_OK(slots[0]);   /* to_ary → nil: keep scalar */
+    korb_value cv = v;                                   /* rb_check_funcall: #respond_to? (its raise propagates), #respond_to_missing?, a user #method_missing */
+    const RESULT cr = korb_check_funcall(c, slots + 1, &cv, to_ary);
+    if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+    if (cr.value == KORB_FALSE || cv == KORB_NIL) return RESULT_OK(slots[0]);   /* no #to_ary / to_ary → nil: keep scalar */
+    if (KORB_ARRAY_P(cv)) { slots[0] = cv; return RESULT_OK(cv); }
     return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Array (%s#to_ary gives %s)",
-                      korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
+                      korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, cv));
 }
 
 /* Concatenate two arrays into a fresh one (Array#+ / the `+` binop).  lref/rref
@@ -28076,19 +28076,6 @@ korb_bi_printf(CTX *c, korb_value *slots, korb_slice args)
 }
 
 /* Kernel#Array(arg) — nil→[], Array→itself, else [arg]. */
-/* A user #respond_to_missing?(mid, true) says yes (rb_check_funcall's check_funcall_missing): *selfp re-read */
-static bool
-korb_user_rtm_true_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
-{
-    const korb_value dcls = korb_dispatch_class(c, *selfp);
-    korb_value def = KORB_NIL;
-    if (!KORB_CLASS_P(dcls) || korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &def) == NULL ||
-        def == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return false;
-    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_TRUE;
-    const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
-    *selfp = slots[0];
-    return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
-}
 static RESULT
 korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
 {
@@ -28102,18 +28089,14 @@ korb_bi_array(CTX *c, korb_value *slots, korb_slice args)
     slots[0] = a0;                                        /* root across to_ary/to_a dispatch + alloc */
     const uint32_t conv[2] = { korb_intern_lit(c->vm, "to_ary", 6), korb_intern_lit(c->vm, "to_a", 4) };
     const char *const cname[2] = { "to_ary", "to_a" };
-    const bool ovr = korb_respond_to_overridden_p(c->vm, korb_dispatch_class(c, a0));   /* rb_check_funcall: it decides */
     for (int k = 0; k < 2; k++) {                         /* CRuby: to_ary, then to_a; an Array result wins */
-        if (ovr ? korb_conv_check_funcall(c, slots + 1, &slots[0], conv[k])
-                : (korb_responds_to(c, slots[0], conv[k]) || korb_user_rtm_true_p(c, slots + 1, &slots[0], conv[k]))) {
-            slots[1] = slots[0];                          /* receiver */
-            const char *const onm = korb_coerce_name(c, slots[0]);   /* the real class, as CRuby names it */
-            const RESULT r = korb_send_impl(c, slots + 2, conv[k], 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (KORB_ARRAY_P(r.value)) return RESULT_OK(r.value);
-            if (r.value != KORB_NIL)                      /* non-Array, non-nil result → TypeError */
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "can't convert %s into Array (%s#%s gives %s)", onm, onm, cname[k], korb_coerce_name(c, r.value));
-        }
+        korb_value cv = slots[0];                         /* rb_check_funcall: an overridden #respond_to? (its raise propagates), #respond_to_missing?, a user #method_missing */
+        const RESULT cr = korb_check_funcall(c, slots + 1, &cv, conv[k]);
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_FALSE) continue;
+        if (KORB_ARRAY_P(cv)) return RESULT_OK(cv);
+        if (cv != KORB_NIL)                               /* non-Array, non-nil result → TypeError */
+            return korb_raise(c, slots + 1, KORB_E_TYPE, 0, "can't convert %s into Array (%s#%s gives %s)", korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), cname[k], korb_coerce_name(c, cv));
     }
     slots[1] = UNWRAP(korb_ary_new(c, slots + 2, 1));     /* otherwise wrap: [a0] */
     CHECK(korb_ary_push_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0]));
