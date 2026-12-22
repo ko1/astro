@@ -62,8 +62,8 @@ struct korb_prof {
     const struct korb_prof_header *hdr;
     struct korb_prof_frozen rule;        /* fixed at open: the app's P's own, or a bake's environment */
     struct korb_prof_set bake_entries;   /* the entry set of a bake / consuming run (korb_prof_entries_sync) */
-    uint32_t entries_gen;                /* code_repo_gen() when bake_entries was built */
     struct korb_prof_armstat arm_st;     /* PGARM numbers of the bake's marks (korb_prof_arm_report) */
+    uint32_t entries_gen, entries_cnt;   /* code_repo_gen() / code_repo_count() when bake_entries was built */
 };
 
 /* SHAPE: names + shape only; INSTALL: counting dispatchers on @count_profile children; RECORD: ΔP slots; MARK: D's cold marks */
@@ -948,13 +948,19 @@ korb_prof_entries_sync(struct korb_prof *const p)
 {
     const uint32_t cnt = code_repo_count();
     if (p->bake_entries.t && p->entries_gen == code_repo_gen()) return;
+    /* only rows added since (an add steps gen and count by one each, a purge steps gen alone): every file load comes here */
+    if (p->bake_entries.t && cnt >= p->entries_cnt && code_repo_gen() - p->entries_gen == cnt - p->entries_cnt && (uint64_t)(cnt + 1) * 2 <= (uint64_t)p->bake_entries.mask + 1) {
+        for (uint32_t i = p->entries_cnt; i < cnt; i++) korb_prof_set_add(&p->bake_entries, code_repo_body_at(i));
+        p->entries_gen = code_repo_gen(); p->entries_cnt = cnt;
+        return;
+    }
     free(p->bake_entries.t);
     uint32_t sz = 64;
     while (sz < (cnt + 1) * 2) sz *= 2;
     p->bake_entries.t = calloc(sz, sizeof(*p->bake_entries.t)); p->bake_entries.mask = sz - 1;
     if (!p->bake_entries.t) abort();
     for (uint32_t i = 0; i < cnt; i++) korb_prof_set_add(&p->bake_entries, code_repo_body_at(i));
-    p->entries_gen = code_repo_gen();
+    p->entries_gen = code_repo_gen(); p->entries_cnt = cnt;
 }
 /* b's record by Hn when its h and shape match, else NULL.  H here must be H0: find every body's record before marking any
  * (an outer body's H covers its blocks' marks). */
