@@ -2016,7 +2016,8 @@ static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     const korb_value encc = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));   /* no allocator: Class#allocate raises below */
     const bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
     const korb_value tmc = korb_const_get(vm, korb_intern_lit(vm, "Time", 4));
-    const bool is_time = KORB_CLASS_P(tmc) && korb_class_le(cls, tmc);   /* Time stays an ordinary object; only dup / clone tell (korb_obj_copy_impl) */
+    bool is_time = KORB_CLASS_P(tmc) && korb_class_le(cls, tmc);   /* Time stays an ordinary object; only dup / clone tell (korb_obj_copy_impl) */
+    for (korb_value sk = k->superclass; !is_time && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) is_time = VAL2CLASS(sk)->alloc_plain == 5;   /* under a Time.dup (korb_class_dup marks it) */
     const bool plain = !k->is_singleton && !k->is_module && korb_builtin_base_class(vm, cls) == KORB_C_OBJECT && !noalloc && !is_time &&
         korb_class_exc_etype(vm, cls) < 0 && !korb_class_le(cls, korb_const_get(vm, vm->name_module)) &&
         !(KORB_CLASS_P(st) && korb_class_le(cls, st)) && !(KORB_CLASS_P(dt) && korb_class_le(cls, dt));
