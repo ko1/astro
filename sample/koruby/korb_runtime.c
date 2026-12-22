@@ -13426,13 +13426,25 @@ korb_hw_check(const CTX *const c)
         }
     }
 }
-bool
+/* rb_respond_to(obj, mid), include_all = false: a private method does not count and #respond_to_missing? is
+ * asked with false (String#== on a non-String); cold: callers reach it only for a non-String GC object */
+bool __attribute__((cold, noinline))
 korb_respond_to_p(CTX *c, korb_value *slots, korb_value *selfp, uint32_t mid)
 {
     const korb_value dcls = korb_dispatch_class(c, *selfp);
-    if (!KORB_CLASS_P(dcls) || !korb_respond_to_overridden_p(c->vm, dcls)) return korb_responds_to_coerce_p(c, slots, selfp, mid);
-    slots[0] = *selfp; slots[1] = ID2SYM(mid);
-    const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
+    if (!KORB_CLASS_P(dcls)) return false;
+    if (korb_respond_to_overridden_p(c->vm, dcls)) {
+        slots[0] = *selfp; slots[1] = ID2SYM(mid);
+        const RESULT r = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "respond_to?", 11), 0, 1, NULL, NULL, NULL);
+        *selfp = slots[0];
+        return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
+    }
+    if (korb_responds_to_public(c, *selfp, mid)) return true;
+    korb_value rtm_def = KORB_NIL;
+    if (korb_find_method_c(c->vm, dcls, c->vm->mid_respond_to_missing, &rtm_def) == NULL ||
+        rtm_def == korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6))) return false;
+    slots[0] = *selfp; slots[1] = ID2SYM(mid); slots[2] = KORB_FALSE;
+    const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_respond_to_missing, 0, 2, NULL, NULL, NULL);
     *selfp = slots[0];
     return r.state == KORB_NORMAL && KORB_TRUTHY(r.value);
 }
@@ -28001,16 +28013,13 @@ korb_bi_format(CTX *c, korb_value *slots, korb_slice args)
     if (UNLIKELY(KORB_SLICE_LEN(args) < 1))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "too few arguments");
     korb_value fmt = KORB_SLICE_GET(args, 0);
-    if (UNLIKELY(!KORB_STRING_P(fmt))) {                  /* coerce the format via #to_str */
+    if (UNLIKELY(!KORB_STRING_P(fmt))) {                  /* StringValue: rb_check_funcall's respond_to?(:to_str, true), private ok */
         slots[0] = fmt;
-        if (korb_responds_to(c, fmt, korb_intern_lit(c->vm, "to_str", 6))) {
-            RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_str", 6), 0, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (UNLIKELY(!KORB_STRING_P(r.value))) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
-            if (UNLIKELY(!KORB_STRING_P(r.value)))
-                return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
-            fmt = r.value;
-        } else return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, fmt));
+        const RESULT r = korb_check_funcall(c, slots + 1, &slots[0], korb_intern_lit(c->vm, "to_str", 6));
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (r.value == KORB_FALSE) return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(args, 0)));
+        if (UNLIKELY(!KORB_STRING_P(slots[0]))) return korb_raise_conv_mismatch(c, slots + 1, KORB_SLICE_GET(args, 0), slots[0], "String", "to_str");
+        fmt = slots[0];
     }
     slots[0] = fmt;                                       /* root format string */
     return korb_str_format_at(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(args.p + 1, KORB_SLICE_LEN(args) - 1),
