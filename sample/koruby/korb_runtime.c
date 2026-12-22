@@ -5427,11 +5427,17 @@ korb_cvar_owner_top(korb_value cref, korb_value sym, int32_t *idx_out, korb_valu
     return top;
 }
 
+static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
 /* Class/module name for a cvar error message; anonymous ones render like #to_s. */
 void
 korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz)
 {
     korb_class_qname_into(c, cls, out, outsz);
+    if (UNLIKELY(out[0] == '\0' && VAL2CLASS(cls)->is_singleton)) {   /* a singleton class: "#<Class:#<Object:0x…>>" / "#<Class:CV1>" as inspect */
+        char *sb = NULL; size_t ssz = 0;
+        FILE *const sms = open_memstream(&sb, &ssz);
+        if (sms) { korb_fprint_class_tostr(c, sms, cls); fclose(sms); snprintf(out, outsz, "%s", sb ? sb : ""); free(sb); }
+    }
     if (out[0] == '\0')
         snprintf(out, outsz, "#<%s:0x%016zx>", VAL2CLASS(cls)->is_module ? "Module" : "Class", korb_inspect_addr(c, cls));
 }

@@ -1973,6 +1973,8 @@ korb_time_eq_subclass(CTX *const c, korb_value *const slots, const korb_ref self
 
 static RESULT korb_m_time_eq_plain(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     const korb_value o = KORB_SLICE_GET(a, 0);
+    if (UNLIKELY(korb_ivar_get(c, KORB_REF_GET(self), korb_time_t_sym(c->vm)) == KORB_NIL))   /* Time.allocate: <=> raises (it also recursed forever through ==) */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "uninitialized %s", korb_coerce_name(c, KORB_REF_GET(self)));
     if (!KORB_OBJECT_P(o) || korb_ivar_get(c, o, korb_time_t_sym(c->vm)) == KORB_NIL) {
         if (!AROH_IS_GC_OBJECT(o)) return RESULT_OK(KORB_FALSE);   /* an immediate has no <=> with a Time */
         const RESULT r = korb_time_cmp_other(c, slots, self, o);
