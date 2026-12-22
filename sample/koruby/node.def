@@ -1527,20 +1527,21 @@ node_nil_guard(CTX *c, NODE *n, korb_value *slots, korb_value cond@eval, NODE *b
     return EVAL_ARG(c, body);
 }
 
-// && / || — rhs is lazy (evaluated only when needed).
-NODE_DEF @nogc
-node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count_profile)
+// && / || — rhs is lazy (evaluated only when needed).  PGARM: lhs is counted too (the node's own count), so P has both
+// paths of the node: the `arm` hint is the hot one of {rhs run, rhs skipped} (korb_prof_arm).
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
+node_and(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval@count_profile, NODE *rhs@count_profile)
 {
     (void)n;
-    if (!KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
+    if (!KORB_ARM(arm, KORB_TRUTHY(lhs))) return RESULT_OK(lhs);
     return EVAL_ARG(c, rhs);
 }
 
-NODE_DEF @nogc
-node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count_profile)
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
+node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval@count_profile, NODE *rhs@count_profile)
 {
     (void)n;
-    if (KORB_TRUTHY(lhs)) return RESULT_OK(lhs);
+    if (!KORB_ARM(arm, !KORB_TRUTHY(lhs))) return RESULT_OK(lhs);
     return EVAL_ARG(c, rhs);
 }
 
@@ -1548,11 +1549,11 @@ node_or(CTX *c, NODE *n, korb_value *slots, korb_value lhs@eval, NODE *rhs@count
 
 // Branches are lazy NODE *; the parser supplies node_lit(nil) for a missing
 // else (NODE * operands must never be NULL — dispatcher pre-fetch).
-NODE_DEF @nogc
+NODE_DEF @nogc @kind_profile(arm, korb_armhint_t)
 node_if(CTX *c, NODE *n, korb_value *slots, korb_value cond@eval, NODE *then_b@count_profile, NODE *else_b@count_profile)
 {
     (void)n;
-    if (KORB_TRUTHY(cond)) return EVAL_ARG(c, then_b);
+    if (KORB_ARM(arm, KORB_TRUTHY(cond))) return EVAL_ARG(c, then_b);
     return EVAL_ARG(c, else_b);
 }
 
