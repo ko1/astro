@@ -73,6 +73,7 @@ struct kp_frame {
     int32_t  anon_rest_slot;  /* `def m(*)` → synth local holding the anonymous rest; bare `*` forwards it (-1 = none) */
     int32_t  anon_blk_slot;   /* `def m(&)` → synth local holding the block as a Proc; bare `&` forwards it (-1 = none) */
     pm_constant_id_t blk_fwd_name; /* `def m(&blk)` whose blk is only passed on as `&blk` (kp_blk_passthru): no Proc is made, the calls forward the trio (0 = none) */
+    bool blk_fwd_anon;        /* `def m(&)` whose bare `&` are all such calls in its own body (kp_anon_blk_passthru): the same */
     int32_t  anon_kwrest_slot;/* `def m(**)` → synth local holding the collected keywords; bare `**` forwards it (-1 = none) */
     int32_t  method_rest_slot;/* `def m(*rest)` → the rest param's local slot, for forwarding super (-1 = none) */
     int32_t  method_post_base;/* `def m(*rest, a, b)` → first post-param slot, for forwarding super (-1 = none) */
@@ -707,6 +708,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->uses_backref = false;
     f->uses_lastline = false;
     f->blk_fwd_name = 0;
+    f->blk_fwd_anon = false;
     f->block_backref = false;
     f->caller_backref = false;
     f->saved_cov_last = tc->cov_last; tc->cov_last = 0;
@@ -1529,7 +1531,7 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
     return next;
 }
 
-/* A call shape node_send_blkfwd / node_call_blkfwd take: plain positional arguments (no splat, keywords,
+/* A call shape node_send_blkfwd / node_call_blkfwd take: positional arguments and keywords (no splat, no
  * `...` forwarding), no `&.`.  kp_blk_passthru and the call compilation must agree on it. */
 static bool
 kp_blkfwd_call_shape_p(const pm_call_node_t *cn)
@@ -1538,7 +1540,7 @@ kp_blkfwd_call_shape_p(const pm_call_node_t *cn)
     if (cn->arguments)
         for (size_t i = 0; i < cn->arguments->arguments.size; i++) {
             const pm_node_t *const a = cn->arguments->arguments.nodes[i];
-            if (PM_NODE_TYPE_P(a, PM_SPLAT_NODE) || PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE) ||
+            if (PM_NODE_TYPE_P(a, PM_SPLAT_NODE) ||
                 PM_NODE_TYPE_P(a, PM_FORWARDING_ARGUMENTS_NODE) || PM_NODE_TYPE_P(a, PM_BLOCK_ARGUMENT_NODE))
                 return false;
         }
@@ -1619,6 +1621,50 @@ kp_blk_passthru(struct kp_ctx *tc, const pm_node_t *body, pm_constant_id_t name)
     pm_visit_node(body, kp_bpt_visit, &st);
     return st.ok;
 }
+/* kp_blk_passthru for `def m(&)`: every bare `&` is the block argument of such a call in the method's own body (a block
+ * in it reads the unnamed block through its Proc), and nothing reaches the frame by name (binding / eval) */
+struct kp_abp { struct kp_ctx *tc; uint32_t depth; bool ok; };
+static pm_visit_result_t
+kp_abp_visit(const pm_node_t *node, void *data)
+{
+    struct kp_abp *const st = data;
+    if (!st->ok) return PM_VISIT_SKIP;
+    switch (PM_NODE_TYPE(node)) {
+      case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
+        return PM_VISIT_SKIP;
+      case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+        st->depth++;
+        pm_visit_child_nodes(node, kp_abp_visit, data);
+        st->depth--;
+        return PM_VISIT_SKIP;
+      case PM_CALL_NODE: {
+        const pm_call_node_t *const cn = (const pm_call_node_t *)node;
+        if (kp_cid_is(st->tc, cn->name, "binding") || kp_cid_is(st->tc, cn->name, "eval") ||
+            kp_cid_is(st->tc, cn->name, "local_variables")) { st->ok = false; return PM_VISIT_SKIP; }
+        if (cn->block && PM_NODE_TYPE_P(cn->block, PM_BLOCK_ARGUMENT_NODE) &&
+            ((const pm_block_argument_node_t *)cn->block)->expression == NULL) {
+            if (st->depth != 0 || !kp_blkfwd_call_shape_p(cn) || kp_cid_is(st->tc, cn->name, "lambda")) { st->ok = false; return PM_VISIT_SKIP; }
+            if (cn->receiver) pm_visit_node(cn->receiver, kp_abp_visit, data);   /* everything but the `&` */
+            if (cn->arguments) pm_visit_node((const pm_node_t *)cn->arguments, kp_abp_visit, data);
+            return PM_VISIT_SKIP;
+        }
+        return PM_VISIT_DESCEND;
+      }
+      case PM_BLOCK_ARGUMENT_NODE:   /* any other place: super(&), an index */
+        if (((const pm_block_argument_node_t *)node)->expression == NULL) st->ok = false;
+        return PM_VISIT_DESCEND;
+      default:
+        return PM_VISIT_DESCEND;
+    }
+}
+static bool
+kp_anon_blk_passthru(struct kp_ctx *tc, const pm_node_t *body)
+{
+    if (body == NULL) return true;
+    struct kp_abp st = { tc, 0, true };
+    pm_visit_node(body, kp_abp_visit, &st);
+    return st.ok;
+}
 /* `&blk` at a call inside a block of a kp_blk_passthru method: the method frame and the env-link depth to it */
 static bool
 kp_blkfwd_outer_arg_p(struct kp_ctx *tc, const pm_block_argument_node_t *ba, uint32_t *depth, struct kp_frame **mf)
@@ -1644,6 +1690,7 @@ kp_blkfwd_outer_note(struct kp_ctx *tc, struct kp_frame *mf, uint32_t depth)
 static bool
 kp_blkfwd_arg_p(const struct kp_ctx *tc, const pm_block_argument_node_t *ba)
 {
+    if (ba->expression == NULL) return tc->frame->blk_fwd_anon;   /* a bare `&` in the body of a kp_anon_blk_passthru method */
     return tc->frame->blk_fwd_name != 0 && ba->expression && PM_NODE_TYPE_P(ba->expression, PM_LOCAL_VARIABLE_READ_NODE) &&
            ((const pm_local_variable_read_node_t *)ba->expression)->name == tc->frame->blk_fwd_name &&
            kp_shift_depth(tc, ((const pm_local_variable_read_node_t *)ba->expression)->depth) == 0;
@@ -4546,6 +4593,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
 
     NODE *body;
     if (blk_param_name && kp_blk_passthru(tc, dn->body, blk_param_name)) tc->frame->blk_fwd_name = blk_param_name;
+    if (anon_blk_param && kp_anon_blk_passthru(tc, dn->body)) tc->frame->blk_fwd_anon = true;
     if (dn->body == NULL) {
         body = lit_nil(tc);
     }
@@ -4615,7 +4663,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
         }
     }
 
-    if (blk_param_name && tc->frame->blk_fwd_name) {   /* only passed on: the calls forward the trio, no Proc */
+    if ((blk_param_name && tc->frame->blk_fwd_name) || tc->frame->blk_fwd_anon) {   /* only passed on: the calls forward the trio, no Proc */
         tc->frame->uses_block = true;
     } else if (blk_param_name) {           /* `&blk` → materialize the block into the local at body entry */
         tc->frame->uses_block = true;      /* reserve the frame's block cells */
