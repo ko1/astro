@@ -13501,6 +13501,16 @@ korb_conv_check_funcall_found(CTX *c, korb_value *slots, korb_value *selfp, uint
     const struct korb_method *const mm = korb_class_find_method(korb_dispatch_class(c, *selfp), c->vm->mid_method_missing, NULL);
     return mm != NULL && !(mm->kind == KORB_METHOD_CFUNC && mm->rfn == korb_m_obj_method_missing);
 }
+/* The probe half of rb_check_funcall before the send: 1 = call it, 0 = not convertible, -1 = #respond_to? raised (*err).
+ * An overridden #respond_to? decides first; a "yes" (or no override) still needs the method, #respond_to_missing? or a user #method_missing. */
+static int __attribute__((noinline))
+korb_conv_probe(CTX *c, korb_value *slots, korb_value *selfp, const uint32_t mid, RESULT *err)
+{
+    const int ur = korb_user_respond_to(c, slots, selfp, mid, err);
+    if (UNLIKELY(err->state != KORB_NORMAL)) return -1;
+    if (ur == 0) return 0;
+    return korb_conv_check_funcall_found(c, slots, selfp, mid) ? 1 : 0;
+}
 /* rb_check_funcall for the implicit-conversion protocols (#to_ary / #to_str /
  * #to_int …): call `mid` on *v when the object responds (an overridden
  * #respond_to? / #respond_to_missing? decides), else — when neither is
@@ -19152,8 +19162,11 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             korb_value *const ps = park ? slots + 1 : slots;
             if (park) slots[0] = (korb_value)(uintptr_t)def_env;
             korb_value recv = argv[0];                        /* parked in ps[0] by the probe below */
-            const bool resp = korb_check_funcall_respond_to(c, ps, &recv, to_ary);
+            RESULT perr;
+            const int resp = korb_conv_probe(c, ps, &recv, to_ary, &perr);
             if (park) def_env = (korb_value *)(uintptr_t)slots[0];
+            if (UNLIKELY(resp < 0))
+                return in_frame ? korb_block_unrun_frame(c, block, bf, fwd ? VAL2PROC(*captured_self)->env : (korb_value)(uintptr_t)def_env, cb, perr) : perr;
             if (resp) {
                 ps[0] = recv;                            /* re-park: the probe may have moved it */
                 RESULT ar = korb_send_impl(c, ps + 1, to_ary, 0, 0, NULL, NULL, NULL);
