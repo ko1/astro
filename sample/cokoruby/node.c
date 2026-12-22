@@ -41,6 +41,7 @@ struct korb_node_arena {   /* one per VM (vm->node_arena) */
     size_t live_held;                /* bytes of the collectable units that survived it */
     int mode;                        /* KORUBY_NODE_GC: 0 count only, 1 guard (PROT_NONE instead of free), 2 free (default), 3 ask for majors like 2 but only count */
     bool idx_dirty;
+    bool pg_room;                    /* @pg_variant bases are made at the variant's size */
     bool repo_window;                /* code_repo rows keep their index (code_repo_window) */
     CTX *gc_ctx;                     /* the context of the running major GC */
     NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
@@ -130,6 +131,9 @@ node_unit_bytes(struct korb_node_arena *const na, size_t size)
     u->bytes += size;
     return n;
 }
+/* @pg_variant: a run with a profile makes its base nodes at the variant's size */
+static inline bool node_pg_room(const struct korb_node_arena *const na) { return na->pg_room; }
+void korb_node_pg_room_on(struct korb_node_arena *const na) { na->pg_room = true; }
 static NODE *
 node_allocate(struct korb_node_arena *const na, const size_t size)
 {
@@ -400,7 +404,6 @@ korb_node_arena_stats(const struct korb_node_arena *const na, FILE *const f)
 #include "node_dispatch.c"
 #include "node_dump.c"
 #include "node_hash.c"
-#include "node_hopt.c"
 #include "node_walk.c"
 #include "node_label.c"
 #include "korb_prof.c"
@@ -453,6 +456,7 @@ INIT(void)
 
 static struct code_repo {
     uint32_t size, capa;
+    uint32_t gen;   /* korb_prof's entry set is rebuilt when this moves (a count can stay put across purge + add) */
     struct code_entry {
         const char *name;
         NODE *body;
@@ -610,6 +614,7 @@ code_repo_add(const char *name, NODE *body, bool force)
         code_repo.capa = capa;
     }
     struct code_entry *ce = &code_repo.entries[code_repo.size++];
+    code_repo.gen++;
     ce->name = name;
     ce->body = body;
     ce->skip_specialize = found;
@@ -648,8 +653,10 @@ code_repo_purge_dead(struct korb_node_arena *const na, const uint32_t floor)
         w++;
     }
     code_repo.size = w;
+    code_repo.gen++;
 }
 uint32_t code_repo_count(void) { return code_repo.size; }
+uint32_t code_repo_gen(void) { return code_repo.gen; }
 void
 code_repo_append(const char *name, NODE *body, bool skip)
 {
@@ -660,6 +667,7 @@ code_repo_append(const char *name, NODE *body, bool skip)
         code_repo.entries = e; code_repo.capa = capa;
     }
     struct code_entry *const ce = &code_repo.entries[code_repo.size++];
+    code_repo.gen++;
     ce->name = name; ce->body = body; ce->skip_specialize = skip;
 }
 
@@ -684,27 +692,6 @@ NODE *code_repo_body_at(uint32_t i) { return code_repo.entries[i].body; }
 const char *code_repo_name_at(uint32_t i) { return code_repo.entries[i].name; }
 bool code_repo_skip_specialize_at(uint32_t i) { return code_repo.entries[i].skip_specialize; }
 
-/* ---- EXPERIMENT KORB_TYHINT ---------------------------------------------------------------- */
-/* HOPT counterpart of hash_node (the recursion entry in HOPT_<name>): cached per node in head.hash_opt */
-node_hash_t
-hash_node_opt(NODE *n)
-{
-    if (!n) return 0;
-    if (n->head.flags.has_hash_opt) return n->head.hash_opt;
-    /* a no_inline (or cold) child is reached through its dispatcher, so the parent's SD differs.  Merged only when
-     * set, so a tree without hints or marks hashes as Horg does (EXPERIMENT PGSITE: unhinted bodies keep SD_<Horg>) */
-    node_hash_t h = (*n->head.kind->hopt_func)(n);
-    if (n->head.flags.no_inline) h = hash_merge(h, hash_uint32(0xc01dc07u));
-    else if (n->head.flags.pg_cold) h = hash_merge(h, hash_uint32(0xc01dc01du));
-    n->head.hash_opt = h; n->head.flags.has_hash_opt = true;
-    return h;
-}
-node_hash_t
-hash_node_opt_root(NODE *n)
-{
-    return n ? (*n->head.kind->hopt_func)(n) : 0;
-}
-static bool korb_plan_clear_hash_only(NODE *n, void *a) { (void)a; n->head.flags.has_hash_opt = false; return true; }
 /* profile spec §6: the plan.  The walk drops this tree's previous plan and cached Hopt, then picks in SPECIALIZE's pre-order
  * which children go indirect (cold, past the node budget, or a cycle back to the stack), all before Hopt is computed.
  * The budget counts nodes, not SPECIALIZE's distinct shapes, so it runs out no later than SPECIALIZE's did. */
@@ -749,29 +736,6 @@ korb_spec_plan(NODE *e, uint32_t budget)
     korb_plan_run(e, budget);
     return true;
 }
-/* KORUBY_PLAN_CHECK: oH (a) from the plan, (b) recomputed after the SD was generated, (c) from planning again, (d) with the
- * first inlined child flipped to indirect.  The plan holds when a == b == c != d. */
-void
-korb_spec_plan_check(NODE *e, node_hash_t a, uint32_t budget, unsigned *bad)
-{
-    korb_node_walk(e, korb_plan_clear_hash_only, NULL);
-    const node_hash_t b = HOPT(e);
-    bad[0]++;
-    if (a != b) bad[1]++;
-    if (!korb_spec_plan(e, budget)) return;   /* KORUBY_PLAN=0: only the drift (a != b) of the old way */
-    const node_hash_t c = HOPT(e);
-    NODE *const f = korb_plan_run(e, budget);
-    node_hash_t d = c + 1;
-    if (f) {
-        f->head.flags.no_inline = f->head.flags.plan_ind = true;
-        korb_node_walk(e, korb_plan_clear_hash_only, NULL);
-        d = HOPT(e);
-        korb_plan_run(e, budget);
-        (void)HOPT(e);
-    }
-    if (a != c) bad[2]++;
-    if (d == c) bad[3]++;
-}
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
 {
@@ -797,5 +761,25 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
     else if (m != NULL && ic->klass != KORB_NIL && ic->klass != KORB_IC_NONE && korb_value_klass(c->vm, recv) == ic->klass)
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
-    korb_ty_observe(c, n, cat, 9);
+    /* the r side's bit 8 = a miss on a filled cache (another class), not the first call's */
+    korb_ty_observe(c, n, cat, cat == 8 && ic->klass != KORB_IC_NONE ? 8 : 9);
 }
+
+/* the bake turns a send whose site hit one C method with a body node (cinl/) into its @pg_variant:
+ * same node, same cache; the condition reads the cache's ckey as its cell */
+bool
+korb_pg_site_make(struct korb_vm *const vm, NODE *const n, const uint8_t kind)
+{
+    static const struct { NODE *(*alloc)(struct korb_node_arena *); uint8_t argc; } bodies[KORB_CINL_N] = {
+#define KORB_PG_BODY(K, FN, AC, ...) [KORB_CINL_##K] = { ALLOC_node_m_##K, AC },
+        KORB_CINLS(KORB_PG_BODY)
+#undef KORB_PG_BODY
+    };
+    if (kind >= KORB_CINL_N || bodies[kind].alloc == NULL || !n->head.flags.pg_room) return false;
+    uint32_t cnt;
+    struct korb_inlcache *const ic = korb_pg_site_ic(n, &cnt);
+    if (ic == NULL) return false;
+    if (cnt != (uint32_t)bodies[kind].argc + 1u) return false;
+    return korb_pg_make(n, ALLOC_node_pg_klass_is(vm->node_arena, &ic->ckey, -(int32_t)cnt), bodies[kind].alloc(vm->node_arena));
+}
+

@@ -74,6 +74,7 @@ korb_blop_deadline_in(struct korb_blop *b, double sec)
 {
     struct timespec now; korb_blop_now(&now);
     double whole = 0.0, frac = 0.0;
+    if (sec > 1e12) sec = 1e12;             /* (long)1e300 is UB; ~31000 years is "forever" for a deadline */
     frac = sec - (double)(long)sec; whole = (double)(long)sec;
     b->deadline.tv_sec  = now.tv_sec + (time_t)whole;
     b->deadline.tv_nsec = now.tv_nsec + (long)(frac * 1e9);
@@ -418,7 +419,7 @@ korb_thread_boot(CTX *c)
     struct korb_thread *m = calloc(1, sizeof *m);
     if (!m) { fprintf(stderr, "koruby: oom (thread rep)\n"); abort(); }
     vm->slice_start_ns = korb_mono_coarse_ns();   /* main's slice starts with the first thread */
-    m->thval = KORB_NIL; m->args = KORB_NIL; m->blk = KORB_NIL; m->captured_self = KORB_NIL;
+    m->thval = KORB_NIL; m->args = KORB_NIL; m->blk = KORB_NIL; m->ractor = KORB_NIL;
     m->result = KORB_NIL; m->exc = KORB_NIL; m->tls = KORB_NIL; m->tvars = KORB_NIL;
     m->tl_gv[0] = m->tl_gv[1] = m->tl_gv[2] = KORB_NIL;
     m->name = KORB_NIL; m->pending_ints = KORB_NIL; m->tgroup = KORB_NIL;
@@ -474,6 +475,9 @@ static void
 korb_thread_ctx_load(CTX *c, struct korb_thread *t)
 {
     struct korb_vm *const vm = c->vm;
+    const korb_value from = vm->cur_thread->ractor, to = t->ractor;
+    if (UNLIKELY(from != to)) korb_ractor_gvars_switch(c, from, to);
+    vm->cur_thread = t;
     KorbFiberRep *const f = t->saved_fiber;
     vm->slice_start_ns = korb_mono_coarse_ns();
     korb_tl_gvars_swap(c, t, false);
@@ -506,7 +510,8 @@ korb_thread_ctx_load(CTX *c, struct korb_thread *t)
     c->carry_base = t->started ? t->saved_carry_base : NULL;
     c->carry_line_bits = t->started ? t->saved_carry_line_bits : 0;
     korb_scope_stacks_swap(c, &t->ss);        /* its own $! and $~ / cref / refinement save stacks */
-}/* COKORUBY-LEGACY(m3): left: if (slots > c->slots_ | igh_water = slots,  */
+}
+/* COKORUBY-LEGACY(m3): left: if (slots > c->slots_ | igh_water = slots,  */
 
 
 /* 現 thread の stack tuple を退避する (yield_cpu の直前)。fiber の中なら走っている
@@ -551,7 +556,8 @@ korb_thread_deadlock_fatal(void)
 }
 static RESULT korb_thread_interrupt(CTX *c, struct korb_thread *t, korb_value exc);
 static RESULT korb_m_thread_to_s(CTX *c, korb_value self, korb_slice a);        /* fwd */
-static RESULT korb_m_thread_backtrace(CTX *c, korb_value self, korb_slice a);/* COKORUBY-LEGACY(m3): slots-as-data:korb_frames_snapshot_at */
+static RESULT korb_m_thread_backtrace(CTX *c, korb_value self, korb_slice a);
+/* COKORUBY-LEGACY(m3): slots-as-data:korb_frames_snapshot_at */
    /* fwd */
 /* CRuby raises `fatal` in the main thread, so its ensure / at_exit run.  An
  * interrupt main has not taken (masked) means nothing can change any more. */
@@ -647,7 +653,6 @@ korb_thread_yield_cpu(CTX *c)
     }
     if (next == cur) { cur->state = KORB_TH_RUNNING; return RESULT_OK(KORB_NIL); }   /* 自分の blop が完了 / 自分だけが runnable（fctx は自分へ切り替えられない） */
     korb_thread_ctx_save(c, cur);
-    vm->cur_thread = next;
     next->state = KORB_TH_RUNNING;
     korb_thread_ctx_load(c, next);
     const uint32_t mask_gen = vm->sigmask_gen;
@@ -691,13 +696,13 @@ korb_thread_exit_switch(CTX *c)
         korb_blop_pump(vm, 1);
         next = korb_thread_runq_pop(vm);
     }
-    vm->cur_thread = next;
     next->state = KORB_TH_RUNNING;
     korb_thread_ctx_load(c, next);
     if (next->mask_gen != vm->sigmask_gen) korb_signal_park_pending(vm);
     if (korb_fctx_on(vm)) { void *gone; korb_fctx_switch(&gone, next->fsp); }   /* never returns */
     setcontext((ucontext_t *)next->uctx);     /* never returns */
-}/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0)), */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0)), */
 
 
 /* ==== 割り込み (Thread#raise / #kill) ======================================
@@ -735,7 +740,7 @@ korb_thread_interrupt(CTX *c, struct korb_thread *t, korb_value exc)
         t->pending_ints = UNWRAP(korb_ary_new(c, 2));
         KORB_THREAD_REP_WB(c, t);
     }
-    CHECK(korb_ary_push_val(c, t->pending_ints, sv[0]));
+    CHECK(korb_ary_push_val(c, KORB_REF_AT(&t->pending_ints), sv[0]));
     if (t->state == KORB_TH_PENDED) {
         if (t->blop) korb_blop_cancel(vm, t->blop, -ECANCELED);   /* post が unpark する */
         else { t->state = KORB_TH_READY; korb_thread_runq_push(vm, t); }   /* stop / join 待ち */
@@ -787,7 +792,8 @@ static RESULT korb_thread_sig_raise_replaces(CTX *c, const RESULT sr, const bool
     }
     pa->len = k;
     return sr;
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* 配送点: マスクが許す最初の pending を取り出して RAISE で返す (無ければ NORMAL)。
  * blocking = この check 点が blocking 操作か (:on_blocking はそこでだけ配送)。 */
@@ -840,8 +846,8 @@ korb_m_thread_int_mask_push(CTX *c, korb_value self, korb_slice a)
     if (t->int_masks == KORB_NIL) { t->int_masks = UNWRAP(korb_ary_new(c, 8)); KORB_THREAD_REP_WB(c, t); }   /* any Thread can be sent it */
     const uint32_t n = VAL2HASH(sv[0])->len;
     for (uint32_t i = 0; i < 2 * n; i++)                 /* Hash は slots[0] で rooted: 毎回読み直す */
-        CHECK(korb_ary_push_val(c, t->int_masks, korb_hash_pairs(VAL2HASH(sv[0]))[i]));
-    CHECK(korb_ary_push_val(c, t->int_masks, LONG2FIX(n)));
+        CHECK(korb_ary_push_val(c, KORB_REF_AT(&t->int_masks), korb_hash_pairs(VAL2HASH(sv[0]))[i]));
+    CHECK(korb_ary_push_val(c, KORB_REF_AT(&t->int_masks), LONG2FIX(n)));
     return RESULT_OK(KORB_NIL);
 }
 
@@ -912,7 +918,8 @@ korb_blop_wait(CTX *c, struct korb_blop *b)
            could sleep forever.  CV / Queue callers recheck their condition. */
         if (b->flags & KORB_BLOP_F_SPURIOUS_OK) return r;
     }
-}/* COKORUBY-LEGACY(m3): left:i < n, i++) slots[1 + i] = KO | orb_send(c, slots + 1 + n, ko */
+}
+/* COKORUBY-LEGACY(m3): left:i < n, i++) slots[1 + i] = KO | orb_send(c, slots + 1 + n, ko */
 
 
 /* Kernel#sleep([sec]) — TIMER blop。他の green thread はその間走れる。
@@ -964,7 +971,7 @@ static void
 korb_thread_report(CTX *c, korb_value *base, struct korb_thread *t)
 {
     base[0] = t->thval;
-    const RESULT ts = (KORB_PUBLISH(c, base + 1), korb_m_thread_to_s(c, base[0], KORB_SLICE_MAKE(NULL, 0)));
+    const RESULT ts = korb_m_thread_to_s(c, base + 1, KORB_REF_AT(&base[0]), KORB_SLICE_MAKE(NULL, 0));
     char *rbuf = NULL; size_t rlen = 0;
     FILE *const ms = open_memstream(&rbuf, &rlen);
     if (ms == NULL) return;
@@ -976,7 +983,7 @@ korb_thread_report(CTX *c, korb_value *base, struct korb_thread *t)
     bool def;
     const korb_value out = korb_out_target(c, "$stderr", 7, &def);
     if (def) { if (rlen) (void)fwrite(rbuf, 1, rlen, stderr); }
-    else     { (void)(KORB_PUBLISH(c, base), korb_out_emit(c, out, 2, rbuf ? rbuf : "", rlen)); }
+    else     { (void)korb_out_emit(c, base, out, 2, rbuf ? rbuf : "", rlen); }
     free(rbuf);
 }
 
@@ -998,10 +1005,10 @@ korb_thread_run(CTX *const c)
         t->args = KORB_NIL;
     }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_THREAD_BEGIN)) (void)korb_trace_event(c, base + 1 + n, KORB_TRE_THREAD_BEGIN, NULL, t->thval, KORB_NIL);
-    RESULT r = korb_send_sp(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
+    RESULT r = korb_send(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
     base[0] = r.value;                        /* rooted while the scheduler closes */
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_THREAD_END)) (void)korb_trace_event(c, base + 1, KORB_TRE_THREAD_END, NULL, t->thval, KORB_NIL);
-    const RESULT er = (KORB_PUBLISH(c, base + 1), korb_fiber_thread_end(c));
+    const RESULT er = korb_fiber_thread_end(c, base + 1);
     r.value = base[0];
     if (UNLIKELY(er.state == KORB_RAISE) && r.state != KORB_RAISE) r = er;
     if (r.state == KORB_RAISE) {
@@ -1029,9 +1036,12 @@ korb_thread_run(CTX *const c)
     if (UNLIKELY(t->fork_root)) {             /* the child's main thread ended: so does the process (CRuby) */
         int die_sig = 0; bool rep = false;
         const int status = r.state == KORB_RAISE && r.value != KORB_THREAD_KILL ? korb_child_uncaught(c, r.value, &die_sig, &rep) : 0;
-        (KORB_PUBLISH(c, base + 1), korb_child_end(c, status, die_sig, rep ? r.value : KORB_NIL));
+        korb_child_end(c, base + 1, status, die_sig, rep ? r.value : KORB_NIL);
     }
 #endif
+    if (t->ractor != KORB_NIL &&
+        korb_ivar_get(c, t->thval, ID2SYM(korb_intern_lit(c->vm, "@__ractor", 9))) == t->ractor)
+        korb_ractor_gvars_flush(c);
     t->state = KORB_TH_DEAD;
     t->ended = 1;
     KORB_THREAD_REP_WB(c, t);
@@ -1059,7 +1069,7 @@ korb_thread_alloc_handle(CTX *c)
     korb_thread_boot(c);
     struct korb_thread *t = calloc(1, sizeof *t);
     if (!t) { fprintf(stderr, "koruby: oom (thread rep)\n"); abort(); }
-    t->thval = KORB_NIL; t->captured_self = KORB_NIL; t->args = KORB_NIL; t->blk = KORB_NIL;
+    t->thval = KORB_NIL; t->ractor = KORB_NIL; t->args = KORB_NIL; t->blk = KORB_NIL;
     t->result = KORB_NIL; t->exc = KORB_NIL; t->tls = KORB_NIL; t->tvars = KORB_NIL;
     t->tl_gv[0] = t->tl_gv[1] = t->tl_gv[2] = KORB_NIL;   /* a new thread's block starts with no $~ (CRuby) */
     t->name = KORB_NIL; t->pending_ints = KORB_NIL; t->int_masks = KORB_NIL;
@@ -1111,6 +1121,7 @@ korb_thread_init_body(CTX *c, korb_value self, korb_slice a,
     }
     t->args = sv[0];
     t->blk = sv[1];
+    t->ractor = c->vm->cur_thread->ractor;
     KORB_THREAD_REP_WB(c, t);   /* Thread.allocate + #kill ends one before it starts */
     t->ff.proc_p = &t->blk;
     korb_scope_stacks_init(c, &t->ss);
@@ -1152,6 +1163,35 @@ korb_thread_s_new(CTX *c, korb_slice a, NODE *block, korb_value *def_env, korb_v
     sv[0] = UNWRAP(korb_thread_alloc_handle(c));
     CHECK(korb_thread_init_body(c, sv[0], a, block, def_env, captured_self));
     return RESULT_OK(sv[0]);
+}
+
+static RESULT
+korb_thread_s_current_ractor(CTX *c, korb_value self, korb_slice a)
+{
+    const struct korb_thread *const t = c->vm->cur_thread;
+    return RESULT_OK(t ? t->ractor : KORB_NIL);
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0), block, */
+
+
+static RESULT
+korb_thread_s_ractor_start(CTX *c, korb_value self, korb_slice a,
+                           NODE *block, korb_value *def_env, korb_value *captured_self)
+{
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    slots[0] = KORB_SLICE_GET(a, 0);
+    slots[1] = KORB_SLICE_GET(a, 1);
+    slots[2] = korb_ractor_gvars(c, slots[1]);
+    if (slots[2] == KORB_NIL)
+        slots[2] = UNWRAP((KORB_PUBLISH(c, slots + 3), korb_ractor_gvars_init(c, slots[1], slots[2])));
+    CHECK((KORB_PUBLISH(c, slots + 3), korb_ractor_gvars_init(c, slots[0], slots[2])));
+    slots[3] = UNWRAP((KORB_PUBLISH(c, slots + 3), korb_thread_alloc_handle(c)));
+    const korb_ref thread = KORB_REF_AT(&slots[3]);
+    CHECK((KORB_PUBLISH(c, slots + 4), korb_ivar_set(c, KORB_REF_GET(thread), ID2SYM(korb_intern_lit(c->vm, "@__ractor", 9)), slots[0])));
+    CHECK((KORB_PUBLISH(c, slots + 4), korb_thread_init_body(c, KORB_REF_GET(thread), KORB_SLICE_MAKE(slots, 0), block, def_env, captured_self)));
+    VAL2THREAD(slots[3])->rep->ractor = slots[0];
+    return RESULT_OK(slots[3]);
 }
 
 /* Thread.start/fork — subclass でも #initialize を呼ばない (CRuby 意味論) */
@@ -1247,7 +1287,8 @@ korb_m_thread_join(CTX *c, korb_value self, korb_slice a)
     }
     if (t->raised) return RESULT_RAISE_(t->exc);   /* CRuby: join は死因の例外を再 raise */
     return RESULT_OK(self);
-}/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0)), */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0)), */
 
 
 static RESULT
@@ -1296,31 +1337,44 @@ korb_m_thread_name(CTX *c, korb_value self, korb_slice a)
     (void)c; (void)a;
     return RESULT_OK(VAL2THREAD(self)->rep->name);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 
 static RESULT
 korb_m_thread_name_set(CTX *c, korb_value self, korb_slice a)
 {
-    korb_value sv[1];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     korb_value v = KORB_SLICE_GET(a, 0);
     if (v != KORB_NIL) {
         if (!KORB_STRING_P(v)) {
             const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
-            if (KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, &v, to_str)) {
-                sv[0] = v;
-                RESULT sr = korb_send_impl(c, sv[0], to_str, 0, 0, NULL, NULL, NULL, NULL);
+            if (KORB_OBJECT_P(v) && (KORB_PUBLISH(c, slots), korb_responds_to_coerce_p(c, &v, to_str))) {
+                slots[0] = v;
+                RESULT sr = korb_send_impl_sp(c, slots + 1, to_str, 0, 0, NULL, NULL, NULL);
                 if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-                if (UNLIKELY(!KORB_STRING_P(sr.value) && sr.value != KORB_NIL)) return korb_raise_conv_mismatch(c, sv[0], sr.value, "String", "to_str");
-                v = KORB_STRING_P(sr.value) ? sr.value : sv[0];   /* nil: the arg, which the send may have moved */
+                if (UNLIKELY(!KORB_STRING_P(sr.value))) return (KORB_PUBLISH(c, slots + 1), korb_raise_conv_mismatch(c, (slots + 1)[-1], sr.value, "String", "to_str"));
+                v = sr.value;
             }
             if (UNLIKELY(!KORB_STRING_P(v)))
-                return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
+                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, KORB_SLICE_GET(a, 0))));
         }
         const KorbString *const ns = VAL2STR(v);
+        if (UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(v))))   /* before the NUL check: "ab" in UTF-16LE holds NULs */
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "ASCII incompatible encoding (%s)", korb_enc_name_of(c->vm, KORB_STR_ENC(v))));
         if (UNLIKELY(memchr(korb_str_ptr(ns), 0, ns->len) != NULL))
-            return korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte");
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "string contains null byte"));
+    }
+    korb_value nm = v;                      /* CRuby keeps a frozen copy (rb_str_new_frozen); the answer of #name= is the argument */
+    if (v != KORB_NIL && !(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_FROZEN)) {
+        slots[0] = v;
+        slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_str_dup_pub(c, &slots[0])));
+        nm = slots[1];
+        ((AroObjectHeader *)(uintptr_t)nm)->flags |= KORB_FL_FROZEN;
+        v = slots[0];
     }
     struct korb_thread *const t = VAL2THREAD(self)->rep;
-    t->name = v;
+    t->name = nm;
     KORB_THREAD_REP_WB(c, t);
     return RESULT_OK(v);
 }
@@ -1398,7 +1452,7 @@ korb_thread_hset(CTX *c, struct korb_thread *const t, korb_value *hp, korb_value
         *hp = UNWRAP(korb_hash_new(c, 4));
         KORB_THREAD_REP_WB(c, t);                      /* an ended thread's table is reached only from its (old) Thread */
     }
-    CHECK(korb_hash_set(c, *(hp), sv[1], sv[0]));
+    CHECK(korb_hash_set(c, KORB_REF_AT(hp), sv[1], sv[0]));
     return RESULT_OK(sv[0]);
 }
 
@@ -1421,13 +1475,15 @@ korb_thread_hkey_p(CTX *c, korb_value *hp, korb_value key)
 
 /* Thread#[] は CRuby では FIBER-local: 走っている fiber がある間はその fiber の
  * 表を使う (root fiber の分は thread rep の tls)。receiver が他 thread のときは
- * その thread の root 表 — 他 thread の fiber を覗く手段は無い。表の置き場は
+ * その thread が止まった fiber の表 (saved_fiber)、無ければ root 表。表の置き場は
  * どちらも libc-stable な rep 内なので、ポインタとして持ち回してよい。 */
 static korb_value *korb_thread_tls_slot(CTX *c, korb_value thv)
 {
     struct korb_thread *const t = VAL2THREAD(thv)->rep;
     if (t == c->vm->cur_thread && c->vm->running_fiber != NULL)
         return &c->vm->running_fiber->tls;
+    if (t != c->vm->cur_thread && !t->ended && t->saved_fiber != NULL)   /* a suspended thread: the fiber it stopped in (CRuby) */
+        return &t->saved_fiber->tls;
     return &t->tls;
 }
 
@@ -1606,7 +1662,8 @@ korb_timer_start(struct korb_vm *const vm)
     if (pthread_create(&th, &at, korb_timer_main, vm->ctx) != 0) vm->timer_pid = 0;
     pthread_attr_destroy(&at);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
-}/* COKORUBY-LEGACY(m3): left:slots_top = slots, |  if (slots > c->slots_ */
+}
+/* COKORUBY-LEGACY(m3): left:slots_top = slots, |  if (slots > c->slots_ */
 
 #endif
 /* a poll point saw the flag: clear it, then what a yield does (pump, switch after the quantum, pending interrupts) */
@@ -1746,9 +1803,13 @@ korb_m_thread_keys(CTX *c, korb_value self, korb_slice a)
     const RESULT r = korb_thread_hkeys(c, korb_thread_tls_slot(c, self));
     if (UNLIKELY(r.state != KORB_NORMAL) || !KORB_ARRAY_P(r.value)) return r;
     KorbArray *const ka = VAL2ARY(r.value);                 /* hide the prelude's autoload bookkeeping key (immediates: no write barrier) */
-    const korb_value hidden = ID2SYM(korb_intern_lit(c->vm, "__autoload_paths", 16));
+    const korb_value hidden[4] = { ID2SYM(korb_intern_lit(c->vm, "__autoload_paths", 16)), ID2SYM(korb_intern_lit(c->vm, "__num_rec", 9)),
+                                   ID2SYM(korb_intern_lit(c->vm, "__enum_inspect", 14)), ID2SYM(korb_intern_lit(c->vm, "__flo_quo", 9)) };   /* the prelude's own bookkeeping */
     uint32_t w = 0;
-    for (uint32_t i = 0; i < ka->len; i++) if (korb_ary_ptr(ka)[i] != hidden) korb_ary_ptr(ka)[w++] = korb_ary_ptr(ka)[i];
+    for (uint32_t i = 0; i < ka->len; i++) {
+        const korb_value k = korb_ary_ptr(ka)[i];
+        if (k != hidden[0] && k != hidden[1] && k != hidden[2] && k != hidden[3]) korb_ary_ptr(ka)[w++] = k;
+    }
     ka->len = w;
     return r;
 }
@@ -2164,10 +2225,9 @@ static RESULT
 korb_m_mutex_sleep(CTX *c, korb_value self, korb_slice a)
 {
     double sec = -1.0;                                 /* -1 = 無期限 (引数なし / nil) */
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && KORB_SLICE_GET(a, 0) != KORB_NIL) {
-        CHECK(korb_thread_tmo_arg(c, KORB_SLICE_GET(a, 0), &sec));
-        if (UNLIKELY(sec < 0))
-            return korb_raise(c, KORB_E_ARGUMENT, 0, "time interval must not be negative");
+        CHECK(korb_thread_tmo_arg(c, KORB_SLICE_GET(a, 0), &sec));   /* a negative raises there; +Infinity comes back as -1: wait for good */
     }
     CHECK(korb_mutex_unlock_core(c, self));
     struct korb_blop b; memset(&b, 0, sizeof b);
@@ -2198,8 +2258,7 @@ korb_m_condvar_wait(CTX *c, korb_value self, korb_slice a)
     korb_value sv[2];
     struct korb_vm *const vm = c->vm;
     korb_thread_boot(c);
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1))
-        return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1..2)");
+    KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, 2);
     struct korb_thread *const cur = vm->cur_thread;
     { KorbCondVar *cv = VAL2CONDVAR(self);
       korb_waitq_push(&cv->wq_head, &cv->wq_tail, cur); }
@@ -2257,7 +2316,8 @@ korb_condvar_s_new(CTX *c)
     KorbCondVar *cv = korb_alloc(c, sizeof(KorbCondVar), KORB_OBJ_CONDVAR);
     cv->wq_head = cv->wq_tail = NULL;
     return RESULT_OK((korb_value)cv);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 
 /* ==== IO 連携 (M3): wait_readable / wait_writable / IO.select ============= */
@@ -2347,7 +2407,8 @@ korb_m_io_poll_raw(CTX *c, korb_value self, korb_slice a)
 
 static RESULT
 korb_m_io_wait_writable(CTX *c, korb_value self, korb_slice a)
-{ return korb_m_io_wait_ev(c, self, a, POLLOUT); }/* COKORUBY-LEGACY(m3): cursor-io */
+{ return korb_m_io_wait_ev(c, self, a, POLLOUT); }
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 
 /* IO.select(reads[, writes[, excepts[, timeout]]]) — pollfd 配列を 1 個の
@@ -2406,6 +2467,12 @@ korb_m_io_s_select(CTX *c, korb_value self, korb_slice a)
     ssize_t ready = 0;
     { RESULT r = (KORB_PUBLISH(c, slots), korb_blop_poll_wait(c, pf, total, buffered ? 0.0 : tmo, &ready));
       if (UNLIKELY(r.state != KORB_NORMAL)) { if (pf != pbuf) free(pf); return r; } }
+    for (nfds_t i = 0; i < total; i++) {
+        if (UNLIKELY(pf[i].revents & POLLNVAL)) {
+            if (pf != pbuf) free(pf);
+            return (KORB_PUBLISH(c, slots), korb_raise_errno(c, EBADF, NULL, NULL));
+        }
+    }
     for (uint32_t i = 0; buffered && i < cnt[0]; i++) {      /* no GC since the count above */
         const KorbIORep *const rep = korb_io_rep(c, korb_ary_ptr(VAL2ARY(KORB_SLICE_GET(a, 0)))[i]);
         if (rep && rep->rpos < rep->rlen && !(pf[i].revents & POLLIN)) { pf[i].revents |= POLLIN; ready++; }

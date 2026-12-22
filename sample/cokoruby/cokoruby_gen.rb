@@ -20,13 +20,6 @@ require 'astrogen'
 ASTroGen.value_type = 'korb_value'
 
 class KorubyNodeDef < ASTroGen::NodeDef
-  # EXPERIMENT KORB_TYHINT: Hopt = structural hash + the storageless type hints (node_hopt.c, .hopt_func);
-  # the code store's PGC mode names SDs by it (PGSD_<Hopt>) and finds them again through hopt_index.txt.
-  register_gen_task :hopt,
-    func_typedef: "typedef node_hash_t (*node_hash_func_t)(struct Node *n);",
-    func_prefix: "HOPT_",
-    kind_field: "node_hash_func_t hopt_func"
-
   # WALK_<name> visits the NODE operands (pre-order through korb_node_walk: TracePoint's dispatcher swap)
   register_gen_task :walk,
     func_typedef: "typedef bool (*node_walk_fn_t)(struct Node *n, void *a); typedef void (*node_walk_func_t)(struct Node *n, node_walk_fn_t fn, void *a);",
@@ -77,15 +70,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
     C__
   end
 
-  def build_hopt
-    <<~C__
-    // This file is auto-generated from #{@file}.
-    // Hopt (structural + type hint) hash functions — EXPERIMENT KORB_TYHINT
-
-    #{@nodes.map{|name, n| n.build_hopt_func}.join("\n")}
-    C__
-  end
-
   # the header up to its last `)` (the base's greedy `(.+)\(` would split at a paren inside the operands)
   def parse_def_head(lines, option)
     head = lines.shift
@@ -93,8 +77,95 @@ class KorubyNodeDef < ASTroGen::NodeDef
     self.class::Node.new($1, $2, option)
   end
 
+  # `NODE_DEF @pg_variant`: a second node <name>_pg with the same operands + `NODE *cond, NODE *body`.  Its text is the hit
+  # (cond true: the method's body node; a body that does not cover the case answers KORB_UNDEF), then the base past its
+  # staging (STAGED_<name>, build_dispatch): one out-of-line call, the send's text stays the base's alone.
+  # The parser makes only the base; the bake turns one into its variant in place (korb_pg_make, build_alloc).
+  def parse_def(lines, option)
+    return super unless option.to_s.include?('@pg_variant')
+    option = option.sub('@pg_variant', '').strip
+    raise "illformed node header: #{lines[0]}" unless /^([^(]+)\((.+)\)$/ =~ lines[0].chomp
+    name, fields = $1, $2
+    out = super(lines, option)
+    b = @nodes[name]
+    raise "#{name}: @pg_variant needs an @eval_all operand" unless b.children_op
+    b.pg_variant = "#{name}_pg"
+    unused = b.operands.map { "(void)#{it.children? ? "#{it.name}_cnt" : it.name};" }.join(' ')
+    v = super(["#{name}_pg(#{fields}, NODE *cond, NODE *body)\n", "{\n",
+               "    #{unused}\n",
+               "    { const RESULT pg_t_ = EVAL_ARG(c, cond); if (LIKELY(pg_t_.value == KORB_TRUE)) { const RESULT pg_r_ = EVAL_ARG(c, body); if (LIKELY(pg_r_.value != KORB_UNDEF)) return pg_r_; } }\n",
+               "    return STAGED_#{name}(c, n, slots);\n", "}\n"], option)
+    @nodes["#{name}_pg"].pg_base = name
+    "#{out}\n#{v}"
+  end
+
+  # the base past its staging: what its dispatcher does once the children are in their slots (a variant is its base's prefix)
+  def build_dispatch
+    staged = @nodes.values.select(&:pg_variant).map do |b|
+      <<~C
+      __attribute__((noinline, no_stack_protector)) RESULT
+      STAGED_#{b.name}(CTX *c, NODE *n, korb_value *slots)
+      {
+          const uint32_t _cnt = n->u.#{b.name}.#{b.children_op.name}_cnt;
+          return EVAL_#{b.name}(c, n, slots, #{b.eval_all_dispatch_body_args.sub(/\A,\s*/, '')});
+      }
+      C
+    end
+    # the host's alone: a copy in an SD would hold one bindable call (korb_entry_call) for every site of that SD
+    "#{super}\n#ifndef NODE_SKIP_COLD\n#{staged.join("\n")}#endif\n"
+  end
+
+  def build_head
+    h = self.class::Node.pool_mode? ? super : "#{super}\n#undef ASTRO_NODEHEAD_POOL\n"   # without holes there is no _desc and no relocation to weave from
+    "#{h}\n#{@nodes.values.select(&:pg_variant).map { "RESULT STAGED_#{it.name}(CTX *c, NODE *n, korb_value *slots);\n" }.join}"
+  end
+
+  def build_alloc
+    pg = @nodes.values.select(&:pg_variant)
+    arms = pg.map do |b|
+      v = b.pg_variant
+      <<~C
+          if (n->head.kind == &kind_#{b.name} && n->head.flags.pg_room) {
+              _Static_assert(offsetof(struct #{v}_struct, cond) == sizeof(struct #{b.name}_struct), "#{v} = #{b.name} + cond, body");
+              n->u.#{v}.cond = cond; n->u.#{v}.body = body;
+              n->head.kind = &kind_#{v}; n->head.dispatcher = DISPATCH_#{v}; n->head.dispatcher_name = "DISPATCH_#{v}";
+          } else
+      C
+    end
+    <<~C__
+    #{super}
+    // @pg_variant: a base node becomes its variant in place (a base is allocated at the variant's size)
+    bool
+    korb_pg_make(NODE *const n, NODE *const cond, NODE *const body)
+    {
+    #{arms.join}    return false;
+    #ifdef ASTRO_NODEHEAD_PARENT
+        cond->head.parent = n; body->head.parent = n;
+    #endif
+        n->head.flags.has_hash_value = false;
+        return true;
+    }
+    // a base's cache and staged count (receiver included)
+    struct korb_inlcache *
+    korb_pg_site_ic(NODE *const n, uint32_t *const cnt)
+    {
+    #{pg.map { |b| ic = b.pg_cache_op or raise "#{b.name}: @pg_variant needs a cache"; "    if (n->head.kind == &kind_#{b.name}) { *cnt = n->u.#{b.name}.#{b.children_op.name}_cnt; return &n->u.#{b.name}.#{ic.name}; }\n" }.join}    return NULL;
+    }
+    // the base kind of a variant, or NULL
+    const struct NodeKind *
+    korb_pg_base(const struct NodeKind *const k)
+    {
+    #{pg.map { "    if (k == &kind_#{it.pg_variant}) return &kind_#{it.name};\n" }.join}    return NULL;
+    }
+    C__
+  end
+
+
   class Node < ASTroGen::NodeDef::Node
     def result_type = "RESULT"
+    attr_accessor :pg_variant, :pg_base   # @pg_variant: the base's variant name / the variant's base name
+    attr_reader :operands
+    def pg_cache_op = @operands.find { it.ref? && it.type.include?('korb_inlcache') }
 
     # `NODE_DEF @kind_profile(ty[, type])` (docs/profile_spec.md §3.2): the slot is a storageless operand added last
     # (korb_tyhint_t = operand kinds; korb_sitehint_t = a send site's cache category, PGSITE)
@@ -135,6 +206,14 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
+    # %{op:<type>} in an hn statement: the field of this node's one operand of that type (paired by type, not by node)
+    def prof_sibling(s) = s.gsub(/%\{op:([^}]+)\}/) do
+      ty = $1
+      sib = @operands.select { it.type == ty }
+      raise "#{@name}: #{s} needs one #{ty} operand, has #{sib.size}" unless sib.size == 1
+      "n->u.#{@name}.#{sib[0].name}"
+    end
+
     # the typed operands' names go into Hn (OPERAND_TYPES prof)
     def build_prof_func
       lines = @operands.filter_map do |op|
@@ -142,6 +221,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         next "    korb_prof_kind(w, n);" if op.type == 'korb_tyhint_t'
         next "    korb_prof_site(w, n);" if op.type == 'korb_sitehint_t'
         next if op.storageless?
+        next if @pg_base && %w[cond body].include?(op.name)   # the walk is the base's: P's slots do not move when a site is turned
         fld = "n->u.#{@name}.#{op.name}"
         if op.children?
           "    for (uint32_t _i = 0; _i < #{fld}_cnt; _i++) korb_prof_child(w, #{fld}[_i]);"
@@ -149,8 +229,10 @@ class KorubyNodeDef < ASTroGen::NodeDef
           "    korb_prof_count_child(w, #{fld});"
         elsif op.node?
           "    korb_prof_child(w, #{fld});"
+        elsif op.compiled_const?
+          "    #{prof_sibling(op.compiled_c(:hn, fld))}"
         elsif op.typed
-          (pr = op.typed_c(:hn, fld, @name)) && "    #{pr}"
+          (pr = op.typed_c(:hn, fld, @name)) && "    #{prof_sibling(pr)}"
         end
       end
       <<~C
@@ -228,11 +310,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       h = s.sub("EVAL_#{@name}(", "EVAL_#{@name}_H(")
       lazy_ops.each do |op|
         lz = op.typed.lazy
-        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}").sub("\n{\n", "\n{\n#define #{op.name} #{lz[:get]}(#{op.name})\n")
-        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}") && h.include?("#define #{op.name}")
+        h = h.sub(/\b#{Regexp.escape(op.type)} #{op.name}\b/, "#{lz[:ref]} #{op.name}")
+        raise "lazy #{op.name}: #{@name}" unless h.include?("#{lz[:ref]} #{op.name}")
+        # each use of the operand reads the hole; a member of the same name (`e->mid`) is not the operand
+        sig, body = h.split("\n{\n", 2)
+        h = "#{sig}\n{\n#{body.gsub(/(?<!->)(?<![.\w])#{op.name}\b/) { "#{lz[:get]}(#{op.name})" }}"
       end
-      undefs = lazy_ops.map { |op| "#undef #{op.name}" }.join("\n")
-      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#{undefs}\n#endif"
+      "#{s}\n#if defined(ASTRO_SD_PATCH) || defined(ASTRO_SD_POOL)\n#{h}\n#endif"
     end
 
     # The base suffixes (@ref / @eval_all / @eval_seq / @eval) plus `@count_profile`.
@@ -286,10 +370,6 @@ class KorubyNodeDef < ASTroGen::NodeDef
       bad = children.find { |op| !%w[korb_value korb_ref].include?(op.type) }
       raise "#{@name}: @eval type must be korb_value or korb_ref (got #{bad.type})" if bad
     end
-
-    # cokoruby build switch (make STAGE=1): write a korb_ref child to its reserved cell as koruby does and pass the
-    # cell's value to the body, instead of keeping it in a C local.  For comparing the two (AOT, 2026-12-06).
-    def self.stage_children? = ENV['COKORUBY_STAGE'] == '1'
 
     # Staged-child cell expression (negative offset below the advanced
     # cursor).  `slot` is the index among REF children only.
@@ -392,9 +472,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       stage_stmts = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
         call = "UNWRAP((*#{field}->head.dispatcher)(#{child_dispatch_args(nil, field)}))"
-        # cokoruby: a staged child is not written to its cell (nothing moves, the C stack is scanned); the
-        # cell stays reserved so frame offsets match koruby, and a slow path that needs it writes it.
-        if op.type == 'korb_ref' && KorubyNodeDef::Node.stage_children?
+        if op.type == 'korb_ref'
           "    #{child_storage_expr(ref_slot[op.name])} = #{call};"
         else
           "    korb_value _c_#{op.name} = #{call};"
@@ -404,7 +482,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       body_args = comma_operands(@operands.map do |op|
         if op.child?
           if op.type == 'korb_ref'
-            KorubyNodeDef::Node.stage_children? ? child_storage_expr(ref_slot[op.name]) : "_c_#{op.name}"
+            "KORB_REF_AT(&#{child_storage_expr(ref_slot[op.name])})"
           else
             "_c_#{op.name}"
           end
@@ -449,14 +527,18 @@ class KorubyNodeDef < ASTroGen::NodeDef
       alloc_ops = @operands.reject { |o| o.ref? || o.storageless? }
       ref_ops = @operands.select(&:ref?)
       sname = "#{@name}_struct"
+      # @pg_variant: room to become the variant in place, only in a run that has a profile (node.c)
+      size = "sizeof(struct #{sname})"
+      size = "(node_pg_room(na) ? sizeof(struct #{@pg_variant}_struct) : #{size})" if @pg_variant
+      room = @pg_variant ? "    _n->head.flags.pg_room = node_pg_room(na);\n" : ''
       <<~C
       NODE *
       ALLOC_#{name}(#{alloc_params}) {
-          NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + sizeof(struct #{sname})")};
+          NODE *_n = #{alloc_node_allocate("sizeof(struct NodeHead) + #{size}")};
           _n->head.dispatcher = #{alloc_dispatcher_expr};
           _n->head.dispatcher_name = "DISPATCH_#{@name}";
           _n->head.kind = &kind_#{@name};
-      #ifdef ASTRO_NODEHEAD_SLOT_COUNT
+      #{room}#ifdef ASTRO_NODEHEAD_SLOT_COUNT
           _n->head.slot_count = #{slot_count};
       #endif
       #ifdef ASTRO_NODEHEAD_PARENT
@@ -482,33 +564,13 @@ class KorubyNodeDef < ASTroGen::NodeDef
       C
     end
 
-    # Hopt: HASH with hash_node_opt recursion and the storageless hints included (EXPERIMENT KORB_TYHINT)
-    def build_hopt_func
-      lines = @operands.reject(&:eval_seq?).map do |op|
-        if op.children?
-          "#{op.hash_stmt(@name, :hopt)};"
-        elsif op.tyhint?   # EXPERIMENT PGSITE: a hint of 0 merges nothing, so an unhinted tree hashes as HASH_ does (Hopt == Horg)
-          "    { const uint32_t _x = #{op.hint_fn}(n); if (_x) h = hash_merge(h, hash_uint32(_x)); }"
-        else
-          "    h = hash_merge(h, #{op.hash_call(op.storageless? ? 'n' : "n->u.#{@name}.#{op.name}", kind: :hopt)});"
-        end
-      end
-      <<~C
-      static node_hash_t
-      HOPT_#{name}(NODE *n)
-      {
-          node_hash_t h = hash_cstr(#{canonical_name.dump});
-      #{lines.join("\n")}
-          if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));
-          return h;
-      }
-      C
-    end
-
     # Structural hash: a @eval_all node also hashes its own-SD bit (korb_sdi)
+    # One H (h1proto): the hints D put on the node (0 merges nothing: an unannotated tree hashes as before) and the cold mark
     def build_hash_func
-      return super unless children_op
-      super.sub(/^    return h;$/) { "    if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */\n#{$&}" }
+      extra = @operands.select(&:tyhint?).map { "    { const uint32_t _x = #{it.hint_fn}(n); if (_x) h = hash_merge(h, hash_uint32(_x)); }\n" }.join
+      extra << "    if (n->head.flags.sd_inl) h = hash_merge(h, hash_uint32(0x5d10u + n->head.flags.sd_inl));   /* its own SD (korb_sdi) */\n" if children_op
+      extra << "    if (n->head.flags.pg_cold) h = hash_merge(h, hash_uint32(0xc01dc01du));   /* the parent's SD reaches it indirectly */\n"
+      super.sub(/^    return h;$/) { "#{extra}#{$&}" }
     end
 
     # SD prologue of a @eval_all node: the DISPATCH cursor advance with the
@@ -543,6 +605,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
       '          ' + link_emit
     end
 
+    def sd_prelude_emitter
+      s = @operands.filter_map { _1.site_fn_def(@name) }
+      s.empty? ? '' : "{ #{s.join(' ')} }\n            "
+    end
+
     # ---- SD emission: same shape, children direct-called by SD name ----
     def build_specializer
       return super if seq_op || children_op
@@ -569,7 +636,11 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       setup_emitters = child_ops.map do |op|
         field = "n->u.#{@name}.#{op.name}"
-        lhs = op.type == 'korb_ref' && KorubyNodeDef::Node.stage_children? ? child_storage_expr(ref_slot[op.name]) : "korb_value _c_#{op.name}"   # cokoruby: see build_eval_dispatch_1
+        if op.type == 'korb_ref'
+          lhs = child_storage_expr(ref_slot[op.name])
+        else
+          lhs = "korb_value _c_#{op.name}"
+        end
         child_call_emitter(lhs, nil, field, "u.#{@name}.#{op.name}")
       end
       unless slot_area_prologue.empty?
@@ -578,7 +649,8 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       decls = @operands.find_all(&:node?).map do |op|
         field_name = "n->u.#{@name}.#{op.name}"
-        cond = pool_mode? ? "#{field_name} && !#{field_name}->head.flags.no_inline" : field_name
+        # a no_inline child is called through its dispatcher in either mode: no decl (its name may not be set yet)
+        cond = "#{field_name} && !#{field_name}->head.flags.no_inline"
         "    if (#{cond}) { fprintf(fp, \"static inline #{result_type} %s(#{sd_inline_decl_params});\\n\", #{field_name}->head.dispatcher_name); }"
       end
 
@@ -608,7 +680,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       #{ decls.join("\n") }
 
-          if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
+          #{sd_prelude_emitter}if (!is_public) fprintf(fp, "static inline #{pool_mode? ? 'ASTRO_SD_INLINE_ATTR ' : ''}#{@option.include?('@always_inline') ? '__attribute__((always_inline)) ' : ''}");
           fprintf(fp, "__attribute__((no_stack_protector)) #{result_type}\\n");
       #{sd_signature_emitter}
           fprintf(fp, "{\\n");
@@ -639,7 +711,105 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # `@count_profile` (docs/profile_spec.md §3.1): the profile counts this child's dispatches on its own
         @count_profile = name.end_with?('@count_profile')
         name = name.sub(/@count_profile$/, '') if @count_profile
+        @compiled_const = type.match?(/\bCOMPILED_CONST\b/)
+        type = type.sub(/\bCOMPILED_CONST\s+/, '') if @compiled_const
         super(type, name)
+        raise "#{name}: COMPILED_CONST needs @ref and a COMPILED_TYPES row (#{@type})" if @compiled_const && !(ref? && COMPILED_TYPES[@type])
+      end
+
+      # ---- `COMPILED_CONST T *x@ref` (docs/profile_spec.md §13, user 2026-12-10): the interp reads and writes the node's
+      # cache; an SD bound while `on` holds gets a constant copy of it, otherwise the cache as any @ref.  By type:
+      #   on:     C condition on the field %{f}: the copy is in force (a cache filled from P, never written again)
+      #   hash:   H's part, 0 when not on (the body keeps its H; off_ref: it keeps a plain @ref operand's, which merges 0)
+      #   hn:     the profile walk's statement (%{op:<type>} as OPERAND_TYPES' hn)
+      #   holes:  the copy's fields that differ per run (pool: equal holes, KORUBY_POOL=0: read from the node), each paired with
+      #   consts: the fields baked as numbers (in H); a pair whose const is `unused` is not tested (its hole field is 0)
+      #   fixed:  the other fields' values
+      #   sck:    the copy carries the cache's `sck` as a number, and at a LEAD site `home` (§13.7): the hole that holds the
+      #           node's cache address, passed as that hole's address so only the miss reads it (KORUBY_POOL=0: the address)
+      COMPILED_TYPES = {
+        'struct korb_ivgcache *' => {
+          on: '(%{f}.flags & KORB_IVG_FROM_P)', hash: 'korb_ivg_hash(&%{f})',
+          hn: 'korb_prof_ivg(w, &%{f}, %{op:korb_id});',
+          holes: %w[shape_id shape_id2 shape_id3 shape_id4], consts: %w[slot slot2 slot3 slot4], unused: 'KORB_SHAPE_NONE',
+          sck: true, fixed: { 'flags' => 'KORB_IVG_FROM_P' } },
+        # opt_holes: a field that is 0 or differs per run (0 is baked, in H by the type's hash)
+        'struct korb_ivcache *' => {
+          on: '(%{f}.flags & KORB_IVC_FROM_P)', hash: 'korb_ivc_hash(&%{f})',
+          hn: 'korb_prof_ivc(w, &%{f}, %{op:korb_id});',
+          holes: %w[shape_id], consts: %w[slot], unused: 'KORB_SHAPE_NONE', opt_holes: %w[from_shape],
+          sck: true, fixed: { 'flags' => 'KORB_IVC_FROM_P' } },
+        # fn_holes: a field that is a function, called directly (a function hole, idea_code_store.md §2.4.7; in H only as
+        #           the hole's ordinal); nums: fields baked as numbers (in H by the type's hash); live: the copy's field for
+        #           the node's cache, which everything else is read from; pool_only: KORUBY_POOL=0 passes the cache itself
+        # site_fn:  a fn hole the copy does not hold itself: `def` (a C macro, given the SD's name, the hole's ordinal and
+        #           `nums`) defines a function of the site before the node's SD function, `ref` is the copy's field
+        'struct korb_inlcache *' => {
+          on: '(korb_ic_bake_p(n, &%{f}))', hash: 'korb_ic_hash(n, &%{f})',
+          hn: 'korb_prof_ic(w, n, &%{f}, %{op:korb_id});',
+          holes: [], consts: [], fn_holes: %w[cfn], nums: %w[cblk], live: 'home', pool_only: true, fixed: { 'baked' => '1' },
+          off_ref: true, site_fn: { 'cfn' => { def: 'KORB_CFN_SITE_DEF', ref: 'KORB_CFN_SITE_REF', nums: %w[cblk] } } },
+      }.freeze
+      def compiled_const? = @compiled_const
+      # the statement that prints the copy's field for fn hole `h` (ordinal _e, hole _k)
+      def site_fn_ref(h)
+        sf = (compiled[:site_fn] || {})[h]
+        sf ? "fprintf(fp, \".#{h} = #{sf[:ref]}(%s, %u, %u), \", dispatcher_name, _k, _e);"
+           : "fprintf(fp, \".#{h} = HOLE_EQ_FN(%u, %u), \", _k, _e);"
+      end
+      # site_fn: prints `<def>(<SD name>, <the fn hole's ordinal>, <nums...>)` before the node's SD function
+      def site_fn_def(node_name)
+        return nil unless compiled_const? && compiled[:site_fn] && !(compiled[:pool_only] && !pool_mode?)
+        f = "n->u.#{node_name}.#{name}"
+        compiled[:site_fn].map do |h, r|
+          nums = r[:nums].map { ", (unsigned)#{f}.#{_1}" }.join
+          "if #{compiled_c(:on, f)} fprintf(fp, \"#{r[:def]}(%s, %u#{', %u' * r[:nums].size})\\n\", dispatcher_name, astro_hole_fn_ord(&#{f}.#{h})#{nums});"
+        end.join(" ")
+      end
+      def compiled = COMPILED_TYPES[@type]
+      def compiled_c(key, f) = compiled[key].gsub('%{f}', f)
+
+      # the SD's argument: the constant copy when `on`, else what any @ref of the type passes
+      def compiled_arg(node_name)
+        @compiled_inner = true
+        _, other = build_specializer(node_name)
+        @compiled_inner = false
+        r = compiled
+        return other if r[:pool_only] && !pool_mode?
+        f = "n->u.#{node_name}.#{self.name}"
+        st = @type.sub(/\s*\*\s*\z/, '')
+        lines = ["        fprintf(fp, \"        &(#{st}){\");"]
+        # a hole of the copy is an equal hole (idea_code_store.md §2.4.6): the type's hash took the same ordinal
+        eq_hole = lambda do |h, more_fmt, more_arg|
+          path = "u.#{node_name}.#{self.name}.#{h}"
+          "{ const uint32_t _e = astro_hole_eq_ord(#{f}.#{h}); const uint32_t _k = astro_hole_alloc_eq(_hf, &_h, \"#{path}\", _e); " \
+            "fprintf(fp, \".#{h} = HOLE_EQ_U32(%u, %u), #{more_fmt}\", _k, _e#{more_arg}); }"
+        end
+        r[:holes].zip(r[:consts]).each do |h, k|
+          lines << "        if (#{f}.#{k} == #{r[:unused]}) fprintf(fp, \".#{h} = 0, .#{k} = #{r[:unused]}, \");"
+          lines << (pool_mode? ? "        else #{eq_hole.(h, ".#{k} = %d, ", ", (int)#{f}.#{k}")}"
+                               : "        else fprintf(fp, \".#{h} = #{f}.#{h}, .#{k} = %d, \", (int)#{f}.#{k});")
+        end
+        (r[:opt_holes] || []).each do |h|
+          lines << "        if (#{f}.#{h} == 0) fprintf(fp, \".#{h} = 0, \");"
+          lines << (pool_mode? ? "        else #{eq_hole.(h, '', '')}" : "        else fprintf(fp, \".#{h} = #{f}.#{h}, \");")
+        end
+        (r[:fn_holes] || []).each do |h|   # its own ordinal: the field's address (the type's hash took the same)
+          lines << "        { const uint32_t _e = astro_hole_fn_ord(&#{f}.#{h}); " \
+                   "const uint32_t _k = astro_hole_alloc_eq(_hf, &_h, \"u.#{node_name}.#{self.name}.#{h}\", _e); " \
+                   "#{site_fn_ref(h)} }"
+        end
+        (r[:nums] || []).each { |h| lines << "        fprintf(fp, \".#{h} = %u, \", (unsigned)#{f}.#{h});" }
+        if r[:live]
+          lines << "        fprintf(fp, \".#{r[:live]} = (#{@type})HOLE_PTR(%u), \", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1));"
+        end
+        if r[:sck]
+          home = pool_mode? ? ["P + %u", ", astro_hole_alloc(_hf, &_h, ASTRO_HOLE_ADDR, \"u.#{node_name}.#{self.name}\", -1)"] : ["&#{f}", '']
+          lines << "        if (#{f}.sck & KORB_SCK_LEAD) fprintf(fp, \".home = #{home[0]}, \"#{home[1]});"
+          lines << "        fprintf(fp, \".sck = %uu, \", (unsigned)#{f}.sck);"
+        end
+        lines << "        fprintf(fp, \"#{r[:fixed].map { |k, v| ".#{k} = #{v}" }.join(', ')}}\");"
+        "    if #{compiled_c(:on, f)} {\n#{lines.join("\n")}\n    } else {\n#{other}\n    }"
       end
 
       # ---- Operand types that decide their own handling (todo.md, user 2026-12-08 「型でわける」) ----
@@ -669,6 +839,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
           hn:      'korb_prof_sym(w, %{f});',
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   'korb_label_sym(fp, vm, %{f});',
           dump:    'fprintf(fp, "%u", %{f});'),
         # %{n} IDs packed as uint32 in a const char * (typedef); allocated with the AST
@@ -698,12 +869,21 @@ class KorubyNodeDef < ASTroGen::NodeDef
           nopool:  :node,
           label:   'korb_label_value(fp, vm, %{v});',
           dump:    'fputs("<%{name}>", fp);'),
+        # the address of a site's class cell; only nodes made at bake have one (never persisted)
+        'korb_cell' => TypeRule.new(
+          persist: 'fputs("NULL", fp);', load: 'not persisted: the bake makes the node',
+          hn:      :none,
+          gc:      :none,
+          bind:    :hole, hole: '(korb_cell)HOLE_PTR(%u)', nopool: :node,
+          label:   :none,
+          dump:    'fputs("<cell>", fp);'),
         # a source line for diagnostics (raise sites, warnings): out of the hash so nodes on different lines share SDs
         'korb_line' => TypeRule.new(
           persist: 'fprintf(fp, "%uU", %{f});', load: 'the number',
           hn:      :none,
           gc:      :none,
           bind:    :hole, hole: 'HOLE_U32(%u)', nopool: :node,
+          lazy:    { ref: 'korb_u32_ref', get: 'KORB_U32_GET', hole: 'KORB_U32_HOLE(%u)' },
           label:   :none,
           dump:    'fprintf(fp, "%u", %{f});'),
         # the frame link word (context.h, korb_flink_make: line + distance to the enclosing frame); depends on the
@@ -788,7 +968,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def count_profile? = @count_profile
       attr_writer :count_profile
-      # EXPERIMENT KORB_TYHINT: `korb_tyhint_t ty` is storageless — 0 in DISPATCH, korb_tyhint_of(n) baked by SPECIALIZE, in Hopt only
+      # `korb_tyhint_t ty` is storageless — the interp's slot in DISPATCH, korb_tyhint_of(n) (D) baked by SPECIALIZE and in H
       def tyhint? = @type == 'korb_tyhint_t' || @type == 'korb_sitehint_t'   # EXPERIMENT PGSITE: the site hint rides the same path
       def hint_fn = @type == 'korb_sitehint_t' ? 'korb_sitehint_of' : 'korb_tyhint_of'
       def storageless? = tyhint? || super
@@ -798,13 +978,17 @@ class KorubyNodeDef < ASTroGen::NodeDef
 
       def eval_param
         return "#{typed.body} #{name}" if typed&.body
-        return "korb_value #{name}" if child? && @type == 'korb_ref'   # cokoruby: in a register; the cell stays reserved
         super
       end
 
+      def hash_stmt(node_name, kind)
+        return super unless compiled_const?
+        return "    h = hash_merge(h, #{compiled_c(:hash, "n->u.#{node_name}.#{@name}")});" if compiled[:off_ref]
+        "    { const node_hash_t _x = #{compiled_c(:hash, "n->u.#{node_name}.#{@name}")}; if (_x) h = hash_merge(h, _x); }"
+      end
+
       def hash_call(val, kind: :horg)
-        # EXPERIMENT PGSITE: a hint of 0 contributes what Horg gets (0), so a body without hints keeps Hopt == Horg
-        return(kind == :hopt ? "(#{hint_fn}(#{val}) ? hash_uint32(#{hint_fn}(#{val})) : 0)" : '0') if tyhint?
+        return '0' if tyhint?   # merged by build_hash_func only when D set it
         return typed_hash_call(val) if typed   # out of the hash unless sd_binding bakes it
         case @type
         when 'struct korb_callcache *', 'struct korb_ivcache *', 'struct korb_ivgcache *', 'struct korb_cvcache *', 'struct korb_constcache *', 'struct korb_gvarcache *', 'struct korb_cpcache *', 'struct korb_fscache *', 'struct korb_inlcache *', 'struct korb_supcache *', 'struct korb_oncecell *', 'struct korb_oncecell *'
@@ -844,6 +1028,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
       end
 
       def build_specializer(name)
+        return nil, compiled_arg(name) if compiled_const? && !@compiled_inner
         return nil, "    fprintf(fp, \"        %uu\", (unsigned)#{hint_fn}(n));" if tyhint?
         return nil, typed_hole_arg(name) if typed
         # Bare korb_value operand (node_lit): Symbol literals are per-process
@@ -871,7 +1056,7 @@ class KorubyNodeDef < ASTroGen::NodeDef
         # would pass the bare cell expression).
         if child? && @type == 'korb_ref'
           cn = "    SPECIALIZE(fp, n->u.#{name}.#{self.name});"
-          arg = KorubyNodeDef::Node.stage_children? ? "    fprintf(fp, \"        #{owner.child_storage_expr(sp_slot)}\");" : "    fprintf(fp, \"        _c_#{self.name}\");"
+          arg = "    fprintf(fp, \"        KORB_REF_AT(&#{owner.child_storage_expr(sp_slot)})\");"
           return cn, arg
         end
         case @type

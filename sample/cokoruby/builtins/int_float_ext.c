@@ -9,13 +9,14 @@ static RESULT korb_m_immed_clone(CTX *c, korb_value self, korb_slice a) {
     const uint32_t n = KORB_SLICE_LEN(a);
     if (n >= 1) {
         const korb_value last = KORB_SLICE_GET(a, n - 1);
-        if (UNLIKELY(!KORB_HASH_P(last) || !korb_kwargs_hash_p(last)))   /* a braced Hash is a positional argument */
-            return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n);
+        const bool kw = KORB_HASH_P(last) && korb_kwargs_hash_p(last);   /* a braced Hash is a positional argument */
+        if (UNLIKELY(!kw || n > 1))
+            return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", kw ? n - 1 : n);
         const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
         const KorbHash *const lh = VAL2HASH(last);
         for (uint32_t i = 0; i < lh->len; i++) {
             const korb_value k = korb_hash_pairs(lh)[2 * i];
-            if (k != freeze_k && SYMBOL_P(k)) return korb_raise(c, KORB_E_ARGUMENT, 0, "unknown keyword: :%s", korb_sym_name(c->vm, SYM2ID(k)));
+            if (k != freeze_k && SYMBOL_P(k)) return korb_raise(c, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k));
         }
         const int32_t fi = korb_hash_find(VAL2HASH(last), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
         if (fi >= 0) {
@@ -47,6 +48,8 @@ static RESULT korb_m_int_bits(CTX *c, korb_value self, korb_slice a, int mode) {
             sv_[0] = o;
             RESULT tr = korb_send_impl(c, sv_[0], to_int_id, 0, 0, NULL, NULL, NULL, NULL);
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
+            if (UNLIKELY(!KORB_INTEGER_P(tr.value)))      /* CRuby rb_to_integer: "can't convert X into Integer (X#to_int gives Y)" */
+                return korb_raise_conv_mismatch(c, sv_[0], tr.value, "Integer", "to_int");
             o = tr.value;                                 /* the old o may have moved under the send */
         }
         if (UNLIKELY(!KORB_INTEGER_P(o)))
@@ -81,22 +84,7 @@ static RESULT korb_m_int_gcdlcm(CTX *c, korb_value self, korb_slice a) {
     CHECK(korb_ary_push_val(c, dst, sv[1]));
     return RESULT_OK(dst);
 }
-/* cos(pi*x) / sin(pi*x) — exact 0/±1 at half-integers (matches CRuby's accurate
- * polar form so `(-1.0)**0.5` yields a clean (0.0+1.0i)). */
-static double korb_cospi(double x) {
-    double r = fmod(fabs(x), 2.0);
-    if (r == 0.5 || r == 1.5) return 0.0;
-    return cos(M_PI * x);
-}
-static double korb_sinpi(double x) {
-    double sgn = x < 0 ? -1.0 : 1.0, r = fmod(fabs(x), 2.0);
-    if (r == 0.0 || r == 1.0) return 0.0;
-    if (r == 0.5) return sgn;
-    if (r == 1.5) return -sgn;
-    return sin(M_PI * x);
-}
 static RESULT korb_m_flt_pow(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[2];
     double e;
     if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &e))) {
         korb_value ev = KORB_SLICE_GET(a, 0);
@@ -106,9 +94,7 @@ static RESULT korb_m_flt_pow(CTX *c, korb_value self, korb_slice a) {
     double base = korb_float_val(self);
     if (base < 0 && e != floor(e)) {                  /* negative base ^ non-integer → Complex */
         double mag = pow(-base, e);
-        sv[0] = UNWRAP(korb_float_new(c, mag * korb_cospi(e)));
-        sv[1] = UNWRAP(korb_float_new(c, mag * korb_sinpi(e)));
-        return korb_cpx_new(c, sv[0], sv[1]);
+        return korb_cpx_polar_pi(c, mag, e);
     }
     return korb_float_new(c, pow(base, e));
 }
@@ -132,7 +118,7 @@ static RESULT korb_m_flt_clamp(CTX *c, korb_value self, korb_slice a) {
     } else { vlo = KORB_SLICE_GET(a, 0); vhi = KORB_SLICE_GET(a, 1); }
     if (vlo != KORB_NIL && vhi != KORB_NIL) {          /* CRuby: min must be <= max */
         double al, ah;
-        if (UNLIKELY(!isnan(s) && (!korb_num_to_d(vlo, &al) || !korb_num_to_d(vhi, &ah)))) return korb_m_cmpbl_clamp(c, self, a);   /* a user object bound: Comparable's <=> path */
+        if (UNLIKELY(!korb_num_to_d(vlo, &al) || !korb_num_to_d(vhi, &ah))) return korb_m_cmpbl_clamp(c, self, a);   /* a user object bound: Comparable's <=> path */
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && (isnan(al) || isnan(ah)))   /* min <=> max is nil */
             return korb_raise_cmperr(c, 0, vlo, vhi, false);
         if (korb_num_to_d(vlo, &al) && korb_num_to_d(vhi, &ah) && al > ah)
@@ -211,7 +197,8 @@ static RESULT korb_m_hash_sort(CTX *c, korb_value self, korb_slice a, NODE *bloc
         CHECK(korb_ary_msort(c, dst, korb_hash_sort_cmp_key, NULL));
     }
     return RESULT_OK(dst);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* Hash#to_h [{ |k,v| [nk,nv] }] — without a block returns self; with a block
  * builds a new Hash from the [new_key, new_value] pairs the block returns. */
@@ -382,7 +369,8 @@ static RESULT korb_m_hash_take_while(CTX *c, korb_value self, korb_slice a, NODE
         CHECK(korb_ary_push_val(c, dst, sv[3]));
     }
     return RESULT_OK(dst);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_m_hash_sum(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_LEGACY_ENTRY(c);
@@ -442,7 +430,7 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value self, korb_slice a) {
             RESULT cr = korb_coerce_to_ary(c, &ov);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (cr.value != KORB_TRUE) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Array", korb_coerce_name(c, KORB_SLICE_GET(a, k)));
-            KORB_SLICE_SET(a, k, ov);
+            KORB_REF_SET(KORB_SLICE_GET(a, k), ov);
         }
     }
     /* rb_ary_difference_multi: an argument is a set only when both it and self are longer than KORB_ARY_SMALL */
@@ -470,7 +458,8 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value self, korb_slice a) {
     free(sets);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(dst);
-}/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 1)), */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 1)), */
 
 RESULT korb_sub_slow(CTX *c, korb_value lhs, korb_value rhs, uint32_t line) {
     KORB_LEGACY_ENTRY(c);
@@ -527,7 +516,8 @@ static RESULT korb_m_hash_drop(CTX *c, korb_value self, korb_slice a) {
  * positional argument (plus clone's freeze: Hash when there is one). */
 
 
-static RESULT korb_m_obj_dup(CTX *c, korb_value self, korb_slice a);/* COKORUBY-LEGACY(m3): cursor-io */
+static RESULT korb_m_obj_dup(CTX *c, korb_value self, korb_slice a);
+/* COKORUBY-LEGACY(m3): cursor-io */
    /* fwd (below) */
 /* Run the copy hook on the new object at slots[1] with the original as its one
  * positional argument (plus clone's freeze: Hash when there is one). */
@@ -549,7 +539,8 @@ static RESULT korb_clone_singleton(CTX *c, korb_value self) {
     CHECK((KORB_PUBLISH(c, slots + 4), korb_singleton_copy(c, slots[2], slots[3])));
     slots[1] = slots[2];
     return RESULT_OK(KORB_NIL);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* CRuby's init_copy carries the source's finalizers to the copy (#dup and #clone)
  * before the copy hook, so an #initialize_dup can undefine them (Tempfile does).
@@ -571,7 +562,8 @@ static RESULT korb_copy_finalizers(CTX *c, korb_value self) {
     if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
     slots[1] = slots[4];   /* re-read: the callback allocates and may have moved the copy */
     return RESULT_OK(KORB_NIL);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_copy_hook(CTX *c, korb_value self, uint32_t hook_mid, const korb_value *hook_kw, bool *fin_done) {
     KORB_LEGACY_ENTRY(c);
@@ -585,20 +577,23 @@ static RESULT korb_copy_hook(CTX *c, korb_value self, uint32_t hook_mid, const k
     slots[3] = *hook_kw;                                 /* clone's freeze: keywords — read from the caller's rooted slot */
     return korb_send_impl_sp(c, slots + 4, hook_mid, 0, 2, NULL, NULL, NULL);
 }
+/* COKORUBY-LEGACY(m3): cursor-io */
+
 /* Copy the source's generic (side-table) ivars onto the fresh copy at *pdst.
  * CRuby copies ivars before the copy hook, so a user #initialize_copy can still
  * overwrite them.  No-op unless the source has any. */
 static RESULT korb_copy_gen_ivars(CTX *c, korb_value self, korb_value *pdst) {
-    korb_value sv[2];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     const korb_value src = self;
     if (!AROH_IS_GC_OBJECT(src) || !(((const AroObjectHeader *)(uintptr_t)src)->flags & KORB_FL_HAS_IVARS)) return RESULT_OK(*pdst);
     if (!AROH_IS_GC_OBJECT(*pdst)) return RESULT_OK(*pdst);
     for (uint32_t i = 0; ; i++) {
         const korb_value h = korb_objivar_hash_of(c->vm, self);   /* re-read: ivar_set GCs */
         if (h == KORB_NIL || i >= VAL2HASH(h)->len) break;
-        sv[0] = korb_hash_pairs(VAL2HASH(h))[2 * i];
-        sv[1] = korb_hash_pairs(VAL2HASH(h))[2 * i + 1];
-        CHECK(korb_ivar_set(c, *pdst, sv[0], sv[1]));
+        slots[0] = korb_hash_pairs(VAL2HASH(h))[2 * i];
+        slots[1] = korb_hash_pairs(VAL2HASH(h))[2 * i + 1];
+        CHECK((KORB_PUBLISH(c, slots + 2), korb_ivar_set(c, *(pdst), slots[0], slots[1])));
     }
     return RESULT_OK(*pdst);
 }
@@ -637,7 +632,16 @@ static bool korb_copy_hook_user_p(CTX *c, const korb_value v, const uint32_t hoo
     const struct korb_method *const ic = korb_mcache_find(c->vm, k, korb_intern_lit(c->vm, "initialize_copy", 15), &def);
     if (ic == NULL || ic->kind != KORB_METHOD_CFUNC) return ic != NULL;
     return !(ic->rfn == korb_m_str_replace || ic->rfn == korb_m_ary_replace || ic->rfn == korb_m_hash_replace);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* Kernel#dup / clone of a class with no allocator: CRuby's rb_obj_alloc raises (also through bind_call). */
+static __attribute__((noinline, cold)) RESULT
+korb_raise_noalloc(CTX *const c, const korb_value cls)
+{
+    char cnm[192];
+    korb_class_qname_into(c, cls, cnm, sizeof cnm);
+    return korb_raise(c, KORB_E_TYPE, 0, "allocator undefined for %s", cnm);
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, const korb_value *hook_kw) {
     KORB_LEGACY_ENTRY(c);
@@ -713,6 +717,12 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         slots[1] = (korb_value)m;
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
         gen_done = true;
+    } else if (KORB_FIBER_P(v)) {                          /* CRuby: a copy of a Fiber is an uninitialized one (rep NULL; every use raises FiberError) */
+        KorbFiber *const nf = (KORB_PUBLISH(c, slots + 1), korb_alloc(c, sizeof(KorbFiber), KORB_OBJ_FIBER));
+        nf->rep = NULL;
+        slots[1] = (korb_value)nf;
+        CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
+        gen_done = true;
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_REGEXP) {   /* Regexp → fresh copy (was aliasing self) */
         if (UNLIKELY(VAL2RE(v)->flags & KORB_RE_UNINIT)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "uninitialized Regexp"));
         slots[1] = v;                                      /* root the source across the alloc */
@@ -734,14 +744,14 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_RANGE) {   /* Range → fresh (unfrozen) copy (literals/Range.new are frozen) */
         slots[1] = v;                                      /* root the source across the alloc */
         KorbRange *nr = (KORB_PUBLISH(c, slots + 2), korb_alloc(c, sizeof(KorbRange), KORB_OBJ_RANGE));
-        const KorbRange *sr = VAL2RANGE(slots[1]);         /* re-read: alloc may have GC-moved the source */
-        nr->exclude_end = sr->exclude_end;
-        nr->head.flags |= sr->head.flags & KORB_FL_RANGE_UNINIT;   /* dup of Range.allocate stays uninitialized */
-        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rbegin, sr->rbegin);
-        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rend,   sr->rend);
+        nr->exclude_end = 0;
+        nr->head.flags |= KORB_FL_RANGE_UNINIT;            /* Range#initialize_copy fills it (CRuby), so a hook that skips super leaves it empty */
+        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rbegin, KORB_NIL);
+        ARO_STORE(c, nr, (korb_value *)(uintptr_t)&nr->rend,   KORB_NIL);
         slots[1] = (korb_value)nr;
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
         gen_done = true;
+        if (sub) { const korb_value dk = korb_copy_klass(c, slots[0], self); if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } klass_done = true; }   /* a subclass's #initialize_copy must see the class */
         slots[2] = self;                    /* CRuby calls #initialize_copy(orig) after copying */
         RESULT icr = (KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done));
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
@@ -759,11 +769,12 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         slots[1] = (korb_value)nm;
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
         gen_done = true;
+        if (sub) { const korb_value dk = korb_copy_klass(c, slots[0], self); if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } klass_done = true; }   /* a subclass's #initialize_copy must see the class */
         slots[2] = self;                    /* CRuby calls #initialize_copy(orig) after copying */
         RESULT icr = (KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done));
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (AROH_IS_GC_OBJECT(v) && KORB_OBJ_TYPE(v) == KORB_OBJ_ENUMERATOR) {   /* Enumerator → fresh copy (was aliasing self, so a dup shared the iteration cursor) */
-        do { KORB_PUBLISH(c, slots); KORB_ENUM_INIT_CHECK(c, v); } while (0);
+        /* an uninitialized source is copied as is: #initialize_copy (Chain / Product's own, else Enumerator's) raises with CRuby's message */
         slots[1] = v;                                      /* root the source across the alloc */
         KorbEnumerator *ne = (KORB_PUBLISH(c, slots + 2), korb_alloc(c, sizeof(KorbEnumerator), KORB_OBJ_ENUMERATOR));
         const KorbEnumerator *se = (const KorbEnumerator *)(uintptr_t)slots[1];   /* re-read: alloc may have GC-moved the source */
@@ -780,6 +791,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         slots[1] = (korb_value)ne;
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));
         gen_done = true;
+        if (sub) { const korb_value dk = korb_copy_klass(c, slots[0], self); if (dk != KORB_NIL) { slots[0] = dk; korb_klass_override_set(c, slots[1], slots[0]); } klass_done = true; }   /* a subclass's #initialize_copy must see the class */
         slots[2] = self;                    /* CRuby calls #initialize_copy(orig) after copying */
         RESULT icr = (KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done));
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
@@ -816,8 +828,10 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         const KorbProc *sp = VAL2PROC(slots[1]);           /* re-read: alloc may have GC-moved the source */
         np->iseq = sp->iseq; np->sym_mid = sp->sym_mid; np->is_lambda = sp->is_lambda;
         np->refined_copy = sp->refined_copy;
+        np->builtin_params = sp->builtin_params;
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->env,  sp->env);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->self, sp->self);
+        ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->meth, sp->meth);   /* a Method#to_proc copy keeps its Method (== and #hash) */
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->refine_set, sp->refine_set);   /* a Proc#refined copy stays refined */
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_cref, sp->eval_cref);
         ARO_STORE(c, np, (korb_value *)(uintptr_t)&np->eval_outer_cref, sp->eval_outer_cref);
@@ -854,8 +868,15 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         RESULT icr = (KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done));
         if (UNLIKELY(icr.state != KORB_NORMAL)) return icr;
     } else if (KORB_OBJECT_P(v)) {                         /* user object → fresh instance, shallow-copy ivars */
+        const korb_value rk0 = korb_obj_real_klass(v);
+        if (UNLIKELY(KORB_CLASS_P(rk0) && VAL2CLASS(rk0)->alloc_plain != 1)) {   /* once per class: 3 = no allocator (Encoding) */
+            (void)korb_class_alloc_plain(c, rk0);
+            if (UNLIKELY(VAL2CLASS(rk0)->alloc_plain == 3)) return (KORB_PUBLISH(c, slots), korb_raise_noalloc(c, rk0));
+        }
         /* a C extension's T_DATA: a fresh one from the class's allocator (CRuby's rb_obj_alloc) */
-        slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 1), korb_obj_new(c, korb_obj_real_klass(v))));   /* a T_DATA's class allocator runs inside */
+        const korb_value copy_class = KORB_OBJ_MAIN_P(v) && hook_kw == NULL
+            ? korb_builtin_class_obj(c->vm, KORB_C_OBJECT) : rk0;
+        slots[1] = UNWRAP((KORB_PUBLISH(c, slots + 1), korb_obj_new(c, copy_class)));
         korb_ref dst = KORB_REF_AT(&slots[1]);
         const uint32_t sid0 = VAL2OBJ(self)->shape_id;   /* re-read self (obj_new GC'd; `v` is stale) */
         const uint32_t nv = c->vm->shapes[sid0].ivar_count;
@@ -896,6 +917,8 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value self, uint32_t hook_mid, con
         CHECK((KORB_PUBLISH(c, slots + 2), korb_copy_gen_ivars(c, self, &slots[1])));   /* before the hook, which may read them */
         gen_done = true;
         CHECK((KORB_PUBLISH(c, slots), korb_copy_hook(c, self, hook_mid, hook_kw, &fin_done)));
+    } else if (UNLIKELY(AROH_IS_GC_OBJECT(v) && (KORB_ARITHSEQ_P(v) || KORB_THREAD_P(v)))) {   /* no allocator (CRuby): not a copy of self */
+        return (KORB_PUBLISH(c, slots), korb_raise_noalloc(c, korb_class_obj_of(c, v)));
     } else {
         return RESULT_OK(v);   /* immediate / no special copy */
     }
@@ -926,7 +949,8 @@ static RESULT korb_re_copy_freeze(const RESULT r) {
 static RESULT korb_m_obj_dup(CTX *c, korb_value self, korb_slice a) {
     (void)a;
     return korb_re_copy_freeze(korb_obj_copy_impl(c, self, korb_intern_lit(c->vm, "initialize_dup", 14), NULL));
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* Object#clone(freeze: nil) — like dup, but copies the frozen state (unless
  * freeze: false), and freeze: true forces it.  (Singleton-class copy not done.) */
@@ -934,22 +958,30 @@ static RESULT korb_m_obj_clone(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     int fmode = -1;                                       /* -1 preserve, 0 unfreeze, 1 freeze */
+    bool kw_nil = false;                                  /* clone(freeze: nil): CRuby hands #initialize_clone no keyword */
     const uint32_t n = KORB_SLICE_LEN(a);
-    if (UNLIKELY(n > 1 || (n == 1 && !KORB_HASH_P(KORB_SLICE_GET(a, 0)))))   /* clone(freeze: nil): no positional */
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n - ((n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? 1u : 0u)));
-    if (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) {
+    const bool has_kw = n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1)) && korb_kwargs_hash_p(KORB_SLICE_GET(a, n - 1));   /* a braced Hash is positional */
+    if (UNLIKELY(n > (has_kw ? 1u : 0u)))   /* clone(freeze: nil): no positional */
+        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", n - (has_kw ? 1u : 0u)));
+    if (has_kw) {
         const korb_value h = KORB_SLICE_GET(a, n - 1);
+        const korb_value freeze_k = ID2SYM(korb_intern_lit(c->vm, "freeze", 6));
+        for (uint32_t i = 0; i < VAL2HASH(h)->len; i++) {
+            const korb_value k = korb_hash_pairs(VAL2HASH(h))[2 * i];
+            if (UNLIKELY(k != freeze_k && SYMBOL_P(k))) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "unknown keyword: %s", KORB_INSPECT_TMP(c, k)));
+        }
         const int32_t fi = korb_hash_find(VAL2HASH(h), ID2SYM(korb_intern_lit(c->vm, "freeze", 6)));
         if (fi >= 0) {
             const korb_value fv = korb_hash_pairs(VAL2HASH(h))[2 * fi + 1];
             if (UNLIKELY(fv != KORB_NIL && fv != KORB_TRUE && fv != KORB_FALSE))   /* clone(freeze:) accepts only true/false/nil */
                 return (KORB_PUBLISH(c, slots), korb_raise_bad_freeze(c, fv));
             fmode = (fv == KORB_NIL) ? -1 : (KORB_TRUTHY(fv) ? 1 : 0);
+            kw_nil = fv == KORB_NIL;
         }
     }
     /* CRuby hands #initialize_clone the freeze: keywords it was given, and only
      * those — a plain clone passes none. */
-    slots[0] = (n >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, n - 1))) ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
+    slots[0] = (has_kw && !kw_nil) ? KORB_SLICE_GET(a, n - 1) : KORB_NIL;
     const korb_value sv = self;
     const bool self_frozen = AROH_IS_GC_OBJECT(sv) && (((const AroObjectHeader *)(uintptr_t)sv)->flags & KORB_FL_FROZEN) &&
                              !(KORB_STRING_P(sv) && KORB_STR_TMPLOCKED_P(((const AroObjectHeader *)(uintptr_t)sv)->flags)) &&   /* locked, not frozen */
@@ -1000,13 +1032,27 @@ static RESULT korb_m_ary_reverse_bang(CTX *c, korb_value self, korb_slice a) {
     korb_ary_rev_range(c, ary, 0, ary->len);
     return RESULT_OK(self);
 }
+/* d[0, k) <-> d[k, 2k) in fixed 4-word copies (vector moves; the two blocks are disjoint). */
+static inline void
+korb_words_swap_halves(korb_value *const d, const uint32_t k)
+{
+    uint32_t i = 0;
+    for (; i + 4 <= k; i += 4) {
+        korb_value lo[4], hi[4];
+        memcpy(lo, d + i, sizeof lo); memcpy(hi, d + k + i, sizeof hi);
+        memcpy(d + i, hi, sizeof hi); memcpy(d + k + i, lo, sizeof lo);
+    }
+    for (; i < k; i++) { const korb_value t = d[i]; d[i] = d[k + i]; d[k + i] = t; }
+}
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[1];
     KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1);
     KORB_CHECK_FROZEN(c, self);
     korb_sword_t cnt = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);
         if (UNLIKELY(!korb_to_index(cv, &cnt))) {        /* coerce via #to_int */
+            sv[0] = cv;                                /* the original, rooted for the message */
             RESULT cr = korb_coerce_to_int(c, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, cv);
@@ -1016,10 +1062,14 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value self, korb_slice a) {
     KorbArray *ary = VAL2ARY(self);
     uint32_t n = ary->len;
     if (n > 1) {
-        const uint32_t k = (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
-        void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
+        const uint32_t k = LIKELY((uint64_t)cnt < n) ? (uint32_t)cnt   /* in range: no division */
+                           : (uint32_t)(((cnt % (korb_sword_t)n) + (korb_sword_t)n) % (korb_sword_t)n);   /* normalize */
         if (k == 0) return RESULT_OK(self);
-        if (n <= 256) {                              /* small (optcarrot's 16-cell pixel ring): snapshot + 2 bulk stores */
+        void *const it = korb_ary_owner(ary); korb_value *const it_d = korb_ary_ptr(ary);
+        if (k == n - k) {                            /* rotate!(n / 2), optcarrot's 16-cell pixel ring by 8: a permutation in place */
+            korb_words_swap_halves(it_d, k);
+            ARO_WB_HOLDER(c, it);
+        } else if (n <= 256) {                       /* small: snapshot + 2 bulk stores */
             korb_value tmp[256];
             memcpy(tmp, it_d, n * sizeof(korb_value));
             ARO_STORE_BULK(c, it, it_d, tmp + k, n - k);

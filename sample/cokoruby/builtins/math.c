@@ -7,7 +7,7 @@
  * #to_f (CRuby rb_to_float semantics — accepts any object that defines #to_f).
  * Returns a RAISE result (TypeError, or whatever #to_f raised) on failure. */
 static RESULT korb_math_coerce_d(CTX *c, korb_value v, double *out) {
-    korb_value sv[1];
+    korb_value sv[2];
     if (UNLIKELY(c->vm->num_to_f_redefined) && !KORB_FLOAT_P(v) && korb_num_to_d(v, out)) {   /* an Integer / Rational */
         sv[0] = v;
         const RESULT fr = korb_send(c, sv[0], korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL);
@@ -25,7 +25,18 @@ static RESULT korb_math_coerce_d(CTX *c, korb_value v, double *out) {
     if (KORB_OBJECT_P(v)) {
         const korb_value numeric = korb_const_get(c->vm, korb_intern_lit(c->vm, "Numeric", 7));
         const korb_value vcls = korb_class_obj_of(c, v);
-        numeric_to_f = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric) && korb_responds_to(c, v, to_f);
+        const bool is_num = KORB_CLASS_P(numeric) && KORB_CLASS_P(vcls) && korb_class_le(vcls, numeric);
+        numeric_to_f = is_num && korb_responds_to(c, v, to_f);
+        if (is_num && !numeric_to_f) {                   /* rb_check_funcall: a #method_missing answering #to_f counts too */
+            sv[1] = sv[0];                         /* v may be stale: respond_to_missing? ran Ruby */
+            const RESULT cr = korb_check_funcall(c, &sv[1], to_f);
+            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+            if (KORB_TRUTHY(cr.value)) {
+                if (LIKELY(korb_num_to_d(sv[1], out))) return RESULT_OK(KORB_NIL);
+                const char *const on = korb_coerce_name(c, sv[0]);
+                return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, sv[1]));
+            }
+        }
     }
     if (numeric_to_f) {
         RESULT fr = korb_send_impl(c, sv[0], to_f, 0, 0, NULL, NULL, NULL, NULL);
@@ -278,11 +289,11 @@ void korb_init_math(CTX *c) {
      * strand a class korb_value captured in a C local (the constant would then be
      * registered under a stale owner and never found). */
 /* COKORUBY-TODO(m3): macro: left */
-#define KORB_MATH_MOD  sv[0]
+#define KORB_MATH_MOD  slots[0]
 #define KORB_FLOAT_CLS korb_builtin_class_obj(vm, KORB_C_FLOAT)
 #define KORB_CPX_CLS   korb_builtin_class_obj(vm, KORB_C_COMPLEX)
 /* COKORUBY-TODO(m3): macro: left */
-#define MCONST(o, nm, n, v) do { const korb_value mv_ = (v); korb_const_define_owned(c, korb_intern(vm, nm, n), mv_, (o)); } while (0)
+#define MCONST(o, nm, n, v) do { slots[2] = (v); korb_const_define_owned(c, korb_intern(vm, nm, n), slots[2], (o)); } while (0)
     MCONST(KORB_MATH_MOD, "PI", 2, korb_float_new(c, M_PI).value);
     MCONST(KORB_MATH_MOD, "E",  1, korb_float_new(c, M_E).value);
     MCONST(KORB_FLOAT_CLS, "INFINITY", 8, korb_float_new(c, INFINITY).value);
@@ -317,7 +328,7 @@ void korb_init_math(CTX *c) {
     }
     /* slots[0] holds Math; re-read it each call — singleton alloc may move it. */
 /* COKORUBY-TODO(m3): macro: left */
-#define MF(name, fn, ar) (korb_def_modfunc_vis(c, sv[0], name, korb_m_math_##fn, ar, 1))
+#define MF(name, fn, ar) korb_def_modfunc_vis(c, slots + 1, slots[0], name, korb_m_math_##fn, ar, 1)
     MF("sqrt", sqrt, 1); MF("cbrt", cbrt, 1);
     MF("sin", sin, 1); MF("cos", cos, 1); MF("tan", tan, 1);
     MF("asin", asin, 1); MF("acos", acos, 1); MF("atan", atan, 1);

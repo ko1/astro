@@ -1,3 +1,5 @@
+
+/* COKORUBY-LEGACY(m3): cursor-io */
 /* koruby — symbol.c: builtin methods, #included into korb_runtime.c's TU
  * (inherits its includes + korb_runtime.h macros).  Split from korb_runtime.c. */
 /* ---- Symbol methods ------------------------------------------------------ */
@@ -5,13 +7,15 @@
 /* Symbol#name / #to_s / #id2name — the *same* frozen String on every call
  * (CRuby 4.1 rb_sym2str hands back an fstring; to_s was chilled in 3.4/4.0). */
 static RESULT korb_m_sym_name(CTX *c, korb_value self, korb_slice a) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)a;
     struct korb_vm *const vm = c->vm;
     const uint32_t id = SYM2ID(self);
     if (LIKELY(id < vm->sym_fstr_cap && vm->sym_fstr[id] != 0)) return RESULT_OK(vm->fstr_vals[vm->sym_fstr[id] - 1]);
     const char *const nm = korb_sym_name(vm, id);
     const uint32_t len = vm->sym_lens[id];             /* the name may hold NUL bytes */
-    const korb_value v = korb_fstr_get(c, nm, len, vm->sym_encs[id]);
+    const korb_value v = (KORB_PUBLISH(c, slots), korb_fstr_get(c, nm, len, vm->sym_encs[id]));
     /* remember the pool slot per symbol: the pool lookup hashed the name each call (railsbench 0.3%) */
     if (id >= vm->sym_fstr_cap) {
         uint32_t cap = vm->sym_fstr_cap ? vm->sym_fstr_cap : 1024;
@@ -24,7 +28,7 @@ static RESULT korb_m_sym_name(CTX *c, korb_value self, korb_slice a) {
     vm->sym_fstr[id] = korb_fstr_slot(vm, v) + 1;
     return RESULT_OK(v);
 }
-static RESULT korb_m_sym_to_sym(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(self); }
+static RESULT korb_m_sym_to_sym(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; KORB_CINL_SYM_TO_SYM(KORB_CINL_FN) }
 /* Symbol.all_symbols → an Array of every interned Symbol. */
 static RESULT korb_m_sym_all_symbols(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[1];
@@ -75,7 +79,7 @@ static RESULT korb_m_false_to_s(CTX *c, korb_value self, korb_slice a) { (void)s
 
 /* ---- universal (Object) methods ------------------------------------------ */
 
-static RESULT korb_m_obj_nil_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)self;(void)a; return RESULT_OK(KORB_FALSE); }
+static RESULT korb_m_obj_nil_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)self;(void)a; KORB_CINL_OBJ_NIL_Q(KORB_CINL_FN) }
 /* Default BasicObject#method_missing(name, *args) — raises NoMethodError.  Lets a
  * user method_missing call `super` for the unhandled case (CRuby semantics). */
 static RESULT korb_m_obj_method_missing(CTX *c, korb_value self, korb_slice a) {
@@ -85,7 +89,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(!SYMBOL_P(name)))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "method name must be a Symbol but %s is given", korb_coerce_name(c, name));
     char nmbuf[256];   /* copy the method name: korb_recv_desc may dispatch #name → GC → move a String arg */
-    if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_name(c->vm, SYM2ID(name)));
+    if (SYMBOL_P(name))       snprintf(nmbuf, sizeof nmbuf, "%s", korb_sym_msg_name(c->vm, SYM2ID(name)));
     else if (KORB_STRING_P(name)) snprintf(nmbuf, sizeof nmbuf, "%.*s", (int)VAL2STR(name)->len, korb_str_ptr(VAL2STR(name)));
     else                      snprintf(nmbuf, sizeof nmbuf, "(unknown)");
     const char *const nm = nmbuf;
@@ -124,7 +128,7 @@ static RESULT korb_m_obj_method_missing(CTX *c, korb_value self, korb_slice a) {
     }
     return r;
 }
-static RESULT korb_m_nil_nil_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)self;(void)a; return RESULT_OK(KORB_TRUE); }
+static RESULT korb_m_nil_nil_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)self;(void)a; KORB_CINL_NIL_NIL_Q(KORB_CINL_FN) }
 static RESULT korb_m_obj_eq(CTX *c, korb_value self, korb_slice a)  { (void)c;return RESULT_OK(korb_value_eq(self, KORB_SLICE_GET(a,0)) ? KORB_TRUE : KORB_FALSE); }
 /* Object#=== — the default is `self == other`, so a subclass's overridden #==
  * is honoured (dispatch rather than the identity korb_m_obj_eq). */
@@ -158,7 +162,7 @@ static RESULT korb_m_obj_nmatch(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_TRUTHY(r.value) ? KORB_FALSE : KORB_TRUE);
 }
-static RESULT korb_m_obj_equal(CTX *c, korb_value self, korb_slice a) { (void)c;return RESULT_OK(self == KORB_SLICE_GET(a,0) ? KORB_TRUE : KORB_FALSE); }
+static RESULT korb_m_obj_equal(CTX *c, korb_value self, korb_slice a) { (void)c;KORB_CINL_OBJ_EQUAL(KORB_CINL_FN) }
 static RESULT korb_m_obj_itself(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(self); }
 /* freeze: no-op (koruby has no frozen state) → self.  frozen?: true only for
  * immediates (Integer/Symbol/nil/true/false), false otherwise. */
@@ -240,7 +244,8 @@ static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
               ch == '_' || ch >= 0x80)) return false;
     }
     return true;
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* Resolve an ivar-name argument to a Symbol: Symbol/String direct, else via
  * #to_str; *ok is set false when it's none of those. */
@@ -264,7 +269,7 @@ static RESULT korb_ivar_name_arg(CTX *c, korb_value name, korb_value *out_sym, b
 static RESULT korb_raise_bad_ivar_name(CTX *c, korb_value self, korb_value orig_name, uint32_t sym_id) {
     korb_value sv[3];
     sv[0] = self; sv[1] = orig_name;
-    RESULT ne = korb_raise(c, KORB_E_NAME, 0, "'%s' is not allowed as an instance variable name", korb_sym_name(c->vm, sym_id));
+    RESULT ne = korb_raise(c, KORB_E_NAME, 0, "'%s' is not allowed as an instance variable name", korb_sym_msg_name(c->vm, sym_id));
     if (LIKELY(KORB_EXC_P(ne.value))) {
         sv[2] = ne.value;
         korb_value eref = sv[2];
@@ -311,7 +316,8 @@ static RESULT korb_m_obj_ivar_defined(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return korb_raise_bad_ivar_name(c, self, KORB_SLICE_GET(a, 0), SYM2ID(sym));
     return RESULT_OK(korb_ivar_defined(c, self, sym) ? KORB_TRUE : KORB_FALSE);   /* membership, not value (an ivar set to nil is defined) */
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* Object#remove_instance_variable(name) → the removed value; NameError if unset. */
 static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value self, korb_slice a) {
@@ -323,8 +329,9 @@ static RESULT korb_m_obj_remove_ivar(CTX *c, korb_value self, korb_slice a) {
     sym = KORB_NOT_REF(sym);   /* a Symbol: immediate */
     if (UNLIKELY(!korb_valid_ivar_name(c->vm, SYM2ID(sym))))
         return (KORB_PUBLISH(c, slots), korb_raise_bad_ivar_name(c, self, KORB_SLICE_GET(a, 0), SYM2ID(sym)));
-    if (UNLIKELY(!AROH_IS_GC_OBJECT(self) || KORB_RATIONAL_P(self) || KORB_COMPLEX_P(self)))
-        return (KORB_PUBLISH(c, slots), korb_raise_frozen(c, self));   /* nil, :sym, 1, Rational, Complex: always frozen */
+    if (UNLIKELY(!AROH_IS_GC_OBJECT(self) || KORB_RATIONAL_P(self) || KORB_COMPLEX_P(self) ||
+                 korb_class_of(self) == KORB_C_INTEGER || korb_class_of(self) == KORB_C_FLOAT))
+        return (KORB_PUBLISH(c, slots), korb_raise_frozen(c, self));   /* nil, :sym, 1, 2**70, 1.5e300, Rational, Complex: always frozen */
     do { KORB_PUBLISH(c, slots); KORB_CHECK_FROZEN(c, self); } while (0);
     bool found;                                       /* true-remove from the shape / side hash */
     const korb_value old = korb_ivar_remove(c, self, sym, &found);
@@ -443,7 +450,17 @@ static RESULT korb_obj_rtm(CTX *c, const korb_value self, const uint32_t mid) {
  * that never got a singleton class (CRuby makes one only for singleton methods) names Module. */
 static void korb_meth_err_owner(CTX *c, const korb_value recv, char *const out, const size_t outsz) {
     const korb_value dc = korb_dispatch_class(c, recv);
-    if (!KORB_CLASS_P(recv)) { korb_class_desc_into(c, dc, out, outsz); return; }
+    if (!KORB_CLASS_P(recv)) {
+        if (KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton) {   /* an object with a singleton class: "#<Class:#<Obj:0x…>>" */
+            char *sb = NULL; size_t ssz = 0;
+            FILE *const sms = open_memstream(&sb, &ssz);
+            if (sms) { korb_fprint_class_tostr(c, sms, dc); fclose(sms); snprintf(out, outsz, "%s", sb ? sb : ""); free(sb); return; }
+        }
+        korb_class_desc_into(c, dc, out, outsz); return;
+    }
+    if (UNLIKELY(korb_env_obj_p(c, recv))) {   /* ENV is a module here but an Object in CRuby */
+        snprintf(out, outsz, "#<Class:#<Object:0x%016zx>>", korb_inspect_addr(c, recv)); return;
+    }
     if (VAL2CLASS(recv)->is_module && !(KORB_CLASS_P(dc) && VAL2CLASS(dc)->is_singleton && VAL2CLASS(dc)->method_cnt > 0)) {
         snprintf(out, outsz, "Module"); return;
     }
@@ -469,7 +486,7 @@ static RESULT korb_m_obj_method(CTX *c, korb_value self, korb_slice a) {
          * rooted self cell, not from a C local read before it */
         char cnm[192]; korb_meth_err_owner(c, self, cnm, sizeof cnm);
         const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                                     korb_sym_name(c->vm, mid), cnm);
+                                     korb_sym_msg_name(c->vm, mid), cnm);
         return korb_name_err_with(c, ne, ID2SYM(mid), korb_dispatch_class(c, self));
     }
     RESULT r = korb_method_new(c, self, mid);   /* self re-read (coercion may GC) */
@@ -496,13 +513,13 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value self, korb_slice a) {
     const bool defined = m != NULL || korb_responds_to(c, self, mid);
     if (!defined) {
         sv[0] = self; sv[1] = ID2SYM(mid); sv[2] = KORB_FALSE;
-        const RESULT rr = korb_send_impl(c, sv[0], korb_intern_lit(c->vm, "respond_to?", 11), 0, 2, &sv[1], NULL, NULL, NULL);
+        const RESULT rr = korb_send_impl(c, sv[0], korb_intern_lit(c->vm, "respond_to_missing?", 19), 0, 2, &sv[1], NULL, NULL, NULL);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (!KORB_TRUTHY(rr.value)) {
             /* the probe ran Ruby: name the class from the rooted self cell */
             char cnm[192]; korb_meth_err_owner(c, self, cnm, sizeof cnm);
             const RESULT ne = korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",
-                                         korb_sym_name(c->vm, mid), cnm);
+                                         korb_sym_msg_name(c->vm, mid), cnm);
             return korb_name_err_with(c, ne, ID2SYM(mid), korb_dispatch_class(c, self));
         }
     }
@@ -524,7 +541,8 @@ static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, stru
     uint32_t occ = 0;
     for (uint32_t i = 0; i + 1 < pos; i++) occ += mro[i] == m->owner;
     return occ != 0 ? korb_method_occ(c->vm, entry, occ) : entry;
-}/* COKORUBY-LEGACY(m3): slots-as-data:korb_flink_hand_on_cframe;slots-as-data:korb_flink_cur_cframe;left: argc, i++) slots[2 + i] = KO | n_cframe(c, slots), */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:korb_flink_hand_on_cframe;slots-as-data:korb_flink_cur_cframe;left: argc, i++) slots[2 + i] = KO | n_cframe(c, slots), */
 
 static RESULT korb_m_meth_call(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_LEGACY_ENTRY(c);
@@ -542,6 +560,14 @@ static RESULT korb_m_meth_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
         return korb_send_impl_sp(c, slots + 2 + argc, korb_intern_lit(c->vm, "method_missing", 14), 0, argc + 1, block, def_env, cself);
     }
     if (UNLIKELY(m->default_new)) {
+        if (m->from_super && m->owner != KORB_NIL && m->recv == korb_builtin_class_obj(c->vm, KORB_C_CLASS))   /* Class.method(:new).super_method: Class has no allocator (CRuby) */
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "allocator undefined for Class"));
+        if (m->from_super && m->owner == korb_builtin_class_obj(c->vm, KORB_C_CLASS)) {   /* Class#new bound to recv: its allocator + #initialize */
+            slots[0] = m->recv;
+            for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+            korb_flink_hand_on_cframe(c, slots);
+            return korb_class_new_alloc_init(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
+        }
         /* `Foo.method(:new)` captured the default allocator; a `def self.new`
          * added afterwards must not swallow the call (rspec-support does
          * exactly this and recursed forever).  Same one-shot marker the `super`
@@ -590,8 +616,8 @@ static RESULT korb_m_meth_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
     korb_flink_hand_on_cframe(c, slots);
     if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
-        return (KORB_PUBLISH(c, slots + 1 + argc), korb_send_alias_tramp(c, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
-                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid));   /* a non-Symbol name: __send__ converts it (no user bit) */
+        return korb_send_alias_tramp(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl_sp(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);   /* forward the block to the method */
 }
 static RESULT korb_m_meth_recv(CTX *c, korb_value self, korb_slice a) {
@@ -659,7 +685,8 @@ korb_proc_call_tail(CTX *c, korb_value *slots, uint32_t argc, NODE *block, korb_
         if (LIKELY(r.state == KORB_NORMAL)) return r;
     }
     return (KORB_PUBLISH(c, slots), korb_proc_call_ends(c, slots[-(korb_sword_t)argc - 1], r, is_lam, from));   /* the Proc: the staged receiver */
-}/* COKORUBY-LEGACY(m3): left: argc, i++) slots[1 + i] = KO | eth_call(c, slots + 1 + argc, */
+}
+/* COKORUBY-LEGACY(m3): left: argc, i++) slots[1 + i] = KO | eth_call(c, slots + 1 + argc, */
 
 static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_LEGACY_ENTRY(c);
@@ -672,7 +699,7 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
         if (p->meth != 0) {                              /* Method#to_proc: Method#call on the captured definition */
             slots[0] = p->meth;
             for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-            return (KORB_PUBLISH(c, slots + 1 + argc), korb_m_meth_call(c, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself));
+            return korb_m_meth_call(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
         }
         if (p->self != KORB_NIL) {                       /* bound receiver: recv.mid(args...) */
             slots[0] = p->self;
@@ -719,19 +746,19 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     RESULT r;
     if (block != NULL && (block == KORB_BLK_CPROC || block->head.kind == &kind_node_entry) &&   /* a Method#to_proc too */
         korb_entry_blk_param_slot(entry) >= 0)
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], block, def_env, cself, is_lam);
     else if (is_lam) {   /* a lambda enforces arity + never auto-splats a single Array → the full path with is_lam */
         /* korb_block_yield marks a simple-shaped block for its fast path at its first yield; a lambda only ever called gets
          * its mark here, so the next `.call` runs it in place (korb_proc_call_inl) */
         if (UNLIKELY(!entry->head.flags.yield_simple) && entry != KORB_BLK_CPROC && !refined &&
             !(c->vm->refine_cross_cnt != 0 && korb_refine_cross_p(c->vm, entry)) && korb_block_shape_simple(entry))
             entry->head.flags.yield_simple = true;
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 1);
     }
     else if (UNLIKELY(argc >= 2 && korb_kwargs_hash_p(slots[argc]) && VAL2HASH(slots[argc])->len == 0))   /* `**{}`: no autosplat (CRuby) */
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_full(c, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0));
+        r = korb_block_yield_full(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0], NULL, NULL, NULL, 0);
     else
-        r = (KORB_PUBLISH(c, slots + 1 + argc), korb_block_yield_c(c, entry, denv, &slots[1], argc, &slots[0]));
+        r = korb_block_yield_c(c, slots + 1 + argc, entry, denv, &slots[1], argc, &slots[0]);
     if (UNLIKELY(ecref)) korb_cref_pop(c);
     if (UNLIKELY(refined)) korb_refine_pop(c);
     /* A lambda consumes only a `return` aimed at a frame staged above this call's
@@ -746,7 +773,8 @@ static RESULT korb_m_proc_call(CTX *c, korb_value self, korb_slice a, NODE *bloc
     if (UNLIKELY(is_lam && r.state == KORB_BREAK && c->break_blk == NULL)) r.state = KORB_NORMAL;   /* a lambda's own `break` acts like `return`; one from a block it called passes */
     if (LIKELY(r.state == KORB_NORMAL)) return r;
     return (KORB_PUBLISH(c, slots), korb_proc_call_ends(c, self, r, is_lam, c->cfunc_link ? korb_flink_ptr(c->cfunc_link) : NULL));
-}/* COKORUBY-LEGACY(m3): left:n_target >= slots && KORB_PRO */
+}
+/* COKORUBY-LEGACY(m3): left:n_target >= slots && KORB_PRO */
 
 /* Proc#call's ends that name the call itself: a break whose method is gone, a return with no home (a non-lambda).
  * `from` is the frame calling the Proc. */
@@ -824,6 +852,7 @@ static RESULT korb_m_proc_eq(CTX *c, korb_value self, korb_slice a) {
     if (s == o) return RESULT_OK(KORB_TRUE);
     if (!KORB_PROC_P(o)) return RESULT_OK(KORB_FALSE);
     const KorbProc *const x = VAL2PROC(s), *const y = VAL2PROC(o);
+    if (x->iseq == NULL && (x->meth != 0 || y->meth != 0)) return RESULT_OK(x->meth == y->meth && x->iseq == y->iseq ? KORB_TRUE : KORB_FALSE);   /* a dup shares its Method; two Method#to_proc of different Method objects differ */
     bool same_set = x->refine_set == y->refine_set;    /* a Proc#refined copy is not its source */
     if (!same_set && KORB_ARRAY_P(x->refine_set) && KORB_ARRAY_P(y->refine_set) &&   /* two copies refined alike */
         VAL2ARY(x->refine_set)->len == VAL2ARY(y->refine_set)->len) {
@@ -848,6 +877,11 @@ static RESULT korb_m_proc_hash(CTX *c, korb_value self, korb_slice a) {
         if (id == KORB_NIL) id = korb_oid_assign(c->vm, e);   /* libc only, no GC */
         h ^= (uint64_t)FIX2LONG(id) * 0xc2b2ae3d27d4eb4fULL;
     } else if (e != 0) h ^= (uint64_t)e * 0xc2b2ae3d27d4eb4fULL;   /* a raw frame does not move */
+    if (p->iseq == NULL && p->meth != 0 && AROH_IS_GC_OBJECT(p->meth)) {   /* a method proc: its Method object (== compares it) */
+        korb_value id = korb_oid_find(c->vm, p->meth);
+        if (id == KORB_NIL) id = korb_oid_assign(c->vm, p->meth);
+        h ^= (uint64_t)FIX2LONG(id) * 0x94d049bb133111ebULL;
+    }
     h ^= h >> 31;
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }
@@ -944,18 +978,15 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
  * it variable.  (Symbol#to_proc → -2, matching CRuby.) */
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
 static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
-static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
-    KORB_CFUNC_SIGS_ENSURE(c);
-    (void)c;(void)a;
-    const KorbProc *p = VAL2PROC(self);
+static korb_sword_t korb_proc_arity_of(CTX *c, const KorbProc *const p) {
     if (p->iseq == NULL) {
-        if (p->self != KORB_NIL) {                        /* Method#to_proc → the bound method's own arity */
+        if (p->self != KORB_NIL || p->meth != 0) {        /* Method#to_proc → the bound method's own arity (nil.method(:x) has a nil self) */
             const korb_value klass = korb_dispatch_class(c, p->self);
             const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, p->sym_mid, NULL) : NULL;
             km = korb_dm_mproc_target(c, km);             /* a define_method(&meth) method reports the captured Method's */
-            return RESULT_OK(LONG2FIX(km ? korb_method_arity(km) : -1));
+            return km ? korb_method_arity(km) : -1;
         }
-        return RESULT_OK(LONG2FIX(-2));                   /* Symbol#to_proc */
+        return -2;                                        /* Symbol#to_proc */
     }
     const NODE *e = p->iseq;
     const bool lam = p->is_lambda;
@@ -966,9 +997,7 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
      * a lambda) optional-only keyword args. A plain proc never negates for its
      * optionals/keywords. */
     const struct korb_param_info *const pi = (const struct korb_param_info *)e->u.node_entry.param_info;
-    if (pi == NULL) {                                     /* no params → 0 */
-        return RESULT_OK(LONG2FIX(0));
-    }
+    if (pi == NULL) return 0;                             /* no params → 0 */
     uint32_t reqp = 0, optp = 0; bool has_rest = false, kreq = false, kopt = false, kwrest = false;
     for (uint32_t i = 0; i < pi->n; i++) {
         switch (pi->e[i].kind) {
@@ -983,7 +1012,12 @@ static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
     }
     const uint32_t req = reqp + (kreq ? 1u : 0u);
     const bool negate = has_rest || (lam && optp > 0) || (lam && (kopt || kwrest) && !kreq);
-    return RESULT_OK(LONG2FIX(negate ? -((korb_sword_t)req + 1) : (korb_sword_t)req));
+    return negate ? -((korb_sword_t)req + 1) : (korb_sword_t)req;
+}
+static RESULT korb_m_proc_arity(CTX *c, korb_value self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c);
+    (void)a;
+    return RESULT_OK(LONG2FIX(korb_proc_arity_of(c, VAL2PROC(self))));
 }
 /* The NODE that carries a method entry's source location: define_method takes it
  * from the block it was given, everything else from the def body (NULL for C). */
@@ -1021,8 +1055,23 @@ static RESULT korb_m_proc_source_range_info(CTX *c, korb_value self, korb_slice 
 /* Proc#parameters — [[kind, name], ...] from the parse-time param_info (cold;
  * never on the call/yield hot path).  A non-lambda proc reports a required
  * positional as :opt (CRuby semantics); keyreq/rest/block keep their kind. */
+/* the keyword of String#unpack / unpack1 (offset) and Array#pack (buffer), else 0 */
+static uint32_t korb_pack_kw_name(struct korb_vm *const vm, const struct korb_method *const km) {
+    if (km->owner == korb_builtin_class_obj(vm, KORB_C_STRING) && (km->mid == korb_intern_lit(vm, "unpack", 6) || km->mid == korb_intern_lit(vm, "unpack1", 7)))
+        return korb_intern_lit(vm, "offset", 6);
+    if (km->owner == korb_builtin_class_obj(vm, KORB_C_ARRAY) && km->mid == korb_intern_lit(vm, "pack", 4)) return korb_intern_lit(vm, "buffer", 6);
+    return 0;
+}
 static RESULT korb_push_method_params(CTX *c, korb_value res, const struct korb_method *km, bool lam);   /* fwd (below) */
+static RESULT korb_param_push(CTX *c, korb_value res, const char *kind);   /* fwd (below) */
 static RESULT korb_conv_unknown_kw(CTX *c, const KorbHash *const h, const int32_t kx);   /* fwd (korb_runtime.c) */
+/* Proc#__builtin_params(kind) — mark the Proc as a builtin's (1: [[:rest]], 2: [[:req]]) and return it; for the prelude. */
+static RESULT korb_m_proc_builtin_params(CTX *c, korb_value self, korb_slice a) {
+    KORB_CFUNC_SIGS_ENSURE(c);
+    (void)c; KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, 1);
+    VAL2PROC(self)->builtin_params = (uint8_t)FIX2LONG(KORB_SLICE_GET(a, 0));
+    return RESULT_OK(self);
+}
 static RESULT korb_m_proc_parameters(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[3];
     KORB_CFUNC_SIGS_ENSURE(c);
@@ -1033,6 +1082,7 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value self, korb_slice a) {
     const KorbProc *const p = VAL2PROC(self);
     const struct korb_param_info *const pi = p->iseq ? (const struct korb_param_info *)p->iseq->u.node_entry.param_info : NULL;
     bool lam = p->is_lambda;
+    const uint8_t bparams = p->builtin_params;
     /* `lambda:` keyword overrides required-vs-optional treatment (nil = ignore). */
     if (KORB_SLICE_LEN(a) >= 1 && KORB_HASH_P(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1))) {
         const KorbHash *const h = VAL2HASH(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1));
@@ -1042,6 +1092,12 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value self, korb_slice a) {
     }
     const bool symproc = (p->iseq == NULL);
     const uint32_t mproc_mid = symproc ? p->sym_mid : 0;
+    const bool mproc = symproc && (p->self != KORB_NIL || p->meth != 0);   /* a Method#to_proc (the receiver may be nil) */
+    const struct korb_method *mproc_km = NULL;              /* looked up before the allocs: korb_method is not moved */
+    if (mproc) {
+        const korb_value dc0 = korb_dispatch_class(c, p->self);
+        mproc_km = KORB_CLASS_P(dc0) ? korb_class_find_method(dc0, mproc_mid, NULL) : NULL;
+    }
     static const char *const knames[] = { "req", "opt", "rest", "keyreq", "key", "keyrest", "block", "nokey", "noblock" };
     const uint32_t n = pi ? pi->n : 0;
     /* A Method#to_proc carries its receiver; that korb_value must be ROOTED, not held
@@ -1050,12 +1106,17 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value self, korb_slice a) {
     sv[0] = symproc ? p->self : KORB_NIL;              /* non-nil ⇒ a Method#to_proc, not a Symbol#to_proc */
     sv[1] = UNWRAP(korb_ary_new(c, n ? n : 1));
     korb_value res = sv[1];
+    if (UNLIKELY(bparams != 0)) {                        /* a builtin's anonymous signature (Proc#__builtin_params) */
+        CHECK(korb_param_push(c, res, bparams == 1 ? "rest" : "req"));
+        return RESULT_OK(res);
+    }
     if (!pi) {                                            /* symbol proc → [[:req], [:rest]]; no params → [] */
-        if (symproc && sv[0] != KORB_NIL) {            /* Method#to_proc: report the bound method's own signature */
-            const korb_value dc = korb_dispatch_class(c, sv[0]);
-            const struct korb_method *const km =
-                KORB_CLASS_P(dc) ? korb_class_find_method(dc, mproc_mid, NULL) : NULL;
-            return korb_push_method_params(c, res, km, lam);
+        if (mproc) {                                      /* Method#to_proc: report the bound method's own signature */
+            if (mproc_km == NULL) {                       /* Class#new, send ...: variadic with no entry (as Method#parameters) */
+                CHECK(korb_param_push(c, res, "rest"));
+                return RESULT_OK(res);
+            }
+            return korb_push_method_params(c, res, mproc_km, lam);
         }
         if (symproc) {
             const char *const sp[] = { "req", "rest" };
@@ -1343,19 +1404,109 @@ static bool korb_reflect_owner_class_p(CTX *c, const korb_value klass) {
             return korb_const_get(c->vm, korb_intern(c->vm, kn, strlen(kn))) == klass;
     return false;
 }
+/* CRuby 4.1 defines `new` as a singleton method on Class, String, Array, Hash, IO, Proc and
+ * Struct (koruby serves them all through the default allocator, which has no table entry).
+ * Reflection only: owner / inspect / bind check / listings report that singleton. */
+static bool korb_core_new_exact_p(struct korb_vm *const vm, const korb_value k) {
+    static const char *const names[] = { "Class", "String", "Array", "Hash", "IO", "Proc", "Struct" };
+    if (!KORB_CLASS_P(k) || VAL2CLASS(k)->name_sym == 0 || VAL2CLASS(k)->is_singleton) return false;
+    const char *const kn = korb_sym_name(vm, VAL2CLASS(k)->name_sym);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strcmp(kn, names[i]) == 0) return korb_const_get(vm, korb_intern(vm, kn, strlen(kn))) == k;
+    return false;
+}
+/* the singleton class that owns `recv.new` in CRuby (#<Class:Array> for a subclass of Array too), else nil */
+static korb_value korb_core_new_owner(struct korb_vm *const vm, const korb_value recv) {
+    if (!KORB_CLASS_P(recv) || VAL2CLASS(recv)->is_singleton || VAL2CLASS(recv)->is_module) return KORB_NIL;
+    for (korb_value k = recv; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
+        const korb_value stc = korb_const_get(vm, korb_intern_lit(vm, "Struct", 6)), dtc = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
+        if (((korb_class_has_ancestor(k, stc) && k != stc) || (KORB_CLASS_P(dtc) && korb_class_has_ancestor(k, dtc) && k != dtc)) &&
+            korb_class_own_method(KORB_CLASS_P(korb_own_singleton_class(vm, k)) ? korb_own_singleton_class(vm, k) : k, korb_intern_lit(vm, "members", 7)) != NULL)   /* Struct.new(...) makes a class with its own `new` */
+            return korb_own_singleton_class(vm, k);
+        if (!korb_core_new_exact_p(vm, k)) continue;
+        return korb_own_singleton_class(vm, k);
+    }
+    return KORB_NIL;
+}
+/* the owner of a default_new Method / UnboundMethod: that singleton, else Class (Class#new) */
+static korb_value korb_default_new_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    korb_value so = KORB_NIL;
+    if (!m->unbound) so = korb_core_new_owner(vm, m->recv);
+    else if (KORB_CLASS_P(m->recv) && VAL2CLASS(m->recv)->is_singleton) so = korb_core_new_owner(vm, korb_singleton_attached_vm(vm, m->recv));
+    if (m->from_super && KORB_CLASS_P(m->owner)) return m->owner;   /* a super_method step already chose it */
+    return KORB_CLASS_P(so) ? so : korb_builtin_class_obj(vm, KORB_C_CLASS);
+}
+/* the next owner of the allocator above `m`: Struct.new's class -> Struct's `new` -> Class#new -> none (nil) */
+static korb_value korb_default_new_super_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    const korb_value cur = korb_default_new_owner(vm, m), cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
+    if (cur == cls || !KORB_CLASS_P(cur)) return KORB_NIL;
+    const korb_value at = korb_singleton_attached_vm(vm, cur);
+    { const korb_value dtc = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));   /* a Data.define class's `new` has no super in CRuby */
+      if (KORB_CLASS_P(dtc) && KORB_CLASS_P(at) && at != dtc && korb_class_has_ancestor(at, dtc)) return KORB_NIL; }
+    const korb_value nx = KORB_CLASS_P(at) ? korb_core_new_owner(vm, VAL2CLASS(at)->superclass) : KORB_NIL;
+    return KORB_CLASS_P(nx) ? nx : cls;
+}
+/* a Method for the allocator with CRuby's owner `owner`, found above `recv`'s / `start`'s own `new` */
+static RESULT korb_new_super_make(CTX *const c, const korb_value owner, const korb_value start, const korb_value recv, const bool unbound, const uint32_t mid) {
+    korb_value sv[2];
+    sv[0] = owner;
+    sv[1] = start;
+    RESULT r = unbound ? korb_unbound_new(c, sv[1], mid) : korb_method_new(c, recv, mid);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    KorbMethod *const nm = VAL2METH(r.value);
+    nm->entry = NULL; nm->default_new = 1; nm->from_super = 1;
+    ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->owner, sv[0]);
+    return r;
+}
+/* koruby gives File its own singleton `new` (File.new = open); CRuby has only IO's, so File.new's owner is #<Class:IO> and
+ * its super is Class#new.  Returns that IO singleton when `def` is File's singleton and `mid` is new, else nil. */
+static korb_value korb_file_new_owner(struct korb_vm *const vm, const korb_value def, const struct korb_method *const km, const uint32_t mid) {
+    if (mid != vm->mid_new || km == NULL || km->kind == KORB_METHOD_ISEQ || km->kind == KORB_METHOD_DM || !KORB_CLASS_P(def) || !VAL2CLASS(def)->is_singleton) return KORB_NIL;
+    const korb_value at = korb_singleton_attached_vm(vm, def), file = korb_const_get(vm, korb_intern_lit(vm, "File", 4));
+    if (at != file || !KORB_CLASS_P(at)) return KORB_NIL;
+    const korb_value io = korb_const_get(vm, korb_intern_lit(vm, "IO", 2));
+    return KORB_CLASS_P(io) ? korb_own_singleton_class(vm, io) : KORB_NIL;
+}
+/* CRuby defines Class.allocate on #<Class:Class> (every other class gets Class#allocate), else nil */
+static korb_value korb_class_allocate_owner(struct korb_vm *const vm, const KorbMethod *const m) {
+    if (m->from_super || m->mid != korb_intern_lit(vm, "allocate", 8)) return KORB_NIL;
+    const korb_value cls = korb_builtin_class_obj(vm, KORB_C_CLASS);
+    const korb_value at = !m->unbound ? m->recv : (KORB_CLASS_P(m->recv) && VAL2CLASS(m->recv)->is_singleton) ? korb_singleton_attached_vm(vm, m->recv) : KORB_NIL;
+    return at == cls ? korb_own_singleton_class(vm, cls) : KORB_NIL;
+}
+/* CRuby's owner when it defines `mid` on a class between `start` and koruby's own owner
+ * `raw` (Array#freeze while koruby resolves Kernel#freeze), else nil (korb_reflect_own_tab). */
+static korb_value korb_reflect_own_owner(struct korb_vm *const vm, const korb_value start, const korb_value raw, const uint32_t mid) {
+    if (!KORB_CLASS_P(start) || !KORB_CLASS_P(raw)) return KORB_NIL;
+    const char *const mn = korb_sym_name(vm, mid);
+    for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++) {
+        if (strcmp(korb_reflect_own_tab[i].mid, mn) != 0) continue;
+        const korb_value k = korb_const_get(vm, korb_intern(vm, korb_reflect_own_tab[i].klass, strlen(korb_reflect_own_tab[i].klass)));
+        if (KORB_CLASS_P(k) && k != raw && korb_class_has_ancestor(start, k) && korb_class_has_ancestor(k, raw)) return k;
+    }
+    return KORB_NIL;
+}
 static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m);
-/* Method#owner — CRuby's owner for a method koruby keeps on the core class (Integer#clamp is Comparable's) */
+/* Method#owner —CRuby's owner for a method koruby keeps on the core class (Integer#clamp is Comparable's) */
 static RESULT korb_m_meth_owner(CTX *c, korb_value self, korb_slice a) {
     (void)a;
     const KorbMethod *const m = VAL2METH(self);
-    const korb_value o = korb_meth_owner_raw(c, m);
+    korb_value o = korb_meth_owner_raw(c, m);
+    if (m->mid == c->vm->mid_new && !m->default_new && KORB_CLASS_P(o) && VAL2CLASS(o)->is_singleton) {   /* File's own `new`: CRuby's is IO's */
+        const korb_value fo = korb_file_new_owner(c->vm, o, korb_class_own_method(o, m->mid), m->mid);
+        if (fo != KORB_NIL) return RESULT_OK(fo);
+    }
     const korb_value ro = korb_reflect_owner(c, o, m->mid);
-    return RESULT_OK(ro != KORB_NIL ? ro : o);
+    if (ro != KORB_NIL) return RESULT_OK(ro);
+    if (m->from_super) return RESULT_OK(o);                         /* super_method states its (possibly virtual) owner itself */
+    const korb_value uo = korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), o, m->mid);
+    return RESULT_OK(uo != KORB_NIL ? uo : o);
 }
 static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
-    if (m->default_new)                                             /* the default allocator is Class#new, */
-        return korb_builtin_class_obj(c->vm, KORB_C_CLASS);   /* never the singleton it was read from */
-    if (m->owner != KORB_NIL) return m->owner;           /* fixed owner (e.g. from super_method) */
+    if (m->default_new)                                             /* the default allocator: Class#new, or the core class's singleton `new` */
+        return korb_default_new_owner(c->vm, m);
+    { const korb_value ao = korb_class_allocate_owner(c->vm, m); if (KORB_CLASS_P(ao)) return ao; }
+    if (m->owner != KORB_NIL) return m->owner;         /* fixed owner (e.g. from super_method) */
     if (m->missing) return m->unbound ? m->recv : korb_dispatch_class(c, m->recv);   /* CRuby: the receiver's class */
     /* the class whose table actually holds the entry: `public :m` on an
      * inherited private method (and alias_method) put a copy in the reopening
@@ -1364,8 +1515,12 @@ static korb_value korb_meth_owner_raw(CTX *c, const KorbMethod *const m) {
     const korb_value klass = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
     korb_value def = KORB_NIL;
     const struct korb_method *km = KORB_CLASS_P(klass) ? korb_class_find_method(klass, m->mid, &def) : NULL;
-    if (km != NULL && KORB_CLASS_P(def)) return def;
+    if (km != NULL && KORB_CLASS_P(def)) { const korb_value fo = korb_file_new_owner(c->vm, def, km, m->mid); return fo != KORB_NIL ? fo : def; }
     if (km && km->owner != KORB_NIL) return km->owner;   /* defining class/module */
+    if (km == NULL && korb_universal_send_p(c->vm, m->mid)) {   /* no table entry: CRuby owns send / public_send in Kernel, __send__ in BasicObject */
+        const korb_value own = korb_const_get(c->vm, m->mid == c->vm->mid___send__ ? korb_intern_lit(c->vm, "BasicObject", 11) : korb_intern_lit(c->vm, "Kernel", 6));
+        if (KORB_CLASS_P(own)) return own;
+    }
     if (m->unbound) return m->recv;                      /* unresolvable: the class it came from */
     return korb_builtin_class_obj(c->vm, KORB_C_OBJECT); /* global fn → Object */
 }
@@ -1389,6 +1544,37 @@ static bool korb_class_owns_method(const KorbClass *mk, uint32_t mid, const stru
     }
     return false;
 }
+/* Index in mro of the first class strictly between lo and hi that CRuby defines `mid` on itself (korb_reflect_own_tab) while
+ * koruby only inherits it: a step of the CRuby super chain koruby's table has no entry for, else -1. */
+static int korb_reflect_virt_between(struct korb_vm *const vm, const korb_value *const mro, const int lo, const int hi, const uint32_t mid) {
+    const char *const mn = korb_sym_name(vm, mid);
+    for (int j = lo + 1; j < hi; j++) {
+        if (!KORB_CLASS_P(mro[j]) || VAL2CLASS(mro[j])->name_sym == 0) continue;
+        const char *const kn = korb_sym_name(vm, VAL2CLASS(mro[j])->name_sym);
+        for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++)
+            if (strcmp(korb_reflect_own_tab[i].mid, mn) == 0 && strcmp(korb_reflect_own_tab[i].klass, kn) == 0 &&
+                korb_const_get(vm, korb_intern(vm, kn, strlen(kn))) == mro[j]) return j;
+    }
+    return -1;
+}
+/* A super_method result whose owner `vcls` is CRuby's (virtual) one and whose body is `def`'s own method: Array#freeze above is
+ * Kernel#freeze here.  pos is the 1-based place in the receiver's MRO. */
+static RESULT korb_super_virtual_make(CTX *c, const korb_value vcls, const korb_value start, const korb_value def,
+                                      const korb_value recv, const bool unbound, const uint32_t mid, const int pos) {
+    korb_value sv[3];
+    sv[0] = vcls;
+    sv[1] = start;
+    sv[2] = def;
+    RESULT r = unbound ? korb_unbound_new(c, sv[1], mid) : korb_method_new(c, recv, mid);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, sv[0]);
+    VAL2METH(r.value)->from_super = 1;
+    VAL2METH(r.value)->mro_pos = (uint16_t)pos;
+    struct korb_method *const sm = korb_class_own_method(sv[2], mid);
+    if (LIKELY(sm != NULL)) { VAL2METH(r.value)->entry = sm; sm->pinned = 1; }
+    else korb_meth_pin(c, r.value);
+    return r;
+}
 /* Method#super_method → a Method for the definition above this one in the
  * receiver's MRO (fixed super-owner), or nil if there's no super. */
 static int korb_linearize_mro(korb_value klass, korb_value *buf, int max);   /* fwd (korb_runtime.c) */
@@ -1397,6 +1583,13 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value self, korb_slice a) {
     (void)a;
     const KorbMethod *const m = VAL2METH(self);
     const struct korb_method *const km = korb_meth_resolve(c, m);
+    if (km != NULL && korb_file_new_owner(c->vm, km->owner, km, m->mid) != KORB_NIL)   /* File.new -> Class#new (CRuby has no File-level new) */
+        return korb_new_super_make(c, korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->unbound ? m->recv : korb_dispatch_class(c, m->recv), m->recv, m->unbound, m->mid);
+    if (m->default_new) {                                           /* the allocator: Struct.new's class / core `new` -> Class#new -> none */
+        const korb_value so = korb_default_new_super_owner(c->vm, m);
+        if (!KORB_CLASS_P(so)) return RESULT_OK(KORB_NIL);
+        return korb_new_super_make(c, so, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), m->recv, m->unbound, m->mid);
+    }
     /* The entry's own ->owner is where the definition really lives, which is
      * what super resolution needs: `public :m` on an inherited private method
      * puts a COPY in the reopening class, and #owner reports that copy's class
@@ -1422,6 +1615,22 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value self, korb_slice a) {
             bool seen = false;
             for (int i = 0; i < n && !seen; i++) seen = mro[i] == tail;
             if (!seen && KORB_CLASS_P(tail)) n += korb_linearize_mro(tail, mro + n, KORB_MRO_MAX - n);
+        }
+    }
+    {   /* a table-owned (virtual) owner: step through CRuby's own-method chain, then on to the real definition */
+        const korb_value raw = korb_meth_owner_raw(c, m);
+        const korb_value vo = m->from_super ? m->owner : korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), raw, m->mid);
+        if (KORB_CLASS_P(vo) && vo != cur_owner && km != NULL) {
+            int jv = -1, d = -1;
+            for (int i = 0; i < n; i++) {
+                if (jv < 0 && mro[i] == vo) jv = i;
+                if (d < 0 && mro[i] == cur_owner) d = i;
+            }
+            if (jv >= 0 && d > jv && (!m->from_super || korb_reflect_virt_between(c->vm, mro, jv - 1, jv + 1, mid) == jv)) {
+                const int vj = korb_reflect_virt_between(c->vm, mro, jv, d, mid);
+                if (vj >= 0) return korb_super_virtual_make(c, mro[vj], start, cur_owner, recv, unbound, mid, vj + 1);
+                return korb_super_virtual_make(c, cur_owner, start, cur_owner, recv, unbound, mid, d + 1);
+            }
         }
     }
     int di = -1;
@@ -1458,7 +1667,12 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value self, korb_slice a) {
             ((struct korb_method *)(uintptr_t)rm)->pinned = 1;
             return r;
         }
-        if (!korb_class_owns_method(VAL2CLASS(mro[i]), mid, NULL)) continue;
+        const struct korb_method *const own = korb_class_own_method(mro[i], mid);
+        if (own == NULL) continue;
+        if (own->kind == KORB_METHOD_UNDEF) return RESULT_OK(KORB_NIL);
+        {   const int vj = korb_reflect_virt_between(c->vm, mro, di, i, mid);   /* CRuby has a class between that koruby lacks */
+            if (vj >= 0) return korb_super_virtual_make(c, mro[vj], start, mro[i], recv, unbound, mid, vj + 1);
+        }
         sv[0] = mro[i];                                          /* root super-owner across the alloc */
         sv[1] = start;                                           /* the class whose MRO the chain walks */
         /* Keep the ORIGINAL class as the unbound recv: it is what the next
@@ -1483,13 +1697,8 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value self, korb_slice a) {
     if (mid == c->vm->mid_new && KORB_CLASS_P(start) && VAL2CLASS(start)->is_singleton) {
         const korb_value at = korb_singleton_attached_vm(c->vm, start);
         if (KORB_CLASS_P(at) && !VAL2CLASS(at)->is_module) {
-            sv[0] = start;
-            RESULT r = unbound ? korb_unbound_new(c, sv[0], mid) : korb_method_new(c, recv, mid);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            KorbMethod *const nm = VAL2METH(r.value);
-            nm->entry = NULL; nm->default_new = 1; nm->from_super = 1;
-            ARO_STORE(c, nm, (korb_value *)(uintptr_t)&nm->owner, korb_builtin_class_obj(c->vm, KORB_C_CLASS));
-            return r;
+            const korb_value nx = korb_core_new_owner(c->vm, VAL2CLASS(at)->superclass);   /* a core class's `new` below Class#new */
+            return korb_new_super_make(c, KORB_CLASS_P(nx) ? nx : korb_builtin_class_obj(c->vm, KORB_C_CLASS), start, recv, unbound, mid);
         }
     }
     return RESULT_OK(KORB_NIL);
@@ -1537,6 +1746,10 @@ static RESULT korb_push_method_params(CTX *c, korb_value res, const struct korb_
     if (km->kind == KORB_METHOD_BUILTIN || km->kind == KORB_METHOD_CFUNC) {
         if (km->params_cnt < 0 && korb_ary_first_last_p(c->vm, km)) {   /* array.rb in CRuby: first(n = unspecified) */
             CHECK(korb_param_push2(c, res, "opt", korb_intern_lit(c->vm, "n", 1)));
+        }
+        else if (km->params_cnt < 0 && korb_pack_kw_name(c->vm, km) != 0) {   /* pack.rb: unpack(fmt, offset: 0) / pack(fmt, buffer: nil) (prism's polyfill looks for :offset) */
+            CHECK(korb_param_push2(c, res, "req", korb_intern_lit(c->vm, "fmt", 3)));
+            CHECK(korb_param_push2(c, res, "key", korb_pack_kw_name(c->vm, km)));
         }
         else if (km->params_cnt < 0) { CHECK(korb_param_push(c, res, "rest")); }
         else for (int32_t i = 0; i < km->params_cnt; i++) CHECK(korb_param_push(c, res, "req"));
@@ -1644,6 +1857,10 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value self, korb_slice a
             if (KORB_CLASS_P(objc) && korb_class_find_method(objc, mid, NULL) != NULL)
                 return korb_unbound_new(c, cls, mid);
         }
+        if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {   /* a refinement module sees the refined class's methods (CRuby: its superclass) */
+            const korb_value rt = korb_refinement_target(c->vm, cls);
+            if (KORB_CLASS_P(rt) && korb_class_find_method(rt, mid, NULL) != NULL) return korb_unbound_new(c, rt, mid);
+        }
         /* a refinement active in the running scope answers too, and the
          * UnboundMethod's #owner is the refinement (docs/refinements.md) */
         if (UNLIKELY(c->vm->refinements_active) && KORB_CLASS_P(cls)) {
@@ -1653,8 +1870,14 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value self, korb_slice a
                 return korb_unbound_refined(c, cls, rdef, rm, mid);
         }
         char cnm[256]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
+        if (KORB_CLASS_P(cls) && KORB_CLASS_P(korb_refinement_target(c->vm, cls))) {   /* "#<refinement:Array@M>" */
+            char tn[96], on[96];
+            korb_desc_inspect(c, korb_refinement_target(c->vm, cls), tn, sizeof tn);
+            korb_desc_inspect(c, korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_owner", 15))), on, sizeof on);
+            snprintf(cnm, sizeof cnm, "#<refinement:%s@%s>", tn, on);
+        }
         RESULT ne = korb_raise(c, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_name(c->vm, mid),
+                          korb_sym_msg_name(c->vm, mid),
                           (KORB_CLASS_P(cls) && VAL2CLASS(cls)->is_module) ? "module" : "class", cnm);
         return korb_name_err_with(c, ne, ID2SYM(mid), self);   /* #name = the missing method, #receiver = the class */
     }
@@ -1697,8 +1920,12 @@ static RESULT korb_m_meth_hash(CTX *c, korb_value self, korb_slice a) {
 static RESULT korb_m_meth_unbind(CTX *c, korb_value self, korb_slice a) {
     (void)a; const KorbMethod *const m = VAL2METH(self);
     if (m->unbound) return RESULT_OK(self);
-    if (m->default_new)                                  /* Class#new, so it rebinds to any class (rspec-mocks) */
-        return korb_unbound_new(c, korb_builtin_class_obj(c->vm, KORB_C_CLASS), m->mid);
+    if (m->default_new) {                                /* Class#new rebinds to any class (rspec-mocks); a core class's singleton `new` only to its subclasses */
+        const korb_value so = korb_default_new_owner(c->vm, m);   /* Class when no core singleton (also a super_method step's) */
+        const RESULT ur = korb_unbound_new(c, so, m->mid);
+        if (LIKELY(ur.state == KORB_NORMAL) && so != korb_builtin_class_obj(c->vm, KORB_C_CLASS)) VAL2METH(ur.value)->default_new = 1;
+        return ur;
+    }
     const RESULT r = korb_unbound_new(c, korb_dispatch_class(c, m->recv), m->mid);
     /* keep the definition this Method captured: re-resolving by name would pick
      * up a later redefinition (rspec-mocks unbinds the stashed original) */
@@ -1736,7 +1963,20 @@ static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
         if (sr.state == KORB_NORMAL) return korb_class_has_ancestor(sr.value, slots[0]);
     }
     return false;
-}/* COKORUBY-LEGACY(m3): calls-core:korb_meth_bind_ok;left:_bind_ok(c, slots, mid))) { */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
+
+/* The bind check failed: a singleton owner is "called for a different object", else the owner's NAME
+ * (not "Class"; #<Class:0x…> if anonymous). */
+static RESULT korb_raise_bind_mismatch(CTX *c) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    if (VAL2CLASS(slots[0])->is_singleton) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "singleton method called for a different object"));
+    char onm[192];
+    if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
+    return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm));
+}
+/* COKORUBY-LEGACY(m3): calls-core:korb_meth_bind_ok;left:_bind_ok(c, slots, mid))) {;cursor-io */
 
 /* UnboundMethod#bind(obj) → Method bound to obj (obj must be a kind_of owner). */
 static RESULT korb_m_meth_bind(CTX *c, korb_value self, korb_slice a) {
@@ -1748,9 +1988,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value self, korb_slice a) {
     slots[1] = KORB_SLICE_GET(a, 0);                               /* obj */
     const uint32_t mid = m->mid;
     if (UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {
-        char onm[192];                                              /* the owner's NAME, not "Class"; #<Class:0x…> if anonymous */
-        if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm));
+        return (KORB_PUBLISH(c, slots), korb_raise_bind_mismatch(c));
     }
     struct korb_method *const pinned = VAL2METH(self)->entry;   /* carry the unbound's definition over */
     RESULT r = (KORB_PUBLISH(c, slots + 2), korb_method_new(c, slots[1], mid));       /* bound: recv = obj */
@@ -1764,10 +2002,12 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value self, korb_slice a) {
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);
         bm->default_new = 1; bm->entry = NULL;
-        ARO_STORE(c, bm, (korb_value *)(uintptr_t)&bm->owner, KORB_NIL);
+        const korb_value cls = korb_builtin_class_obj(c->vm, KORB_C_CLASS);   /* Class#new itself keeps its owner, so #call allocates */
+        ARO_STORE(c, bm, (korb_value *)(uintptr_t)&bm->owner, korb_default_new_owner(c->vm, VAL2METH(self)) == cls ? cls : KORB_NIL);
     }
     return r;
-}/* COKORUBY-LEGACY(m3): calls-core:korb_meth_bind_ok;slots-as-data:korb_flink_hand_on_cframe;slots-as-data:korb_flink_cur_cframe;left:_bind_ok(c, slots, mid))) {  |  argc, i++) slots[1 + i] = KO */
+}
+/* COKORUBY-LEGACY(m3): calls-core:korb_meth_bind_ok;slots-as-data:korb_flink_hand_on_cframe;slots-as-data:korb_flink_cur_cframe;left:_bind_ok(c, slots, mid))) {  |  argc, i++) slots[1 + i] = KO;cursor-io */
 
 /* UnboundMethod#bind_call(obj, *args, &blk) → bind then call.  The block rides
  * along like Method#call's (tilt binds a compiled template method and yields). */
@@ -1776,18 +2016,22 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value self, korb_slice a,
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     const KorbMethod *m = VAL2METH(self);
-    if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments"));
+    do { KORB_PUBLISH(c, slots); KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 1, UINT32_MAX); } while (0);
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
     slots[1] = KORB_SLICE_GET(a, 0);                      /* bind target */
     if (KORB_CLASS_P(slots[0]) && UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {   /* same test as #bind */
-        char onm[192];
-        if (VAL2CLASS(slots[0])->name_sym) korb_class_qname_into(c, slots[0], onm, sizeof onm); else korb_desc_inspect(c, slots[0], onm, sizeof onm);
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "bind argument must be an instance of %s", onm));
+        return (KORB_PUBLISH(c, slots), korb_raise_bind_mismatch(c));
     }
     if (UNLIKELY(VAL2METH(self)->default_new)) {   /* Class#new rebound: run the allocator */
+        if (KORB_SLICE_GET(a, 0) == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && korb_default_new_owner(c->vm, VAL2METH(self)) == korb_builtin_class_obj(c->vm, KORB_C_CLASS))
+            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "allocator undefined for Class"));   /* Class has no allocator (CRuby) */
         slots[0] = KORB_SLICE_GET(a, 0);
         for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
+        if (korb_default_new_owner(c->vm, VAL2METH(self)) == korb_builtin_class_obj(c->vm, KORB_C_CLASS)) {   /* Class#new: allocator + #initialize */
+            korb_flink_hand_on_cframe(c, slots);
+            return korb_class_new_alloc_init(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself);
+        }
         c->vm->super_new_skip = korb_dispatch_class(c, slots[0]);
         korb_flink_hand_on_cframe(c, slots);
         const RESULT nr = korb_send_impl_sp(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);
@@ -1828,8 +2072,8 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value self, korb_slice a,
     for (uint32_t i = 0; i < argc; i++) slots[1 + i] = KORB_SLICE_GET(a, 1 + i);
     korb_flink_hand_on_cframe(c, slots);
     if (UNLIKELY(mid == c->vm->mid_send || mid == c->vm->mid_public_send))   /* Kernel's, even on a BasicObject: not re-dispatched by name */
-        return (KORB_PUBLISH(c, slots + 1 + argc), korb_send_alias_tramp(c, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
-                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid));   /* a non-Symbol name: __send__ converts it (no user bit) */
+        return korb_send_alias_tramp(c, slots + 1 + argc, slots[0], KORB_SLICE_MAKE(&slots[1], argc), block, def_env, cself,
+                                     mid == c->vm->mid_send ? c->vm->mid___send__ : mid);   /* a non-Symbol name: __send__ converts it (no user bit) */
     return korb_send_impl_sp(c, slots + 1 + argc, mid, 0, argc, block, def_env, cself);
 }
 

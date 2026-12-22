@@ -11,11 +11,11 @@ static RESULT korb_m_flt_rationalize(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[2];
     if (UNLIKELY(KORB_SLICE_LEN(a) > 1))
         return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
-    double f = SELF_FLT;
-    if (UNLIKELY(!isfinite(f)))
-        return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(f) ? "NaN" : (f < 0 ? "-Infinity" : "Infinity"));
+    const double f = SELF_FLT;
     int64_t n, d;
-    if (KORB_SLICE_LEN(a) >= 1) {
+    /* no eps / NaN / Infinity: prelude/numeric.rb follows rational.c exactly (the interval is (2f-1, 2f+1) / 2**(1-n), not a round trip) */
+    if (UNLIKELY(KORB_SLICE_LEN(a) == 0 || !isfinite(f))) goto slow;
+    {
         double eps;
         if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) goto slow;   /* #abs, NaN/Inf eps */
         eps = fabs(eps);
@@ -26,8 +26,6 @@ static RESULT korb_m_flt_rationalize(CTX *c, korb_value self, korb_slice a) {
         const double af = neg ? -f : f;
         if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) goto slow;
         if (neg) n = -n;
-    } else {
-        if (!korb_flt_simplest_roundtrip(f, &n, &d)) goto slow;
     }
     return korb_rat_new(c, (korb_sword_t)n, (korb_sword_t)d);
   slow:   /* p/q past int64 (1e-20) or an eps that is no plain real: prelude/numeric.rb follows rational.c */
@@ -44,18 +42,19 @@ static RESULT korb_m_rat_rationalize(CTX *c, korb_value self, korb_slice a) {
         return korb_raise(c, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0..1)", KORB_SLICE_LEN(a));
     if (KORB_SLICE_LEN(a) == 0) return RESULT_OK(self);
     double f = 0, eps = 0;
+    int64_t n, d;
+    /* only a Float eps is double arithmetic in CRuby (rat - eps is a Float); Integer / Rational eps is exact: prelude/numeric.rb (rational.c's steps) */
+    if (UNLIKELY(!KORB_FLOAT_P(KORB_SLICE_GET(a, 0)) || !korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) goto slow;
     korb_num_to_d(self, &f);
-    if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &eps) || !isfinite(eps))) {   /* nil/#abs/NaN: rational.c's steps in prelude/numeric.rb */
-        sv[0] = self; sv[1] = KORB_SLICE_GET(a, 0);
-        return korb_send(c, sv[0], korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1, &sv[1]);
-    }
     eps = fabs(eps);
     if (eps == 0.0) return RESULT_OK(self);
     const bool neg = f < 0.0; const double af = neg ? -f : f;
-    int64_t n, d;
-    if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) return RESULT_OK(self);
+    if (!korb_rationalize_internal(af - eps, af + eps, &n, &d)) goto slow;
     if (neg) n = -n;
     return korb_rat_new(c, (korb_sword_t)n, (korb_sword_t)d);
+  slow:
+    sv[0] = self; sv[1] = KORB_SLICE_GET(a, 0);
+    return korb_send(c, sv[0], korb_intern_lit(c->vm, "__rationalize_prec", 18), 0, 1, &sv[1]);
 }
 static RESULT korb_m_flt_numerator(CTX *c, korb_value self, korb_slice a) {
     (void)a; if (UNLIKELY(!isfinite(SELF_FLT))) return RESULT_OK(self);   /* NaN/±Infinity → self (CRuby) */
@@ -69,33 +68,41 @@ static RESULT korb_m_flt_abs(CTX *c, korb_value self, korb_slice a)  { (void)a; 
 static RESULT korb_m_flt_zero(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(SELF_FLT == 0.0 ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_flt_nan(CTX *c, korb_value self, korb_slice a)  { (void)c;(void)a; return RESULT_OK(isnan(SELF_FLT) ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_flt_inf(CTX *c, korb_value self, korb_slice a)  { (void)c;(void)a; double d = SELF_FLT; return RESULT_OK(isinf(d) ? LONG2FIX(d < 0 ? -1 : 1) : KORB_NIL); }
+static RESULT korb_cmpint_slots(CTX *c, const korb_value v, int *out);
+/* COKORUBY-LEGACY(m3): cursor-io */
+
+
 static RESULT korb_m_flt_cmp(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv_[1];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     korb_value ov = KORB_SLICE_GET(a, 0);
-    if (KORB_COMPLEX_P(ov) && !korb_cpx_real_part(ov, &ov)) return RESULT_OK(KORB_NIL);
-    double o;
-    if (!korb_num_to_d(ov, &o)) {                            /* coercible object → a, b = o.coerce(self); a <=> b */
-        const double si = SELF_FLT;
-        if (isinf(si) && KORB_OBJECT_P(ov)) {                /* ±Inf <=> obj#infinite? (1=+Inf, -1=-Inf, nil=finite) */
+    const double s = SELF_FLT;
+    if (UNLIKELY(isnan(s))) return RESULT_OK(KORB_NIL);
+    if (!KORB_INTEGER_P(ov) && !KORB_FLOAT_P(ov)) {
+        if (isinf(s)) {
             const uint32_t inf_mid = korb_intern_lit(c->vm, "infinite?", 9);
-            if (korb_responds_to(c, ov, inf_mid)) {
-                sv_[0] = ov;
-                RESULT ir = korb_send_impl(c, sv_[0], inf_mid, 0, 0, NULL, NULL, NULL, NULL);
-                if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-                const int self_level = si > 0 ? 1 : -1;
-                const int other_level = (ir.value == LONG2FIX(1)) ? 1 : (ir.value == LONG2FIX(-1)) ? -1 : 0;
-                return RESULT_OK(LONG2FIX((self_level > other_level) - (self_level < other_level)));
+            slots[0] = self;
+            slots[1] = ov;
+            const RESULT probe = (KORB_PUBLISH(c, slots + 2), korb_check_funcall(c, &ov, inf_mid));
+            if (UNLIKELY(probe.state != KORB_NORMAL)) return probe;
+            if (probe.value == KORB_TRUE) {
+                int sign = 0;
+                if (KORB_TRUTHY(ov)) CHECK((KORB_PUBLISH(c, slots), korb_cmpint_slots(c, ov, &sign)));
+                const int direction = s > 0.0 ? 1 : -1;
+                return RESULT_OK(LONG2FIX(sign == direction ? 0 : direction));
             }
+            ov = slots[1];
         }
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "<=>", 0, &h); if (h) return cr; }
-        return RESULT_OK(KORB_NIL);
+        bool handled;
+        const RESULT result = (KORB_PUBLISH(c, slots), korb_try_coerce(c, self, &ov, "<=>", 0, &handled));
+        return handled ? result : RESULT_OK(KORB_NIL);
     }
-    double s = SELF_FLT;
-    if (UNLIKELY(isnan(s) || isnan(o))) return RESULT_OK(KORB_NIL);   /* NaN is unordered */
     if (KORB_BIGNUM_P(ov)) {                                 /* Float <=> Bignum: exact (invert Integer<=>Float) */
         const int cmp = korb_big_flo_cmp(ov, s);
         return RESULT_OK(cmp == 2 ? KORB_NIL : LONG2FIX(-cmp));
     }
+    const double o = FIXNUM_P(ov) ? (double)FIX2LONG(ov) : korb_float_val(ov);
+    if (UNLIKELY(isnan(o))) return RESULT_OK(KORB_NIL);
     if (FIXNUM_P(ov) && fabs(s) >= 9007199254740992.0 && fabs(s) < 9223372036854775808.0) {   /* past 2**53 the Fixnum is not exact as a double */
         const int64_t sv = (int64_t)s, iv = (int64_t)FIX2LONG(ov);                            /* s is integral there */
         return RESULT_OK(LONG2FIX((sv > iv) - (sv < iv)));
@@ -267,100 +274,79 @@ static RESULT korb_m_flt_to_s(CTX *c, korb_value self, korb_slice a) {
     return RESULT_OK(s);
 }
 static RESULT korb_m_flt_div(CTX *c, korb_value self, korb_slice a) {
+    korb_value sv[2];
     double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
-        korb_value ov = KORB_SLICE_GET(a, 0);
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "div", 0, &h); if (h) return cr; }
-        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
+        sv[0] = self;
+        sv[1] = KORB_SLICE_GET(a, 0);
+        return korb_send(c, sv[0], korb_intern_lit(c->vm, "__num_div", 9), 0, 1, &sv[1]);
     }
     if (UNLIKELY(o == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");
     return korb_flt_toint(c, floor(SELF_FLT / o), 3);   /* floor → Integer */
 }
-static RESULT korb_m_flt_modulo(CTX *c, korb_value self, korb_slice a) {
-    double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
-        korb_value ov = KORB_SLICE_GET(a, 0);
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "%", 0, &h); if (h) return cr; }   /* obj#coerce → a % b */
-        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
+static RESULT korb_float_divmod(CTX *c, const double x, const double y,
+                               double *restrict const div, double *restrict const mod) {
+    if (isnan(y)) {
+        if (div) *div = y;
+        *mod = y;
+        return RESULT_OK(KORB_NIL);
     }
-    if (UNLIKELY(o == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");
-    double r = fmod(SELF_FLT, o);
-    if (r != 0.0 && ((r < 0) != (o < 0))) r += o;             /* floored division remainder */
-    return korb_float_new(c, r);
+    if (UNLIKELY(y == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");
+    const double rem = (x == 0.0 || (isinf(y) && !isinf(x))) ? x : fmod(x, y);
+    const bool adjust = y * rem < 0.0;
+    if (div) {
+        const double quotient = (isinf(x) && !isinf(y)) ? x : round((x - rem) / y);
+        *div = adjust ? quotient - 1.0 : quotient;
+    }
+    *mod = adjust ? rem + y : rem;
+    return RESULT_OK(KORB_NIL);
 }
-static RESULT korb_m_flt_remainder(CTX *c, korb_value self, korb_slice a) {
-    korb_value sv[2];
-    double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
-        korb_value ov = KORB_SLICE_GET(a, 0);
-        if (KORB_COMPLEX_P(ov)) {                       /* CRuby coerces, then calls Complex#% (undefined): NoMethodError */
-            sv[0] = ov; sv[1] = self;
-            return korb_send(c, sv[0], korb_intern_lit(c->vm, "%", 1), 0, 1, &sv[1]);
-        }
-        if (KORB_OBJECT_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "remainder", 0, &h); if (h) return cr; }
-        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
+static RESULT korb_m_flt_modulo(CTX *c, korb_value self, korb_slice a) {
+    korb_value other = KORB_SLICE_GET(a, 0);
+    if (!KORB_INTEGER_P(other) && !KORB_FLOAT_P(other)) {
+        bool handled;
+        const RESULT result = korb_try_coerce(c, self, &other, "%", 0, &handled);
+        if (handled) return result;
+        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, other));
     }
-    /* CRuby Numeric#remainder: z = self % o (floored), then z - o when the signs
-     * of self and o differ.  This reconstruction (not a plain fmod) reproduces
-     * CRuby's exact rounding, e.g. 0.333.remainder(-1) == 0.33299999999999996. */
-    const double x = SELF_FLT;
-    if (UNLIKELY(o == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");   /* CRuby: any receiver, NaN / Infinity too */
-    if (isinf(o) && (isfinite(x) || (x < 0) != (o < 0))) return korb_float_new(c, x);   /* x.remainder(±Infinity) is x; so is ∓Infinity (CRuby) */
-    double z = fmod(x, o);
-    if (z != 0.0 && ((z < 0) != (o < 0))) z += o;             /* → floored mod */
-    if (z != 0.0 && ((x < 0) != (o < 0))) z -= o;             /* differ-sign adjust back to dividend-signed */
-    return korb_float_new(c, z);
+    double y, mod;
+    (void)korb_num_to_d(other, &y);
+    CHECK(korb_float_divmod(c, SELF_FLT, y, NULL, &mod));
+    return korb_float_new(c, mod);
 }
 static RESULT korb_m_flt_finite(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(isfinite(SELF_FLT) ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_flt_next(CTX *c, korb_value self, korb_slice a) { (void)a; return korb_float_new(c, nextafter(SELF_FLT, (double)INFINITY)); }
 static RESULT korb_m_flt_prev(CTX *c, korb_value self, korb_slice a) { (void)a; return korb_float_new(c, nextafter(SELF_FLT, (double)-INFINITY)); }
-static RESULT korb_m_flt_divmod(CTX *c, korb_value self, korb_slice a) {
+static RESULT korb_float_divmod_result(CTX *c, const double x, const double y) {
     korb_value sv[3];
-    double o; if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
-        korb_value ov = KORB_SLICE_GET(a, 0);
-        if (KORB_OBJECT_P(ov) || KORB_COMPLEX_P(ov)) { bool h; RESULT cr = korb_try_coerce(c, self, &ov, "divmod", 0, &h); if (h) return cr; }
-        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, ov));
-    }
-    if (UNLIKELY(o == 0.0)) return korb_raise(c, KORB_E_ZERODIV, 0, "divided by 0");
-    /* CRuby's flodivmod: -4.2.divmod(Float::INFINITY) is [-1, Infinity] */
-    const double s = SELF_FLT;
-    double r = (s == 0.0 || (isinf(o) && !isinf(s))) ? s : fmod(s, o);   /* fmod keeps -0.0's sign */
-    double q = (isinf(s) && !isinf(o)) ? s : round((s - r) / o);
-    if (o * r < 0) { r += o; q -= 1.0; }
-    RESULT qr = korb_flt_toint(c, q, 3);          /* quotient → Integer */
-    if (UNLIKELY(qr.state != KORB_NORMAL)) return qr;
-    sv[0] = qr.value;
-    sv[1] = UNWRAP(korb_float_new(c, r));
+    double div, mod;
+    CHECK(korb_float_divmod(c, x, y, &div, &mod));
+    sv[0] = UNWRAP(korb_flt_toint(c, div, 3));
+    sv[1] = UNWRAP(korb_float_new(c, mod));
     sv[2] = UNWRAP(korb_ary_new(c, 2));
-    korb_value dst = sv[2];
+    const korb_value dst = sv[2];
     CHECK(korb_ary_push_val(c, dst, sv[0]));
     CHECK(korb_ary_push_val(c, dst, sv[1]));
     return RESULT_OK(dst);
 }
+static RESULT korb_m_flt_divmod(CTX *c, korb_value self, korb_slice a) {
+    korb_value other = KORB_SLICE_GET(a, 0);
+    if (!KORB_INTEGER_P(other) && !KORB_FLOAT_P(other)) {
+        bool handled;
+        const RESULT result = korb_try_coerce(c, self, &other, "divmod", 0, &handled);
+        if (handled) return result;
+        return korb_raise(c, KORB_E_TYPE, 0, "%s can't be coerced into Float", korb_coerce_fail_name(c, other));
+    }
+    double y;
+    (void)korb_num_to_d(other, &y);
+    return korb_float_divmod_result(c, SELF_FLT, y);
+}
 static RESULT korb_m_flt_nonzero(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(SELF_FLT != 0.0 ? self : KORB_NIL); }
 static RESULT korb_m_flt_neg_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(SELF_FLT < 0 ? KORB_TRUE : KORB_FALSE); }
 static RESULT korb_m_flt_pos_q(CTX *c, korb_value self, korb_slice a) { (void)c;(void)a; return RESULT_OK(SELF_FLT > 0 ? KORB_TRUE : KORB_FALSE); }
-/* coerce(other) → [Float(other), Float(self)] */
 static RESULT korb_m_flt_coerce(CTX *c, korb_value self, korb_slice a) {
     korb_value sv[3];
-    double o;
-    if (UNLIKELY(!korb_num_to_d(KORB_SLICE_GET(a, 0), &o))) {
-        /* CRuby coerces via Float(): a numeric String parses, else TypeError. */
-        if (KORB_STRING_P(KORB_SLICE_GET(a, 0))) {
-            RESULT fr = korb_bi_float(c, a);
-            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            o = korb_float_val(fr.value);
-        } else if (KORB_OBJECT_P(KORB_SLICE_GET(a, 0)) && korb_responds_to(c, KORB_SLICE_GET(a, 0), korb_intern_lit(c->vm, "to_f", 4))) {
-            sv[0] = KORB_SLICE_GET(a, 0);             /* rb_Float: #to_f, which must give a Float */
-            const RESULT fr = korb_send_impl(c, sv[0], korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL, NULL);
-            if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            if (UNLIKELY(!KORB_FLOAT_P(fr.value)))
-                return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, sv[0]));
-            o = korb_float_val(fr.value);
-        } else {
-            return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, KORB_SLICE_GET(a, 0)));
-        }
-    }
-    double s = SELF_FLT;
-    sv[0] = UNWRAP(korb_float_new(c, o));
-    sv[1] = UNWRAP(korb_float_new(c, s));
+    sv[0] = UNWRAP(korb_bi_float(c, a));
+    sv[1] = self;
     sv[2] = UNWRAP(korb_ary_new(c, 2));
     korb_value dst = sv[2];
     CHECK(korb_ary_push_val(c, dst, sv[0]));
@@ -373,19 +359,21 @@ static RESULT korb_m_flt_coerce(CTX *c, korb_value self, korb_slice a) {
  * self already below min is NOT an error). */
 static RESULT korb_comparable_cmp(CTX *c, korb_value self, korb_value other, int *out);   /* fwd (set.c) */
 static RESULT korb_num_between(CTX *c, korb_value self, korb_value lo, korb_value hi) {
-    korb_value sv[2];
+    korb_value sv[3];
     int c1 = korb_cmp_full(c, self, lo);
     if (UNLIKELY(c1 == 2)) {                           /* a user object bound: Integer#<=> coerces it (NaN <=> x is nil, no coerce) */
         if (KORB_FLOAT_P(self) && isnan(korb_float_val(self))) return korb_raise_cmperr(c, 0, self, lo, false);
-        sv[0] = self; sv[1] = hi;
+        sv[0] = self; sv[1] = lo; sv[2] = hi;  /* rooted across the user <=> / coerce */
         CHECK(korb_comparable_cmp(c, self, lo, &c1));
-        self = sv[0]; hi = sv[1];
+        self = sv[0]; lo = sv[1]; hi = sv[2];
         if (c1 == 2) return korb_raise_cmperr(c, 0, self, lo, false);
     }
     if (c1 < 0) return RESULT_OK(KORB_FALSE);
     int c2 = korb_cmp_full(c, self, hi);
     if (UNLIKELY(c2 == 2)) {
+        sv[0] = self; sv[1] = hi;
         CHECK(korb_comparable_cmp(c, self, hi, &c2));
+        self = sv[0]; hi = sv[1];
         if (c2 == 2) return korb_raise_cmperr(c, 0, self, hi, false);
     }
     return RESULT_OK(c2 <= 0 ? KORB_TRUE : KORB_FALSE);
@@ -514,7 +502,8 @@ static int korb_int_clamp_cmp(korb_value a, korb_value b) {
     if (FIXNUM_P(a) && FIXNUM_P(b)) { const korb_sword_t x = FIX2LONG(a), y = FIX2LONG(b); return (x > y) - (x < y); }
     if (KORB_INTEGER_P(a) && KORB_INTEGER_P(b)) return korb_int_cmp(a, b);
     return korb_cmp_values(a, b);
-}/* COKORUBY-LEGACY(m3): left:i < n, i++) slots[1 + i] = KO | orb_send(c, slots + 1 + n, ko;cursor-io */
+}
+/* COKORUBY-LEGACY(m3): left:i < n, i++) slots[1 + i] = KO | orb_send(c, slots + 1 + n, ko;cursor-io */
 
 /* clamp's argument checks (arity 1..2, duck-typed range, TypeError) live in Ruby; only the cold shapes get here */
 #define KORB_CLAMP_SLOW_P(a) (KORB_SLICE_LEN(a) != 2 && !(KORB_SLICE_LEN(a) == 1 && KORB_RANGE_P(KORB_SLICE_GET(a, 0))))

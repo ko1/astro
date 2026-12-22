@@ -32,6 +32,7 @@ struct kp_frame {
     const pm_constant_id_list_t *locals;
     uint32_t bake_base;
     int32_t saved_chain;
+    uint32_t in_rescue;       /* >0 while lowering a rescue clause of this scope: `retry` is valid only there (CRuby: Invalid retry) */
     uint32_t synth_cnt;       /* synthetic temporaries appended after prism locals (e.g. case subject) */
     bool uses_block;          /* yield / block_given? seen → reserve 2 frame-top cells */
     bool uses_backref;        /* the body can set `$~` (regexp literal / =~ / a matching method
@@ -75,6 +76,7 @@ struct kp_frame {
     int32_t  method_rest_slot;/* `def m(*rest)` → the rest param's local slot, for forwarding super (-1 = none) */
     int32_t  method_post_base;/* `def m(*rest, a, b)` → first post-param slot, for forwarding super (-1 = none) */
     uint32_t method_post_cnt; /* number of post params (params after *rest), for forwarding super */
+    int32_t *fwd_remap;       /* only with a `(b, c)` param: local to read for each positional (np) then post (pc) param when forwarding super (NULL = slot == index) */
     struct korb_kw_info *method_kw_info; /* `def m(k:, ...)` → keyword params, for forwarding super (NULL = none) */
     uint32_t max_ref_depth;   /* B3: deepest outer-scope depth this block's body reads (0=none) */
     /* B3: a closure normally captures only this frame's DECLARED locals (synth
@@ -684,6 +686,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->flink_base = tc->flink_cnt;
     f->saved_chain = tc->chain;
     f->synth_cnt = 0;
+    f->in_rescue = 0;
     f->uses_block = false;
     f->uses_backref = false;
     f->uses_lastline = false;
@@ -709,6 +712,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->method_rest_slot = -1;
     f->method_post_base = -1;
     f->method_post_cnt = 0;
+    f->fwd_remap = NULL;
     f->method_kw_info = NULL;
     f->class_name_sym = 0;
     f->body_label = 0;
@@ -1435,7 +1439,9 @@ build_rescue_chain(struct kp_ctx *tc, const pm_rescue_node_t *rc)
     if (!rc) return ALLOC_node_reraise(tc->na);
     NODE *next = build_rescue_chain(tc, rc->subsequent);   /* later clauses */
 
+    tc->frame->in_rescue++;
     NODE *body = rc->statements ? transduce_statements(tc, rc->statements) : lit_nil(tc);
+    tc->frame->in_rescue--;
     int32_t resc_var = 0;
     uint32_t flags = (uint32_t)kp_line(tc, (const pm_node_t *)rc) << 8;   /* bits 8..: the clause's line (the :rescue event's) */
     if (rc->reference && !PM_NODE_TYPE_P(rc->reference, PM_LOCAL_VARIABLE_TARGET_NODE)) {
@@ -1713,6 +1719,7 @@ build_pattern_desc(struct kp_ctx *tc, const pm_node_t *pat)
     tc->pat_cur = saved; tc->pat_outw = saved_w;
     return d;
 }
+static uint8_t kp_forced_enc(pm_node_flags_t flags, uint8_t src_enc);   /* fwd (hash pattern keys) */
 /* an element of an array / hash / find pattern: matched two cells further up */
 static struct korb_pat *
 build_pattern_elem(struct kp_ctx *tc, const pm_node_t *pat)
@@ -1803,7 +1810,8 @@ build_pattern_desc_r(struct kp_ctx *tc, const pm_node_t *pat)
                 const pm_symbol_node_t *sn = (const pm_symbol_node_t *)as->key;
                 const char *kname = (const char *)pm_string_source(&sn->unescaped);
                 size_t klen = pm_string_length(&sn->unescaped);
-                p->keys[i] = ID2SYM(korb_intern(tc->c->vm, kname, klen));
+                p->keys[i] = ID2SYM(korb_intern_enc(tc->c->vm, kname, (uint32_t)klen,   /* the key is a symbol literal: source encoding */
+                                                    (sn->base.flags & PM_SYMBOL_FLAGS_FORCED_US_ASCII_ENCODING) ? KORB_ENC_USASCII : kp_forced_enc(sn->base.flags, tc->src_enc)));
                 if (as->value) {                              /* `key: pattern` */
                     p->elems[i] = build_pattern_elem(tc, as->value);
                 } else {                                      /* `key:` shorthand → bind local named `key` */
@@ -2169,6 +2177,76 @@ static bool kp_pure_rhs_p(struct kp_ctx *const tc, const pm_node_t *const v, con
       default:
         return false;
     }
+}
+
+/* ---- docs/profile_spec.md §13.7: a def body's LEAD, its first self ivar site when nothing runs before it that a rerun
+ * of the body would repeat.  Read off the tree's form: the kinds whose first-evaluated operands are written here, any
+ * other kind ends the search.  NONE = the node has no effect, look at what runs next. ---- */
+extern const struct NodeKind kind_node_seq, kind_node_if, kind_node_lit, kind_node_self, kind_node_lvar_get, kind_node_lvar_set,
+    kind_node_ivar_get, kind_node_ivar_set, kind_node_opt_minus, kind_node_opt_lt, kind_node_opt_le, kind_node_opt_gt, kind_node_opt_ge;
+enum kp_lead { KP_LEAD_NONE, KP_LEAD_STOP, KP_LEAD_SITE };
+struct kp_lead_site { uint32_t *sck; const void *home; };
+static enum kp_lead
+kp_lead_find(NODE *const n, struct kp_lead_site *const s)
+{
+    if (n == NULL) return KP_LEAD_STOP;
+    const struct NodeKind *const kd = n->head.kind;
+    enum kp_lead r;
+    if (kd == &kind_node_lit || kd == &kind_node_self || kd == &kind_node_lvar_get) return KP_LEAD_NONE;
+    if (kd == &kind_node_seq) {
+        r = kp_lead_find(n->u.node_seq.head, s);
+        return r != KP_LEAD_NONE ? r : kp_lead_find(n->u.node_seq.tail, s);
+    }
+#define KP_LEAD_BINOP(k) \
+    if (kd == &kind_##k) {   /* both operands, then maybe a method */ \
+        r = kp_lead_find(n->u.k.lhs, s); \
+        if (r == KP_LEAD_NONE) r = kp_lead_find(n->u.k.rhs, s); \
+        return r != KP_LEAD_NONE ? r : KP_LEAD_STOP; \
+    }
+    KP_LEAD_BINOP(node_opt_plus) KP_LEAD_BINOP(node_opt_minus) KP_LEAD_BINOP(node_opt_lt) KP_LEAD_BINOP(node_opt_le)
+    KP_LEAD_BINOP(node_opt_gt) KP_LEAD_BINOP(node_opt_ge)
+#undef KP_LEAD_BINOP
+    if (kd == &kind_node_if) r = kp_lead_find(n->u.node_if.cond, s);
+    else if (kd == &kind_node_lvar_set) r = kp_lead_find(n->u.node_lvar_set.val, s);
+    else if (kd == &kind_node_ivar_get) {
+        *s = (struct kp_lead_site){ &n->u.node_ivar_get.ic.sck, &n->u.node_ivar_get.ic };
+        return KP_LEAD_SITE;
+    }
+    else if (kd == &kind_node_ivar_set) {   /* the value, then the site */
+        r = kp_lead_find(n->u.node_ivar_set.val, s);
+        if (r != KP_LEAD_NONE) return r;
+        *s = (struct kp_lead_site){ &n->u.node_ivar_set.ic.sck, &n->u.node_ivar_set.ic };
+        return KP_LEAD_SITE;
+    }
+    else if (kd == &kind_node_ivar_arith) {
+        r = kp_lead_find(n->u.node_ivar_arith.rhs, s);
+        if (r != KP_LEAD_NONE) return r;
+        *s = (struct kp_lead_site){ &n->u.node_ivar_arith.ic.sck, &n->u.node_ivar_arith.ic };
+        return KP_LEAD_SITE;
+    }
+    else return KP_LEAD_STOP;
+    return r != KP_LEAD_NONE ? r : KP_LEAD_STOP;   /* a branch / a local's store: not looked past */
+}
+struct kp_lead_cnt { uint32_t sites, nodes; };
+static bool
+kp_lead_count(NODE *const n, void *const a)
+{
+    struct kp_lead_cnt *const k = a;
+    const struct NodeKind *const kd = n->head.kind;
+    if (kd == &kind_node_ivar_get || kd == &kind_node_ivar_set || kd == &kind_node_ivar_arith) k->sites++;
+    return k->sites < 2 && ++k->nodes <= 2000;   /* bounded: the walk recurses as deep as a body's statement chain */
+}
+/* mark it and note where its miss finds the body; a body with one ivar site has no later test to save */
+static void
+kp_def_lead(struct korb_vm *const vm, NODE *const body, const uint32_t frame_size)
+{
+    struct kp_lead_site s;
+    struct kp_lead_cnt k = { 0, 0 };
+    if (kp_lead_find(body, &s) != KP_LEAD_SITE) return;
+    korb_node_walk(body, kp_lead_count, &k);
+    if (k.sites < 2) return;
+    *s.sck = KORB_SCK_LEAD;
+    korb_sck_lead_add(vm, s.home, body, frame_size);
 }
 
 /* Every binop node stages the same way (lhs by reference, rhs by value = one
@@ -2914,6 +2992,22 @@ kp_defines_method_p(struct kp_ctx *tc, uint32_t mid)
     return !strcmp(nm, "define_method") || !strcmp(nm, "define_singleton_method");
 }
 
+/* `Proc.new { }` / `Fiber.new { }` / `Enumerator.new { }` (also `::Fiber`) written with a literal block: that call returns
+ * before the block runs, so a `break` directly in it raises LocalJumpError where it stands (CRuby) */
+static void
+kp_mark_orphan_literal(struct kp_ctx *tc, const pm_call_node_t *cn, NODE *entry)
+{
+    if (entry == NULL || cn->block == NULL || !PM_NODE_TYPE_P(cn->block, PM_BLOCK_NODE) || cn->receiver == NULL) return;
+    if (!kp_cid_is(tc, cn->name, "new")) return;
+    pm_constant_id_t rc;
+    if (PM_NODE_TYPE_P(cn->receiver, PM_CONSTANT_READ_NODE)) rc = ((const pm_constant_read_node_t *)cn->receiver)->name;
+    else if (PM_NODE_TYPE_P(cn->receiver, PM_CONSTANT_PATH_NODE) && ((const pm_constant_path_node_t *)cn->receiver)->parent == NULL)
+        rc = ((const pm_constant_path_node_t *)cn->receiver)->name;
+    else return;
+    if (kp_cid_is(tc, rc, "Proc") || kp_cid_is(tc, rc, "Fiber") || kp_cid_is(tc, rc, "Enumerator"))
+        korb_block_break_orphan(tc->c, entry, KORB_NIL);
+}
+
 static NODE *
 kp_block_entry(struct kp_ctx *tc, const pm_node_t *blk)
 {
@@ -3000,6 +3094,23 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn);
 static const char *kp_xeval_helper(const char *const name)
 {
     return name[0] == 'i' ? "__ieval_b" : name[0] == 'c' ? "__ceval_b" : "__meval_b";
+}
+
+/* a literal prism compiles to duparray (a frozen static array), where CRuby's opt_newarray_send does not apply */
+static bool kp_static_literal_p(const pm_node_t *const n)
+{
+    switch (PM_NODE_TYPE(n)) {
+      case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_NIL_NODE: case PM_TRUE_NODE:
+      case PM_FALSE_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE:
+        return true;
+      case PM_ARRAY_NODE: {
+        const pm_array_node_t *const an = (const pm_array_node_t *)n;
+        for (size_t i = 0; i < an->elements.size; i++) if (!kp_static_literal_p(an->elements.nodes[i])) return false;
+        return true;
+      }
+      default:
+        return false;
+    }
 }
 
 /* A VARIABLE call (`foo` — no receiver, no parens, no args, no block) that
@@ -3273,6 +3384,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
                 tc->pending_lambda_body = false;
                 if (entry->head.kind != &kind_node_entry) return entry;   /* unsupported params → propagate (don't reify a non-entry) */
                 if (is_lam) { entry->head.flags.lambda_lit = 1; tc->c->vm->lambda_lit_any = true; }
+                else korb_block_break_orphan(tc->c, entry, KORB_NIL);   /* `proc { break }`: this call has returned, so the break raises where it stands */
                 int32_t self_off = -1 - tc->chain;
                 NODE *mk = ALLOC_node_make_proc(tc->na, entry, -tc->chain, self_off, (uint32_t)is_lam, 1u);
                 bake_add(tc, &mk->u.node_make_proc.def_env_off);
@@ -3378,6 +3490,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         const bool dm_blk = kp_defines_method_p(tc, mid);
         tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
+        kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
         if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
@@ -3827,6 +3940,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         const bool dm_blk = kp_defines_method_p(tc, mid);
         tc->next_block_is_dm = dm_blk;
         NODE *entry = kp_block_entry(tc, cn->block);
+        kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
         if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
@@ -3861,9 +3975,12 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         for (size_t i = 0; i < argc; i++)
             argv[1 + i] = transduce(tc, cn->arguments->arguments.nodes[i]);
         tc->chain = saved;
-        NODE *call = KP_LINK(tc, node_send_blk, mid, kp_flink(tc, line), self_off, entry, -(tc->chain + (int32_t)sc + KORB_FRAME_HDR), argv, sc);
+        const bool blk_entry = entry != NULL && entry->head.kind == &kind_node_entry;
+        NODE *call = KP_LINK(tc, node_send_blk, mid, kp_flink(tc, line), self_off, entry, -(tc->chain + (int32_t)sc + KORB_FRAME_HDR),
+                             blk_entry ? entry->u.node_entry.params_cnt : 0, blk_entry ? entry->u.node_entry.locals_cnt : 0, argv, sc);
         bake_add(tc, &call->u.node_send_blk.def_env_off);
         bake_add(tc, &call->u.node_send_blk.self_off);    /* captured self at base[-1] (bottom header) */
+        call->head.flags.sd_inl = korb_sdi_kind_blk(tc->c->vm, mid, (uint32_t)argc, entry);   /* AOT-only inline loop, if any */
         return SAFE_WRAP(call);
     }
     #undef RECV_NODE
@@ -3914,6 +4031,28 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
             }
             if (sn) return ALLOC_node_seq(tc->na, sn_set, ALLOC_node_nil_guard(tc->na, bake_lget(tc, (uint32_t)sn_tmp), _sp));
             return _sp;
+        }
+    }
+    /* `[x, y].max` / `.min` with a non-static literal array: CRuby's opt_newarray_send compares `e <=> best` (not Array#max's
+     * `best <=> e`), so the failure message and the receiver of #<=> differ.  Lower to BasicObject#__nmax / __nmin(x, y). */
+    if (!sn && cn->block == NULL && cn->arguments == NULL && cn->receiver != NULL && PM_NODE_TYPE_P(cn->receiver, PM_ARRAY_NODE) &&
+        (strcmp(name, "max") == 0 || strcmp(name, "min") == 0)) {
+        const pm_array_node_t *const an = (const pm_array_node_t *)cn->receiver;
+        bool plain = an->elements.size >= 1 && an->elements.size < 0x100 && !kp_static_literal_p(cn->receiver);
+        for (size_t i = 0; plain && i < an->elements.size; i++)
+            if (PM_NODE_TYPE_P(an->elements.nodes[i], PM_SPLAT_NODE) || PM_NODE_TYPE_P(an->elements.nodes[i], PM_KEYWORD_HASH_NODE)) plain = false;
+        if (plain) {
+            const size_t ne = an->elements.size;
+            const uint32_t cnt = 1u + (uint32_t)ne;      /* [self, elements...] */
+            NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * cnt);
+            if (!argv) abort();
+            int32_t saved = tc->chain;
+            tc->chain = saved + (int32_t)cnt + KORB_FRAME_HDR;
+            argv[0] = bake_self(tc);
+            for (size_t i = 0; i < ne; i++)
+                argv[1 + i] = transduce(tc, an->elements.nodes[i]);
+            tc->chain = saved;
+            return KP_LINK(tc, node_call, korb_intern_lit(tc->c->vm, name[1] == 'a' ? "__nmax" : "__nmin", 6), kp_flink(tc, line), argv, cnt);
         }
     }
     /* instance_eval / class_eval / module_eval with positional args (the String
@@ -4344,6 +4483,40 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     }
     tc->frame->method_kw_info = kw_info;   /* for forwarding super (`super` re-passes the keyword args) */
 
+    /* A `(b, c)` parameter: the staged argument slot is overwritten by the unpacked
+     * locals, but a bare `super` forwards the ORIGINAL argument (CRuby keeps it in a
+     * hidden local).  Copy each one into a synth local at entry and point zsuper at it;
+     * the plain params' locals shifted too, so name them all.  Methods without a
+     * destructuring parameter keep fwd_remap NULL: their code does not change. */
+    uint32_t *destr_synth = NULL;          /* [i] for required, [req_cnt + i] for post: synth local or UINT32_MAX */
+    if (has_destructured || post_destructured) {
+        destr_synth = korb_node_unit_alloc(tc->na, sizeof(uint32_t) * (req_cnt + post_cnt));
+        int32_t *const remap = korb_node_unit_alloc(tc->na, sizeof(int32_t) * (params_cnt + post_cnt));
+        if (!destr_synth || !remap) abort();
+        for (uint32_t i = 0; i < params_cnt + post_cnt; i++) remap[i] = -1;
+        for (uint32_t i = 0; i < req_cnt + post_cnt; i++) destr_synth[i] = UINT32_MAX;
+        for (uint32_t i = 0; i < req_cnt; i++) {
+            const pm_node_t *const p = dn->parameters->requireds.nodes[i];
+            if (PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) {
+                destr_synth[i] = alloc_synth_local(tc);
+                remap[i] = (int32_t)destr_synth[i];
+            } else remap[i] = (int32_t)lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
+        }
+        for (uint32_t j = 0; j < opt_cnt; j++) {
+            const pm_optional_parameter_node_t *const op = (const pm_optional_parameter_node_t *)dn->parameters->optionals.nodes[j];
+            remap[req_cnt + j] = (int32_t)lvar_index(tc, (const pm_node_t *)op, op->name);
+        }
+        for (uint32_t i = 0; i < post_cnt; i++) {
+            const pm_node_t *const p = ps->posts.nodes[i];
+            if (PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) {
+                destr_synth[req_cnt + i] = alloc_synth_local(tc);
+                remap[params_cnt + i] = (int32_t)destr_synth[req_cnt + i];
+            } else remap[params_cnt + i] = (int32_t)lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
+        }
+        tc->frame->fwd_remap = remap;
+        tc->frame->cap_min = (uint32_t)tc->frame->locals->size + tc->frame->synth_cnt;   /* a block's zsuper reads the synth copies */
+    }
+
     NODE *body;
     if (blk_param_name && kp_blk_passthru(tc, dn->body, blk_param_name)) tc->frame->blk_fwd_name = blk_param_name;
     if (dn->body == NULL) {
@@ -4382,6 +4555,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
                 NODE *const un = massign_general(tc, &mt->lefts, mt->rest, &mt->rights, bake_lget(tc, i));
                 if (!un) { pop_frame(tc); return kp_unsupported(tc, p, "destructuring parameter"); }
                 body = ALLOC_node_seq(tc->na, un, body);
+                body = ALLOC_node_seq(tc->na, bake_lset(tc, destr_synth[i], bake_lget(tc, i)), body);   /* the original arg, for a bare super */
             } else {
                 const uint32_t L = lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
                 if (L != i) body = ALLOC_node_seq(tc->na, bake_lset(tc, L, bake_lget(tc, i)), body);
@@ -4407,6 +4581,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
             NODE *const un = massign_general(tc, &mt->lefts, mt->rest, &mt->rights, bake_lget(tc, post_base + i));
             if (!un) { pop_frame(tc); return kp_unsupported(tc, p, "destructuring parameter"); }
             body = ALLOC_node_seq(tc->na, un, body);
+            body = ALLOC_node_seq(tc->na, bake_lset(tc, destr_synth[req_cnt + i], bake_lget(tc, post_base + i)), body);
         } else if (post_destructured) {
             const uint32_t L = lvar_index(tc, p, ((const pm_required_parameter_node_t *)p)->name);
             if (L != post_base + i) body = ALLOC_node_seq(tc->na, bake_lset(tc, L, bake_lget(tc, post_base + i)), body);
@@ -4487,6 +4662,7 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
     /* Every method body is its own AOT entry: call sites reach it through
      * body->head.dispatcher at runtime (specializer can't fold that). */
     code_repo_add(korb_sym_name(tc->c->vm, mid), body, true);
+    kp_def_lead(tc->c->vm, body, frame_size);   /* §13.7 */
     /* the simple entry is its own AOT root (call sites dispatch it via
      * ic->dispatch).  The body stays registered too: refinements can demote
      * is_simple at run time, and korb_invoke_method then dispatches the body
@@ -4755,9 +4931,9 @@ massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t 
     /* posts only ever accompany a rest; without one the extras are just dropped */
     const uint32_t npre  = (uint32_t)lefts->size;
     const uint32_t npost = has_splat && rights ? (uint32_t)rights->size : 0u;
-    const uint32_t no    = npre + 1u + npost;
-    /* the splat slot is always allocated: with no splat target it is the
-     * throwaway that node_massign_splat collects the surplus elements into */
+    /* with a splat (named or `*`) node_massign_splat collects the surplus into an Array at slot npre; without one
+     * node_massign drops it and allocates nothing */
+    const uint32_t no    = has_splat ? npre + 1u + npost : npre;
     const pm_node_t *const splat_t = has_splat ? ((const pm_splat_node_t *)rest)->expression : NULL;
 
     uint32_t *const synth = malloc(sizeof(uint32_t) * no);
@@ -4776,7 +4952,8 @@ massign_general(struct kp_ctx *tc, const pm_node_list_t *lefts, const pm_node_t 
         kp_hoist_targets(tc, lefts, rest, rights, &prologue);
     }
     for (uint32_t k = 0; k < no; k++) rcv[k] = -1;
-    NODE *massign = KP_LINK(tc, node_massign_splat, offs, npre, npost, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign_splat.slot_count), rhs);
+    NODE *massign = has_splat ? KP_LINK(tc, node_massign_splat, offs, npre, npost, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign_splat.slot_count), rhs)
+                              : KP_LINK(tc, node_massign, offs, npre, kp_flink_at(tc, kp_cur_line(tc), kind_node_massign.slot_count), rhs);
     for (uint32_t k = 0; k < no; k++) bake_add(tc, &offs[k]);
     const uint32_t rettmp = alloc_synth_local(tc);          /* hold the massign value across the plumbing */
     NODE *acc = bake_lset(tc, rettmp, massign);
@@ -4933,6 +5110,8 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
     const uint32_t t0 = alloc_synth_local(tc);           /* receiver */
     const uint32_t ta = alloc_synth_local(tc);           /* the index Array */
     const uint32_t tn = alloc_synth_local(tc);           /* the computed value */
+    const uint32_t tr = logic ? alloc_synth_local(tc) : tn;   /* ||= / &&=: the one read of recv[*args] */
+    NODE *lval = NULL;                                   /* ||= / &&=: the value expression, run only when the read says so */
     NODE *stores = bake_lset(tc, t0, transduce(tc, iw->receiver));   /* receiver is at the same offset in all three */
     NODE *const arr = build_array(tc, args->arguments.nodes, argc, argc);
     stores = ALLOC_node_seq(tc->na, stores, bake_lset(tc, ta, arr));
@@ -4946,12 +5125,13 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
           tc->chain = _s; }
         get = KP_LINK(tc, node_send_splat, aref, kp_flink_at(tc, line, 3), INT32_MIN, g_recv, g_arr);
         val = transduce(tc, value);
-        newval = logic ? (logic == 1 ? ALLOC_node_or(tc->na, get, val) : ALLOC_node_and(tc->na, get, val))
+        if (logic) lval = val;
+        newval = logic ? get
                : (op != KP_BINOP_NONE) ? alloc_binop(tc, op, get, val, line)
                : kp_send1(tc, opmid, line, get, val);
         newval;
     }));
-    NODE *seq = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tn, newval));
+    NODE *seq = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tr, newval));
     NODE *s_recv, *s_arr;
     { const int32_t _s = tc->chain; tc->chain = _s + 2;
       s_recv = bake_lget(tc, t0);
@@ -4961,17 +5141,11 @@ index_opassign_splat(struct kp_ctx *tc, const pm_index_operator_write_node_t *iw
       tc->chain = _s; }
     NODE *const store = KP_LINK(tc, node_send_splat, aset, kp_flink_at(tc, line, 3), INT32_MIN, s_recv, s_arr);
     if (logic) {
-        /* ||= assigns only when the read was falsy, &&= only when it was truthy —
-         * re-test the computed value against the original read so a no-op stays
-         * a no-op (`h[*k] &&= v` must not create the key). */
-        NODE *guard;
-        { const int32_t _s = tc->chain; tc->chain = _s + 2;
-          NODE *g2_recv = bake_lget(tc, t0), *g2_arr = bake_lget(tc, ta);
-          tc->chain = _s;
-          guard = KP_LINK(tc, node_send_splat, aref, kp_flink_at(tc, line, 3), INT32_MIN, g2_recv, g2_arr); }
-        seq = ALLOC_node_seq(tc->na, seq, (logic == 1) ? ALLOC_node_or(tc->na, guard, store)
-                                               : ALLOC_node_and(tc->na, guard, store));
-        return ALLOC_node_seq(tc->na, seq, bake_lget(tc, tn));
+        /* ||= assigns only when the read was falsy, &&= only when it was truthy: the read happens once (a second
+         * recv[*args] would call #[] twice), the or / and yields the read itself when it does not assign. */
+        NODE *const branch = ALLOC_node_seq(tc->na, bake_lset(tc, tn, lval), ALLOC_node_seq(tc->na, store, bake_lget(tc, tn)));
+        return ALLOC_node_seq(tc->na, seq, (logic == 1) ? ALLOC_node_or(tc->na, bake_lget(tc, tr), branch)
+                                                       : ALLOC_node_and(tc->na, bake_lget(tc, tr), branch));
     }
     seq = ALLOC_node_seq(tc->na, seq, store);
     return ALLOC_node_seq(tc->na, seq, bake_lget(tc, tn));       /* the expression yields the assigned value */
@@ -5017,7 +5191,7 @@ build_fwd_kwargs(struct kp_ctx *tc, struct korb_kw_info *kw, uint32_t n, uint32_
  * np + (rest?1:0) + pc, indexing the segments in that order. */
 static NODE *
 build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_base, uint32_t pc,
-               struct korb_kw_info *kw, uint32_t total, uint32_t depth)
+               struct korb_kw_info *kw, uint32_t total, uint32_t depth, const int32_t *remap)
 {
     if (total == 0) return ALLOC_node_ary_new(tc->na, 0);
     const uint32_t bi = total - 1;                        /* build index of the last element */
@@ -5027,7 +5201,7 @@ build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_
     if (has_kw && bi == np + has_rest + pc) {             /* trailing kwargs hash element */
         NODE *acc, *kwh;
         WITH_CHAIN(tc, sc,                             /* _kw shares node_ary_push's layout */
-                   (acc = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth),
+                   (acc = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth, remap),
                     kwh = build_fwd_kwargs(tc, kw, kw->count, depth)));
         /* _kw: an EMPTY forwarded kwargs Hash is dropped, as at any other call
          * site — `def m(*, **); super; end` must reach a 0-arity parent. */
@@ -5037,8 +5211,12 @@ build_fwd_args(struct kp_ctx *tc, uint32_t np, int32_t rest_slot, uint32_t post_
     if (bi < np)                          slot = (int32_t)bi;                          /* positional */
     else if (has_rest && bi == np)      { slot = rest_slot; is_rest = true; }          /* *rest (splat) */
     else                                  slot = (int32_t)(post_base + (bi - np - has_rest));  /* post */
+    if (remap && !is_rest) {              /* a `(b, c)` param moved the locals: read the original arg / the shifted local */
+        const int32_t r = remap[bi < np ? bi : np + (bi - np - has_rest)];
+        if (r >= 0) slot = r;
+    }
     NODE *acc, *elem;
-    WITH_CHAIN(tc, sc, (acc  = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth),
+    WITH_CHAIN(tc, sc, (acc  = build_fwd_args(tc, np, rest_slot, post_base, pc, kw, total - 1, depth, remap),
                         elem = bake_lget_at(tc, depth, slot)));
     return is_rest ? KP_LINK(tc, node_ary_concat, acc, elem, kp_flink_at(tc, kp_cur_line(tc), kind_node_ary_concat.slot_count)) : ALLOC_node_ary_push(tc->na, acc, elem);
 }
@@ -6118,10 +6296,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         if (bn->ensure_clause) {
             const pm_ensure_node_t *en = bn->ensure_clause;
-            /* node_begin runs the ensure body at slots+1 (one slot reserved to
-             * root the in-flight value across the ensure's GC), so bake its
-             * offsets at chain+1 to match. */
-            ensure_b = WITH_CHAIN(tc, 1, en->statements ? transduce_statements(tc, en->statements) : lit_nil(tc));
+            /* node_begin runs the ensure body at slots+2 (two slots reserved to
+             * root the in-flight value and a throw's tag across the ensure's GC), so bake its
+             * offsets at chain+2 to match. */
+            const uint32_t saved_in_rescue = tc->frame->in_rescue;
+            tc->frame->in_rescue = 0;   /* an ensure clause is its own iseq in CRuby: `retry` there is Invalid retry */
+            ensure_b = WITH_CHAIN(tc, 2, en->statements ? transduce_statements(tc, en->statements) : lit_nil(tc));
+            tc->frame->in_rescue = saved_in_rescue;
             flags |= 2u;
         }
         return ALLOC_node_begin(tc->na, body, rescues, ensure_b, else_b, flags);
@@ -6700,7 +6881,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                         all_local = false; needs_general = true;   /* outer-scope local → general synth-temp desugar (depth-aware) */
                     }
                 } else if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-                    all_local = false;
+                    all_local = false; needs_general = true;   /* node_ivar_set per target: its shape cache (node_massign_het had none) */
                 } else if (PM_NODE_TYPE_P(t, PM_CONSTANT_TARGET_NODE)) {
                     /* node_massign_het defines constants at top level; the
                      * general path goes through build_const_set, which keeps the
@@ -6843,9 +7024,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* both node types share receiver/arguments/block/value field layout */
         const pm_index_or_write_node_t *iw = (const pm_index_or_write_node_t *)node;
         size_t argc = iw->arguments ? iw->arguments->arguments.size : 0;
-        if (iw->block || argc < 1)
-            return kp_unsupported(tc, node, is_or ? "index ||= with block or zero index args"
-                                                  : "index &&= with block or zero index args");
+        if (iw->block)
+            return kp_unsupported(tc, node, is_or ? "index ||= with block"
+                                                  : "index &&= with block");
         { bool spl = false;                              /* `h[*a] ||= v` — the splat form shares the op= shape */
           for (size_t i = 0; i < argc; i++) if (PM_NODE_TYPE_P(iw->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { spl = true; break; }
           if (spl) return index_opassign_splat(tc, (const pm_index_operator_write_node_t *)node, node, iw->arguments, iw->value); }
@@ -6853,7 +7034,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t aset = korb_intern(tc->c->vm, "[]=", 3);
         uint32_t line = kp_line(tc, node);
         uint32_t t0 = alloc_synth_local(tc);
-        uint32_t *tk = malloc(sizeof(uint32_t) * argc); if (!tk) abort();
+        uint32_t *tk = malloc(sizeof(uint32_t) * (argc + 1)); if (!tk) abort();
         for (size_t i = 0; i < argc; i++) tk[i] = alloc_synth_local(tc);
         uint32_t t_val = alloc_synth_local(tc);
         const uint32_t sc_get = (uint32_t)(1 + argc) + KORB_FRAME_HDR;
@@ -6863,7 +7044,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         for (size_t i = 0; i < argc; i++)
             stores = ALLOC_node_seq(tc->na, stores, bake_lset(tc, tk[i], transduce(tc, iw->arguments->arguments.nodes[i])));
 
-        NODE *g_recv, **g_k = malloc(sizeof(NODE *) * argc); if (!g_k) abort();
+        NODE *g_recv, **g_k = malloc(sizeof(NODE *) * (argc + 1)); if (!g_k) abort();
         { int32_t _s = tc->chain; tc->chain = _s + (int32_t)sc_get;
           g_recv = bake_lget(tc, t0);
           for (size_t i = 0; i < argc; i++) g_k[i] = bake_lget(tc, tk[i]);
@@ -6892,8 +7073,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_INDEX_OPERATOR_WRITE_NODE: {  /* recv[k...] op= value  →  recv[k...] = recv[k...] op value */
         const pm_index_operator_write_node_t *iw = (const pm_index_operator_write_node_t *)node;
         size_t argc = iw->arguments ? iw->arguments->arguments.size : 0;
-        if (iw->block || argc < 1)                       /* argc>=1: single OR multi index (grid[y,x] += 1) */
-            return kp_unsupported(tc, node, "index op= with block or zero index args");
+        if (iw->block)                                   /* single, multi (grid[y,x] += 1) and empty (a[] += 1) index lists */
+            return kp_unsupported(tc, node, "index op= with block");
         { bool spl = false;
           for (size_t i = 0; i < argc; i++) if (PM_NODE_TYPE_P(iw->arguments->arguments.nodes[i], PM_SPLAT_NODE)) { spl = true; break; }
           if (spl) return index_opassign_splat(tc, iw, node, iw->arguments, iw->value); }
@@ -6905,7 +7086,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         /* temps: t0 = recv, tk[0..argc) = each index arg, t_new = computed value.
          * Single-eval: recv + every index expression are evaluated exactly once. */
         uint32_t t0 = alloc_synth_local(tc);
-        uint32_t *tk = malloc(sizeof(uint32_t) * argc); if (!tk) abort();
+        uint32_t *tk = malloc(sizeof(uint32_t) * (argc + 1)); if (!tk) abort();
         for (size_t i = 0; i < argc; i++) tk[i] = alloc_synth_local(tc);
         uint32_t t_new = alloc_synth_local(tc);
         const uint32_t sc_get = (uint32_t)(1 + argc) + KORB_FRAME_HDR;   /* []  children: recv + argc keys      */
@@ -6920,7 +7101,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         NODE *newval;
         const uint32_t bsc = (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC;
         WITH_CHAIN(tc, bsc, ({
-            NODE *g_recv, **g_k = malloc(sizeof(NODE *) * argc), *get, *val;
+            NODE *g_recv, **g_k = malloc(sizeof(NODE *) * (argc + 1)), *get, *val;
             if (!g_k) abort();
             { int32_t _s = tc->chain; tc->chain = _s + (int32_t)sc_get;   /* stage the [] send's children */
               g_recv = bake_lget(tc, t0);
@@ -7275,7 +7456,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         if (entry->head.kind != &kind_node_entry) return entry;   /* unsupported params → propagate (don't reify a non-entry) */
         entry->head.flags.lambda_lit = 1;
         korb_reg_srcloc(tc->c->vm, entry, korb_intern(tc->c->vm, tc->fname, strlen(tc->fname)),
-                        kp_line_off(tc, ln->opening_loc.start));   /* Proc#source_location: the line of `{` / `do` */
+                        kp_line_off(tc, ln->operator_loc.start));   /* Proc#source_location: the line of `->` (CRuby 4.1, ruby bug #22709) */
         kp_reg_srcrange(tc, entry, node);   /* Proc#source_range: the whole `-> () { }` */
         entry->u.node_entry.def_line = kp_line(tc, node);
         int32_t self_off = -1 - tc->chain;
@@ -7511,6 +7692,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         }
         if (PM_NODE_TYPE_P(v, PM_CALL_NODE)) {                           /* method call */
             const pm_call_node_t *cn = (const pm_call_node_t *)v;
+            /* a call with a literal block is "expression" whatever the receiver / method / args are (CRuby) */
+            if (cn->block != NULL && PM_NODE_TYPE_P(cn->block, PM_BLOCK_NODE))
+                return ALLOC_node_defined(tc->na, 5, 0, 0, INT32_MIN);
             if (cn->receiver != NULL) {                                  /* recv.meth: eval recv, check it responds */
                 /* `self.meth` too: a private one is nil, a protected one "method" (CRuby 4.1) */
                 NODE *recv = transduce(tc, cn->receiver);
@@ -7571,6 +7755,10 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return _d;
         }
         if (PM_NODE_TYPE_P(v, PM_SUPER_NODE) || PM_NODE_TYPE_P(v, PM_FORWARDING_SUPER_NODE)) {
+            {   /* `super { }` is "expression", as for any call with a literal block */
+                const pm_node_t *const sblk = PM_NODE_TYPE_P(v, PM_SUPER_NODE) ? ((const pm_super_node_t *)v)->block : (const pm_node_t *)((const pm_forwarding_super_node_t *)v)->block;
+                if (sblk != NULL && PM_NODE_TYPE_P(sblk, PM_BLOCK_NODE)) return ALLOC_node_defined(tc->na, 5, 0, 0, INT32_MIN);
+            }
             /* "super" iff the enclosing method has an MRO successor.  The frame's
              * self and entry cell are read at the same offsets node_super_fwd uses. */
             uint32_t m_mid = tc->frame->method_mid;
@@ -7750,6 +7938,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       }
       case PM_REDO_NODE:  return ALLOC_node_redo(tc->na);      /* re-run the block / loop body */
       case PM_RETRY_NODE:                               /* `retry` in a rescue → re-run the begin body */
+        if (tc->frame->in_rescue == 0 && tc->syntax_err == NULL) {   /* in a block / lambda / def inside the rescue: CRuby's compile error */
+            static char rbuf[256];
+            snprintf(rbuf, sizeof rbuf, "%s:%u: Invalid retry", tc->fname, kp_line(tc, node));
+            tc->syntax_err = rbuf;
+            tc->syntax_error = true;
+        }
         return ALLOC_node_retry(tc->na);
 
       /* ---- calls / def ---- */
@@ -7906,13 +8100,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_global_variable_operator_write_node_t *gw =
             (const pm_global_variable_operator_write_node_t *)node;
         enum kp_binop op = kp_binop_kind(kp_cid_cstr(tc, gw->binary_operator));
-        if (op == KP_BINOP_NONE) return kp_unsupported(tc, node, "global operator-assign");
+        const uint32_t opmid = kp_intern_cid(tc, gw->binary_operator);
         uint32_t name = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, gw->name)), line = kp_line(tc, node);
         NODE *binop = WITH_CHAIN(tc, kind_node_gvar_set.slot_count, ({
             NODE *lhs, *rhs;
-            WITH_CHAIN(tc, kind_node_opt_plus.slot_count,
+            WITH_CHAIN(tc, (op != KP_BINOP_NONE) ? kind_node_opt_plus.slot_count : KP_SEND1_SC,
                        (lhs = KP_GVAR(tc, name, 0, kp_line(tc, node)), rhs = transduce(tc, gw->value)));
-            alloc_binop(tc, op, lhs, rhs, line);
+            (op != KP_BINOP_NONE) ? alloc_binop(tc, op, lhs, rhs, line) : kp_send1(tc, opmid, line, lhs, rhs);
         }));
         return ALLOC_node_gvar_set(tc->na, name, binop);
       }
@@ -7978,6 +8172,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t name = kp_intern_cid(tc, cpw->target->name);
         uint32_t owner_name = tc->frame->class_name_sym;
         const pm_node_t *const parent = cpw->target->parent;
+        if (parent == NULL) owner_name = korb_intern(tc->c->vm, "Object", 6);   /* `::X = v` is Object's, wherever it is written */
         /* `A::B = v` with a bare `A`: A is read like any constant (lexical scope,
          * then ancestors) and B set on it.  A flat by-name owner would pick
          * whichever `A` was defined first (dry-types gives every
@@ -8016,7 +8211,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_OR_WRITE_NODE: {   /* `A::B ||= v` (static owner) */
         const pm_constant_path_or_write_node_t *ow = (const pm_constant_path_or_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, ow->target->name), owner;
-        if (!const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (ow->target->parent != NULL || !const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             if (ow->target->parent == NULL) return kp_unsupported(tc, node, "::CONST ||= at top level");
             return kp_dyn_const_opassign(tc, node, ow->target->parent, name, ow->value, true);
         }
@@ -8035,7 +8230,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_AND_WRITE_NODE: {  /* `A::B &&= v` (static owner) — read raises if undefined */
         const pm_constant_path_and_write_node_t *aw = (const pm_constant_path_and_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, aw->target->name), owner;
-        if (!const_path_static_owner(tc, aw->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (aw->target->parent != NULL || !const_path_static_owner(tc, aw->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             if (aw->target->parent == NULL) return kp_unsupported(tc, node, "::CONST &&= at top level");
             return kp_dyn_const_opassign(tc, node, aw->target->parent, name, aw->value, false);
         }
@@ -8048,7 +8243,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: {  /* `A::B op= v` (static owner) → A::B = A::B op v */
         const pm_constant_path_operator_write_node_t *ow = (const pm_constant_path_operator_write_node_t *)node;
         uint32_t name = kp_intern_cid(tc, ow->target->name), owner;
-        if (!const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {
+        if (ow->target->parent != NULL || !const_path_static_owner(tc, ow->target->parent, tc->frame->class_name_sym, &owner)) {   /* a named owner is read at run time (lexically), not by a flat name */
             /* Dynamic module part: evaluate it ONCE into a synth local, then
              * mod.const_set(:N, mod.const_get(:N) op v). */
             if (ow->target->parent == NULL) return kp_unsupported(tc, node, "::CONST op= at top level");
@@ -8084,7 +8279,9 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_rescue_modifier_node_t *rm = (const pm_rescue_modifier_node_t *)node;
         NODE *body = transduce(tc, rm->expression);
         NODE *cls = KP_CONST(tc, korb_intern(tc->c->vm, "StandardError", 13), 0, INT32_MIN, INT32_MIN, 0);
+        tc->frame->in_rescue++;
         NODE *resc = transduce(tc, rm->rescue_expression);
+        tc->frame->in_rescue--;
         NODE *rescues = ALLOC_node_resbody(tc->na, cls, resc, ALLOC_node_reraise(tc->na), 0, (uint32_t)kp_line(tc, node) << 8, -tc->chain);  /* catch StandardError; the :rescue line */
         bake_add(tc, &rescues->u.node_resbody.base_off);   /* base_off: this frame's own base (backtrace), as build_rescue_chain */
         return ALLOC_node_begin(tc->na, body, rescues, lit_nil(tc), lit_nil(tc), 1u);
@@ -8198,7 +8395,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             WITH_CHAIN(tc, 1, (earr = build_array(tc, NULL, 0, 0)));
             return emit_super_fwd(tc, tc->eval_method_mid, kp_line(tc, node), earr);
         }
-        if (m_mid == 0) return kp_unsupported(tc, node, "super outside a method body");
+        if (m_mid == 0) {   /* top-level / class-body super: NoMethodError at run time, as CRuby */
+            NODE *earr;
+            WITH_CHAIN(tc, 1, (earr = build_array(tc, NULL, 0, 0)));
+            return emit_super_fwd(tc, korb_intern(tc->c->vm, "__dm_super__", 12), kp_line(tc, node), earr);
+        }
         uint32_t line = kp_line(tc, node);
         /* `def m(...)` has no named params to walk: everything the caller passed
          * is already in the synth rest local, so a bare `super` forwards exactly
@@ -8210,7 +8411,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
                 /* `def m(a, ...)` keeps `a` as a named param, so the synth rest
                  * holds only what follows it: forward [a, ..., *rest]. */
                 const uint32_t lead = mf->method_params;
-                WITH_CHAIN(tc, 1, (farr = lead ? build_fwd_args(tc, lead, fslot, 0, 0, NULL, lead + 1, fdep)
+                WITH_CHAIN(tc, 1, (farr = lead ? build_fwd_args(tc, lead, fslot, 0, 0, NULL, lead + 1, fdep, mf->fwd_remap)
                                                : kp_fwd_args(tc, fdep, fslot)));
                 if (fn->block) {
                     NODE *bentry = kp_block_entry(tc, (const pm_node_t *)fn->block);
@@ -8235,7 +8436,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
          * post + keyword) and its incoming block: build [pos..., *rest, post...,
          * {kwargs}] via super_fwd. */
         const uint32_t total = np + (rest_slot >= 0 ? 1u : 0u) + pc + has_kw;
-        if (!fn->block && depth == 0 && rest_slot < 0 && pc == 0 && !has_kw &&
+        if (!fn->block && depth == 0 && rest_slot < 0 && pc == 0 && !has_kw && !mf->fwd_remap &&
             mf->method_mid != 0 && !mf->dm_body && mf == tc->frame) {   /* a plain `def` (a define_method body's params are not its first locals) */
             /* positional parameters only: copy them from the frame, no Array (node_super_fwd_lv) */
             tc->frame->uses_block = true;                 /* reserve the block trio, as emit_super_fwd */
@@ -8247,7 +8448,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             return _l;
         }
         NODE *arr;
-        WITH_CHAIN(tc, 1, (arr = build_fwd_args(tc, np, rest_slot, pb, pc, kw, total, depth)));
+        WITH_CHAIN(tc, 1, (arr = build_fwd_args(tc, np, rest_slot, pb, pc, kw, total, depth, mf->fwd_remap)));
         if (fn->block) {                                  /* `super { ... }` — forwarded args + a literal block */
             NODE *bentry = kp_block_entry(tc, (const pm_node_t *)fn->block);
             if (!bentry) return kp_unsupported(tc, node, "super with a non-literal block");
@@ -8435,13 +8636,13 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
 {
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
-    pm_options_filepath_set(options, fname);
+    pm_options_filepath_set(options, fname, strlen(fname));
     if (!in_eval && strcmp(fname, "-e") == 0) pm_options_command_line_set(options, PM_OPTIONS_COMMAND_LINE_E);   /* no unused-variable warnings at its top level */
     /* eval(str): the program starts in the STRING's encoding, which a magic
      * comment on the first line may then override (prism applies the same
      * first-line rule CRuby does).  NULL = the parser's own default (UTF-8). */
-    if (src_enc) pm_options_encoding_set(options, src_enc);
-    else if (OPTION.kcode && c->vm->parsing_main) pm_options_encoding_set(options, OPTION.kcode);   /* -K: the main script's source encoding */
+    if (src_enc) pm_options_encoding_set(options, src_enc, strlen(src_enc));
+    else if (OPTION.kcode && c->vm->parsing_main) pm_options_encoding_set(options, OPTION.kcode, strlen(OPTION.kcode));   /* -K: the main script's source encoding */
     pm_options_line_set(options, first_line);
 
     kp_stack_budget(c, options);
@@ -8617,7 +8818,7 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
 {
     if (zsuper_args != NULL) {
         pm_options_t *const options = pm_options_new();
-        if (src_enc) pm_options_encoding_set(options, src_enc);
+        if (src_enc) pm_options_encoding_set(options, src_enc, strlen(src_enc));
         pm_options_line_set(options, first_line);
         kp_stack_budget(c, options);
         pm_arena_t *const arena = pm_arena_new();
@@ -8663,11 +8864,11 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
 {
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
-    pm_options_filepath_set(options, fname);
+    pm_options_filepath_set(options, fname, strlen(fname));
     /* eval(str): the program starts in the STRING's encoding, which a magic
      * comment on the first line may then override (prism applies the same
      * first-line rule CRuby does).  NULL = the parser's own default (UTF-8). */
-    if (src_enc) pm_options_encoding_set(options, src_enc);
+    if (src_enc) pm_options_encoding_set(options, src_enc, strlen(src_enc));
     pm_options_line_set(options, first_line);
     /* The binding's levels become prism's OUTER scopes (outermost first), each
      * naming its env slots in index order, so a caller local resolves to depth >= 1

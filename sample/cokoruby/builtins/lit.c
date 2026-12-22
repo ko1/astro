@@ -138,7 +138,8 @@ korb_lit_load1(CTX *const c, const uint8_t **const pp, const uint8_t *const end)
   bad:
     fprintf(stderr, "[BUG] korb_lit_load: malformed literal bytes\n");
     abort();
-}/* COKORUBY-LEGACY(m3): left:slots_top = slots, | f (UNLIKELY(slots > c->slots_;cursor-io */
+}
+/* COKORUBY-LEGACY(m3): left:slots_top = slots, | f (UNLIKELY(slots > c->slots_;cursor-io */
 
 
 #if ARO_GC_HAS_PIN_SPACE
@@ -153,7 +154,8 @@ korb_lit_alloc(CTX *const c, const size_t size, const unsigned int type)
     h->flags = (uint16_t)type;
     ((korb_value *)(void *)h)[1] = c->vm->type_klass[type];
     return h;
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 
 /* slots[0]'s copy in the pinned space.  The constructors normalise (Fixnum fit, reduction) and build in the moving
@@ -196,7 +198,8 @@ korb_lit_pin(CTX *const c)
     else {
         return v;
     }
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 #endif
 

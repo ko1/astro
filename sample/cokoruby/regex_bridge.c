@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include "../astrogre/context.h"   /* ASTROGRE_MAX_GROUPS, astrogre_match_t via parse.h */
 #include "../astrogre/parse.h"
+#include "../astrogre/agre_scheme.h"   /* the schemes by astrogre's names: koruby never names naraku's */
 
 /* Match result handed back to koruby (korb_re_match_t's head).  Byte offsets into the whole subject;
  * starts[i]/ends[i] == -1 for a group that did not participate.  room for `cap` groups; a pattern with more gets a
@@ -30,11 +31,13 @@ typedef struct koruby_re_match {
 
 /* ---- compiled-pattern cache (direct-mapped, source+flags keyed) ---------- */
 #define KRE_CACHE_SLOTS 16384   /* 2-way (slot, slot ^ 1): Rails' patterns thrashed a 1024-entry direct map (recompile per request) */
-typedef struct { char *pat; size_t len; unsigned flags; astrogre_pattern *p; unsigned gen; char *warn; } kre_cache_ent;   /* warn: the compile's Onigmo warning (NULL: none) */   /* gen: bumped whenever the slot's pattern changes (a handle = slot + gen) */
+typedef struct { char *pat; size_t len; unsigned flags, sch; astrogre_pattern *p; unsigned gen; char *warn; } kre_cache_ent;   /* warn: the compile's Onigmo warning (NULL: none) */   /* gen: bumped whenever the slot's pattern changes (a handle = slot + gen) */
 static kre_cache_ent g_cache[KRE_CACHE_SLOTS];
 
-static uint64_t kre_hash(const char *b, size_t n, unsigned flags) {
-    uint64_t h = 1469598103934665603ULL ^ ((uint64_t)flags << 1);
+/* sch: the encoding the pattern and subject are read in (an index of kre_encs), KRE_SCH_FLAGS = from flags (UTF-8 / binary) */
+#define KRE_SCH_FLAGS (~0u)
+static uint64_t kre_hash(const char *b, size_t n, unsigned flags, unsigned sch) {
+    uint64_t h = 1469598103934665603ULL ^ ((uint64_t)flags << 1) ^ ((uint64_t)sch << 40);
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)b[i]; h *= 1099511628211ULL; }
     return h;
 }
@@ -44,32 +47,53 @@ static uint64_t kre_hash(const char *b, size_t n, unsigned flags) {
  * cost more than the match.  The address only picks the candidate; the full memcmp
  * decides, so a buffer reused for another string just misses. */
 #define KRE_MEMO_SLOTS 64
-static struct { const char *pat; size_t len; unsigned flags, slot; } g_memo[KRE_MEMO_SLOTS];
+static struct { const char *pat; size_t len; unsigned flags, sch, slot; } g_memo[KRE_MEMO_SLOTS];
+
+/* Patterns the scheme cannot compile yet (astrogre: NotImplementedError — look-behind, \X, ...), so a scanning loop does not
+ * re-parse them per match.  A hash hit only sends the caller back to transcoding, which is always right. */
+#define KRE_UNSUP_SLOTS 256
+static struct { uint64_t h; size_t len; unsigned flags, sch; } g_unsup[KRE_UNSUP_SLOTS];
+
+/* The encodings astrogre matches in their own bytes: naraku's scheme for the characters, astrogre's tables for \w, \p{},
+ * /i (Shift_JIS and Windows-31J share the scheme, not \p{Han}).  Only encodings whose character boundaries agree with
+ * CRuby's (tools/cmp_mb_scheme.c: 0 differences) and that astrogre's tests/mb_test.rb covers. */
+static const struct { const char *name; agre_scheme_t sch; agre_mbenc_t mbenc; } kre_encs[] = {
+    { "Shift_JIS", AGRE_SCH_SHIFT_JIS, AGRE_MBENC_SHIFT_JIS }, { "Windows-31J", AGRE_SCH_SHIFT_JIS, AGRE_MBENC_WINDOWS_31J },
+    { "EUC-JP", AGRE_SCH_EUC_JP, AGRE_MBENC_EUC_JP },
+};
 
 /* Compile `pat`/`flags` (or return the cached entry).  NULL on compile error. */
-static kre_cache_ent *kre_get_ent(const char *pat, size_t patlen, unsigned flags) {
+static kre_cache_ent *kre_get_ent_sch(const char *pat, size_t patlen, unsigned flags, unsigned sch) {
     const unsigned mi = (unsigned)(((uintptr_t)pat >> 4) % KRE_MEMO_SLOTS);
-    if (g_memo[mi].pat == pat && g_memo[mi].len == patlen && g_memo[mi].flags == flags) {
+    if (g_memo[mi].pat == pat && g_memo[mi].len == patlen && g_memo[mi].flags == flags && g_memo[mi].sch == sch) {
         kre_cache_ent *const m = &g_cache[g_memo[mi].slot];
-        if (m->p && m->len == patlen && m->flags == flags && (patlen == 0 || memcmp(m->pat, pat, patlen) == 0))
+        if (m->p && m->len == patlen && m->flags == flags && m->sch == sch && (patlen == 0 || memcmp(m->pat, pat, patlen) == 0))
             return m;
     }
-    const unsigned idx = (unsigned)(kre_hash(pat, patlen, flags) % KRE_CACHE_SLOTS);
-    g_memo[mi].pat = pat; g_memo[mi].len = patlen; g_memo[mi].flags = flags; g_memo[mi].slot = idx;
+    const uint64_t h = kre_hash(pat, patlen, flags, sch);
+    const unsigned idx = (unsigned)(h % KRE_CACHE_SLOTS);
+    g_memo[mi].pat = pat; g_memo[mi].len = patlen; g_memo[mi].flags = flags; g_memo[mi].sch = sch; g_memo[mi].slot = idx;
     kre_cache_ent *e = &g_cache[idx];
-    if (e->p && e->len == patlen && e->flags == flags &&
+    if (e->p && e->len == patlen && e->flags == flags && e->sch == sch &&
         (patlen == 0 || memcmp(e->pat, pat, patlen) == 0))
         return e;
     kre_cache_ent *const e2 = &g_cache[idx ^ 1u];
-    if (e2->p && e2->len == patlen && e2->flags == flags &&
+    if (e2->p && e2->len == patlen && e2->flags == flags && e2->sch == sch &&
         (patlen == 0 || memcmp(e2->pat, pat, patlen) == 0)) {
         const unsigned ge = e->gen, ge2 = e2->gen;
         const kre_cache_ent t = *e; *e = *e2; *e2 = t;   /* most recent in front */
         e->gen = ge + 1; e2->gen = ge2 + 1;             /* both slots changed: handles into them go stale */
         return e;
     }
-    astrogre_pattern *np = astrogre_parse(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT);
-    if (np == NULL) return NULL;
+    const unsigned ui = (unsigned)(h % KRE_UNSUP_SLOTS);
+    if (sch != KRE_SCH_FLAGS && g_unsup[ui].h == h && g_unsup[ui].len == patlen && g_unsup[ui].flags == flags && g_unsup[ui].sch == sch)
+        return NULL;
+    astrogre_pattern *np = sch == KRE_SCH_FLAGS ? astrogre_parse(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT)
+                                                : astrogre_parse_enc(pat, patlen, flags | ASTROGRE_PARSE_RUBY_STRICT, kre_encs[sch].sch, kre_encs[sch].mbenc);
+    if (np == NULL) {
+        if (sch != KRE_SCH_FLAGS) { g_unsup[ui].h = h; g_unsup[ui].len = patlen; g_unsup[ui].flags = flags; g_unsup[ui].sch = sch; }
+        return NULL;
+    }
     if (e2->p) { astrogre_pattern_free(e2->p); free(e2->pat); }   /* evict the older → fully released (astrogre owns the AST) */
     free(e2->warn);
     const unsigned ge = e->gen, ge2 = e2->gen;
@@ -78,8 +102,11 @@ static kre_cache_ent *kre_get_ent(const char *pat, size_t patlen, unsigned flags
     { const char *const w = astrogre_last_warning(); e->warn = w ? strdup(w) : NULL; }
     e->pat = (char *)malloc(patlen ? patlen : 1);
     if (patlen) memcpy(e->pat, pat, patlen);
-    e->len = patlen; e->flags = flags; e->p = np; e->gen = ge + 1;
+    e->len = patlen; e->flags = flags; e->sch = sch; e->p = np; e->gen = ge + 1;
     return e;
+}
+static kre_cache_ent *kre_get_ent(const char *pat, size_t patlen, unsigned flags) {
+    return kre_get_ent_sch(pat, patlen, flags, KRE_SCH_FLAGS);
 }
 static astrogre_pattern *kre_get(const char *pat, size_t patlen, unsigned flags) {
     kre_cache_ent *const e = kre_get_ent(pat, patlen, flags);
@@ -138,6 +165,28 @@ int koruby_re_exec(const char *pat, size_t patlen, unsigned flags,
     astrogre_pattern *p = kre_get(pat, patlen, flags);
     if (p == NULL) return -1;
     return kre_run(p, str, slen, start, out, 0);
+}
+
+/* koruby's encoding (by name) → what astrogre matches it in without transcoding (an index of kre_encs); -1: none
+ * (koruby transcodes to UTF-8). */
+__attribute__((visibility("default")))
+int koruby_re_scheme_of(const char *encname) {
+    for (size_t i = 0; i < sizeof kre_encs / sizeof kre_encs[0]; i++)
+        if (strcmp(encname, kre_encs[i].name) == 0) return (int)i;
+    return -1;
+}
+
+/* koruby_re_exec for a pattern and subject both in `sch` (koruby_re_scheme_of), matched in their own bytes.
+ * -6: the pattern uses what the scheme does not have yet, or does not compile in it: the caller transcodes and
+ * runs koruby_re_exec (which also reports the error the way it always has). */
+__attribute__((visibility("default")))
+int koruby_re_exec_sch(const char *pat, size_t patlen, unsigned flags, unsigned sch,
+                       const char *str, size_t slen, size_t start, koruby_re_match *out) {
+    if (sch >= sizeof kre_encs / sizeof kre_encs[0]) return -6;
+    const kre_cache_ent *const e = kre_get_ent_sch(pat, patlen, flags, sch);
+    if (e == NULL) return -6;
+    start = astrogre_pattern_char_ceil(e->p, str, slen, start);   /* inside a character (rindex retries at +1): from the next one, as the transcoding path did */
+    return kre_run(e->p, str, slen, start, out, 0);
 }
 
 /* Number of capture groups (excluding group 0) for `pat`; -1 on compile error. */

@@ -33,7 +33,21 @@ static void korb_aseq_params(const KorbArithSeq *as, korb_value *beginv, korb_va
 /* Rational / BigDecimal / ...: a heap Numeric the C paths do not compute with. */
 static bool korb_aseq_generic_p(const korb_value v) {
     return AROH_IS_GC_OBJECT(v) && !KORB_FLOAT_P(v) && !KORB_INTEGER_P(v) && !KORB_STRING_P(v);
-}/* COKORUBY-LEGACY(m3): left:orb_send(c, slots + 1 + argc,;cursor-io */
+}
+/* a user-defined Numeric (a plain object) among the operands: CRuby's arith_seq_each runs its own operators (prelude __u_each / __u_first) */
+static inline bool korb_aseq_user_p(const korb_value v) { return KORB_OBJECT_P(v); }
+/* cold: a Float sequence whose operand is not a number; a user-defined object is rb_num2dbl's "can't convert X into Float" */
+static RESULT korb_aseq_notfloat(CTX *c, const korb_value b, const korb_value l, const korb_value s) {
+    const korb_value bad = korb_aseq_user_p(b) ? b : korb_aseq_user_p(l) ? l : korb_aseq_user_p(s) ? s : KORB_UNDEF;
+    if (bad != KORB_UNDEF) return korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Float", korb_coerce_name(c, bad));
+    return korb_raise(c, KORB_E_TYPE, 0, "step requires numeric arguments");
+}
+/* cold: a beginless sequence computes with nil: a Float end / step → NUM2DBL(nil), else nil is coerced into the end's class (num_minus(e, nil)) */
+static RESULT korb_aseq_nilbegin(CTX *c, const korb_value l, const korb_value s) {
+    if (KORB_FLOAT_P(l) || KORB_FLOAT_P(s)) return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of nil into Float");
+    return korb_raise(c, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(l == KORB_NIL ? s : l));
+}
+/* COKORUBY-LEGACY(m3): left:orb_send(c, slots + 1 + argc,;cursor-io */
 
 static RESULT korb_aseq_generic(CTX *c, korb_value self, const char *const meth, const uint32_t argc, const korb_value arg) {
     KORB_LEGACY_ENTRY(c);
@@ -41,7 +55,8 @@ static RESULT korb_aseq_generic(CTX *c, korb_value self, const char *const meth,
     slots[0] = self;
     if (argc) slots[1] = arg;
     return korb_send_sp(c, slots + 1 + argc, korb_intern(c->vm, meth, (uint32_t)strlen(meth)), 0, argc);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* Materialize the sequence into a fresh Array (rooted via return).  Raises
  * RangeError for an endless sequence (limit nil), matching CRuby. */
@@ -70,20 +85,25 @@ static RESULT korb_aseq_to_array(CTX *c, korb_value self) {
         }
         return RESULT_OK(KORB_REF_GET(dst));
     }
-    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
-        return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__generic_to_a", 0, KORB_NIL));   /* begin + i*step, in Ruby */
+    if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv))) {
+        /* arith_seq_each skips ruby_float_step for a Complex step. */
+        const bool float_step = !KORB_COMPLEX_P(stepv) && (KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv));
+        return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, float_step ? "__generic_to_a" : "__u_to_a", 0, KORB_NIL));
+    }
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
     /* Extract all scalars BEFORE allocating — under STRESS the array alloc GCs and
      * would move the Float operands (beginv/limv/stepv) out from under us. */
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0;
     if (use_float) {
         if (!korb_num_to_d(beginv, &s) || !korb_num_to_d(limv, &lim) || !korb_num_to_d(stepv, &st))
-            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "step requires numeric arguments"));
+            return (KORB_PUBLISH(c, slots), korb_aseq_notfloat(c, beginv, limv, stepv));
         if (st == 0.0) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "step can't be 0"));
     } else {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(limv) || !FIXNUM_P(stepv) ||
                      (FIX2LONG(stepv) > 0 ? FIX2LONG(limv) > FIXNUM_MAX - FIX2LONG(stepv)
                                           : FIX2LONG(limv) < FIXNUM_MIN - FIX2LONG(stepv)))) {
+            if (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))
+                return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__u_to_a", 0, KORB_NIL));   /* each over the operands' own operators */
             if (!KORB_INTEGER_P(beginv) || !KORB_INTEGER_P(limv) || !KORB_INTEGER_P(stepv))
                 return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__generic_to_a", 0, KORB_NIL));   /* Rational, BigDecimal, ... */
             slots[0] = beginv;                                        /* a value leaves the Fixnum range */
@@ -120,6 +140,15 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value self, korb_slice a) {
     korb_aseq_params(as, &beginv, &limv, &stepv, &excl);
     double bd, ld, sd;
     if (!korb_num_to_d(beginv, &bd) || !korb_num_to_d(stepv, &sd) || (limv != KORB_NIL && !korb_num_to_d(limv, &ld))) {
+        if (UNLIKELY(beginv == KORB_NIL && (FIXNUM_P(stepv) || KORB_FLOAT_P(stepv) || KORB_BIGNUM_P(stepv) || KORB_RATIONAL_P(stepv)) &&
+                     (limv == KORB_NIL || FIXNUM_P(limv) || KORB_FLOAT_P(limv) || KORB_BIGNUM_P(limv) || KORB_RATIONAL_P(limv)))) {   /* (..10).step(n).size: arith_seq_size computes with the nil begin */
+            if (limv == KORB_NIL || (stepv == LONG2FIX(0) && !KORB_FLOAT_P(limv))) return korb_float_new(c, INFINITY);
+            return korb_aseq_nilbegin(c, limv, stepv);
+        }
+        if (UNLIKELY(korb_aseq_user_p(beginv) || korb_aseq_user_p(stepv) || korb_aseq_user_p(limv))) {   /* arith_seq_size: NUM2DBL for a Float sequence, else rb_int_* with coerce */
+            if (KORB_FLOAT_P(beginv) || KORB_FLOAT_P(stepv) || KORB_FLOAT_P(limv)) return korb_aseq_notfloat(c, beginv, limv, stepv);
+            return korb_aseq_generic(c, self, "__u_size", 0, KORB_NIL);
+        }
         if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv))
             return korb_aseq_generic(c, self, "__generic_size", 0, KORB_NIL);
         return RESULT_OK(KORB_NIL);                                            /* non-numeric (e.g. String range) */
@@ -147,10 +176,22 @@ static RESULT korb_m_aseq_size(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(isinf(cnt))) return korb_float_new(c, cnt);          /* (end - begin) / step overflows: CRuby returns Infinity */
     return korb_flt_toint(c, cnt > 0 ? cnt : 0, 0);                   /* rb_dbl2ival: a Bignum past the Fixnum range */
 }
+/* COKORUBY-LEGACY(m3): calls-core:korb_send_blk;left:send_blk(c, slots + 1, korb_i */
+
 static RESULT korb_m_aseq_each(CTX *c, korb_value self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    korb_value sv_[3];
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     (void)a;
     if (block == NULL) return RESULT_OK(self);
+    {   /* a user-defined Numeric operand (and no Float): the operands' own operators, in CRuby's order */
+        korb_value bv, lv, sv; bool excl;
+        korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);
+        if (UNLIKELY(!(KORB_FLOAT_P(bv) || KORB_FLOAT_P(lv) || KORB_FLOAT_P(sv)) &&
+                     (korb_aseq_user_p(bv) || korb_aseq_user_p(lv) || korb_aseq_user_p(sv)))) {
+            slots[0] = self;
+            return korb_send_blk(c, slots + 1, korb_intern_lit(c->vm, "__u_each", 8), 0, 0, block, def_env, cself, 0, KORB_UNDEF);
+        }
+    }
     {   /* an Integer sequence streams: a long (or endless) one must not materialize first */
         korb_value bv, lv, sv; bool excl;
         korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);
@@ -161,15 +202,15 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value self, korb_slice a, NODE *bloc
             for (; FIXABLE(i); i += st) {                 /* |i|, |st| <= 2**62: no int64 overflow */
                 if (!endless && (st > 0 ? (excl ? i >= lim : i > lim) : (excl ? i <= lim : i < lim))) return RESULT_OK(self);
                 korb_value iv = LONG2FIX(i);
-                const RESULT r = korb_block_yield(c, block, def_env, &iv, 1, cself);
+                const RESULT r = (KORB_PUBLISH(c, slots), korb_block_yield(c, block, def_env, &iv, 1, cself));
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
             if (!endless) return RESULT_OK(self);   /* a Fixnum limit was passed first */
-            sv_[0] = UNWRAP(korb_int_from_i128(c, (__int128)i)); sv_[1] = LONG2FIX(st);   /* endless: on as Bignums */
+            slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_int_from_i128(c, (__int128)i))); slots[1] = LONG2FIX(st);   /* endless: on as Bignums */
             for (;;) {
-                const RESULT r = korb_block_yield(c, block, def_env, &sv_[0], 1, cself);
+                const RESULT r = (KORB_PUBLISH(c, slots + 2), korb_block_yield(c, block, def_env, &slots[0], 1, cself));
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                sv_[0] = UNWRAP(korb_plus_slow(c, sv_[0], sv_[1], 0));
+                slots[0] = UNWRAP((KORB_PUBLISH(c, slots + 2), korb_plus_slow(c, slots[0], slots[1], 0)));
             }
         }
     }
@@ -179,35 +220,36 @@ static RESULT korb_m_aseq_each(CTX *c, korb_value self, korb_slice a, NODE *bloc
         double b, st;
         if (lv == KORB_NIL && (KORB_FLOAT_P(bv) || KORB_FLOAT_P(sv)) && korb_num_to_d(bv, &b) && korb_num_to_d(sv, &st) && st != 0.0) {
             for (double i = 0;; i++) {
-                sv_[0] = UNWRAP(korb_float_new(c, i * st + b));
-                const RESULT r = korb_block_yield(c, block, def_env, &sv_[0], 1, cself);
+                slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_float_new(c, i * st + b)));
+                const RESULT r = (KORB_PUBLISH(c, slots + 1), korb_block_yield(c, block, def_env, &slots[0], 1, cself));
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
         }
         if (lv == KORB_NIL && (korb_aseq_generic_p(bv) || korb_aseq_generic_p(sv))) {   /* endless Rational / ...: begin + i * step, streamed */
             for (korb_sword_t i = 0;; i++) {
                 korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);   /* the block may have moved them */
-                sv_[1] = sv; sv_[2] = LONG2FIX(i);
-                sv_[1] = UNWRAP(korb_send(c, sv_[1], korb_intern_lit(c->vm, "*", 1), 0, 1, &sv_[2]));
+                slots[1] = sv; slots[2] = LONG2FIX(i);
+                slots[1] = UNWRAP(korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "*", 1), 0, 1));
                 korb_aseq_params(VAL2ASEQ(self), &bv, &lv, &sv, &excl);
-                sv_[2] = sv_[1]; sv_[1] = bv;
-                sv_[0] = UNWRAP(korb_send(c, sv_[1], korb_intern_lit(c->vm, "+", 1), 0, 1, &sv_[2]));
-                const RESULT r = korb_block_yield(c, block, def_env, &sv_[0], 1, cself);
+                slots[2] = slots[1]; slots[1] = bv;
+                slots[0] = UNWRAP(korb_send_sp(c, slots + 3, korb_intern_lit(c->vm, "+", 1), 0, 1));
+                const RESULT r = (KORB_PUBLISH(c, slots + 1), korb_block_yield(c, block, def_env, &slots[0], 1, cself));
                 if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             }
         }
     }
-    sv_[0] = UNWRAP(korb_aseq_to_array(c, self));     /* materialize (rooted) */
-    korb_value arr = sv_[0];
+    slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_aseq_to_array(c, self)));     /* materialize (rooted) */
+    korb_ref arr = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i++) {
-        const KorbArray *v = VAL2ARY(arr);
+        const KorbArray *v = VAL2ARY(KORB_REF_GET(arr));
         if (i >= v->len) break;
-        sv_[1] = korb_ary_ptr(v)[i];
-        RESULT r = korb_block_yield(c, block, def_env, &sv_[1], 1, cself);
+        slots[1] = korb_ary_ptr(v)[i];
+        RESULT r = (KORB_PUBLISH(c, slots + 2), korb_block_yield(c, block, def_env, &slots[1], 1, cself));
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     }
     return RESULT_OK(self);
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 /* first / first(n): lazy — take from the front without materializing the whole seq. */
 static RESULT korb_m_aseq_first(CTX *c, korb_value self, korb_slice a) {
@@ -216,6 +258,7 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value self, korb_slice a) {
     const bool want_n = KORB_SLICE_LEN(a) >= 1;
     korb_sword_t n = 1;
     if (want_n) {
+        if (UNLIKELY(KORB_SLICE_LEN(a) > 1)) { do { KORB_PUBLISH(c, slots); KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1); } while (0); }
         CHECK((KORB_PUBLISH(c, slots), korb_num2long(c, KORB_SLICE_GET(a, 0), &n)));
         if (UNLIKELY(n < 0)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_ARGUMENT, 0, "attempt to take negative size"));
     }
@@ -225,16 +268,22 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value self, korb_slice a) {
     if (UNLIKELY(beginv == KORB_NIL)) {                  /* (..10).step(2): no first element; taking one adds to nil */
         if (!want_n) return RESULT_OK(KORB_NIL);
         if (n == 0) return (KORB_PUBLISH(c, slots), korb_ary_new(c, 0));
-        if (KORB_FLOAT_P(stepv)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of nil into Float"));
-        return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "nil can't be coerced into %s", korb_type_name(stepv)));
+        if (!KORB_FLOAT_P(limv) && !KORB_FLOAT_P(stepv) && stepv == LONG2FIX(0)) {   /* each yields the (nil) begin forever */
+            slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_ary_new(c, (uint32_t)n)));
+            for (korb_sword_t i = 0; i < n; i++) CHECK((KORB_PUBLISH(c, slots + 1), korb_ary_push_val(c, slots[0], KORB_NIL)));
+            return RESULT_OK(slots[0]);
+        }
+        return (KORB_PUBLISH(c, slots), korb_aseq_nilbegin(c, limv, stepv));
     }
     if (UNLIKELY(KORB_COMPLEX_P(beginv) || KORB_COMPLEX_P(limv) || KORB_COMPLEX_P(stepv)))
-        return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__generic_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL));
+        return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv) ? "__generic_first" : "__u_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL));
     const bool use_float = KORB_FLOAT_P(beginv) || KORB_FLOAT_P(limv) || KORB_FLOAT_P(stepv);
+    if (UNLIKELY(!use_float && (korb_aseq_user_p(beginv) || korb_aseq_user_p(limv) || korb_aseq_user_p(stepv))))
+        return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__u_first", want_n ? 1 : 0, want_n ? LONG2FIX(n) : KORB_NIL));
     double s = 0, lim = 0, st = 0; korb_sword_t is = 0, ilim = 0, ist = 0; bool endless = (limv == KORB_NIL);
     if (use_float) {
         if (!korb_num_to_d(beginv, &s) || !korb_num_to_d(stepv, &st) || (!endless && !korb_num_to_d(limv, &lim)))
-            return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "step requires numeric arguments"));
+            return (KORB_PUBLISH(c, slots), korb_aseq_notfloat(c, beginv, limv, stepv));
     } else {
         if (UNLIKELY(!FIXNUM_P(beginv) || !FIXNUM_P(stepv) || (!endless && !FIXNUM_P(limv)))) {
             if (korb_aseq_generic_p(beginv) || korb_aseq_generic_p(stepv) || korb_aseq_generic_p(limv)
@@ -261,20 +310,29 @@ static RESULT korb_m_aseq_first(CTX *c, korb_value self, korb_slice a) {
     }
     if (!want_n) {   /* first → element or nil */
         const KorbArray *d = VAL2ARY(KORB_REF_GET(dst));
+        if (use_float && d->len) {   /* CRuby's arith_seq_first returns the begin itself (an Integer begin stays Integer); re-read: the allocations may have moved it */
+            korb_value b2, l2, s2; bool e2;
+            korb_aseq_params(VAL2ASEQ(self), &b2, &l2, &s2, &e2);
+            return RESULT_OK(b2);
+        }
         return RESULT_OK(d->len ? korb_ary_ptr(d)[0] : KORB_NIL);
     }
     return RESULT_OK(KORB_REF_GET(dst));
-}/* COKORUBY-LEGACY(m3): cursor-io */
+}
+/* COKORUBY-LEGACY(m3): cursor-io */
 
 static RESULT korb_m_aseq_last(CTX *c, korb_value self, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
     korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    do { KORB_PUBLISH(c, slots); KORB_ARGC_CHECK_OPT1(c, KORB_SLICE_LEN(a)); } while (0);
     {   /* an all-Integer sequence: CRuby's closed form (no walk: (1..2**62).step(2).last is instant) */
         korb_value b0, l0, s0; bool e0;
         korb_aseq_params(VAL2ASEQ(self), &b0, &l0, &s0, &e0);
         if (UNLIKELY(l0 == KORB_NIL)) return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_RANGE, 0, "cannot get the last element of endless arithmetic sequence"));
         if ((KORB_INTEGER_P(b0) || KORB_FLOAT_P(b0) || KORB_RATIONAL_P(b0)) && (KORB_INTEGER_P(l0) || KORB_FLOAT_P(l0) || KORB_RATIONAL_P(l0)) && (KORB_INTEGER_P(s0) || KORB_FLOAT_P(s0) || KORB_RATIONAL_P(s0)) && s0 != LONG2FIX(0))   /* CRuby has one generic closed form */
             return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__int_last", KORB_SLICE_LEN(a) >= 1 ? 1 : 0, KORB_SLICE_LEN(a) >= 1 ? KORB_SLICE_GET(a, 0) : KORB_NIL));
+        if (KORB_COMPLEX_P(b0) || KORB_COMPLEX_P(l0) || KORB_COMPLEX_P(s0))
+            return (KORB_PUBLISH(c, slots), korb_aseq_generic(c, self, "__u_last", KORB_SLICE_LEN(a), KORB_SLICE_LEN(a) ? KORB_SLICE_GET(a, 0) : KORB_NIL));
     }
     slots[0] = UNWRAP((KORB_PUBLISH(c, slots), korb_aseq_to_array(c, self)));
     if (KORB_SLICE_LEN(a) >= 1) {                      /* last(n): an Array, as Array#last(n) */

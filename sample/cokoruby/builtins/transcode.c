@@ -11,6 +11,8 @@ struct korb_tc_sb_ent { const char *name; const uint16_t *tab; };
 struct korb_tc_mb_ent { const char *name; const struct korb_tc_pair *by_bytes, *by_cp; uint32_t nb, n; };   /* nb: by_bytes also holds the many-to-one decodes */
 
 struct korb_gb_range { uint32_t idx, cp, len; };   /* GB18030 four-byte codes: a run of the linear index */
+#include <locale.h>
+#include <langinfo.h>
 #include "transcode_tables.h"
 
 /* IBM037 (EBCDIC): all 256 bytes → codepoint, from CRuby 4.1.0 (EBCDIC is not ASCII-transparent). */
@@ -463,6 +465,8 @@ static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, 
         return k == len && k < need;
       }
       case KTC_MB:       return p[0] >= 0x80 && len < 4;   /* a lead byte with no room left */
+      case KTC_ISO2022JP:   /* a cut escape sequence, or half of a double-byte pair (the decode already failed) */
+        return (p[0] == 0x1B && (len == 1 || (len == 2 && (p[1] == '$' || p[1] == '(')))) || (len == 1 && p[0] >= 0x21 && p[0] <= 0x7E);
       case KTC_UTF16LE: case KTC_UTF16BE: return len < 2 || (len < 4 && p[len - 2] != 0);
       case KTC_UTF32LE: case KTC_UTF32BE: return len < 4;
       default: return false;
@@ -697,9 +701,9 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         if (used == 0) {
             /* well-formed in the source encoding but with no Unicode mapping: an
              * undefined conversion of the whole character, not invalid bytes (CRuby) */
-            const signed char (*const tr)[256] = korb_enc_trans_by_name(fromb);
+            const korb_mb_t tr = korb_mb_by_name(fromb);
             const int32_t sl = (from->kind == KTC_SB || from->kind == KTC_SB256) ? 1   /* every byte of a single-byte encoding is well-formed */
-                             : tr != NULL ? korb_enc_trans_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
+                             : tr != 0 ? korb_mb_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
             if (sl > 0) {
                 if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
                 korb_tc_put_repl(to, out, dmode, replb, repl_len);
@@ -925,22 +929,16 @@ static int korb_tc_prefix(const struct korb_tc *const tc, const char *const name
       case KTC_SB256: *cp = tc->sb[b]; return 1;
       case KTC_MB: {
         if (p[0] < 0x80) { *cp = p[0]; return 1; }
-        const signed char (*const tr)[256] = korb_enc_trans_by_name(name);
-        if (tr != NULL) {
-            int s = 0;
-            for (size_t i = 0; i < len; i++) {
-                s = tr[s][p[i]];
-                if (s == -2) return -1;
-                if (s == -1) {
-                    if (i + 1 != len) return -1;
-                    uint32_t v = 0;
-                    for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
-                    const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
-                    if (!e) return 2;
-                    *cp = e->cp; return 1;
-                }
-            }
-            return 0;
+        const korb_mb_t tr = korb_mb_by_name(name);
+        if (tr != 0) {
+            const int l = korb_mb_precise(tr, p, (uint32_t)len);
+            if (l == 0) return 0;
+            if (l != (int)len) return -1;
+            uint32_t v = 0;
+            for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
+            const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
+            if (!e) return 2;
+            *cp = e->cp; return 1;
         }
         if (korb_tc_decode(tc, p, len, cp) == len) return 1;
         return len < 4 ? 0 : -1;
@@ -1137,20 +1135,38 @@ static RESULT korb_ext_str_conv(CTX *c, korb_value *sp, uint32_t from)
         return RESULT_OK(sp[0]);
     }
     bool ok = false;
-    const RESULT r = (KORB_PUBLISH(c, sp + 1), korb_tc_convert(c, sp[0], korb_enc_name_of(c->vm, from),
-                                     korb_enc_name_of(c->vm, to), &ok));
+    const RESULT r = korb_tc_convert(c, sp + 1, sp[0], korb_enc_name_of(c->vm, from),
+                                     korb_enc_name_of(c->vm, to), &ok);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     sp[0] = r.value;                               /* left alone when not convertible (CRuby) */
     return RESULT_OK(sp[0]);
 }
 
 /* korb_str_new + korb_ext_str_conv; sp[0..] is scratch and holds the result. */
-static RESULT korb_ext_str_new(CTX *c, const char *p, uint32_t len, uint32_t from)
+static RESULT korb_ext_str_new(CTX *c, korb_value *sp, const char *p, uint32_t len, uint32_t from)
 {
-    KORB_LEGACY_ENTRY(c);
-    korb_value *sp = c->slots_top; /* COKORUBY-LEGACY(m3): hand */
-    sp[0] = UNWRAP((KORB_PUBLISH(c, sp), korb_str_new(c, p, len)));
+    sp[0] = UNWRAP(korb_str_new(c, sp, p, len));
     return korb_ext_str_conv(c, sp, from);
+}
+
+/* The locale's charmap, as CRuby's rb_locale_charmap: setlocale(LC_CTYPE, "") + nl_langinfo(CODESET).  A private locale_t, so the process locale
+ * stays "C"; a locale the machine lacks fails like setlocale does and is "C" (US-ASCII).  Decided once, at run time. */
+const char *korb_locale_charmap(void)
+{
+    static const char *cm;
+    if (!cm) {
+        const locale_t l = newlocale(LC_CTYPE_MASK, "", (locale_t)0);
+        const char *const n = l ? nl_langinfo_l(CODESET, l) : "ANSI_X3.4-1968";
+        char *const d = strdup(n && *n ? n : "ANSI_X3.4-1968");
+        cm = d ? d : "ANSI_X3.4-1968";
+    }
+    return cm;
+}
+
+static RESULT korb_bi_locale_charmap(CTX *c, korb_slice a)
+{
+    (void)a;
+    return korb_str_new(c, korb_locale_charmap(), (uint32_t)strlen(korb_locale_charmap()));
 }
 
 /* Encoding.__enc_sync__(locale, internal[, external]) — the prelude hands them

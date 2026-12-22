@@ -161,6 +161,8 @@ static size_t korb_os_random(char *const buf, const size_t n) {
 static RESULT korb_rand_len_arg(CTX *c, korb_slice a, korb_sword_t *const n) {
     if (UNLIKELY(korb_big_over_long(KORB_SLICE_GET(a, 0)))) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
     if (LIKELY(korb_to_index(KORB_SLICE_GET(a, 0), n))) return RESULT_OK(KORB_NIL);
+    if (KORB_FLOAT_P(KORB_SLICE_GET(a, 0)) && !isfinite(korb_float_val(KORB_SLICE_GET(a, 0))))
+        return korb_raise(c, KORB_E_FLOAT_DOMAIN, 0, "%s", isnan(korb_float_val(KORB_SLICE_GET(a, 0))) ? "NaN" : (korb_float_val(KORB_SLICE_GET(a, 0)) < 0 ? "-Infinity" : "Infinity"));
     korb_value nv = KORB_SLICE_GET(a, 0);
     CHECK(korb_coerce_to_int(c, &nv));
     if (UNLIKELY(korb_big_over_long(nv))) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
@@ -279,13 +281,13 @@ static korb_sword_t korb_rand_below(KorbMT *st, uintptr_t n) {
     }
     return (korb_sword_t)v;
 }
-static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a);   /* fwd */
+static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a, bool strict);   /* fwd */
 /* After a call that may collect: the state of Random `owner` again (it lives in a movable String; nil = the default
  * generator, which does not move and keeps `st`). */
-#define KORB_RNG_REFIND(c_, owner_, st_) do { \
+#define KORB_RNG_REFIND(c_, slots_, owner_, st_) do { \
     if ((owner_) != KORB_NIL) { \
         (st_) = korb_rng_of((c_), (owner_)); \
-        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
+        if (UNLIKELY((st_) == NULL)) return korb_raise((c_), (slots_), KORB_E_RUNTIME, 0, "uninitialized Random"); } } while (0)
 /* draw an Integer in [0, n) for a Bignum n (rejection sampling on whole limbs). */
 static RESULT korb_rand_below_big(CTX *c, KorbMT *st, const korb_mp_t n) {
     /* CRuby's limited_big_rand on limit = n - 1: 32-bit words from the top, the
@@ -349,7 +351,7 @@ static RESULT korb_rand_core_x(CTX *c, KorbMT *st, korb_value rng_owner, korb_sl
         if (KORB_BIGNUM_P(arg0)) return korb_rand_below_big(c, st, VAL2BIG(arg0)->z);
         if (KORB_RANGE_P(arg0)) {                  /* an empty/reversed Range is an ArgumentError here */
             sv[0] = arg0;                       /* root: the message below allocates nothing, but the call may */
-            const RESULT rr = korb_rand_core(c, st, rng_owner, a);
+            const RESULT rr = korb_rand_core(c, st, rng_owner, a, true);
             if (UNLIKELY(rr.state != KORB_NORMAL) || rr.value != KORB_NIL) return rr;
             const RESULT tr = korb_send(c, sv[0], korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL);   /* the bounds' own #to_s (Date) */
             if (UNLIKELY(tr.state != KORB_NORMAL)) return tr;
@@ -363,31 +365,34 @@ static RESULT korb_rand_core_x(CTX *c, KorbMT *st, korb_value rng_owner, korb_sl
             return korb_raise(c, KORB_E_ARGUMENT, 0, "invalid argument - %s", rb);
         }
     }
-    return korb_rand_core(c, st, rng_owner, a);
+    return korb_rand_core(c, st, rng_owner, a, strict);
 }
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots + 2, 1), st;cursor-io */
+
 /* `rng_owner` is the Random object whose state `st` points INTO (nil for the
  * default generator, which is vm-owned and never moves).  Every path that can
  * dispatch Ruby has to re-resolve `st` through it afterwards: the state lives in
  * a String's payload and a moving GC relocates it. */
-static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a) {
-    korb_value sv[4];
+static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slice a, bool strict) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
     if (KORB_SLICE_LEN(a) == 0 || KORB_SLICE_GET(a, 0) == KORB_NIL)
-        return korb_float_new(c, korb_mt_real(st));
+        return (KORB_PUBLISH(c, slots), korb_float_new(c, korb_mt_real(st)));
     korb_value arg = KORB_SLICE_GET(a, 0);
     if (KORB_BIGNUM_P(arg)) {                         /* Kernel#rand(big): below its magnitude */
-        if (korb_mp_sgn(VAL2BIG(arg)->z) > 0) return korb_rand_below_big(c, st, VAL2BIG(arg)->z);
-        sv[0] = rng_owner;                         /* root: the state String moves under the allocation */
-        const RESULT ar = korb_big_neg(c, arg);   /* not a send: Integer#abs may be reopened */
+        if (korb_mp_sgn(VAL2BIG(arg)->z) > 0) return (KORB_PUBLISH(c, slots), korb_rand_below_big(c, st, VAL2BIG(arg)->z));
+        slots[0] = rng_owner;                         /* root: the state String moves under the allocation */
+        const RESULT ar = (KORB_PUBLISH(c, slots + 1), korb_big_neg(c, arg));   /* not a send: Integer#abs may be reopened */
         if (UNLIKELY(ar.state != KORB_NORMAL) || !KORB_BIGNUM_P(ar.value)) return ar;
-        sv[1] = ar.value;
-        KORB_RNG_REFIND(c, sv[0], st);
-        return korb_rand_below_big(c, st, VAL2BIG(sv[1])->z);
+        slots[1] = ar.value;
+        do { KORB_PUBLISH(c, slots + 2); KORB_RNG_REFIND(c, slots[0], st); } while (0);
+        return (KORB_PUBLISH(c, slots + 2), korb_rand_below_big(c, st, VAL2BIG(slots[1])->z));
     }
     if (KORB_RANGE_P(arg)) {                          /* rand(a..b) / rand(a...b) */
         const KorbRange *const r = VAL2RANGE(arg);
         const korb_value lo = r->rbegin, hi = r->rend;
         const bool excl = r->exclude_end;
-        if (UNLIKELY(lo == KORB_NIL || hi == KORB_NIL)) return korb_raise_errno(c, EDOM, NULL, NULL);   /* endless (CRuby) */
+        if (UNLIKELY(lo == KORB_NIL || hi == KORB_NIL)) return (KORB_PUBLISH(c, slots), korb_raise_errno(c, EDOM, NULL, NULL));   /* endless (CRuby) */
         if (FIXNUM_P(lo) && FIXNUM_P(hi)) {           /* integer range → Integer */
             const korb_sword_t lv = FIX2LONG(lo), hv = FIX2LONG(hi);
             const korb_sword_t span = hv - lv + (excl ? 0 : 1);
@@ -401,96 +406,131 @@ static RESULT korb_rand_core(CTX *c, KorbMT *st, korb_value rng_owner, korb_slic
         if ((KORB_FLOAT_P(lo) || KORB_FLOAT_P(hi)) && korb_num_to_d(lo, &dlo) && korb_num_to_d(hi, &dhi)) {
             if (dhi < dlo || (dhi == dlo && excl)) return RESULT_OK(KORB_NIL);
             if (UNLIKELY(isinf(dlo) || isinf(dhi)))   /* CRuby's domain_error() */
-                return korb_raise_errno(c, EDOM, NULL, NULL);
-            if (dhi == dlo) return korb_float_new(c, dlo);   /* zero width: no draw at all (CRuby) */
+                return (KORB_PUBLISH(c, slots), korb_raise_errno(c, EDOM, NULL, NULL));
+            if (dhi == dlo) return (KORB_PUBLISH(c, slots), korb_float_new(c, dlo));   /* zero width: no draw at all (CRuby) */
             const double r = excl ? korb_mt_real(st) : korb_mt_real_closed(st);
-            return korb_float_new(c, r * (dhi - dlo) + dlo);
+            if (UNLIKELY(isinf(dhi - dlo))) {   /* the width overflows: CRuby draws over the halves (rand_range) */
+                const double hmin = dlo / 2.0, hmax = dhi / 2.0;
+                return (KORB_PUBLISH(c, slots), korb_float_new(c, (r - 0.5) * (hmax - hmin) * 2 + (hmax + hmin)));
+            }
+            return (KORB_PUBLISH(c, slots), korb_float_new(c, r * (dhi - dlo) + dlo));
         }
         /* Everything else (Rational, Bignum, Date, Time, a Comparable of one's
          * own): draw over `hi - lo` and answer `lo + n`. */
-        sv[0] = rng_owner;                             /* root: the state String moves under the dispatches */
-        sv[1] = arg;                                   /* root the Range too */
-        sv[2] = hi; sv[3] = lo;
+        slots[0] = rng_owner;                             /* root: the state String moves under the dispatches */
+        slots[1] = arg;                                   /* root the Range too */
+        slots[2] = hi; slots[3] = lo;
         if (UNLIKELY(!korb_responds_to(c, hi, korb_intern_lit(c->vm, "-", 1))))   /* CRuby's range_values: no #- means not a numeric range */
-            return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of Range into Integer");
+            return (KORB_PUBLISH(c, slots + 4), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of Range into Integer"));
         {
-            const RESULT sr = korb_send(c, sv[2], korb_intern_lit(c->vm, "-", 1), 0, 1, &sv[3]);
+            const RESULT sr = korb_send_sp(c, slots + 4, korb_intern_lit(c->vm, "-", 1), 0, 1);
             if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
-            sv[2] = sr.value;                          /* the span */
+            slots[2] = sr.value;                          /* the span */
         }
         korb_sword_t n;
-        if (!KORB_FLOAT_P(sv[2]) && !korb_to_index(sv[2], &n)) {   /* Date#- gives a Rational; ask for #to_int */
+        if (!KORB_FLOAT_P(slots[2]) && !korb_to_index(slots[2], &n)) {   /* Date#- gives a Rational; ask for #to_int */
             const uint32_t to_int = korb_intern_lit(c->vm, "to_int", 6);
-            sv[3] = sv[2];
-            const bool asked = korb_responds_to_coerce_p(c, &sv[3], to_int);
-            sv[2] = sv[3];
+            slots[3] = slots[2];
+            const bool asked = (KORB_PUBLISH(c, slots + 4), korb_responds_to_coerce_p(c, &slots[3], to_int));
+            slots[2] = slots[3];
             if (asked) {
-                const RESULT ir = korb_send(c, sv[3], to_int, 0, 0, NULL);
+                const RESULT ir = korb_send_sp(c, slots + 4, to_int, 0, 0);
                 if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-                sv[2] = ir.value;
+                slots[2] = ir.value;
             }
         }
-        KORB_RNG_REFIND(c, sv[0], st);   /* the dispatches above may have relocated the state */
-        if (!KORB_FLOAT_P(sv[2]) && korb_to_index(sv[2], &n)) {
+        do { KORB_PUBLISH(c, slots + 4); KORB_RNG_REFIND(c, slots[0], st); } while (0);   /* the dispatches above may have relocated the state */
+        if (!KORB_FLOAT_P(slots[2]) && korb_to_index(slots[2], &n)) {
             const korb_sword_t top = n - (excl ? 1 : 0);
             if (top < 0) return RESULT_OK(KORB_NIL);
-            sv[3] = LONG2FIX(top == 0 ? 0 : korb_rand_below(st, (uintptr_t)top + 1));   /* limit 0 draws nothing (CRuby) */
-        } else if (KORB_BIGNUM_P(sv[2])) {             /* a Bignum span draws an Integer too */
-            if (korb_mp_sgn(VAL2BIG(sv[2])->z) < 0) return RESULT_OK(KORB_NIL);
-            korb_mp_t lim; korb_mp_init(lim); korb_mp_add_ui(lim, VAL2BIG(sv[2])->z, excl ? 0 : 1);
-            const RESULT br = korb_rand_below_big(c, st, lim);
+            slots[3] = LONG2FIX(top == 0 ? 0 : korb_rand_below(st, (uintptr_t)top + 1));   /* limit 0 draws nothing (CRuby) */
+        } else if (KORB_BIGNUM_P(slots[2])) {             /* a Bignum span draws an Integer too */
+            if (korb_mp_sgn(VAL2BIG(slots[2])->z) < 0) return RESULT_OK(KORB_NIL);
+            korb_mp_t lim; korb_mp_init(lim); korb_mp_add_ui(lim, VAL2BIG(slots[2])->z, excl ? 0 : 1);
+            const RESULT br = (KORB_PUBLISH(c, slots + 3), korb_rand_below_big(c, st, lim));
             korb_mp_clear(lim);
             if (UNLIKELY(br.state != KORB_NORMAL)) return br;
-            sv[3] = br.value;
+            slots[3] = br.value;
         } else {
             double dspan;
-            if (!korb_num_to_d(sv[2], &dspan)) return korb_raise(c, KORB_E_ARGUMENT, 0, "bad value for range");
+            if (!korb_num_to_d(slots[2], &dspan)) return RESULT_OK(KORB_NIL);   /* a non-numeric span: the caller's "invalid argument - a..b" */
+            if (UNLIKELY(isnan(dspan))) return (KORB_PUBLISH(c, slots + 3), korb_raise_errno(c, EDOM, NULL, NULL));   /* CRuby's domain_error() */
             if (dspan < 0 || (dspan == 0 && excl)) return RESULT_OK(KORB_NIL);
             const double r = excl ? korb_mt_real(st) : korb_mt_real_closed(st);
-            const RESULT fr = korb_float_new(c, r * dspan);
+            const RESULT fr = (KORB_PUBLISH(c, slots + 3), korb_float_new(c, r * dspan));
             if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;
-            sv[3] = fr.value;
+            slots[3] = fr.value;
         }
-        sv[2] = VAL2RANGE(sv[1])->rbegin;           /* re-read: the dispatches above may have moved it */
-        return korb_send(c, sv[2], korb_intern_lit(c->vm, "+", 1), 0, 1, &sv[3]);
+        slots[2] = VAL2RANGE(slots[1])->rbegin;           /* re-read: the dispatches above may have moved it */
+        return korb_send_sp(c, slots + 4, korb_intern_lit(c->vm, "+", 1), 0, 1);
+    }
+    if (UNLIKELY(KORB_COMPLEX_P(arg))) {              /* NUM2LONG: an exact-0 imaginary is its real part, else RangeError */
+        if (VAL2CPX(arg)->im != LONG2FIX(0)) return (KORB_PUBLISH(c, slots), korb_raise_complex_conv(c, arg, "Integer"));
+        arg = VAL2CPX(arg)->re;
     }
     if (KORB_RATIONAL_P(arg)) {                       /* NUM2LONG truncates a Rational (terminal: nothing below reads rng_owner after this GC) */
-        sv[0] = rng_owner; sv[1] = arg;
-        const RESULT ir = korb_m_rat_to_i(c, sv[1], KORB_SLICE_MAKE(NULL, 0));
+        slots[0] = rng_owner; slots[1] = arg;
+        const RESULT ir = (KORB_PUBLISH(c, slots + 2), korb_m_rat_to_i(c, slots[1], KORB_SLICE_MAKE(NULL, 0)));
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        KORB_RNG_REFIND(c, sv[0], st);
-        if (UNLIKELY(!FIXNUM_P(ir.value))) return korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'");
+        do { KORB_PUBLISH(c, slots + 2); KORB_RNG_REFIND(c, slots[0], st); } while (0);
+        if (UNLIKELY(!FIXNUM_P(ir.value))) return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_RANGE, 0, "bignum too big to convert into 'long'"));
         korb_sword_t rn = FIX2LONG(ir.value);
-        if (rn == 0) return korb_float_new(c, korb_mt_real(st));
+        if (rn == 0) return (KORB_PUBLISH(c, slots + 2), korb_float_new(c, korb_mt_real(st)));
         if (rn < 0)  rn = -rn;                        /* the sign is ignored */
         return RESULT_OK(LONG2FIX(korb_rand_below(st, (uintptr_t)rn)));
     }
     if (!FIXNUM_P(arg) && !KORB_FLOAT_P(arg) && KORB_OBJECT_P(arg)) {   /* coerce via #to_int */
-        sv[0] = rng_owner;                         /* root: the state String moves under the dispatches */
-        if (korb_responds_to_coerce_p(c, &arg, korb_intern_lit(c->vm, "to_int", 6))) {
-            sv[1] = arg;
-            RESULT ir = korb_send_impl(c, sv[1], korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL, NULL);
+        slots[0] = rng_owner;                         /* root: the state String moves under the dispatches */
+        slots[1] = arg;
+        if (!strict) {                                /* Kernel#rand reads a Range-like first (rb_f_rand); Random#rand asks #to_int first */
+            const RESULT dr = (KORB_PUBLISH(c, slots + 2), korb_duck_range(c, arg));
+            if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
+            do { KORB_PUBLISH(c, slots + 2); KORB_RNG_REFIND(c, slots[0], st); } while (0);
+            if (dr.value != KORB_NIL) {
+                slots[2] = dr.value;
+                return (KORB_PUBLISH(c, slots + 3), korb_rand_core(c, st, slots[0], KORB_SLICE_MAKE(slots + 2, 1), strict));
+            }
+            arg = slots[1];
+        }
+        if ((KORB_PUBLISH(c, slots + 1), korb_responds_to_coerce_p(c, &arg, korb_intern_lit(c->vm, "to_int", 6)))) {
+            slots[1] = arg;
+            RESULT ir = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+            if (UNLIKELY(strict && ir.value == KORB_NIL)) {   /* Random#rand: a nil #to_int is "no conversion", then check_random_number's NUM2LONG asks again and the draw is false */
+                slots[1] = arg;
+                const RESULT ir2 = korb_send_impl_sp(c, slots + 2, korb_intern_lit(c->vm, "to_int", 6), 0, 0, NULL, NULL, NULL);
+                if (UNLIKELY(ir2.state != KORB_NORMAL)) return ir2;
+                if (UNLIKELY(!KORB_INTEGER_P(ir2.value))) {
+                    const char *const on = korb_coerce_name(c, slots[1]);
+                    return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir2.value)));
+                }
+                return RESULT_OK(KORB_FALSE);
+            }
+            if (UNLIKELY(!KORB_INTEGER_P(ir.value))) {   /* CRuby: rb_check_to_int's conversion failure */
+                const char *const on = korb_coerce_name(c, slots[1]);   /* slots[1] still holds the receiver (GC-safe) */
+                return (KORB_PUBLISH(c, slots + 2), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir.value)));
+            }
             arg = ir.value;
         }
-        sv[1] = arg;
-        KORB_RNG_REFIND(c, sv[0], st);   /* the respond_to? probe dispatches too */
-        arg = sv[1];
+        slots[1] = arg;
+        do { KORB_PUBLISH(c, slots + 2); KORB_RNG_REFIND(c, slots[0], st); } while (0);   /* the respond_to? probe dispatches too */
+        arg = slots[1];
     }
     if (FIXNUM_P(arg)) {
         korb_sword_t n = FIX2LONG(arg);
-        if (n == 0) return korb_float_new(c, korb_mt_real(st));
+        if (n == 0) return (KORB_PUBLISH(c, slots), korb_float_new(c, korb_mt_real(st)));
         if (n < 0)  n = -n;                           /* the sign is ignored */
         return RESULT_OK(LONG2FIX(korb_rand_below(st, (uintptr_t)n)));
     }
     double f;
     if (korb_num_to_d(arg, &f)) {
         if (f < 0) f = -f;                            /* the sign is ignored */
-        if (f == 0) return korb_float_new(c, korb_mt_real(st));
-        return korb_float_new(c, korb_mt_real(st) * f);
+        if (f == 0) return (KORB_PUBLISH(c, slots), korb_float_new(c, korb_mt_real(st)));
+        return (KORB_PUBLISH(c, slots), korb_float_new(c, korb_mt_real(st) * f));
     }
-    return korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", korb_coerce_name(c, arg));   /* NUM2LONG (CRuby) */
-}/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots),;cursor-io */
+    return (KORB_PUBLISH(c, slots), korb_raise_no_int(c, arg));   /* NUM2LONG (CRuby) */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots),;cursor-io */
 
 
 /* Random#initialize(seed = nil). */
@@ -507,12 +547,15 @@ static RESULT korb_m_random_init(CTX *c, korb_value self, korb_slice a) {
         slots[0] = seed;
         const char *const on = korb_coerce_name(c, slots[0]);
         const uint32_t mid = (KORB_FLOAT_P(slots[0]) || KORB_RATIONAL_P(slots[0]) || KORB_COMPLEX_P(slots[0])) ? korb_intern_lit(c->vm, "to_i", 4) : korb_intern_lit(c->vm, "to_int", 6);
-        if (UNLIKELY(!korb_responds_to(c, slots[0], mid)))
+        if (UNLIKELY(!(KORB_PUBLISH(c, slots + 1), korb_responds_to_coerce_p(c, &slots[0], mid))))
             return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on));
         const RESULT ir = korb_send_sp(c, slots + 1, mid, 0, 0);
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
-        if (UNLIKELY(!FIXNUM_P(ir.value) && !KORB_BIGNUM_P(ir.value)))
+        if (UNLIKELY(!FIXNUM_P(ir.value) && !KORB_BIGNUM_P(ir.value))) {
+            if (mid == korb_intern_lit(c->vm, "to_int", 6))   /* CRuby: rb_to_int's conversion failure */
+                return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "can't convert %s into Integer (%s#to_int gives %s)", on, on, korb_coerce_name(c, ir.value)));
             return (KORB_PUBLISH(c, slots), korb_raise(c, KORB_E_TYPE, 0, "no implicit conversion of %s into Integer", on));
+        }
         seed = ir.value;
     }
     if (seed == KORB_NIL) {                                   /* 128 bits of entropy; #seed reports them */
@@ -528,8 +571,19 @@ static RESULT korb_m_random_init(CTX *c, korb_value self, korb_slice a) {
     CHECK((KORB_PUBLISH(c, slots + 1), korb_ivar_set(c, self, korb_mt_sym(c->vm), slots[0])));
     return RESULT_OK(self);
 }
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 0)), */
+
+/* CRuby's rand_start: an allocated-but-never-initialized Random seeds itself on first use */
+static RESULT korb_rng_lazy(CTX *const c, const korb_value self) {
+    KORB_LEGACY_ENTRY(c);
+    korb_value *slots = c->slots_top;   /* cokoruby: koruby body, value stack as scratch */
+    const korb_value o = self;
+    if (KORB_CLASS_P(o) || korb_rng_of(c, o) != NULL) return RESULT_OK(KORB_NIL);
+    return (KORB_PUBLISH(c, slots), korb_m_random_init(c, self, KORB_SLICE_MAKE(slots, 0)));
+}
 static RESULT korb_m_random_rand(CTX *c, korb_value self, korb_slice a) {
     KORB_ARGC_CHECK(c, KORB_SLICE_LEN(a), 0, 1);
+    CHECK(korb_rng_lazy(c, self));
     KorbMT *const st = korb_rng_of(c, self);
     if (UNLIKELY(st == NULL)) return korb_raise(c, KORB_E_RUNTIME, 0, "uninitialized Random");
     return korb_rand_core_x(c, st, self, a, true);
@@ -546,6 +600,7 @@ static RESULT korb_m_random_s_seed(CTX *c, korb_value self, korb_slice a) {
 }
 static RESULT korb_m_random_seed(CTX *c, korb_value self, korb_slice a) {
     (void)a;
+    CHECK(korb_rng_lazy(c, self));
     return RESULT_OK(korb_ivar_get(c, self, korb_seed_sym(c->vm)));
 }
 
@@ -556,6 +611,7 @@ static RESULT korb_m_random_bytes(CTX *c, korb_value self, korb_slice a) {
     korb_sword_t n = 0;
     CHECK(korb_rand_len_arg(c, a, &n));
     if (UNLIKELY(n < 0)) return korb_raise(c, KORB_E_ARGUMENT, 0, "negative string size (or size too big)");
+    CHECK(korb_rng_lazy(c, self));
     KorbMT *const st = KORB_CLASS_P(self) ? korb_default_rng(c->vm)   /* Random.bytes */
                                                         : korb_rng_of(c, self);
     if (UNLIKELY(st == NULL)) return korb_raise(c, KORB_E_RUNTIME, 0, "uninitialized Random");
@@ -576,12 +632,23 @@ static RESULT korb_m_random_bytes(CTX *c, korb_value self, korb_slice a) {
  * specs use it for.  A 624-word mixdown is enough to distinguish them. */
 static RESULT korb_m_random_state(CTX *c, korb_value self, korb_slice a) {
     (void)a;
-    const KorbMT *const st = korb_rng_of(c, self);
+    CHECK(korb_rng_lazy(c, self));
+    const KorbMT *const st = KORB_CLASS_P(self) ? korb_default_rng(c->vm) : korb_rng_of(c, self);   /* Random.state: the default generator */
     if (UNLIKELY(st == NULL)) return korb_raise(c, KORB_E_RUNTIME, 0, "uninitialized Random");
     uint64_t h = 1469598103934665603ULL ^ st->mti;
     for (uint32_t i = 0; i < 624; i++) { h ^= st->mt[i]; h *= 1099511628211ULL; }
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 3)));   /* >>3 keeps it FIXABLE */
-}/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots), */
+}
+
+/* Random#left: the words not yet consumed since the last twist (the count #marshal_dump carries) */
+static RESULT korb_m_random_left(CTX *c, korb_value self, korb_slice a) {
+    (void)a;
+    CHECK(korb_rng_lazy(c, self));
+    const KorbMT *const st = KORB_CLASS_P(self) ? korb_default_rng(c->vm) : korb_rng_of(c, self);
+    if (UNLIKELY(st == NULL)) return korb_raise(c, KORB_E_RUNTIME, 0, "uninitialized Random");
+    return RESULT_OK(LONG2FIX((korb_sword_t)(625 - st->mti)));
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots), */
 
 
 /* Random.new_seed — a fresh arbitrary seed, independent of Kernel#srand. */
@@ -602,7 +669,8 @@ static KorbMT *korb_default_rng(struct korb_vm *const vm) {
         vm->default_rng_seeded = true;
     }
     return &vm->default_rng;
-}/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 1)), */
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:KORB_SLICE_MAKE;left:_SLICE_MAKE(slots, 1), false) */
 
 static RESULT korb_bi_rand(CTX *c, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
@@ -613,10 +681,11 @@ static RESULT korb_bi_rand(CTX *c, korb_slice a) {
         const RESULT ir = (KORB_PUBLISH(c, slots + 1), korb_m_flt_to_i(c, slots[0], KORB_SLICE_MAKE(NULL, 0)));   /* not a send: Float#to_i may be reopened */
         if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
         slots[0] = ir.value == LONG2FIX(0) ? KORB_NIL : ir.value;   /* 0 → a Float in [0, 1) */
-        return (KORB_PUBLISH(c, slots + 1), korb_rand_core(c, korb_default_rng(c->vm), KORB_NIL, KORB_SLICE_MAKE(slots, 1)));
+        return (KORB_PUBLISH(c, slots + 1), korb_rand_core(c, korb_default_rng(c->vm), KORB_NIL, KORB_SLICE_MAKE(slots, 1), false));
     }
-    return (KORB_PUBLISH(c, slots), korb_rand_core(c, korb_default_rng(c->vm), KORB_NIL, a));
-}/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots), */
+    return (KORB_PUBLISH(c, slots), korb_rand_core(c, korb_default_rng(c->vm), KORB_NIL, a, false));
+}
+/* COKORUBY-LEGACY(m3): slots-as-data:korb_entropy_key;left:py_key(key, slots), */
 
 static RESULT korb_bi_srand(CTX *c, korb_slice a) {
     KORB_LEGACY_ENTRY(c);
