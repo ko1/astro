@@ -4856,7 +4856,9 @@ node_nesting(CTX *c, NODE *n, korb_value *slots, korb_id_list name_syms, uint32_
         if (!AROH_IS_GC_OBJECT(slots[self_off]) && !(cnt != 0 && ids[0] == KORB_NEST_OBJ)) prev = slots[1];   /* nil / Integer under a seeded name: it names that class too */
     } else if (kind != 0) {                                                   /* the levels from the frame's class out, by each class's lexical parent */
         const uint32_t sing = cnt == 0 || ids[0] < KORB_NEST_OBJ ? 0u : ids[0] == KORB_NEST_OBJ && kind == 3 ? 2u : 1u;
-        slots[1] = korb_nesting_inner(c, slots[self_off], dc_off != INT32_MIN ? &slots[dc_off] : NULL, sing);
+        uint32_t deep = 0;                                                    /* `class << x` levels right inside one another */
+        while (sing == 1 && deep < cnt && ids[deep] >= KORB_NEST_OBJ) deep++;
+        slots[1] = korb_nesting_inner(c, slots[self_off], dc_off != INT32_MIN ? &slots[dc_off] : NULL, sing | deep << 2);
         const uint32_t nlv = kind == 2 ? k : k + 1;
         const bool by_name = sing != 0 || kind == 3 || (k < cnt && ids[k] == KORB_NEST_OBJ);   /* an unknown inner class: the levels that have names */
         if (KORB_CLASS_P(slots[1]) || (kind == 1 && !by_name)) from = nlv;    /* else by name, with no receiver level */

@@ -13132,10 +13132,11 @@ static bool korb_module_bare_singleton_p(struct korb_vm *const vm, const korb_va
 }
 /* The class of the running frame's innermost Module.nesting level (node_nesting), nil = unknown.  `ecell`: the frame's identity
  * cell or NULL.  mode 0: a named level, self in a class body, else the method's; 1: a `class << x`, where a class as self is not it
- * (the methods of `class << K` have K); 2: the level an eval(String) runs under */
+ * (the methods of `class << K` have K), | 4 * how many of those are nested; 2: the level an eval(String) runs under */
 korb_value
-korb_nesting_inner(CTX *c, const korb_value self, const korb_value *const ecell, const uint32_t mode)
+korb_nesting_inner(CTX *c, const korb_value self, const korb_value *const ecell, const uint32_t mode_deep)
 {
+    const uint32_t mode = mode_deep & 3u;
     const uint32_t tag = ecell ? (uint32_t)((uintptr_t)*ecell & 7u) : 0u;
     if (mode != 1 && tag == KORB_FID_METHOD && !KORB_CLASS_P(self)) return korb_body_cref(c, self, *ecell, 0);
     if (mode == 0) return KORB_CLASS_P(self) ? self : KORB_NIL;
@@ -13149,7 +13150,9 @@ korb_nesting_inner(CTX *c, const korb_value self, const korb_value *const ecell,
     korb_value o = self;
     if (m != NULL) {
         o = m->owner;
-        if (KORB_CLASS_P(o) && KORB_CLASS_P(self) && VAL2CLASS(self)->is_singleton && korb_sklass_attached(c->vm, o) == self) o = self;   /* `def self.m` */
+        uint32_t up = 0;                                   /* singletons of singletons o is: one more than the levels = `def self.m` */
+        for (korb_value k = o; KORB_CLASS_P(k) && VAL2CLASS(k)->is_singleton; k = korb_sklass_attached(c->vm, k)) up++;
+        if (up > mode_deep >> 2 && KORB_CLASS_P(self) && VAL2CLASS(self)->is_singleton && korb_sklass_attached(c->vm, o) == self) o = self;
     }
     return KORB_CLASS_P(o) && (VAL2CLASS(o)->is_singleton || VAL2CLASS(o)->name_sym == 0) ? o : KORB_NIL;
 }
@@ -27491,6 +27494,22 @@ korb_eval_recv_level(CTX *const c, const KorbBinding *const b, const korb_value 
     return ok ? id : KORB_NEST_OBJ;
 }
 
+void
+korb_eval_nest_fill(CTX *const c, struct korb_eval_nest *const n)
+{
+    const KorbBinding *const b = n->b;
+    const bool ceval = n->recv != KORB_NIL;
+    n->cnt = b->nest_cnt + ceval;
+    n->ids = malloc(sizeof(uint32_t) * (n->cnt + 1));
+    if (!n->ids) abort();
+    if (ceval) n->ids[0] = korb_eval_recv_level(c, b, n->recv);
+    if (b->nest_cnt) memcpy(n->ids + ceval, b->nest, sizeof(uint32_t) * b->nest_cnt);
+    if (ceval) n->self_head = n->ids[0] == KORB_NEST_OBJ;
+    else n->self_head = n->plain && n->cnt != 0 && KORB_CLASS_P(b->cref) &&
+                        (n->ids[0] != KORB_NEST_OBJ ? b->self == b->cref : VAL2CLASS(b->cref)->is_singleton || VAL2CLASS(b->cref)->name_sym == 0);
+    n->filled = true;
+}
+
 /* Eval `*src_slot` under the binding at `*bind_slot`: declared-scope parse,
  * seed locals from the binding, run, write back new/changed locals.  Both
  * pointers must be rooted slots (re-read across GC).  `self_slot` (rooted, may
@@ -27604,17 +27623,9 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         korb_idv_add_encl(&encl, outer_is_caller ? bcref : b0->outer_cref, true);
     korb_idv_reverse(&encl);                                    /* → outermost first */
     /* Module.nesting in the string: class_eval's receiver, then the levels where the binding was taken (CRuby's cref) */
-    struct korb_idvec nids = { 0 };
-    struct korb_eval_nest nest = { 0 };
-    const bool nest_known = b0->nest != NULL;
-    if (nest_known) {
-        const bool ceval = self_slot != NULL && !c->vm->parse_inst_eval && KORB_CLASS_P(cref);
-        if (ceval) korb_idv_push(&nids, korb_eval_recv_level(c, b0, cref));
-        for (uint32_t i = 0; i < b0->nest_cnt; i++) korb_idv_push(&nids, b0->nest[i]);
-        const bool own = self_slot == NULL && nids.n != 0 && KORB_CLASS_P(b0->cref) &&
-                         (nids.p[0] != KORB_NEST_OBJ ? b0->self == b0->cref : VAL2CLASS(b0->cref)->is_singleton || VAL2CLASS(b0->cref)->name_sym == 0);
-        nest = (struct korb_eval_nest){ nids.p, nids.n, ceval ? nids.p[0] == KORB_NEST_OBJ : own };
-    }
+    const bool nest_known = b0->nest != NULL, ceval = self_slot != NULL && !c->vm->parse_inst_eval && KORB_CLASS_P(cref);
+    struct korb_eval_nest nest = { .b = b0, .recv = ceval ? cref : KORB_NIL, .plain = self_slot == NULL,
+        .self_level = ceval || (self_slot == NULL && KORB_CLASS_P(b0->self) && b0->self == b0->cref && b0->nest_cnt != 0 && b0->nest[0] < KORB_NEST_OBJ) };
     /* A binding taken INSIDE an eval'd string has an eval (MAIN) frame at the
      * top of its env chain and so names no method; the answer is then whatever
      * the enclosing eval already resolved. */
@@ -27634,7 +27645,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                                             outer_names, outer_cnt, outer_levels,
                                             bind_mid,
                                             cref_name, encl.n ? encl.p : NULL, encl.n, cref_is_caller, nest_known ? &nest : NULL, zsuper_args);
-    korb_idv_free(&encl); korb_idv_free(&nids);
+    korb_idv_free(&encl); free(nest.ids);
     c->vm->parse_eval_trio = -1;
     free(zsuper_args);
     c->vm->parse_anon_cref = false;

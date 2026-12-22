@@ -1320,14 +1320,22 @@ NODE *koruby_parse_source(CTX *c, const char *src, size_t len, const char *fname
  * (`class << obj`, class_eval's unnamed receiver) */
 #define KORB_NEST_SELF UINT32_MAX
 #define KORB_NEST_OBJ  (UINT32_MAX - 1u)
-/* The nesting an eval(String) starts from, innermost first; self_head: its self is the innermost level */
-struct korb_eval_nest { const uint32_t *ids; uint32_t cnt; bool self_head; };
+/* The nesting an eval(String) starts from, innermost first; self_head: its self is the innermost level.  Few strings ask for it:
+ * korb_eval_nest_fill makes those three from the rest at the parse's first need (no GC during a parse, so b and recv stay put) */
+struct korb_eval_nest {
+    uint32_t *ids; uint32_t cnt; bool self_head;
+    bool filled, plain;                    /* plain: no self of its own (not class_eval / instance_eval) */
+    bool self_level;                       /* self is the class of the innermost level: `class << self` there is that class's */
+    korb_value recv;                       /* class_eval's receiver, else nil */
+    const struct KorbBinding *b;
+};
+void korb_eval_nest_fill(CTX *c, struct korb_eval_nest *n);
 NODE *koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname, int32_t first_line, const char *src_enc,
                                 const uint32_t *name_syms, uint32_t name_cnt,
                                 const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                                 uint32_t method_mid,
                                 uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                                bool cref_is_caller, const struct korb_eval_nest *nest, const char *zsuper_args);
+                                bool cref_is_caller, struct korb_eval_nest *nest, const char *zsuper_args);
 extern uint32_t koruby_toplevel_locals_cnt;
 extern const uint32_t *koruby_toplevel_local_syms;   /* toplevel local-name table (for TOPLEVEL_BINDING) */
 extern uint32_t koruby_toplevel_local_cnt;

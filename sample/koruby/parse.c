@@ -166,7 +166,7 @@ struct kp_ctx {
      * resolve, but a `binding` the source takes must NOT report it as its cref
      * (pry's Object#__binding__ is `class_eval("binding")` on a Class.new). */
     bool seed_cref_is_caller;
-    const struct korb_eval_nest *eval_nest;   /* eval(String): the nesting outside the string; NULL = the seeded cref names it */
+    struct korb_eval_nest *eval_nest;   /* eval(String): the nesting outside the string; NULL = the seeded cref names it */
     bool inst_eval_head;      /* instance_eval(String): Module.nesting at the top is headed by the receiver (node_nesting dyn_inner 2) */
     uint32_t seed_class_name;
     const uint32_t *seed_chain;
@@ -1448,7 +1448,16 @@ static uint32_t *kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n);
 static uint32_t
 kp_nest_level(const struct kp_frame *const f)
 {
-    return f->class_name_sym != 0 ? f->class_name_sym : f->sclass_of_self ? KORB_NEST_SELF : f->sclass_of_obj ? KORB_NEST_OBJ : 0u;
+    return f->class_name_sym != 0 ? f->class_name_sym : f->sclass_of_obj ? KORB_NEST_OBJ : f->sclass_of_self ? KORB_NEST_SELF : 0u;
+}
+/* Written in `f`, is `class << self` surely of the class one level out?  Not in a def, a block or at the top level; right in
+ * another `class << self` the class by name is too far out, while the run-time walk from an outer `class << obj` finds it */
+static bool
+kp_sclass_self_named(const struct kp_ctx *const tc, const struct kp_frame *const f)
+{
+    if (f->sclass_of_self || f->sclass_of_obj) return f->sclass_of_obj;
+    if (f->prev != NULL) return f->class_name_sym != 0;
+    return tc->eval_nest ? tc->eval_nest->self_level : tc->in_eval && !tc->inst_eval_head && tc->seed_class_name != 0;
 }
 static NODE *bake_lset(struct kp_ctx *tc, uint32_t idx, NODE *val);
 
@@ -5530,7 +5539,8 @@ kp_binding_scope_tbl(struct kp_ctx *tc, uint32_t *out_name_cnt)
 static uint32_t *
 kp_nesting_baked(const struct kp_ctx *tc, uint32_t *out_n)
 {
-    const struct korb_eval_nest *const en = tc->eval_nest;     /* replaces the program frame's seeded name */
+    struct korb_eval_nest *const en = tc->eval_nest;           /* replaces the program frame's seeded name */
+    if (en && !en->filled) korb_eval_nest_fill(tc->c, en);
     const bool recv = en && tc->inst_eval_head;                /* instance_eval's receiver, a level only the frame knows */
     uint32_t n = en ? en->cnt + recv : tc->seed_chain_len;
     for (const struct kp_frame *f = tc->frame; f && !(en && f->prev == NULL); f = f->prev)
@@ -7988,7 +7998,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         push_frame(tc, &sc->locals);
         tc->frame->anon_class_body = true;        /* self IS the (unnamed) singleton class here */
         tc->frame->sclass_of_self = PM_NODE_TYPE_P(sc->expression, PM_SELF_NODE);
-        tc->frame->sclass_of_obj = !tc->frame->sclass_of_self;
+        tc->frame->sclass_of_obj = !(tc->frame->sclass_of_self && kp_sclass_self_named(tc, tc->frame->prev));
         const uint32_t blabel = tc->frame->body_label = kp_body_label(tc, 's', 0);
         NODE *body;
         if (sc->body == NULL)
@@ -8794,7 +8804,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller, const struct korb_eval_nest *const nest);
+                          bool cref_is_caller, struct korb_eval_nest *const nest);
 
 /* one parse = one node unit */
 static NODE *
@@ -8803,7 +8813,7 @@ kp_parse_binding_eval_src(CTX *c, const char *src, size_t len, const char *fname
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller, const struct korb_eval_nest *const nest)
+                          bool cref_is_caller, struct korb_eval_nest *const nest)
 {
     struct korb_node_unit *const prev = korb_node_unit_begin(c->vm->node_arena, true, len);
     NODE *const ast = kp_parse_binding_eval_body(c, src, len, fname, first_line, src_enc, name_syms, name_cnt, outer_names, outer_cnt,
@@ -8842,7 +8852,7 @@ koruby_parse_binding_eval(CTX *c, const char *src, size_t len, const char *fname
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller, const struct korb_eval_nest *const nest, const char *zsuper_args)
+                          bool cref_is_caller, struct korb_eval_nest *const nest, const char *zsuper_args)
 {
     if (zsuper_args != NULL) {
         pm_options_t *const options = pm_options_new();
@@ -8888,7 +8898,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                           const uint32_t *outer_names, const uint32_t *outer_cnt, uint32_t outer_levels,
                           uint32_t method_mid,
                           uint32_t cref_name, const uint32_t *cref_chain, uint32_t cref_chain_len,
-                          bool cref_is_caller, const struct korb_eval_nest *const nest)
+                          bool cref_is_caller, struct korb_eval_nest *const nest)
 {
     pm_options_t *const options = pm_options_new();
     if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
