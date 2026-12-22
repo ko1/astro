@@ -840,7 +840,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             RESULT rr = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "to_r", 4), 0, 0, NULL, NULL, NULL);
             if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
             v = slots[0];                                  /* the send may have moved it */
-            got = korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);
+            got = (KORB_INTEGER_P(rr.value) || KORB_RATIONAL_P(rr.value)) && korb_epoch_parts_w(rr.value, &sec, &nsec, &rn, &rd);   /* num_exact: a Float / String #to_r is no exact number */
             source = rr.value;
             asked_to_r = true;                             /* a #to_r that answers wrongly is the end: no #to_int fallback */
         }
@@ -853,7 +853,7 @@ static RESULT korb_m_time_at(CTX *c, korb_value *slots, korb_ref self, korb_slic
             v = slots[0];
             asked_to_r = true;                             /* without a public #to_int: not a number, no #to_int fallback */
             if (numlike) {
-                got = korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
+                got = (KORB_INTEGER_P(slots[1]) || KORB_RATIONAL_P(slots[1])) && korb_epoch_parts_w(slots[1], &sec, &nsec, &rn, &rd);
                 source = slots[1];
             }
         }
@@ -1816,7 +1816,9 @@ static RESULT korb_time_num_exact(CTX *c, korb_value *slots, const korb_value ca
         const RESULT rr = korb_send_impl(c, slots + 1, to_r, 0, 0, NULL, NULL, NULL);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         slots[1] = rr.value;
-        if (korb_time_rb_respond_to(c, slots + 2, &slots[0], to_int) && korb_time_delta_ok(c, slots[1])) return RESULT_OK(slots[1]);
+        const bool exact = KORB_INTEGER_P(slots[1]) || KORB_RATIONAL_P(slots[1]);
+        if (korb_time_rb_respond_to(c, slots + 2, &slots[0], to_int) && exact && korb_time_delta_ok(c, slots[1])) return RESULT_OK(slots[1]);
+        return RESULT_OK(KORB_UNDEF);                   /* #to_r answered: no #to_int fallback (num_exact) */
     }
     if (korb_time_rb_respond_to(c, slots + 1, &slots[0], to_int)) {
         const RESULT ir = korb_send_impl(c, slots + 1, to_int, 0, 0, NULL, NULL, NULL);
