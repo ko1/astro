@@ -160,15 +160,14 @@ class StringIO
   def string; @__buf; end
   def string=(s)
     __check_frozen
-    @__w0 = @__writable if @__w0.nil?                       # the mode given at open; a frozen string only masks it
-    @__closed_read = @__closed_write = true                 # CRuby clears the mode first, so a failed coercion leaves it closed
-    unless s.is_a?(String)                     # #to_str-coercible, else TypeError
+    unless s.is_a?(String)                     # #to_str-coercible, else TypeError; the state is untouched when it fails (CRuby converts first)
       raise TypeError, "no implicit conversion of #{Kernel.__cname(s)} into String" unless s.respond_to?(:to_str)
       s = s.to_str
       raise TypeError, "no implicit conversion into String" unless s.is_a?(String)
     end
-    @__buf = s; @__st[0] = 0; @__st[1] = 0
-    @__closed_read = @__closed_write = false; @__writable = @__w0 && !s.frozen?
+    @__w0 = @__writable if @__w0.nil?                       # the mode given at open; a frozen string only masks it
+    @__buf = s; @__st[0] = 0; @__st[1] = 0                  # closed_read? / closed_write? stay as they were (CRuby sets only the permitted modes)
+    @__writable = @__w0 && !s.frozen?
     s
   end
   def size;  @__buf.bytesize; end
@@ -186,9 +185,10 @@ class StringIO
   alias eof eof?
   def lineno; @__st[1]; end
   def lineno=(n)
-    __check_frozen
+    __check_readable                   # before the conversion, and again after it (it may close this io)
     n = __to_int(n)
     raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
+    __check_readable
     @__st[1] = n
   end
   def fileno; nil; end
@@ -255,7 +255,17 @@ class StringIO
         end
         other = other.to_str
       end
-      initialize(other, mode || (other.frozen? ? "r" : "r+"))
+      saved = %i[@__buf @__null @__enc @__readable @__writable @__append @__w0 @int_mode__].map { |iv| [iv, instance_variable_get(iv)] }
+      st = @__st.dup
+      begin
+        initialize(other, mode || (other.frozen? ? "r" : "r+"))
+      rescue Exception => e
+        modes = [@__readable, @__writable, @__append]
+        saved.each { |iv, v| instance_variable_set(iv, v) }   # a refused reopen leaves this io as it was (CRuby)
+        @__readable, @__writable, @__append = modes if e.is_a?(Errno::EACCES)   # except the permitted modes, which CRuby has set by then
+        @__st[0], @__st[1] = st
+        raise
+      end
     end
     @__closed_read = false
     @__closed_write = false
@@ -407,9 +417,9 @@ class StringIO
 
   # IO#putc と同じ規則: String は先頭 1 文字、他は #to_int したバイト値。
   def putc(ch)
-    __check_writable
     if ch.is_a?(String)
       c = ch[0]
+      __check_writable
       write(c) if c
     elsif ch.nil?
       raise TypeError, "no implicit conversion of nil into Integer"
@@ -419,6 +429,7 @@ class StringIO
       end
       n = ch.is_a?(Numeric) ? ch.to_int : ch.__send__(:to_int)   # rb_to_int ignores visibility
       raise RangeError, "bignum too big to convert into 'long'" if n.is_a?(Integer) && (n >= 2**63 || n < -(2**63))
+      __check_writable                                # after the conversion (CRuby)
       write((n & 0xff).chr)
     else
       raise TypeError, "no implicit conversion of #{ch.equal?(true) || ch.equal?(false) ? ch.inspect : ch.class} into Integer"
@@ -488,8 +499,8 @@ class StringIO
   private def __obj_info(o) = ::Kernel.instance_method(:to_s).bind_call(o)   # rb_any_to_s
 
   def truncate(n)
+    n = __to_int(n)                                 # the conversion comes first (CRuby)
     __check_writable
-    n = __to_int(n)
     raise Errno::EINVAL, "negative length" if n < 0
     cur = @__buf.bytesize
     if n != cur   # by bytes: a cut inside a character leaves the broken tail (CRuby)
@@ -504,11 +515,11 @@ class StringIO
   # ---- reading --------------------------------------------------------------
   # pread(maxlen, offset, outbuf = nil): read at offset without moving the position (binary)
   def pread(maxlen, offset, outbuf = nil)
-    __check_readable_mode
     maxlen = __to_int(maxlen)
+    raise ArgumentError, "negative string size (or size too big): #{maxlen}" if maxlen < 0
     offset = __to_int(offset)
     outbuf = __to_str(outbuf) unless outbuf.nil?
-    raise ArgumentError, "negative string size (or size too big): #{maxlen}" if maxlen < 0
+    __check_readable_mode                           # after the conversions (CRuby)
     raise Errno::EINVAL, "pread: Invalid offset argument: #{offset}" if offset < 0
     if maxlen == 0
       return outbuf ? outbuf.replace("") : +""
@@ -519,11 +530,19 @@ class StringIO
   end
 
   def read(length = nil, outbuf = nil)
-    __check_readable
-    length = __to_int(length) unless length.nil?
-    raise RangeError, "bignum too big to convert into 'long'" if length && length.bit_length > 63   # NUM2LONG
-    raise ArgumentError, "negative length #{length} given" if length && length < 0   # before outbuf's to_str (CRuby)
-    outbuf = __to_str(outbuf) unless outbuf.nil?
+    if length.nil?
+      __check_readable                               # no length: readability first, then the buffer's conversion (CRuby)
+      unless outbuf.nil?
+        outbuf = __to_str(outbuf)
+        __check_readable                             # the conversion may close this io (CRuby)
+      end
+    else
+      length = __to_int(length)
+      raise RangeError, "bignum too big to convert into 'long'" if length.bit_length > 63   # NUM2LONG
+      raise ArgumentError, "negative length #{length} given" if length < 0   # before outbuf's to_str (CRuby)
+      outbuf = __to_str(outbuf) unless outbuf.nil?
+      __check_readable                               # after the conversions (CRuby)
+    end
     if length
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
         outbuf&.clear                                  # clear keeps the buffer's encoding (replace("") would take UTF-8)
@@ -549,10 +568,18 @@ class StringIO
   # sysread / readpartial / read_nonblock share this body and read through __strio_read:
   # none dispatches to a subclass's override (fakefs aliases sysread to its read)
   def __sysread(length = nil, outbuf = nil)
-    length = __to_int(length) unless length.nil?
-    outbuf = __to_str(outbuf) unless outbuf.nil?
-    __check_readable
-    raise ArgumentError, "negative length #{length} given" if length && length < 0
+    if length.nil?                                  # as #read: no length checks readability first, else the conversions come first (CRuby)
+      __check_readable
+      unless outbuf.nil?
+        outbuf = __to_str(outbuf)
+        __check_readable                             # the conversion may close this io (CRuby)
+      end
+    else
+      length = __to_int(length)
+      raise ArgumentError, "negative length #{length} given" if length < 0
+      outbuf = __to_str(outbuf) unless outbuf.nil?
+      __check_readable
+    end
     return (outbuf ? outbuf.replace("") : "") if (length.nil? || length == 0) && eof?
     if eof?
       outbuf.replace("") if outbuf              # CRuby empties the buffer before raising
@@ -637,6 +664,8 @@ class StringIO
       s = cp.__send__(:__mbcput, @__buf.encoding) || (cp < 0x100 ? cp.chr : cp.chr(@__buf.encoding))   # rb_enc_mbcput's bytes; no rule: Integer#chr
     else
       s = __to_str(ch)
+      __check_readable                               # the conversion may close or reopen this io (CRuby)
+      raise IOError, "not modifiable string" if @__buf.frozen?
       enc = @__enc || @__buf.encoding            # converted to the io's encoding when it can be (CRuby)
       if s.encoding != enc && enc != Encoding::BINARY
         s = (s.encode(enc) rescue s)
@@ -648,7 +677,10 @@ class StringIO
     __check_readable
     raise IOError, "not modifiable string" if @__buf.frozen?
     return nil if b.nil?
-    __unget_bytes(b.is_a?(Integer) ? (b & 0xff).chr(Encoding::BINARY) : __to_str(b))
+    b = b.is_a?(Integer) ? (b & 0xff).chr(Encoding::BINARY) : __to_str(b)
+    __check_readable                                 # the conversion may close or reopen this io (CRuby)
+    raise IOError, "not modifiable string" if @__buf.frozen?
+    __unget_bytes(b)
   end
 
   # Coerce the (sep, limit) pair once — #each_line must not re-run a #to_str /
@@ -750,8 +782,9 @@ class StringIO
   end
 
   def readline(sep = $/, limit = nil, chomp: false)
-    raise EOFError, "end of file reached" if eof?
-    gets(sep, limit, chomp: chomp)
+    line = gets(sep, limit, chomp: chomp)           # gets first: it sets $_ (nil at EOF) and converts the arguments (CRuby)
+    raise EOFError, "end of file reached" if line.nil?
+    line
   end
 
   def each_line(sep = (sep_dflt = true; $/), limit = (limit_dflt = true; nil), chomp: (chomp_dflt = true; false))
@@ -762,7 +795,10 @@ class StringIO
       return chomp_dflt ? to_enum(:each_line, *given) : to_enum(:each_line, *given, chomp: chomp)
     end
     sep, limit = __line_args(sep, limit)
-    raise ArgumentError, "invalid limit: 0 for each_line" if limit == 0
+    if limit == 0
+      __check_readable                              # the readability check comes before this one (CRuby prepare_getline_args)
+      raise ArgumentError, "invalid limit: 0 for each_line"
+    end
     while (l = __getline(sep, limit, chomp))
       yield l
     end
@@ -772,7 +808,10 @@ class StringIO
 
   def readlines(sep = $/, limit = nil, chomp: false)
     s, l = __line_args(sep, limit)
-    raise ArgumentError, "invalid limit: 0 for readlines" if l == 0
+    if l == 0
+      __check_readable
+      raise ArgumentError, "invalid limit: 0 for readlines"
+    end
     ls = []
     each_line(s, l, chomp: chomp) { |line| ls << line }
     ls
