@@ -1746,7 +1746,8 @@ static RESULT korb_m_ary_union(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_REF_GET(dst));
 }
-static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* dup: rb_ary_intersection_multi starts from a copy of self, rb_ary_and reads self as #hash / #eql? leave it */
+static inline __attribute__((always_inline)) RESULT korb_ary_intersect(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const bool dup) {
     for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {  /* coerce each operand via #to_ary */
         korb_value ov = KORB_SLICE_GET(a, k);
         if (UNLIKELY(!KORB_ARRAY_P(ov))) {
@@ -1756,10 +1757,12 @@ static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, kor
             KORB_REF_SET(KORB_SLICE_REF(a, k), ov);
         }
     }
-    /* rb_ary_intersection_multi: a copy of self, then `result & arg` for each */
-    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len)));
-    for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++)
-        CHECK(korb_ary_push_val(c, slots, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+    korb_ref dst = SLOTS_PUSH(slots, KORB_REF_GET(self));
+    if (dup) {
+        KORB_REF_SET(dst, UNWRAP(korb_ary_new(c, slots, VAL2ARY(KORB_REF_GET(self))->len)));
+        for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(self))->len; i++)
+            CHECK(korb_ary_push_val(c, slots, dst, korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i]));
+    }
     for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {
         korb_ref src = SLOTS_PUSH(slots, KORB_REF_GET(dst));      /* the previous result */
         korb_ref oth = KORB_SLICE_REF(a, k);
@@ -1789,4 +1792,6 @@ static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, kor
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+static RESULT korb_m_ary_intersect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ary_intersect(c, slots, self, a, false); }
+static RESULT korb_m_ary_intersection(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ary_intersect(c, slots, self, a, true); }
 

@@ -127,8 +127,10 @@ korb_hash_salt_init(uint64_t *const salt_p)
 static RESULT korb_m_obj_hash(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 /* True when `v`'s class answers #hash with anything but the generic structural
  * one below — Ruby code of its own, or another builtin (Struct#hash,
- * Regexp#hash, ...).  Only the generic one can be folded into this walk. */
+ * Regexp#hash, ...), or has none (BasicObject: a NoMethodError or its
+ * #method_missing).  Only the generic one can be folded into this walk. */
 static bool korb_has_user_hash(CTX *c, korb_value v) {
+    if (!AROH_IS_GC_OBJECT(v) || KORB_STRING_P(v) || KORB_FLOAT_P(v) || KORB_BIGNUM_P(v)) return false;   /* any_hash settles these, a String subclass's too */
     const korb_value cls = korb_dispatch_class(c, v);
     if (!KORB_CLASS_P(cls)) return false;
     KorbClass *const k = VAL2CLASS(cls);
@@ -136,7 +138,7 @@ static bool korb_has_user_hash(CTX *c, korb_value v) {
     if (LIKELY(k->hash_user_serial == stamp)) return k->hash_user;
     korb_value def = KORB_NIL;
     const struct korb_method *const m = korb_mcache_find(c->vm, cls, c->vm->mid_hash, &def);
-    k->hash_user = m != NULL && !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_obj_hash);
+    k->hash_user = m == NULL || !(m->kind == KORB_METHOD_CFUNC && m->rfn == korb_m_obj_hash);
     k->hash_user_serial = stamp;
     return k->hash_user;
 }

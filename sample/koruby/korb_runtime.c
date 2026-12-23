@@ -21344,7 +21344,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "take", korb_m_ary_take, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "drop", korb_m_ary_drop, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "difference", korb_m_ary_difference, -1);
-    korb_def_cmethod(c, KORB_C_ARRAY, "-", korb_m_ary_difference, 1);
+    korb_def_cmethod(c, KORB_C_ARRAY, "-", korb_m_ary_minus, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "replace", korb_m_ary_replace, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "initialize_copy", korb_m_ary_replace, 1);   /* rb_ary_replace, as in CRuby (private below) */
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "delete", korb_m_ary_delete, 1);
@@ -21358,7 +21358,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_ARRAY, "|", korb_m_ary_union, 1);
     korb_def_cmethod(c, KORB_C_ARRAY, "union", korb_m_ary_union, -1);
     korb_def_cmethod(c, KORB_C_ARRAY, "&", korb_m_ary_intersect, 1);
-    korb_def_cmethod(c, KORB_C_ARRAY, "intersection", korb_m_ary_intersect, -1);
+    korb_def_cmethod(c, KORB_C_ARRAY, "intersection", korb_m_ary_intersection, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each", korb_m_ary_each, 0);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_with_index", korb_m_ary_each_wi, -1);
     korb_def_cmethod_blk(c, KORB_C_ARRAY, "each_slice", korb_m_ary_each_slice, 1);
