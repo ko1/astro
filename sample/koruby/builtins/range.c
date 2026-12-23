@@ -985,7 +985,8 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_FLOAT_P(SELF_RANGE->rend))) {   /* Float end: kept off the Fixnum..Fixnum path */
         if (KORB_INTEGER_P(SELF_RANGE->rbegin) && korb_float_val(SELF_RANGE->rend) == -INFINITY)
             return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below an Integer begin and -Infinity */
-        if (KORB_BIGNUM_P(SELF_RANGE->rbegin) && isfinite(korb_float_val(SELF_RANGE->rend))) {
+        if (KORB_INTEGER_P(SELF_RANGE->rbegin) && isfinite(korb_float_val(SELF_RANGE->rend)) &&
+            (KORB_BIGNUM_P(SELF_RANGE->rbegin) || fabs(korb_float_val(SELF_RANGE->rend)) >= 9.2e18)) {   /* 9.2e18: past korb_range_int_bounds */
             /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
             const double ed = korb_float_val(SELF_RANGE->rend);
             const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
@@ -1442,7 +1443,8 @@ static inline bool korb_range_endless_p(const KorbRange *r) {
     return (r->rend == KORB_NIL && r->rbegin != KORB_NIL) ||
            ((FIXNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rbegin)) && (KORB_BIGNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rend)) &&
             (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend))) ||
-           (FIXNUM_P(r->rbegin) && KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == INFINITY) ||   /* (1..Float::INFINITY) */
+           (KORB_FLOAT_P(r->rend) && (KORB_BIGNUM_P(r->rbegin) || (FIXNUM_P(r->rbegin) &&   /* (1..Float::INFINITY), (1..1e30) */
+                                      korb_float_val(r->rend) - (double)FIX2LONG(r->rbegin) > (1 << 20)))) ||
            (FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend) && FIX2LONG(r->rend) - FIX2LONG(r->rbegin) > (1 << 20));   /* (1..2**40): too long to build */
 }
 static RESULT

@@ -752,7 +752,7 @@ korb_thread_int_mask_of(CTX *c, const struct korb_thread *t, korb_value exc)
         for (uint32_t k = 0; k < n; k++) {
             const korb_value klass = d[base + 2 * k];
             const bool hit = exc == KORB_FALSE ? (KORB_CLASS_P(intcls) && KORB_CLASS_P(klass) && korb_class_le(intcls, klass))
-                                               : korb_exc_matches(c, exc, klass);
+                                               : KORB_CLASS_P(klass) && korb_exc_matches(c, exc, klass);   /* any key is accepted; only a class can match */
             if (!hit) continue;
             const uint32_t sym = (uint32_t)SYM2ID(d[base + 2 * k + 1]);
             return sym == s_imm ? 0 : sym == s_blk ? 1 : 2;

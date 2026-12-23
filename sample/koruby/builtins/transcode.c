@@ -11,6 +11,9 @@ struct korb_tc_sb_ent { const char *name; const uint16_t *tab; };
 struct korb_tc_mb_ent { const char *name; const struct korb_tc_pair *by_bytes, *by_cp; uint32_t nb, n; };   /* nb: by_bytes also holds the many-to-one decodes */
 
 struct korb_gb_range { uint32_t idx, cp, len; };   /* GB18030 four-byte codes: a run of the linear index */
+struct korb_tc_db_ent { const char *name; const uint16_t *row, *col; uint8_t carrier; };   /* page numbers of korb_db_pages */
+struct korb_tc_emoji { uint32_t cp, to[4]; };    /* to[]: by korb_tc.carrier */
+#define KORB_EMOJI_SEQ 0x80000000u
 #include <locale.h>
 #include <langinfo.h>
 #include "transcode_tables.h"
@@ -39,6 +42,7 @@ enum korb_tc_kind {
     KTC_NONE = 0, KTC_UTF8, KTC_ASCII, KTC_BINARY,
     KTC_UTF16LE, KTC_UTF16BE, KTC_UTF32LE, KTC_UTF32BE,
     KTC_SB, KTC_MB, KTC_ISO2022JP, KTC_STATELESS2022JP, KTC_SB256,
+    KTC_DB,                                   /* double-byte by korb_db_pages */
     KTC_CESU8,                                /* UTF-8 with U+10000.. as a surrogate pair of 3-byte units */
 };
 
@@ -48,34 +52,38 @@ enum korb_tc_kind {
 #define KTC_FAM_SJIS 1u
 #define KTC_FAM_EUC  2u
 #define KTC_FAM_GB18030 3u   /* two-byte codes in the table, four-byte ones by korb_gb18030_* */
+#define KTC_FAM_BIG5 4u
 
 struct korb_tc {
     uint8_t kind;
     uint8_t fam;
     uint8_t ejsj;                             /* source side of a direct EUC-JP (1) / Shift_JIS (2) pair, 0 = via Unicode */
     uint8_t mac;                              /* UTF8-MAC: decomposed as a target, composed as a source (korb_u8mac_*) */
+    uint8_t carrier;                          /* whose private use area holds the emoji: 0 Unicode, 1 DoCoMo, 2 KDDI, 3 SoftBank */
+    uint8_t badlead;                          /* a byte the String's structure accepts but the converter does not (0: none) */
+    const uint16_t *row, *col;                /* KTC_DB */
     const uint16_t *sb;                       /* KTC_SB: 0x80..0xFF → codepoint; KTC_SB256: every byte */
     const struct korb_tc_pair *by_bytes, *by_cp;   /* KTC_MB */
     uint32_t nb, n;
 };
 
 /* Names CRuby accepts that the generated tables don't carry verbatim. */
-static const struct { const char *alias, *real; } korb_tc_alias[] = {
-    { "BINARY", "ASCII-8BIT" }, { "ASCII", "US-ASCII" }, { "ANSI_X3.4-1968", "US-ASCII" },
-    { "UTF8", "UTF-8" }, { "CP65001", "UTF-8" },
-    { "SJIS", "Windows-31J" }, { "PCK", "Windows-31J" }, { "CP932", "Windows-31J" }, { "csWindows31J", "Windows-31J" },
-    { "eucJP", "EUC-JP" }, { "euc-jp-ms", "eucJP-ms" },
-    { "UTF8-MAC", "UTF-8" }, { "UTF8-DoCoMo", "UTF-8" }, { "UTF8-KDDI", "UTF-8" },
-    { "UTF8-SoftBank", "UTF-8" },
-    { "ISO-2022-JP-KDDI", "ISO-2022-JP" }, { "stateless-ISO-2022-JP-KDDI", "stateless-ISO-2022-JP" },   /* without the carrier emoji */
-    { "CP50220", "ISO-2022-JP" }, { "CP50221", "ISO-2022-JP" }, { "ISO2022-JP", "ISO-2022-JP" },
-    { "CP1250", "Windows-1250" }, { "CP1251", "Windows-1251" }, { "CP1252", "Windows-1252" },
-    { "CP1253", "Windows-1253" }, { "CP1254", "Windows-1254" }, { "CP1255", "Windows-1255" },
-    { "CP1256", "Windows-1256" }, { "CP1257", "Windows-1257" }, { "CP1258", "Windows-1258" },
-    { "CP874", "Windows-874" }, { "CP437", "IBM437" }, { "CP878", "KOI8-R" },
-    { "ISO8859-1", "ISO-8859-1" }, { "ISO-8859", "ISO-8859-1" }, { "Latin-1", "ISO-8859-1" },
-    { "ISO8859-2", "ISO-8859-2" }, { "ISO8859-15", "ISO-8859-15" },
-    { NULL, NULL },
+static const struct { const char *alias, *real; uint8_t carrier; } korb_tc_alias[] = {
+    { "BINARY", "ASCII-8BIT", 0 }, { "ASCII", "US-ASCII", 0 }, { "ANSI_X3.4-1968", "US-ASCII", 0 },
+    { "UTF8", "UTF-8", 0 }, { "CP65001", "UTF-8", 0 },
+    { "SJIS", "Windows-31J", 0 }, { "PCK", "Windows-31J", 0 }, { "CP932", "Windows-31J", 0 }, { "csWindows31J", "Windows-31J", 0 },
+    { "eucJP", "EUC-JP", 0 }, { "euc-jp-ms", "eucJP-ms", 0 },
+    { "UTF8-MAC", "UTF-8", 0 }, { "UTF8-DoCoMo", "UTF-8", 1 }, { "UTF8-KDDI", "UTF-8", 2 },
+    { "UTF8-SoftBank", "UTF-8", 3 },
+    { "ISO-2022-JP-KDDI", "ISO-2022-JP", 2 }, { "stateless-ISO-2022-JP-KDDI", "stateless-ISO-2022-JP", 2 },   /* without the carrier emoji */
+    { "CP50220", "ISO-2022-JP", 0 }, { "CP50221", "ISO-2022-JP", 0 }, { "ISO2022-JP", "ISO-2022-JP", 0 },
+    { "CP1250", "Windows-1250", 0 }, { "CP1251", "Windows-1251", 0 }, { "CP1252", "Windows-1252", 0 },
+    { "CP1253", "Windows-1253", 0 }, { "CP1254", "Windows-1254", 0 }, { "CP1255", "Windows-1255", 0 },
+    { "CP1256", "Windows-1256", 0 }, { "CP1257", "Windows-1257", 0 }, { "CP1258", "Windows-1258", 0 },
+    { "CP874", "Windows-874", 0 }, { "CP437", "IBM437", 0 }, { "IBM850", "CP850", 0 }, { "CP878", "KOI8-R", 0 },
+    { "ISO8859-1", "ISO-8859-1", 0 }, { "ISO-8859", "ISO-8859-1", 0 }, { "Latin-1", "ISO-8859-1", 0 },
+    { "ISO8859-2", "ISO-8859-2", 0 }, { "ISO8859-15", "ISO-8859-15", 0 },
+    { NULL, NULL, 0 },
 };
 
 static const char *korb_tc_real_name(const char *name)
@@ -179,9 +187,9 @@ static bool korb_tc_find(const char *name, struct korb_tc *out)
     if (strcasecmp(name, "UTF8-MAC") == 0 || strcasecmp(name, "UTF-8-MAC") == 0 || strcasecmp(name, "UTF-8-HFS") == 0) {
         memset(out, 0, sizeof *out); out->kind = KTC_UTF8; out->mac = 1; return true;
     }
-    for (size_t i = 0; korb_tc_alias[i].alias; i++)
-        if (strcasecmp(name, korb_tc_alias[i].alias) == 0) { name = korb_tc_alias[i].real; break; }
     memset(out, 0, sizeof *out);
+    for (size_t i = 0; korb_tc_alias[i].alias; i++)
+        if (strcasecmp(name, korb_tc_alias[i].alias) == 0) { name = korb_tc_alias[i].real; out->carrier = korb_tc_alias[i].carrier; break; }
     if (strcasecmp(name, "UTF-8") == 0)      { out->kind = KTC_UTF8;    return true; }
     if (strcasecmp(name, "CESU-8") == 0)     { out->kind = KTC_CESU8;   return true; }
     if (strcasecmp(name, "US-ASCII") == 0)   { out->kind = KTC_ASCII;   return true; }
@@ -227,11 +235,22 @@ static bool korb_tc_find(const char *name, struct korb_tc *out)
             out->n        = korb_tc_mb_table[i].n;
             out->nb       = korb_tc_mb_table[i].nb;
             out->fam = (strncasecmp(korb_tc_mb_table[i].name, "Shift_JIS", 9) == 0 ||
-                        strncasecmp(korb_tc_mb_table[i].name, "Windows-31J", 11) == 0 ||
-                        strncasecmp(korb_tc_mb_table[i].name, "SJIS-", 5) == 0) ? KTC_FAM_SJIS
+                        strncasecmp(korb_tc_mb_table[i].name, "Windows-31J", 11) == 0) ? KTC_FAM_SJIS
                      : (strncasecmp(korb_tc_mb_table[i].name, "EUC", 3) == 0 ||
                         strncasecmp(korb_tc_mb_table[i].name, "CP51932", 7) == 0) ? KTC_FAM_EUC
-                     : strcasecmp(korb_tc_mb_table[i].name, "GB18030") == 0 ? KTC_FAM_GB18030 : KTC_FAM_NONE;
+                     : strcasecmp(korb_tc_mb_table[i].name, "GB18030") == 0 ? KTC_FAM_GB18030
+                     : strncasecmp(korb_tc_mb_table[i].name, "Big5", 4) == 0 ? KTC_FAM_BIG5 : KTC_FAM_NONE;
+            out->badlead = strcasecmp(korb_tc_mb_table[i].name, "CP51932") == 0 ? 0x8F
+                         : strcasecmp(korb_tc_mb_table[i].name, "CP949") == 0 ? 0x80 : 0;
+            return true;
+        }
+    for (size_t i = 0; korb_tc_db_table[i].name; i++)
+        if (strcasecmp(name, korb_tc_db_table[i].name) == 0) {
+            out->kind = KTC_DB;
+            out->row = korb_tc_db_table[i].row;
+            out->col = korb_tc_db_table[i].col;
+            out->carrier = korb_tc_db_table[i].carrier;
+            out->fam = out->carrier ? KTC_FAM_SJIS : strncasecmp(name, "CP95", 4) == 0 ? KTC_FAM_BIG5 : KTC_FAM_NONE;
             return true;
         }
     return false;
@@ -369,6 +388,14 @@ static uint32_t korb_tc_decode(const struct korb_tc *tc, const unsigned char *p,
         }
         return 0;
       }
+      case KTC_DB: {
+        if (p[0] < 0x80) { *cp = p[0]; return 1; }
+        if (tc->fam == KTC_FAM_SJIS && p[0] >= 0xA1 && p[0] <= 0xDF) { *cp = 0xFF61u + (p[0] - 0xA1u); return 1; }
+        if (len < 2) return 0;
+        const uint16_t v = korb_db_pages[tc->row[p[0] - 0x80]][p[1]];
+        if (v == 0xFFFF) return 0;
+        *cp = v; return 2;
+      }
       case KTC_UTF16LE: case KTC_UTF16BE: {
         if (len < 2) return 0;
         const bool le = (tc->kind == KTC_UTF16LE);
@@ -402,6 +429,7 @@ static uint32_t korb_tc_errlen(const struct korb_tc *tc, const unsigned char *p,
 {
     if ((tc->kind == KTC_UTF16LE || tc->kind == KTC_UTF16BE) && len >= 2) return 2;   /* one code unit (a lone surrogate) */
     if ((tc->kind == KTC_UTF32LE || tc->kind == KTC_UTF32BE) && len >= 4) return 4;
+    if (tc->kind == KTC_ISO2022JP && p[0] == 0x1B && len >= 2 && (p[1] == '$' || p[1] == '(')) return 2;   /* the byte after them is read again */
     if (tc->kind != KTC_UTF8 && tc->kind != KTC_CESU8) return 1;
     const unsigned char b = p[0];
     uint32_t need;
@@ -450,7 +478,8 @@ static uint32_t korb_tc_jis_encode(const struct korb_tc *tc, uint32_t cp, unsign
 
 /* True when the bytes at p are a valid but TRUNCATED character: more input
  * would complete it (Converter#primitive_convert reports :incomplete_input). */
-static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, size_t len)
+static int korb_tc_shape(const struct korb_tc *tc, const char *name, const unsigned char *p, uint32_t len);   /* fwd */
+static bool korb_tc_truncated(const struct korb_tc *tc, const char *const name, const unsigned char *p, size_t len)
 {
     switch (tc->kind) {
       case KTC_UTF8: case KTC_CESU8: {
@@ -464,7 +493,7 @@ static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, 
         while (k < need && k < len && (p[k] & 0xC0) == 0x80) k++;
         return k == len && k < need;
       }
-      case KTC_MB:       return p[0] >= 0x80 && len < 4;   /* a lead byte with no room left */
+      case KTC_MB: case KTC_DB: return p[0] >= 0x80 && len < 4 && korb_tc_shape(tc, name, p, (uint32_t)len) == 0;
       case KTC_ISO2022JP:   /* a cut escape sequence, or half of a double-byte pair (the decode already failed) */
         return (p[0] == 0x1B && (len == 1 || (len == 2 && (p[1] == '$' || p[1] == '(')))) || (len == 1 && p[0] >= 0x21 && p[0] <= 0x7E);
       case KTC_UTF16LE: case KTC_UTF16BE: return len < 2 || (len < 4 && p[len - 2] != 0);
@@ -476,25 +505,33 @@ static bool korb_tc_truncated(const struct korb_tc *tc, const unsigned char *p, 
 static int korb_tc_prefix(const struct korb_tc *tc, const char *name, const unsigned char *p, size_t len, uint32_t *cp);
 static uint32_t korb_tc_errlen_unit(const struct korb_tc *tc, const char *name, const unsigned char *p, size_t len);
 
+/* The converter's byte structure of a multi-byte character (CRuby's ValidEncoding), which differs from the
+ * String's (korb_mb_precise) in the Big5 family's lead bytes and korb_tc.badlead: > 0 the length of a
+ * character, 0 more bytes needed, -1 invalid (or no structure known). */
+static int korb_tc_shape(const struct korb_tc *const tc, const char *const name, const unsigned char *const p, const uint32_t len)
+{
+    if (tc->fam == KTC_FAM_BIG5) {
+        if (p[0] < 0x80) return 1;
+        if (p[0] == 0x80 || p[0] == 0xFF) return -1;
+        if (len < 2) return 0;
+        return (p[1] >= 0x40 && p[1] <= 0x7E) || (p[1] >= 0xA1 && p[1] <= 0xFE) ? 2 : -1;
+    }
+    if (tc->badlead != 0 && p[0] == tc->badlead) return -1;
+    const korb_mb_t k = korb_mb_by_name(name);
+    return k != 0 ? korb_mb_precise(k, p, len) : -1;
+}
+
 /* Is the whole buffer a well-formed sequence in `enc`?  Encodings koruby has no
  * table for, and the stateful ISO-2022 family, answer true — there is nothing
  * better to say than what the caller already assumed. */
 static bool korb_enc_bytes_valid(const struct korb_vm *const vm, const uint32_t enc,
                                  const char *const bytes, const uint32_t len)
 {
-    struct korb_tc tc;
     const char *const ename = korb_enc_name_of(vm, enc);
-    if (!korb_tc_find(ename, &tc)) {
-        if (strcmp(ename, "GB2312") == 0 || strcmp(ename, "GB12345") == 0) {   /* no converter here, but EUC's structure (CRuby) */
-            const unsigned char *const q = (const unsigned char *)bytes;
-            for (uint32_t i = 0; i < len; ) {
-                if (q[i] < 0x80) { i++; continue; }
-                if (q[i] < 0xA1 || q[i] == 0xFF || i + 1 >= len || q[i + 1] < 0xA1 || q[i + 1] == 0xFF) return false;
-                i += 2;
-            }
-        }
-        return true;
-    }
+    const korb_mb_t mb = korb_mb_by_name(ename);
+    if (mb != 0) return korb_mb_valid(mb, (const unsigned char *)bytes, len);   /* the structure, mapped to Unicode or not */
+    struct korb_tc tc;
+    if (!korb_tc_find(ename, &tc)) return true;
     if (tc.kind == KTC_ISO2022JP || tc.kind == KTC_SB || tc.kind == KTC_SB256) return true;   /* single-byte: every byte is a character, mapped or not */
     const unsigned char *const p = (const unsigned char *)bytes;
     for (uint32_t i = 0; i < len; ) {
@@ -514,15 +551,15 @@ static uint32_t korb_tc_char_len(const char *const enc, const unsigned char *con
     if (len == 0) return 0;
     struct korb_tc tc;
     if (!korb_tc_find(enc, &tc)) return 1;
+    if ((tc.kind == KTC_MB || tc.kind == KTC_DB) && p[0] >= 0x80) {   /* the String's structure, mapped to Unicode or not */
+        const korb_mb_t k = korb_mb_by_name(enc);
+        const int pl = k ? korb_mb_precise(k, p, (uint32_t)len) : -1;
+        return pl >= 0 ? (uint32_t)pl : 1;
+    }
     uint32_t cp;
     const uint32_t n = korb_tc_decode(&tc, p, len, &cp);
     if (n != 0) return n;
-    if (korb_tc_truncated(&tc, p, len)) return 0;
-    if (tc.kind == KTC_MB) {                             /* a well-formed but unmapped character (SJIS "\xEF\xBB") is still one character */
-        const korb_mb_t k = korb_mb_by_name(enc);
-        const int pl = k ? korb_mb_precise(k, p, (uint32_t)len) : -1;
-        if (pl > 0) return (uint32_t)pl;
-    }
+    if (korb_tc_truncated(&tc, enc, p, len)) return 0;
     return 1;
 }
 
@@ -553,7 +590,7 @@ static uint32_t korb_tc_encode(const struct korb_tc *tc, uint32_t cp, unsigned c
       case KTC_SB:
         if (cp < 0x80) { out[0] = (unsigned char)cp; return 1; }
         for (uint32_t i = 0; i < 128; i++)
-            if (tc->sb[i] == cp) { out[0] = (unsigned char)(0x80 + i); return 1; }
+            if (tc->sb[i] == cp) { out[0] = (unsigned char)(0x80 + i); return cp != 0xFFFF; }   /* 0xFFFF marks an undefined byte */
         return 0;
       case KTC_SB256:
         for (uint32_t i = 0; i < 256; i++)
@@ -572,6 +609,14 @@ static uint32_t korb_tc_encode(const struct korb_tc *tc, uint32_t cp, unsigned c
         if (!e) return tc->fam == KTC_FAM_GB18030 ? korb_gb18030_enc4(cp, out) : 0;
         for (uint8_t i = 0; i < e->n; i++) out[i] = (unsigned char)((e->bytes >> (8 * (e->n - 1 - i))) & 0xFF);
         return e->n;
+      }
+      case KTC_DB: {
+        if (cp < 0x80) { out[0] = (unsigned char)cp; return 1; }
+        const uint32_t v = cp > 0xFFFF ? 0xFFFFu : korb_db_pages[tc->col[cp >> 8]][cp & 0xFF];
+        if (v == 0xFFFF) return 0;
+        if (v < 0x100) { out[0] = (unsigned char)v; return 1; }
+        out[0] = (unsigned char)(v >> 8); out[1] = (unsigned char)v;
+        return 2;
       }
       case KTC_UTF16LE: case KTC_UTF16BE: {
         const bool le = (tc->kind == KTC_UTF16LE);
@@ -597,6 +642,55 @@ static uint32_t korb_tc_encode(const struct korb_tc *tc, uint32_t cp, unsigned c
       }
       default: return 0;
     }
+}
+
+/* A carrier's emoji (or Unicode's) as codepoints of another one: the count, 0 = undefined.  out: >= 2 */
+static uint32_t korb_tc_emoji(const uint8_t from, const uint8_t to, const uint32_t cp, uint32_t *const out)
+{
+    const struct korb_tc_emoji *const t = korb_emoji_table[from].tab;
+    uint32_t lo = 0, hi = korb_emoji_table[from].n;
+    out[0] = cp;
+    while (lo < hi) {
+        const uint32_t m = (lo + hi) / 2;
+        if (t[m].cp < cp) lo = m + 1; else hi = m;
+    }
+    if (lo == korb_emoji_table[from].n || t[lo].cp != cp) return 1;
+    const uint32_t v = t[lo].to[to];
+    if (v & KORB_EMOJI_SEQ) { memcpy(out, korb_emoji_seq[v & ~KORB_EMOJI_SEQ], 2 * sizeof *out); return 2; }
+    out[0] = v;
+    return v != 0;
+}
+/* Whether a character of `from` is rewritten on its way to `to` (korb_tc_encode_x) */
+static inline bool korb_tc_x_p(const struct korb_tc *const from, const struct korb_tc *const to)
+{
+    return (to->mac && !from->mac) || from->carrier != to->carrier;
+}
+/* korb_tc_encode for such a pair: decomposed (UTF8-MAC; U+100000.. is undefined there, as in CRuby), the
+ * emoji exchanged.  out: >= 16 bytes; *mode is an ISO-2022-JP target's. */
+static __attribute__((noinline, cold)) uint32_t
+korb_tc_encode_x(const struct korb_tc *const from, const struct korb_tc *const to, const uint32_t cp,
+                 unsigned char *const out, uint8_t *const mode)
+{
+    uint32_t x[2] = { cp }, seq[8], nx = 1, ns = 0, w = 0;
+    if (from->carrier != to->carrier) nx = korb_tc_emoji(from->carrier, to->carrier, cp, x);
+    for (uint32_t k = 0; k < nx; k++) {
+        if (!to->mac || from->mac) seq[ns++] = x[k];
+        else if (x[k] < 0x100000) ns += korb_u8mac_decompose(x[k], seq + ns);
+        else return 0;
+    }
+    for (uint32_t k = 0; k < ns; k++) {
+        const uint32_t n = to->kind == KTC_ISO2022JP ? korb_tc_jis_encode(to, seq[k], out + w, mode) : korb_tc_encode(to, seq[k], out + w);
+        if (n == 0) return 0;
+        w += n;
+    }
+    return w;
+}
+
+/* One character between two encodings, neither an ISO-2022-JP.  out: >= 16 bytes; 0 = undefined */
+static inline uint32_t korb_tc_encode_from(const struct korb_tc *const from, const struct korb_tc *const to, const uint32_t cp, unsigned char *const out)
+{
+    uint8_t m = KTC_JIS_ASCII;
+    return UNLIKELY(korb_tc_x_p(from, to)) ? korb_tc_encode_x(from, to, cp, out, &m) : korb_tc_encode(to, cp, out);
 }
 
 /* copy a String's bytes into a NUL-terminated C buffer (names are short) */
@@ -652,6 +746,26 @@ static void korb_tc_put_repl(const struct korb_tc *const to, struct korb_tc_out 
     korb_tc_put(out, replb, repl_len);
 }
 
+/* The replacement for a character the exchange of emoji leaves undefined, or splits in two of which `to` lacks one. */
+static __attribute__((noinline, cold)) void
+korb_tc_put_emoji_repl(const struct korb_tc *const from, const struct korb_tc *const to, const uint32_t cp,
+                       struct korb_tc_out *const out, uint8_t *const dmode, const uint32_t flags,
+                       const char *const replb, const uint32_t repl_len)
+{
+    uint32_t seq[2];
+    uint32_t ns = korb_tc_emoji(from->carrier, to->carrier, cp, seq);
+    const bool lost = ns == 0;
+    if (lost) { seq[0] = cp; ns = 1; }
+    for (uint32_t k = 0; k < ns; k++) {
+        unsigned char b[16];
+        const uint32_t n = lost ? 0 : to->kind == KTC_ISO2022JP ? korb_tc_jis_encode(to, seq[k], b, dmode) : korb_tc_encode(to, seq[k], b);
+        if (n > 0) { korb_tc_put(out, b, n); continue; }
+        if (!(flags & 4u)) { korb_tc_put_repl(to, out, dmode, replb, repl_len); continue; }
+        char cr[16]; const int l = snprintf(cr, sizeof cr, "&#x%X;", seq[k]);
+        korb_tc_put_repl(to, out, dmode, cr, (uint32_t)l);
+    }
+}
+
 /* The conversion loop of __transcode, resumable: converts src[0, slen) until it ends or
  * a character fails, keeping the ISO-2022-JP shift states in *smode / *dmode.  Returns the
  * bytes consumed; on a failure *errcode (see __transcode) and the offending position. */
@@ -663,9 +777,13 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
 {
     size_t i = 0;
     int errcode = -1; size_t errpos = 0; uint32_t errcp = 0, errlen = 0;
+    /* what the loop has to look at beyond the plain decode / encode of one character, asked once */
+    const bool xpair = korb_tc_x_p(from, to);
+    const bool odd_from = from->ejsj != 0 || from->kind == KTC_ISO2022JP || from->mac || (from->kind == KTC_BINARY && to->kind != KTC_BINARY);
+    const bool odd_to = xpair || to->kind == KTC_ISO2022JP || to->kind == KTC_BINARY;
     while (i < slen) {
         uint32_t cp = 0;
-        if (UNLIKELY(from->ejsj != 0)) {
+        if (UNLIKELY(odd_from) && from->ejsj != 0) {
             unsigned char ob[2]; uint32_t olen = 0; bool undef;
             const uint32_t n = korb_tc_ejsj_char(src + i, slen - i, from->ejsj, ob, &olen, &undef);
             if (n > 0 && undef) {
@@ -681,35 +799,34 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
                 if (flags & 32u) break;
                 continue;
             }
-            if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
+            if (!(flags & 1u) && korb_tc_truncated(from, fromb, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
             const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
             if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
             korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += bad;
             continue;
         }
-        if (from->kind == KTC_ISO2022JP) {
+        if (UNLIKELY(odd_from) && from->kind == KTC_ISO2022JP) {
             const uint32_t esc = korb_tc_jis_esc(src + i, slen - i, smode);
             if (esc) { i += esc; continue; }
         }
         /* CRuby has no ASCII-8BIT→X converter for the high half: such a byte is
          * an UNDEFINED CONVERSION naming the raw byte, not a Latin-1 codepoint. */
-        if (UNLIKELY(from->kind == KTC_BINARY && to->kind != KTC_BINARY && src[i] >= 0x80)) {
+        if (UNLIKELY(odd_from) && (from->kind == KTC_BINARY && to->kind != KTC_BINARY && src[i] >= 0x80)) {
             if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = 1; break; }
             korb_tc_put_repl(to, out, dmode, replb, repl_len);
             i += 1;
             continue;
         }
-        const uint32_t used = (from->kind == KTC_ISO2022JP)
-            ? korb_tc_jis_decode(from, src + i, slen - i, &cp, *smode)
+        const uint32_t used = LIKELY(!odd_from) ? korb_tc_decode(from, src + i, slen - i, &cp)
+            : (from->kind == KTC_ISO2022JP) ? korb_tc_jis_decode(from, src + i, slen - i, &cp, *smode)
             : (from->mac && !to->mac) ? korb_u8mac_decode(from, src + i, slen - i, &cp)
             : korb_tc_decode(from, src + i, slen - i, &cp);
         if (used == 0) {
             /* well-formed in the source encoding but with no Unicode mapping: an
              * undefined conversion of the whole character, not invalid bytes (CRuby) */
-            const korb_mb_t tr = korb_mb_by_name(fromb);
             const int32_t sl = (from->kind == KTC_SB || from->kind == KTC_SB256) ? 1   /* every byte of a single-byte encoding is well-formed */
-                             : tr != 0 ? korb_mb_len(tr, src, (uint32_t)i, (uint32_t)slen) : 0;
+                             : korb_tc_shape(from, fromb, src + i, slen - i < 8 ? (uint32_t)(slen - i) : 8u);
             if (sl > 0) {
                 if (!(flags & 2u)) { errcode = 4; errpos = i; errcp = 0; errlen = (uint32_t)sl; break; }
                 korb_tc_put_repl(to, out, dmode, replb, repl_len);
@@ -720,7 +837,7 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         if (used == 0) {                                  /* invalid byte sequence in the source */
             /* a truncated tail is only "incomplete input" when the caller
              * still wants to hear about it; invalid: :replace replaces it */
-            if (!(flags & 1u) && korb_tc_truncated(from, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
+            if (!(flags & 1u) && korb_tc_truncated(from, fromb, src + i, slen - i)) { errcode = 3; errpos = i; errlen = (uint32_t)(slen - i); break; }
             const uint32_t bad = korb_tc_errlen_unit(from, fromb, src + i, slen - i);
             if (!(flags & 1u)) { errcode = 0; errpos = i; errlen = bad; break; }
             korb_tc_put_repl(to, out, dmode, replb, repl_len);
@@ -729,11 +846,10 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         }
         unsigned char buf[16];
         uint32_t wrote;
-        if (to->mac && !from->mac) {                      /* decomposed; U+100000.. is undefined in UTF8-MAC (CRuby) */
-            uint32_t seq[4];
-            const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
-            wrote = 0;
-            for (uint32_t k = 0; k < ns; k++) wrote += korb_tc_encode(to, seq[k], buf + wrote);
+        if (LIKELY(!odd_to)) {
+            wrote = korb_tc_encode(to, cp, buf);
+        } else if (xpair) {
+            wrote = korb_tc_encode_x(from, to, cp, buf, dmode);
         } else {
             wrote = (to->kind == KTC_ISO2022JP)
                 ? korb_tc_jis_encode(to, cp, buf, dmode)
@@ -741,9 +857,14 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
         }
         /* ASCII-8BIT is a destination only for bytes that ARE ASCII: CRuby has no
          * X→ASCII-8BIT converter for U+0080.. (a BINARY→BINARY copy is identity). */
-        if (UNLIKELY(wrote > 0 && to->kind == KTC_BINARY && from->kind != KTC_BINARY && cp >= 0x80)) wrote = 0;
+        if (UNLIKELY(odd_to) && (wrote > 0 && to->kind == KTC_BINARY && from->kind != KTC_BINARY && cp >= 0x80)) wrote = 0;
         if (wrote > 0 && maxb >= 0 && (korb_sword_t)(out->len + wrote) > maxb) { errcode = 2; errpos = i; errlen = 0; break; }
         if (wrote == 0) {                                 /* not representable in the target */
+            if (UNLIKELY(from->carrier != to->carrier) && (flags & 6u)) {
+                korb_tc_put_emoji_repl(from, to, cp, out, dmode, flags, replb, repl_len);
+                i += used;
+                continue;
+            }
             if (flags & 4u) {                             /* xml: :text / :attr → numeric charref */
                 char cr[16]; const int n = snprintf(cr, sizeof cr, "&#x%X;", cp);
                 if (n > 0) korb_tc_put(out, cr, (size_t)n);
@@ -762,6 +883,14 @@ static size_t korb_tc_run(const struct korb_tc *const from, const char *const fr
 
     *perrcode = errcode; *perrpos = errpos; *perrcp = errcp; *perrlen = errlen;
     return i;
+}
+
+/* CRuby's str_encode marks its result valid without a scan: a Big5 converter writes lead bytes (81-A0)
+ * that the String's own structure rejects. */
+static __attribute__((noinline, cold)) void korb_tc_mark_valid(KorbString *const s)
+{
+    const unsigned char *const p = (const unsigned char *)korb_str_ptr(s);
+    for (uint32_t i = 0; i < s->len; i++) if (p[i] >= 0x80) { KORB_STR_CR_SET(s, KORB_STR_CR_VALID); return; }
 }
 
 /* __transcode(str, from, to, flags, replacement[, max_bytes]) — the single
@@ -831,8 +960,10 @@ static RESULT korb_bi_transcode(CTX *c, korb_value *slots, korb_slice args)
     if (errcode < 0) {                                    /* success: one String, tagged with the target */
         RESULT r = korb_str_new(c, slots, out.b ? out.b : "", (uint32_t)out.len);
         free(out.b); free(src);
-        if (LIKELY(r.state == KORB_NORMAL))
+        if (LIKELY(r.state == KORB_NORMAL)) {
             KORB_STR_ENC_SET(r.value, korb_enc_index_pub(c->vm, tob));
+            if (UNLIKELY(to.fam == KTC_FAM_BIG5)) korb_tc_mark_valid(VAL2STR(r.value));
+        }
         return r;
     }
     /* failure: hand the caller everything it needs to build the exception or run
@@ -933,21 +1064,12 @@ static int korb_tc_prefix(const struct korb_tc *const tc, const char *const name
         if (tc->sb[b - 0x80] == 0xFFFF) return 2;
         *cp = tc->sb[b - 0x80]; return 1;
       case KTC_SB256: *cp = tc->sb[b]; return 1;
-      case KTC_MB: {
+      case KTC_MB: case KTC_DB: {
         if (p[0] < 0x80) { *cp = p[0]; return 1; }
-        const korb_mb_t tr = korb_mb_by_name(name);
-        if (tr != 0) {
-            const int l = korb_mb_precise(tr, p, (uint32_t)len);
-            if (l == 0) return 0;
-            if (l != (int)len) return -1;
-            uint32_t v = 0;
-            for (size_t k = 0; k < len; k++) v = (v << 8) | p[k];
-            const struct korb_tc_pair *const e = korb_tc_mb_bytes(tc, v, (uint8_t)len);
-            if (!e) return 2;
-            *cp = e->cp; return 1;
-        }
-        if (korb_tc_decode(tc, p, len, cp) == len) return 1;
-        return len < 4 ? 0 : -1;
+        const int l = korb_tc_shape(tc, name, p, (uint32_t)len);
+        if (l == 0) return 0;
+        if (l != (int)len) return -1;
+        return korb_tc_decode(tc, p, len, cp) == len ? 1 : 2;
       }
       default: return -1;
     }
@@ -997,12 +1119,7 @@ static RESULT korb_bi_tc_char(CTX *c, korb_value *slots, korb_slice args)
     if (k < 0) return RESULT_OK(KORB_FALSE);
     if (k == 2) return RESULT_OK(KORB_TRUE);
     unsigned char out[16];
-    uint32_t n = 0;
-    if (to.mac && !from.mac) {                          /* decomposed (U+100000.. undefined) */
-        uint32_t seq[4];
-        const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
-        for (uint32_t k2 = 0; k2 < ns; k2++) n += korb_tc_encode(&to, seq[k2], out + n);
-    } else n = korb_tc_encode(&to, cp, out);
+    uint32_t n = korb_tc_encode_from(&from, &to, cp, out);
     if ((to.kind == KTC_BINARY && cp >= 0x80) || to.kind == KTC_ISO2022JP) n = 0;
     if (n == 0) return RESULT_OK(KORB_TRUE);
     const RESULT r = korb_str_new(c, slots, (const char *)out, n);
@@ -1051,11 +1168,8 @@ static RESULT korb_tc_convert(CTX *c, korb_value *slots, korb_value src, const c
         if (used == 0) { bad = true; break; }
         unsigned char ob[16];
         uint32_t wrote;
-        if (to.mac && !from.mac) {
-            uint32_t seq[4];
-            const uint32_t ns = cp >= 0x100000 ? 0 : korb_u8mac_decompose(cp, seq);
-            wrote = 0;
-            for (uint32_t k = 0; k < ns; k++) wrote += korb_tc_encode(&to, seq[k], ob + wrote);
+        if (korb_tc_x_p(&from, &to)) {
+            wrote = korb_tc_encode_x(&from, &to, cp, ob, &dmode);
         } else {
             wrote = (to.kind == KTC_ISO2022JP)
                 ? korb_tc_jis_encode(&to, cp, ob, &dmode)
@@ -1109,16 +1223,9 @@ static uint32_t korb_tc_bytes_chr(const char *enc, uint32_t v, unsigned char *ou
     uint32_t cp = 0;
     if (tc.kind == KTC_ISO2022JP) return n;                  /* stateful: accept as given */
     if ((tc.kind == KTC_SB || tc.kind == KTC_SB256) && n == 1) return 1;   /* a single-byte encoding: every byte is a character (0x81 in Windows-1252) */
+    const korb_mb_t mb = korb_mb_by_name(enc);              /* CRuby looks at the byte structure, not at the mapping */
+    if (mb != 0) return korb_mb_precise(mb, out, n) == (int)n ? n : 0;
     if (korb_tc_decode(&tc, out, n, &cp) == n) return n;
-    /* CRuby validates the byte STRUCTURE, not that the pair maps to Unicode:
-     * an unassigned but well-formed two-byte code is still a character. */
-    if (tc.kind == KTC_MB && n == 2) {
-        const unsigned char b0 = out[0], b1 = out[1];
-        if (tc.fam == KTC_FAM_SJIS &&
-            ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xFC)) &&
-            ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC))) return n;
-        if (tc.fam == KTC_FAM_EUC && b0 >= 0xA1 && b0 <= 0xFE && b1 >= 0xA1 && b1 <= 0xFE) return n;
-    }
     return 0;
 }
 
