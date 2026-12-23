@@ -167,11 +167,11 @@ static RESULT korb_m_ary_sum_b(CTX *c, korb_value *slots, korb_ref self, korb_sl
 
 /* min (want=-1) / max (want=1) by <=> */
 static RESULT korb_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, int *out);   /* fwd */
-struct korb_msort_blk { NODE *block; korb_value *def_env; korb_value *cself; };
-typedef RESULT (*korb_msort_cmp_fn)(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);
-static RESULT korb_ary_msort(CTX *c, korb_value *slots, korb_ref aref, korb_msort_cmp_fn cmp, const void *ud);   /* fwd */
-static RESULT korb_msort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);       /* fwd */
-static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);   /* fwd */
+struct korb_sort_blk { NODE *block; korb_value *def_env; korb_value *cself; };
+typedef RESULT (*korb_sort_cmp_fn)(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);
+static RESULT korb_ary_sort_ref(CTX *c, korb_value *slots, korb_ref aref, korb_sort_cmp_fn cmp, const void *ud);   /* fwd */
+static RESULT korb_sort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);       /* fwd */
+static RESULT korb_sort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);   /* fwd */
 static RESULT korb_cmpint_slots(CTX *c, korb_value *slots, const korb_value v, int *out);   /* fwd (below) */
 /* A failed `best <=> e` in Array#max / #min names (best, e), as rb_ary_max's ary_max_generic does.  (CRuby's
  * opt_newarray_send for a literal `[x, y].max` compares `e <=> best` instead; koruby has no such instruction.) */
@@ -399,26 +399,163 @@ static RESULT korb_cmp_block(CTX *c, korb_value *slots, korb_value lhs, korb_val
     return korb_cmpint_slots(c, slots, r.value, out);
 }
 
-/* qsort_r comparator for the default-<=> sort: korb_cmp_full doesn't allocate
- * for builtin-comparable types, so the array pointer stays put during qsort.
- * `cmp==2` (incomparable) is latched into err; we raise after the sort. */
-/* `bad_l`/`bad_r` keep the pair the comparator refused, so the error blames the
- * operands CRuby blames instead of whatever landed in slots 0 and 1. */
-struct korb_sortctx { CTX *c; int err; korb_value bad_l, bad_r; };
-static int korb_sort_cmp(const void *pa, const void *pb, void *arg) {
-    struct korb_sortctx *const sc = (struct korb_sortctx *)arg;
-    int r = korb_cmp_full(sc->c, *(const korb_value *)pa, *(const korb_value *)pb);
-    if (UNLIKELY(r == 2)) {
-        if (!sc->err) { sc->bad_l = *(const korb_value *)pa; sc->bad_r = *(const korb_value *)pb; }
-        sc->err = 1; return 0;
-    }
+/* util.c's rb_qsort_in_place (mm.c): an in-place quick sort, so a comparator that logs or raises sees CRuby's pairs in
+ * CRuby's order and ties land where CRuby puts them.  CMP(st, p, q) takes element pointers and gives the sign, or
+ * KORB_QS_ABORT to stop (NAME returns false).  chklim: from 63 elements on, a run that looks ordered is checked once. */
+#define KORB_QS_ABORT INT_MIN
+#define KORB_QS_CMP(t, p, q) do { (t) = KORB_QS_CMPFN(st, (p), (q)); if (UNLIKELY((t) == KORB_QS_ABORT)) return false; } while (0)
+#define KORB_QS_DEFINE(NAME, T, ST) \
+static inline void NAME##_swap(T *const p, T *const q) { const T t = *p; *p = *q; *q = t; } \
+static inline void NAME##_rot3(T *const p, T *const q, T *const r) { const T t = *p; *p = *q; *q = *r; *r = t; } \
+/* the median of three; NULL = aborted */ \
+static T *NAME##_med3(ST *const st, T *const a, T *const b, T *const c) { \
+    const int ab = KORB_QS_CMPFN(st, a, b); if (UNLIKELY(ab == KORB_QS_ABORT)) return NULL; \
+    const int bc = KORB_QS_CMPFN(st, b, c); if (UNLIKELY(bc == KORB_QS_ABORT)) return NULL; \
+    if (ab < 0 ? bc < 0 : bc > 0) return b; \
+    const int ac = KORB_QS_CMPFN(st, a, c); if (UNLIKELY(ac == KORB_QS_ABORT)) return NULL; \
+    return ab < 0 ? (ac < 0 ? c : a) : (ac < 0 ? a : c); \
+} \
+static bool NAME(ST *const st, T *const base, const size_t nel) { \
+    if (nel <= 1) return true; \
+    struct { T *L, *R; } stack[64], *top = stack; \
+    T *L = base, *R = base + nel - 1, *l, *r, *m; \
+    size_t chklim = 63; \
+    int t; \
+    bool eq_l, eq_r;                                      /* every element of that side equals the median */ \
+    for (;;) { \
+        if (L + 1 == R) { \
+            KORB_QS_CMP(t, L, R); \
+            if (t > 0) NAME##_swap(L, R); \
+            goto nxt; \
+        } \
+        l = L; r = R; \
+        size_t n = (size_t)(r - l) + 1; \
+        m = l + (n >> 1); \
+        if (n >= 60) { \
+            T *m1, *m3; \
+            if (n >= 200) { \
+                n >>= 3; \
+                m1 = NAME##_med3(st, l + n, l + 2 * n, l + 3 * n); if (UNLIKELY(!m1)) return false; \
+                m3 = NAME##_med3(st, m + n, m + 2 * n, m + 3 * n); if (UNLIKELY(!m3)) return false; \
+            } else { n >>= 2; m1 = l + n; m3 = m + n; } \
+            m = NAME##_med3(st, m1, m, m3); if (UNLIKELY(!m)) return false; \
+        } \
+        KORB_QS_CMP(t, l, m); \
+        if (t < 0) { \
+            KORB_QS_CMP(t, m, r); \
+            if (t < 0) {                                  /* 3-5-7: already ascending? */ \
+                if (chklim && nel >= chklim) { \
+                    chklim = 0; \
+                    T *p = l; \
+                    for (; p < r; p++) { KORB_QS_CMP(t, p, p + 1); if (t > 0) break; } \
+                    if (p >= r) goto nxt; \
+                } \
+                goto loopA; \
+            } \
+            if (t > 0) { \
+                KORB_QS_CMP(t, l, r); \
+                if (t <= 0) NAME##_swap(m, r);            /* 3-5-4 */ \
+                else NAME##_rot3(r, m, l);                /* 3-5-2 */ \
+                goto loopA; \
+            } \
+            goto loopB;                                   /* 3-5-5 */ \
+        } \
+        if (t > 0) { \
+            KORB_QS_CMP(t, m, r); \
+            if (t > 0) {                                  /* 7-5-3: already descending? */ \
+                if (chklim && nel >= chklim) { \
+                    chklim = 0; \
+                    T *p = l; \
+                    for (; p < r; p++) { KORB_QS_CMP(t, p, p + 1); if (t < 0) break; } \
+                    if (p >= r) { while (l < r) NAME##_swap(l++, r--); goto nxt; } \
+                } \
+                NAME##_swap(l, r); goto loopA; \
+            } \
+            if (t < 0) { \
+                KORB_QS_CMP(t, l, r); \
+                if (t <= 0) { NAME##_swap(l, m); goto loopB; }   /* 7-5-8 */ \
+                NAME##_rot3(l, m, r); goto loopA;         /* 7-5-6 */ \
+            } \
+            NAME##_swap(l, r); goto loopA;                /* 7-5-5 */ \
+        } \
+        KORB_QS_CMP(t, m, r); \
+        if (t < 0) goto loopA;                            /* 5-5-7 */ \
+        if (t > 0) { NAME##_swap(l, r); goto loopB; }     /* 5-5-3 */ \
+        for (;;) {                                        /* 5-5-5: find an element that differs */ \
+            if (++l == r) goto nxt; \
+            if (l == m) continue; \
+            KORB_QS_CMP(t, l, m); \
+            if (t > 0) { NAME##_swap(l, r); l = L; goto loopA; } \
+            if (t < 0) { NAME##_swap(L, l); l = L; goto loopB; } \
+        } \
+    loopA:                                                /* left <= median < right */ \
+        eq_l = true; eq_r = true; \
+        for (;;) { \
+            for (;;) { \
+                if (++l == r) { l--; if (l != m) NAME##_swap(m, l); l--; goto fin; } \
+                if (l == m) continue; \
+                KORB_QS_CMP(t, l, m); \
+                if (t > 0) { eq_r = false; break; } \
+                if (t < 0) eq_l = false; \
+            } \
+            for (;;) { \
+                if (l == --r) { l--; if (l != m) NAME##_swap(m, l); l--; goto fin; } \
+                if (r == m) { m = l; break; } \
+                KORB_QS_CMP(t, r, m); \
+                if (t < 0) { eq_l = false; break; } \
+                if (t == 0) break; \
+            } \
+            NAME##_swap(l, r); \
+        } \
+    loopB:                                                /* left < median <= right */ \
+        eq_l = true; eq_r = true; \
+        for (;;) { \
+            for (;;) { \
+                if (l == --r) { r++; if (r != m) NAME##_swap(r, m); r++; goto fin; } \
+                if (r == m) continue; \
+                KORB_QS_CMP(t, r, m); \
+                if (t < 0) { eq_l = false; break; } \
+                if (t > 0) eq_r = false; \
+            } \
+            for (;;) { \
+                if (++l == r) { r++; if (r != m) NAME##_swap(r, m); r++; goto fin; } \
+                if (l == m) { m = r; break; } \
+                KORB_QS_CMP(t, l, m); \
+                if (t > 0) { eq_r = false; break; } \
+                if (t == 0) break; \
+            } \
+            NAME##_swap(l, r); \
+        } \
+    fin: \
+        if (!eq_l && !eq_r) {                             /* the smaller side first */ \
+            if (l - L < R - r) { top->L = r; top->R = R; top++; R = l; } \
+            else               { top->L = L; top->R = l; top++; L = r; } \
+            continue; \
+        } \
+        if (!eq_l) { R = l; continue; } \
+        if (!eq_r) { L = r; continue; } \
+    nxt: \
+        if (top == stack) return true; \
+        top--; L = top->L; R = top->R; \
+    } \
+}
+
+/* The default <=> by value: korb_cmp_full doesn't allocate for builtin-comparable types, so the elements are sorted
+ * in place.  A pair it can't compare stops the sort and is kept in bad_l / bad_r for the error. */
+struct korb_sortctx { CTX *c; korb_value bad_l, bad_r; };
+static inline int korb_sort_cmp(struct korb_sortctx *const sc, const korb_value *const p, const korb_value *const q) {
+    const int r = korb_cmp_full(sc->c, *p, *q);
+    if (UNLIKELY(r == 2)) { sc->bad_l = *p; sc->bad_r = *q; return KORB_QS_ABORT; }
     return r;
 }
+#define KORB_QS_CMPFN korb_sort_cmp
+KORB_QS_DEFINE(korb_qs_value, korb_value, struct korb_sortctx)
+#undef KORB_QS_CMPFN
 
 /* Typed in-place sort for an all-Fixnum array.  A Fixnum korb_value is `(n<<1)|1`,
  * a strictly monotonic map of n, so comparing the raw korb_values as signed
- * korb_sword_t yields integer order — no per-compare callback (the qsort_r PLT
- * indirection + korb_cmp_full type dispatch that dominate the generic path).
+ * korb_sword_t yields integer order — no per-compare korb_cmp_full
+ * type dispatch, which dominates the generic path; equal Fixnums can't be told apart, so CRuby's order needs no copying.
  * Median-of-three quicksort with an insertion-sort cutoff; tail-recursion on
  * the larger side is looped to bound stack depth.  Reordering existing Fixnums
  * creates no heap edges → no write barrier needed (matches korb_m_ary_sort). */
@@ -462,49 +599,37 @@ static RESULT korb_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_v
     return RESULT_OK(KORB_NIL);
 }
 
-/* ---- merge sort whose comparisons may run Ruby -------------------------------
- * Insertion sorts here were O(n^2) (sort_by { rand } on 20k elements: 3 s).  The
- * order lives in a libc index permutation, so a comparison that yields / GCs
+/* ---- the sort whose comparisons may run Ruby -------------------------------
+ * The order lives in a libc index permutation, so a comparison that yields / GCs
  * moves nothing it depends on: both operands are re-read from the rooted array
  * before every call, and the array is rewritten once at the end. */
-/* Stable (ties keep input order): the permutation of *aref's indices, or NULL
- * after a raise (*err).  The caller frees it.  Uses slots[0..1] + the callee's.
- * Top-down merge sort exactly as glibc's msort (what CRuby's ruby_qsort is on Linux): the
- * first half is sorted, then the second, and the merge takes the left run when cmp <= 0,
- * so a comparator that raises or logs sees the pairs in CRuby's order. */
-struct korb_msort_st { CTX *c; korb_value *slots; korb_ref aref; korb_msort_cmp_fn cmp; const void *ud; uint32_t *tmp; RESULT err; };
-static bool korb_msort_rec(struct korb_msort_st *const st, uint32_t *const b, const uint32_t n) {
-    if (n <= 1) return true;
-    const uint32_t n1 = n / 2, n2 = n - n1;
-    uint32_t *b1 = b, *b2 = b + n1, *tmp = st->tmp;
-    if (!korb_msort_rec(st, b1, n1) || !korb_msort_rec(st, b2, n2)) return false;
-    uint32_t r1 = n1, r2 = n2;
+/* The permutation of *aref's indices, or NULL after a raise (*err).  The caller
+ * frees it.  Uses slots[0..1] + the callee's. */
+struct korb_qs_st { CTX *c; korb_value *slots; korb_ref aref; korb_sort_cmp_fn cmp; const void *ud; RESULT err; };
+static inline int korb_qs_perm_cmp(struct korb_qs_st *const st, const uint32_t *const p, const uint32_t *const q) {
     korb_value *const slots = st->slots;
-    while (r1 > 0 && r2 > 0) {
-        const KorbArray *const ar = VAL2ARY(KORB_REF_GET(st->aref));   /* re-read: the last compare may have GC'd */
-        slots[0] = korb_ary_ptr(ar)[*b1];
-        slots[1] = korb_ary_ptr(ar)[*b2];
-        int r = 0;
-        const RESULT cr = st->cmp(st->c, slots + 2, slots[0], slots[1], st->ud, &r);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) { st->err = cr; return false; }
-        if (r <= 0) { *tmp++ = *b1++; r1--; }
-        else        { *tmp++ = *b2++; r2--; }
-    }
-    if (r1 > 0) memcpy(tmp, b1, sizeof(uint32_t) * r1);
-    memcpy(b, st->tmp, sizeof(uint32_t) * (n - r2));
-    return true;
+    const korb_value *const d = korb_ary_ptr(VAL2ARY(KORB_REF_GET(st->aref)));   /* re-read: the last compare may have GC'd */
+    slots[0] = d[*p];
+    slots[1] = d[*q];
+    int r = 0;
+    const RESULT cr = st->cmp(st->c, slots + 2, slots[0], slots[1], st->ud, &r);
+    if (UNLIKELY(cr.state != KORB_NORMAL)) { st->err = cr; return KORB_QS_ABORT; }
+    return r;
 }
-static uint32_t *korb_ary_msort_perm(CTX *c, korb_value *slots, korb_ref aref, korb_msort_cmp_fn cmp,
+#define KORB_QS_CMPFN korb_qs_perm_cmp
+KORB_QS_DEFINE(korb_qs_perm, uint32_t, struct korb_qs_st)
+#undef KORB_QS_CMPFN
+static uint32_t *korb_ary_sort_perm(CTX *c, korb_value *slots, korb_ref aref, korb_sort_cmp_fn cmp,
                                      const void *ud, RESULT *err) {
     const uint32_t n = VAL2ARY(KORB_REF_GET(aref))->len;
-    uint32_t *const perm = malloc(sizeof(uint32_t) * 2u * (n ? n : 1));
+    uint32_t *const perm = malloc(sizeof(uint32_t) * (n ? n : 1));
     if (!perm) { *err = korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); return NULL; }
     for (uint32_t i = 0; i < n; i++) perm[i] = i;
-    struct korb_msort_st st = { c, slots, aref, cmp, ud, perm + n, RESULT_OK(KORB_NIL) };
-    if (!korb_msort_rec(&st, perm, n)) { free(perm); *err = st.err; return NULL; }
+    struct korb_qs_st st = { c, slots, aref, cmp, ud, RESULT_OK(KORB_NIL) };
+    if (!korb_qs_perm(&st, perm, n)) { free(perm); *err = st.err; return NULL; }
     return perm;
 }
-/* Reorder *aref by perm (from korb_ary_msort_perm on an array of the same length).
+/* Reorder *aref by perm (from korb_ary_sort_perm on an array of the same length).
  * Nothing here allocates on the GC heap. */
 static bool korb_ary_apply_perm(CTX *c, korb_ref aref, const uint32_t *const perm) {
     KorbArray *const ar = VAL2ARY(KORB_REF_GET(aref));
@@ -516,21 +641,21 @@ static bool korb_ary_apply_perm(CTX *c, korb_ref aref, const uint32_t *const per
     free(snap);
     return true;
 }
-/* Sort the rooted *aref in place (stable). */
-static RESULT korb_ary_msort(CTX *c, korb_value *slots, korb_ref aref, korb_msort_cmp_fn cmp, const void *ud) {
+/* Sort the rooted *aref in place. */
+static RESULT korb_ary_sort_ref(CTX *c, korb_value *slots, korb_ref aref, korb_sort_cmp_fn cmp, const void *ud) {
     RESULT err = RESULT_OK(KORB_NIL);
-    uint32_t *const perm = korb_ary_msort_perm(c, slots, aref, cmp, ud, &err);
+    uint32_t *const perm = korb_ary_sort_perm(c, slots, aref, cmp, ud, &err);
     if (!perm) return err;
     const bool ok = korb_ary_apply_perm(c, aref, perm);
     free(perm);
     return ok ? RESULT_OK(KORB_NIL) : korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory");
 }
 /* comparators */
-static RESULT korb_msort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
-    const struct korb_msort_blk *const k = ud;
+static RESULT korb_sort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
+    const struct korb_sort_blk *const k = ud;
     return korb_cmp_block(c, slots, a, b, k->block, k->def_env, k->cself, out);
 }
-static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
+static RESULT korb_sort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
     (void)ud;
     if (UNLIKELY(korb_eq_needs_send(a) || korb_eq_needs_send(b) || KORB_CLASS_P(a) || KORB_CLASS_P(b)))
         return korb_cmp_spaceship(c, slots, a, b, out);
@@ -539,9 +664,64 @@ static RESULT korb_msort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, 
     *out = r;
     return RESULT_OK(KORB_NIL);
 }
+/* sort!'s comparators: after a compare that ran Ruby, a receiver it froze stops the sort (array.c's sort_cmpint).
+ * COW only marks the header the same way, so that is told apart in the cold part. */
+struct korb_sort_bang { struct korb_sort_blk k; korb_ref recv; };
+/* v: the compare's result (its operands still in slots[0..1]) */
+static __attribute__((noinline, cold)) RESULT korb_sort_bang_frozen(CTX *const c, korb_value *const slots, const korb_ref recv, const korb_value v, int *const out) {
+    CHECK(korb_cmpint_slots(c, slots, v, out));
+    if (korb_ary_cow_p(KORB_REF_GET(recv))) return RESULT_OK(KORB_NIL);
+    return korb_raise(c, slots, KORB_E_FROZEN, 0, "array frozen during sort");
+}
+#define KORB_SORT_RECV_FROZEN(g) (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET((g)->recv))->flags & KORB_FL_FROZEN)
+static RESULT korb_sort_cmp_block_bang(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
+    const struct korb_sort_bang *const g = ud;
+    slots[0] = a; slots[1] = b;
+    const RESULT r = korb_block_yield(c, slots + 2, g->k.block, g->k.def_env, &slots[0], 2, g->k.cself);
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(KORB_SORT_RECV_FROZEN(g))) return korb_sort_bang_frozen(c, slots, g->recv, r.value, out);
+    return korb_cmpint_slots(c, slots, r.value, out);
+}
+static RESULT korb_sort_cmp_spaceship_bang(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
+    const struct korb_sort_bang *const g = ud;
+    CHECK(korb_sort_cmp_spaceship(c, slots, a, b, NULL, out));
+    if (UNLIKELY(KORB_SORT_RECV_FROZEN(g))) return korb_sort_bang_frozen(c, slots, g->recv, LONG2FIX(*out), out);
+    return RESULT_OK(KORB_NIL);
+}
+/* Sort *dst by the default <=>; bang: sort!'s receiver, else NULL.  `slots` is free above dst. */
+static inline __attribute__((always_inline)) RESULT korb_ary_sort_default(CTX *const c, korb_value *const slots, const korb_ref dst, const korb_ref *const bang) {
+    /* korb_cmp_full is GC-free for builtin types so the items pointer stays valid; reordering existing
+     * elements creates no new heap edges (all already tracked) → no write barrier. */
+    KorbArray *const d = VAL2ARY(KORB_REF_GET(dst));
+    korb_value *const dd0 = korb_ary_ptr(d);
+    const uint32_t dn = d->len;
+    bool all_fix = true, has_obj = false;
+    for (uint32_t i = 0; i < dn; i++) {
+        const korb_value e = dd0[i];
+        if (!FIXNUM_P(e)) all_fix = false;
+        if (KORB_OBJECT_P(e) || KORB_CLASS_P(e)) { has_obj = true; break; }   /* user object / class (Module#<=>, Rails::Railtie.<=>) → dispatch */
+    }
+    if (all_fix) {                      /* homogeneous Fixnum → callback-free typed sort */
+        if (dn > 1) korb_fix_qsort(dd0, 0, (korb_sword_t)dn - 1);
+        return RESULT_OK(KORB_NIL);
+    }
+    if (!has_obj) {
+        struct korb_sortctx sc = { c, KORB_NIL, KORB_NIL };
+        if (LIKELY(korb_qs_value(&sc, dd0, dn))) return RESULT_OK(KORB_NIL);
+        if (!korb_eq_needs_send(sc.bad_l) && !korb_eq_needs_send(sc.bad_r))
+            return korb_raise_cmperr(c, slots, 0, sc.bad_l, sc.bad_r, false);
+        /* not comparable by value (arrays holding objects with their own <=>, e.g. [Date, name]):
+         * sort again dispatching <=>, which also raises CRuby's error for a truly incomparable pair */
+    }
+    if (bang != NULL) {                 /* user/Comparable objects: <=> per compare (may GC) */
+        const struct korb_sort_bang g = { { NULL, NULL, NULL }, *bang };
+        return korb_ary_sort_ref(c, slots, dst, korb_sort_cmp_spaceship_bang, &g);
+    }
+    return korb_ary_sort_ref(c, slots, dst, korb_sort_cmp_spaceship, NULL);
+}
 
 /* rb_nmin_run (enum.c): min(n) / max(n) / min_by(n) / max_by(n) over *self's elements, comparing in CRuby's order
- * (a buffer of 4n elements, nmin_filter's quickselect when it fills, then a stable merge sort of what is left).
+ * (a buffer of 4n elements, nmin_filter's quickselect when it fills, then rb_qsort_in_place of what is left).
  * The buffer (an Array of the elements, or of key, element pairs for _by) and the limit live in slots; every
  * compare or yield may GC / run Ruby, so all values are re-read from there by index.
  * slots: 0 buf, 1 limit, 2 / 3 comparator operands, 4 element, 5 key; callees use slots + 6. */
@@ -555,7 +735,7 @@ struct korb_nmin {
 static RESULT korb_nmin_cmp(CTX *const c, korb_value *const slots, const struct korb_nmin *const st, int *const out) {
     int r = 0;
     if (!st->by && st->block != NULL) CHECK(korb_cmp_block(c, slots + 6, slots[2], slots[3], st->block, st->def_env, st->cself, &r));
-    else CHECK(korb_msort_cmp_spaceship(c, slots + 6, slots[2], slots[3], NULL, &r));
+    else CHECK(korb_sort_cmp_spaceship(c, slots + 6, slots[2], slots[3], NULL, &r));
     *out = r;
     return RESULT_OK(KORB_NIL);
 }
@@ -654,7 +834,7 @@ static RESULT korb_nmin_run(CTX *const c, korb_value *const slots, const korb_re
         slots[3] = UNWRAP(korb_ary_new(c, slots + 4, cnt));
         for (uint32_t i = 0; i < cnt; i++) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), korb_ary_ptr(VAL2ARY(slots[0]))[i * 2]));
         RESULT err = RESULT_OK(KORB_NIL);
-        uint32_t *const perm = korb_ary_msort_perm(c, slots + 6, KORB_REF_AT(&slots[3]), korb_msort_cmp_spaceship, NULL, &err);
+        uint32_t *const perm = korb_ary_sort_perm(c, slots + 6, KORB_REF_AT(&slots[3]), korb_sort_cmp_spaceship, NULL, &err);
         if (!perm) return err;
         for (uint32_t k = 0; k < cnt; k++) {
             const uint32_t i = perm[rev ? cnt - 1 - k : k];
@@ -663,17 +843,16 @@ static RESULT korb_nmin_run(CTX *const c, korb_value *const slots, const korb_re
         }
         free(perm);
     } else {
-        if (block != NULL) { const struct korb_msort_blk k = { block, def_env, cself }; CHECK(korb_ary_msort(c, slots + 6, KORB_REF_AT(&slots[0]), korb_msort_cmp_block, &k)); }
-        else CHECK(korb_ary_msort(c, slots + 6, KORB_REF_AT(&slots[0]), korb_msort_cmp_spaceship, NULL));
+        if (block != NULL) { const struct korb_sort_blk k = { block, def_env, cself }; CHECK(korb_ary_sort_ref(c, slots + 6, KORB_REF_AT(&slots[0]), korb_sort_cmp_block, &k)); }
+        else CHECK(korb_ary_sort_default(c, slots + 6, KORB_REF_AT(&slots[0]), NULL));
         for (uint32_t k = 0; k < cnt; k++)
             CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[2]), korb_ary_ptr(VAL2ARY(slots[0]))[rev ? cnt - 1 - k : k]));
     }
     return RESULT_OK(slots[2]);
 }
 
-static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
-                              NODE *block, korb_value *def_env, korb_value *cself) {
-    (void)a;
+static inline __attribute__((always_inline)) RESULT korb_ary_sort_copy(CTX *const c, korb_value *const slots, const korb_ref self, const korb_ref *const bang,
+                                 NODE *const block, korb_value *const def_env, korb_value *const cself) {
     uint32_t n = SELF_ARY->len;
     slots[0] = UNWRAP(korb_ary_new(c, slots, n));
     korb_ref dst = KORB_REF_AT(&slots[0]);
@@ -681,64 +860,33 @@ static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_value e = korb_ary_ptr(SELF_ARY)[i];
         CHECK(korb_ary_push_val(c, slots + 2, dst, e));   /* scratch above key slot */
     }
-    KorbArray *d = VAL2ARY(KORB_REF_GET(dst));
-    if (block == NULL) {
-        /* default <=> : O(n log n) qsort.  korb_cmp_full is GC-free for builtin
-         * types so the items pointer stays valid; reordering existing elements
-         * creates no new heap edges (all already tracked) → no write barrier. */
-        korb_value *const dd0 = korb_ary_ptr(d);
-        const uint32_t dn = d->len;
-        bool all_fix = true, has_obj = false;
-        for (uint32_t i = 0; i < dn; i++) {
-            const korb_value e = dd0[i];
-            if (!FIXNUM_P(e)) all_fix = false;
-            if (KORB_OBJECT_P(e) || KORB_CLASS_P(e)) { has_obj = true; break; }   /* user object / class (Module#<=>, Rails::Railtie.<=>) → dispatch */
-        }
-        if (all_fix) {                      /* homogeneous Fixnum → callback-free typed sort */
-            if (dn > 1) korb_fix_qsort(dd0, 0, (korb_sword_t)dn - 1);
-            return RESULT_OK(KORB_REF_GET(dst));
-        }
-        if (has_obj) {                     /* user/Comparable objects: <=> per compare (may GC) */
-            CHECK(korb_ary_msort(c, slots + 1, dst, korb_msort_cmp_spaceship, NULL));
-            return RESULT_OK(KORB_REF_GET(dst));
-        }
-        struct korb_sortctx sc = { c, 0, KORB_NIL, KORB_NIL };
-        qsort_r(korb_ary_ptr(d), d->len, sizeof(korb_value), korb_sort_cmp, &sc);
-        /* not comparable by value (arrays holding objects with their own <=>, e.g. [Date, name]):
-         * sort again dispatching <=>, which also raises CRuby's error for a truly incomparable pair */
-        if (UNLIKELY(sc.err)) {
-            if (!korb_eq_needs_send(sc.bad_l) && !korb_eq_needs_send(sc.bad_r))
-                return korb_raise_cmperr(c, slots, 0, sc.bad_l, sc.bad_r, false);
-            CHECK(korb_ary_msort(c, slots + 1, dst, korb_msort_cmp_spaceship, NULL));
-        }
-        return RESULT_OK(KORB_REF_GET(dst));
-    }
-    {   /* comparator block: each compare yields (may GC) */
-        const struct korb_msort_blk k = { block, def_env, cself };
-        CHECK(korb_ary_msort(c, slots + 1, dst, korb_msort_cmp_block, &k));
+    if (block == NULL) CHECK(korb_ary_sort_default(c, slots + 1, dst, bang));
+    else if (bang != NULL) {            /* comparator block: each compare yields (may GC) */
+        const struct korb_sort_bang g = { { block, def_env, cself }, *bang };
+        CHECK(korb_ary_sort_ref(c, slots + 1, dst, korb_sort_cmp_block_bang, &g));
+    } else {
+        const struct korb_sort_blk k = { block, def_env, cself };
+        CHECK(korb_ary_sort_ref(c, slots + 1, dst, korb_sort_cmp_block, &k));
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
-
-/* sort_by's scalar-key merge: top-down by korb_cmp_full, glibc's msort order.  false when a pair is not comparable by value. */
-static bool korb_msort_scalar_rec(CTX *const c, const korb_value *const k, uint32_t *const b, const uint32_t n, uint32_t *const tmp0) {
-    if (n <= 1) return true;
-    const uint32_t n1 = n / 2, n2 = n - n1;
-    uint32_t *b1 = b, *b2 = b + n1, *tmp = tmp0;
-    if (!korb_msort_scalar_rec(c, k, b1, n1, tmp0) || !korb_msort_scalar_rec(c, k, b2, n2, tmp0)) return false;
-    uint32_t r1 = n1, r2 = n2;
-    while (r1 > 0 && r2 > 0) {
-        const int cmp = korb_cmp_full(c, k[*b1], k[*b2]);
-        if (UNLIKELY(cmp == 2)) return false;
-        if (cmp <= 0) { *tmp++ = *b1++; r1--; }   /* ties keep input order */
-        else          { *tmp++ = *b2++; r2--; }
-    }
-    if (r1 > 0) memcpy(tmp, b1, sizeof(uint32_t) * r1);
-    memcpy(b, tmp0, sizeof(uint32_t) * (n - r2));
-    return true;
+static RESULT korb_m_ary_sort(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
+                              NODE *block, korb_value *def_env, korb_value *cself) {
+    (void)a;
+    return korb_ary_sort_copy(c, slots, self, NULL, block, def_env, cself);
 }
+
+/* sort_by's scalar keys: a permutation ordered by korb_cmp_full; stops at a pair not comparable by value. */
+struct korb_qs_keyst { CTX *c; const korb_value *k; };
+static inline int korb_qs_key_cmp(struct korb_qs_keyst *const st, const uint32_t *const p, const uint32_t *const q) {
+    const int r = korb_cmp_full(st->c, st->k[*p], st->k[*q]);
+    return UNLIKELY(r == 2) ? KORB_QS_ABORT : r;
+}
+#define KORB_QS_CMPFN korb_qs_key_cmp
+KORB_QS_DEFINE(korb_qs_key, uint32_t, struct korb_qs_keyst)
+#undef KORB_QS_CMPFN
 /* enum.c's rb_uniform_intro_sort_2: sort_by over keys that are all Fixnum / Float is an (unstable) intro sort of the
- * (key, element) pairs, not the merge sort, so ties come out in CRuby's order and a NaN is blamed on CRuby's pair. */
+ * (key, element) pairs, not rb_qsort_in_place, so ties come out in CRuby's order and a NaN is blamed on CRuby's pair. */
 struct korb_usd { korb_value v, i; };
 struct korb_ustate { CTX *c; bool err; korb_value bad_a, bad_b; };
 static int korb_ucmp(struct korb_ustate *const u, const korb_value a, const korb_value b) {   /* rb_float_cmp(a, b) */
@@ -819,7 +967,7 @@ static void korb_uniform_intro_sort(struct korb_ustate *const u, struct korb_usd
 
 /* sort_by after the keys are computed: reorders the parallel *vals / *keys by key (slots[2..] are free). */
 static RESULT korb_sort_by_cols(CTX *c, korb_value *slots, korb_ref vals, korb_ref keys) {
-    {   /* scalar keys: stable merge sort of an index permutation — korb_cmp_full allocates
+    {   /* scalar keys: sort an index permutation — korb_cmp_full allocates
          * nothing, so no GC can move the arrays until the write-back below */
         KorbArray *const vd = VAL2ARY(KORB_REF_GET(vals)), *const kd = VAL2ARY(KORB_REF_GET(keys));
         const uint32_t n = vd->len;
@@ -846,11 +994,12 @@ static RESULT korb_sort_by_cols(CTX *c, korb_value *slots, korb_ref vals, korb_r
             free(pr);
             return RESULT_OK(KORB_REF_GET(vals));
         }
-        uint32_t *const perm = malloc(sizeof(uint32_t) * 2u * (n ? n : 1));
+        uint32_t *const perm = malloc(sizeof(uint32_t) * (n ? n : 1));
         if (!perm) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory");
         uint32_t *const src = perm;
         for (uint32_t i = 0; i < n; i++) src[i] = i;
-        const bool bail = !korb_msort_scalar_rec(c, kdat, perm, n, perm + n);   /* not comparable by value: <=> below */
+        struct korb_qs_keyst ks = { c, kdat };
+        const bool bail = !korb_qs_key(&ks, perm, n);   /* not comparable by value: <=> below */
         if (bail) { free(perm); goto dispatch_sort; }
         korb_value *const old = malloc(sizeof(korb_value) * 2u * (n ? n : 1));   /* libc copy of both columns */
         if (!old) { free(perm); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); }
@@ -871,7 +1020,7 @@ static RESULT korb_sort_by_cols(CTX *c, korb_value *slots, korb_ref vals, korb_r
                      * indices, then reorder both columns the same way */
     {
         RESULT err = RESULT_OK(KORB_NIL);
-        uint32_t *const perm = korb_ary_msort_perm(c, slots + 2, keys, korb_msort_cmp_spaceship, NULL, &err);
+        uint32_t *const perm = korb_ary_sort_perm(c, slots + 2, keys, korb_sort_cmp_spaceship, NULL, &err);
         if (!perm) return err;
         const bool ok = korb_ary_apply_perm(c, vals, perm) && korb_ary_apply_perm(c, keys, perm);
         free(perm);
@@ -1188,7 +1337,8 @@ static RESULT korb_m_ary_sort_bang(CTX *c, korb_value *slots, korb_ref self, kor
                                    NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     /* sort a copy (O(n log n); dispatches <=> or yields as needed, which may GC) and adopt its order */
-    RESULT sr = korb_m_ary_sort(c, slots, self, a, block, def_env, cself);
+    (void)a;
+    RESULT sr = korb_ary_sort_copy(c, slots, self, &self, block, def_env, cself);
     if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
     slots[0] = sr.value;
     /* the block may have frozen or replaced self: CRuby checks, then the sorted copy wins whole */

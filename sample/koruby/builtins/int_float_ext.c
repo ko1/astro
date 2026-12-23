@@ -178,8 +178,8 @@ static RESULT korb_hash_sort_cmp_key(CTX *c, korb_value *slots, korb_value a, ko
     if (UNLIKELY(korb_eq_needs_send(ka) || korb_eq_needs_send(kb) || KORB_CLASS_P(ka) || KORB_CLASS_P(kb)))
         return korb_cmp_spaceship(c, slots, a, b, out);   /* whole pairs: Array#<=> dispatches the keys' own <=> (Gem::Version) */
     const int cmp = korb_cmp_full(c, ka, kb);
-    if (UNLIKELY(cmp == 2)) return korb_cmp_spaceship(c, slots, a, b, out);   /* incomparable keys: Array#<=> fails the whole-pair comparison (CRuby) */
-    *out = cmp == 1 ? 1 : 0;
+    if (UNLIKELY(cmp == 2 || cmp == 0)) return korb_cmp_spaceship(c, slots, a, b, out);   /* incomparable keys fail the whole-pair comparison; equal keys (1 and 1.0) leave it to the values */
+    *out = cmp;
     return RESULT_OK(KORB_NIL);
 }
 /* Hash#sort → array of [k,v] pairs sorted by key; fetch_values(*keys) */
@@ -189,10 +189,10 @@ static RESULT korb_m_hash_sort(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (ar.state != KORB_NORMAL) return ar;
     korb_ref dst = SLOTS_PUSH(slots, ar.value);
     if (block != NULL) {                                /* compare whole pairs (CRuby yields the [k,v] arrays) */
-        const struct korb_msort_blk k = { block, def_env, cself };
-        CHECK(korb_ary_msort(c, slots, dst, korb_msort_cmp_block, &k));
+        const struct korb_sort_blk k = { block, def_env, cself };
+        CHECK(korb_ary_sort_ref(c, slots, dst, korb_sort_cmp_block, &k));
     } else {
-        CHECK(korb_ary_msort(c, slots, dst, korb_hash_sort_cmp_key, NULL));
+        CHECK(korb_ary_sort_ref(c, slots, dst, korb_hash_sort_cmp_key, NULL));
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
