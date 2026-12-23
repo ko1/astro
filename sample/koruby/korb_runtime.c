@@ -14925,6 +14925,7 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
  * EVAL).  Subject re-read from subjref after any GC point. */
 /* `pat === subject` for a pattern: korb_case_eq (no send) while pat's #=== is the builtin one and no refinement is
  * active, else a real #=== (a user's `def self.===`, a refined one).  `cur` needs 4 free cells. */
+static RESULT korb_pat_num_eq_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out);
 static __attribute__((noinline)) RESULT
 korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
@@ -14935,7 +14936,12 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
         const struct korb_method *const m = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, c->vm->mid_eqq, &def) : NULL;
         user = m != NULL && m->kind != KORB_METHOD_CFUNC;
     }
-    if (!user) { *out = korb_case_eq(c, pat, KORB_REF_GET(subjref)); return RESULT_OK(KORB_NIL); }
+    if (!user) {
+        *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
+        if (UNLIKELY(!*out) && UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref))) && (FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat)))
+            return korb_pat_num_eq_obj(c, cur, pat, subjref, line, out);
+        return RESULT_OK(KORB_NIL);
+    }
     cur[0] = pat; cur[1] = KORB_REF_GET(subjref);
     const RESULT er = korb_send(c, cur + 2, c->vm->mid_eqq, line, 1);
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
