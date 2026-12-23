@@ -100,7 +100,7 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 
 #### make test（rubyharness）
 - 守るもの: koruby の標準出力が、同じファイルを CRuby で流した標準出力と行ごとに同じこと。
-- 由来: rubyharness の corpus（下の表）。CRuby の `test/`・`bootstraptest` をそのまま写したものは、grep で見た範囲では無い。`test/ruby` を流して見つけた差を書き直したものはある（例: `time_fixes_1017.rb` は test_time・test_time_tz の差から）。
+- 由来: rubyharness の corpus（下の表）。CRuby の `test/`・`bootstraptest` をそのまま写したものは無い（CRuby 自身のテストの扱いは下の「CRuby の test-all と btest」）。`test/ruby` を流して見つけた差を書き直したものはある（例: `time_fixes_1017.rb` は test_time・test_time_tz の差から）。
 - 仕組み: rubyharness（`~/ruby/rubyharness`、別 repo）の `tools/run_specs.rb` が 1 ファイルを 1 プロセスで流し、CRuby の出力（.ref）をその場で作って比べる。
   .ref は置いておかず毎回作る（`RUN_SPECS_KEEP_FAIL=<dir>` を付けると、違ったファイルの .out / .ref を残す）。
   koruby の Makefile は `include $(RUBYHARNESS)/harness.mk` で取り込み、`INTERP=./koruby`。
@@ -149,10 +149,30 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 - 流し方: `DEV_SRC=<worktree> DEV_SP3_DIR=dev_<tag> bash ~/ruby/src/trials/2026-11-21-koruby-todo-small/dev_cmp.sh -3 file.rb`（sp3 / sp2 で build して流す。終わりは `DEV_SP3_END rc=`）。
 - 限界: `sample/koruby/ruby_prism/` を作らないので、Prism を読むテストは新しい DEV_SP3_DIR で LoadError になる（12/06）。引数を渡せない。
 
-#### CRuby の test/ruby・test/rubygems
-- 仕組み: `tools/cruby_tests.sh DIR OUTDIR [JOBS]` が CRuby の `test/<DIR>/test_*.rb` を 1 ファイルずつ koruby と CRuby で流し、`tests failures errors skips` を並べる。
-- 由来: CRuby の `test/`（`CRUBY_SRC`、既定 `~/ruby/src/master` の今の checkout）を写さずにそのまま流す。`ext/-test-/` の C 拡張は koruby 用に `tools/build_cruby_testext.sh` で build する。
-- 今の数: status.html（2026-12-03）に載っている。その後は未確認。gate には入っていない。
+#### CRuby の test-all（`test/`）と btest（`bootstraptest/`）
+
+CRuby 自身のテストは、**定期の試験にも全体テスト（gate）にも入っていない。** 必要なときに手で流す道具だけがある。
+
+- **test-all（`test/**/test_*.rb`）**
+  - 道具: `tools/cruby_tests.sh DIR OUTDIR [JOBS]`。CRuby の `test/<DIR>/test_*.rb` を 1 ファイルずつ、`tool/test/runner.rb` で koruby と CRuby の両方に流し、`tests failures errors skips` を並べる。ファイルをまたぐ状態は持ち越さない（`make test-all` とは流し方が違う）。
+  - 由来: CRuby の `test/`（`CRUBY_SRC`、既定 `~/ruby/src/master` の今の checkout）を写さずにそのまま流す。`ext/-test-/` の C 拡張は koruby 用に `tools/build_cruby_testext.sh` で build する。
+  - 全部を流した記録は 1 回だけ（2026-11-23、sp3、CRuby e4e11a7147、koruby 4094a8440、`~/ruby/src/trials/2026-11-23-koruby-cruby-test-all`）:
+
+    | | ファイル | 全部通った | 失敗あり | 件数の行が出ない | failures | errors | tests |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | koruby | 708 | 556 | 125 | 27（異常終了 19、300 秒の時間切れ 8） | 409 | 3,299 | 19,013 |
+    | CRuby | 708 | 682 | 26 | 0 | 11 | 1 | 21,558 |
+
+    - errors 3,299 のうち 2,756 は `test/ruby/test_ast.rb` の 1 本（`RubyVM::AbstractSyntaxTree` が無い）、179 は `test_compile_prism.rb`。
+    - 件数の行が出ない 27 本: mkmf 17 本（CRuby のビルドの木を読むので、インストールした CRuby でも通らない）、fiber 5 本・test_regexp・test_socket・test_zlib が時間切れ、test_settracefunc など。
+    - ディレクトリごと（全部通ったファイル / ファイル数）: ruby 113 / 165、rubygems 155 / 162、-ext- 80 / 100、psych 43 / 48、openssl 35 / 35、optparse 16 / 16、uri 10 / 10。
+  - その後は全部を流し直していない。`test/ruby` の一部（test_keyword・test_proc など）を、引数の束縛を変えたときに手で流す決まりがあるだけ。10/17 からの `test/ruby` の調べで見つけた差は、rubyharness の手書きのテスト（`*_1017.rb` など）と todo に移してある。
+  - `test/ruby/enc/`（22 ファイル）は `cruby_tests.sh ruby` が直下しか見ないので、数に入っていなかった（todo）。
+- **btest（`bootstraptest/test_*.rb`、35 ファイル）**
+  - koruby で流した記録は見つからない（2026-12-24 に docs・trials・memory を grep した）。道具も無い。
+  - `bootstraptest/runner.rb` は、テストごとに `--ruby=` の処理系を子プロセスで起こして出力を比べる形で、test-unit や拡張を使わない。互換の入口の試験として、test-all より軽く流せる見込みである（未確認）。
+- **`t/cov/cruby/test_*.rb`（38 本）は別物。** koruby のカバレッジのテストから生成した test-unit の形のファイルで、CRuby の `test/ruby` へ上げるためのもの。CRuby 由来ではない。
+- 2026-12-24 に、今の master で test-all を流し直し、btest を初めて流すことにした（結果が出たらここを直す）。
 
 #### ruby-bench の micro
 - `make rubybench-all` が ruby/ruby-bench の 1 ファイルの micro を全部流して CRuby と結果を比べる。rubyharness の README には 26 / 31 が一致とある（日付は未確認）。
