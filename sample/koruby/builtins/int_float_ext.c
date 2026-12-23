@@ -409,7 +409,8 @@ static RESULT korb_m_hash_sum(CTX *c, korb_value *slots, korb_ref self, korb_sli
 
 static RESULT korb_m_obj_false(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { (void)c;(void)slots;(void)self;(void)a; return RESULT_OK(KORB_FALSE); }
 
-static RESULT korb_m_ary_difference(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+/* minus: rb_ary_diff, which pushes what self holds at i after the lookup in a set (a #hash / #eql? may have changed it) */
+static inline __attribute__((always_inline)) RESULT korb_ary_difference(CTX *c, korb_value *slots, korb_ref self, korb_slice a, const bool minus) {
     for (uint32_t k = 0; k < KORB_SLICE_LEN(a); k++) {  /* difference(*arrays): coerce each via #to_ary */
         korb_value ov = KORB_SLICE_GET(a, k);
         if (UNLIKELY(!KORB_ARRAY_P(ov))) {
@@ -438,18 +439,23 @@ static RESULT korb_m_ary_difference(CTX *c, korb_value *slots, korb_ref self, ko
             if (sets[k].hs) { uint64_t h; uint32_t j; r = korb_hset_find(c, slots + 1, &sets[k], KORB_SLICE_REF(a, k), slots[0], &h, &j, &removed); }
             else r = korb_ary_includes_eql(c, slots + 1, KORB_SLICE_REF(a, k), slots[0], &removed);
         }
-        if (r.state == KORB_NORMAL && !removed) r = korb_ary_push_val(c, slots + 1, dst, slots[0]);
+        if (r.state == KORB_NORMAL && !removed) {
+            if (minus && UNLIKELY(sets[0].vis)) slots[0] = i < VAL2ARY(KORB_REF_GET(self))->len ? korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i] : KORB_NIL;
+            r = korb_ary_push_val(c, slots + 1, dst, slots[0]);
+        }
     }
     for (uint32_t k = 0; k < na; k++) if (sets[k].hs) korb_hset_free(&sets[k]);
     free(sets);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     return RESULT_OK(KORB_REF_GET(dst));
 }
+static RESULT korb_m_ary_difference(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ary_difference(c, slots, self, a, false); }
+static RESULT korb_m_ary_minus(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_ary_difference(c, slots, self, a, true); }
 RESULT korb_sub_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t line) {
     korb_value l = KORB_REF_GET(lhs);
     if (KORB_ARRAY_P(l)) {                            /* Array - Array → set difference */
         slots[0] = rhs;
-        return korb_m_ary_difference(c, slots + 1, lhs, KORB_SLICE_MAKE(slots, 1));
+        return korb_m_ary_minus(c, slots + 1, lhs, KORB_SLICE_MAKE(slots, 1));
     }
     if (KORB_SET_P(l)) { slots[0] = rhs; return korb_m_set_diff(c, slots + 1, lhs, KORB_SLICE_MAKE(&slots[0], 1)); }   /* Set - → difference */
     return korb_binop_or_nomethod(c, slots, lhs, rhs, "-", line);
