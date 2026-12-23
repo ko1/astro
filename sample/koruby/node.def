@@ -329,9 +329,9 @@ korb_errinfo_bt_read(CTX *c, korb_value *slots)
 }
 #endif
 NODE_DEF @noinline
-node_errinfo_bt(CTX *c, NODE *n, korb_value *slots, int32_t unused)
+node_errinfo_bt(CTX *c, NODE *n, korb_value *slots)
 {
-    (void)n; (void)unused;
+    (void)n;
     return korb_errinfo_bt_read(c, slots);
 }
 
@@ -3402,7 +3402,7 @@ node_gvar_set(CTX *c, NODE *n, korb_value *slots, korb_id name, korb_value val@e
 }
 
 #ifndef NODE_SKIP_COLD
-// node_const_set_on whose owner is not a class / module: TypeError at the assignment's line
+// node_const_set_on whose parent is not a class / module: TypeError at the assignment's line
 RESULT
 korb_const_set_on_not_module(CTX *c, NODE *n, korb_value *slots, korb_value o)
 {
@@ -3415,9 +3415,9 @@ korb_const_set_on_not_module(CTX *c, NODE *n, korb_value *slots, korb_value o)
 // `A::B = v` with a bare constant A: A evaluates like any constant read (lexical
 // scope, then ancestors) and B is set on the module it names.
 NODE_DEF
-node_const_set_on(CTX *c, NODE *n, korb_value *slots, korb_id name_sym, int32_t dc_off, korb_ref owner@eval, korb_value val@eval)
+node_const_set_on(CTX *c, NODE *n, korb_value *slots, korb_id name_sym, int32_t dc_off, korb_ref parent@eval, korb_value val@eval)
 {
-    const korb_value o = KORB_REF_GET(owner);
+    const korb_value o = KORB_REF_GET(parent);
     if (UNLIKELY(!KORB_CLASS_P(o))) return korb_const_set_on_not_module(c, n, slots, o);
     return korb_const_assign_at(c, slots, n, name_sym, o, val, KORB_FBASE_AT(slots, dc_off));
 }
