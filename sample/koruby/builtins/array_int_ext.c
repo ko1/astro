@@ -812,15 +812,6 @@ static inline uint32_t korb_hash_splat_np(NODE *const block, korb_value *const d
     for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) { req++; break; }   /* CRuby: required keywords count as one more */
     return req >= 2 ? 2u : (np < 2 ? np : 1u);
 }
-/* a forwarded lambda with no positional param (-> {}, |k:|, |k: 1|): CRuby's Hash#find passes it no argument */
-static bool korb_hash_kwonly_lambda(const korb_value *const cself) {
-    if (!KORB_PROC_P(*cself)) return false;
-    const KorbProc *const pp = VAL2PROC(*cself);
-    if (!pp->is_lambda || pp->iseq == NULL) return false;
-    const NODE *const e = pp->iseq;
-    return e->u.node_entry.params_cnt == 0 && e->u.node_entry.opt_defaults == NULL &&
-           !(e->u.node_entry.rest_slot >= 0 || e->u.node_entry.rest_slot == -2);
-}
 RESULT korb_hash_dp_arity_check(CTX *c, korb_value *slots, const korb_value p) {
     if (p != KORB_NIL && KORB_PROC_P(p) && VAL2PROC(p)->is_lambda) {
         korb_sword_t n = korb_proc_arity_of(c, VAL2PROC(p));   /* CRuby: rb_proc_arity (kw, post, Method#to_proc included) */
@@ -1521,7 +1512,7 @@ static RESULT korb_hash_quant(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (mode == 2) return RESULT_OK(len == 0 ? KORB_TRUE : KORB_FALSE);  /* none? */
         return RESULT_OK(KORB_TRUE);                                          /* all? */
     }
-    uint32_t np = korb_entry_params_cnt(block);
+    uint32_t np = korb_hash_pair_np(block, def_env, captured_self);
     struct korb_yseq ys = { 0 };                       /* set up only for |k, v| */
     if (np >= 2) CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
     for (uint32_t i = 0; ; ) {
@@ -1752,14 +1743,13 @@ static RESULT korb_m_hash_find(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (KORB_SLICE_LEN(a) >= 1) { slots[2] = KORB_SLICE_GET(a, 0); return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 2); }
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
-    uint32_t np = korb_entry_params_cnt(block);
-    const bool kwonly = UNLIKELY(np == 0 && def_env == KORB_BLK_FWD && korb_hash_kwonly_lambda(cself));
+    if (UNLIKELY(korb_blk_lambda_p(block, def_env, cself))) return korb_range_via_enum(c, slots, self, "find", a, block, def_env, cself);   /* rb_yield_force_blockarg */
+    const uint32_t np = korb_entry_params_cnt(block);
     for (uint32_t i = 0; ; i = korb_hash_adv_i(VAL2HASH(KORB_REF_GET(self)), i, slots[0])) {
         const KorbHash *h = VAL2HASH(KORB_REF_GET(self));
         if (i >= h->len) break;
         slots[0] = korb_hash_pairs(h)[2*i]; slots[1] = korb_hash_pairs(h)[2*i+1];
-        RESULT r = UNLIKELY(kwonly) ? korb_block_yield(c, slots + 3, block, def_env, &slots[2], 0, cself)   /* CRuby passes no positional: "missing keyword" */
-                                    : korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[0], slots[1]);
+        RESULT r = korb_hash_yield(c, slots + 3, block, def_env, cself, np, slots[0], slots[1]);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         if (KORB_TRUTHY(r.value)) {
             CHECK(korb_hash_make_pair(c, slots + 3, &slots[0], &slots[1], &slots[2]));
@@ -1788,7 +1778,7 @@ static RESULT korb_m_hash_find_all(CTX *c, korb_value *slots, korb_ref self, kor
     return RESULT_OK(KORB_REF_GET(dst));
 }
 /* grep/grep_v(pattern): pairs where (pattern === [k,v]) == keep, as [k,v] array. */
-static RESULT korb_hash_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, bool keep) {
+static RESULT korb_hash_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool keep) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments");
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
     for (uint32_t i = 0; ; i++) {
@@ -1797,12 +1787,14 @@ static RESULT korb_hash_grep(CTX *c, korb_value *slots, korb_ref self, korb_slic
         slots[0] = korb_hash_pairs(h)[2*i]; slots[1] = korb_hash_pairs(h)[2*i+1];
         CHECK(korb_hash_make_pair(c, slots + 3, &slots[0], &slots[1], &slots[2]));   /* pair at slots[2] */
         bool gm; CHECK(korb_pat_eq(c, slots + 3, KORB_SLICE_GET(a, 0), slots[2], &gm));
-        if (gm == keep) CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
+        if (gm != keep) continue;
+        if (block != NULL) slots[2] = UNWRAP(korb_block_yield(c, slots + 3, block, def_env, &slots[2], 1, cself));
+        CHECK(korb_ary_push_val(c, slots + 3, dst, slots[2]));
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
-static RESULT korb_m_hash_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a)   { return korb_hash_grep(c, slots, self, a, true); }
-static RESULT korb_m_hash_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_hash_grep(c, slots, self, a, false); }
+static RESULT korb_m_hash_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_hash_grep(c, slots, self, a, block, def_env, cself, true); }
+static RESULT korb_m_hash_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_hash_grep(c, slots, self, a, block, def_env, cself, false); }
 /* zip → array of rows: [ [k,v], other0[i], other1[i], ... ] per pair i */
 /* i-th element of a zip source arg: Array → data[i], Range → lo+i (in bounds), else nil. */
 static korb_value korb_zip_elem(korb_value arg, uint32_t i) {

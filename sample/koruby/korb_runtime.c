@@ -18599,13 +18599,6 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
     return cur;
 }
 static uint32_t korb_entry_post_cnt(NODE *entry)  { return entry->u.node_entry.post_cnt; }    /* trailing required params */
-/* 1 when the entry has a required keyword (CRuby counts it as one more positional in arity) */
-static uint32_t korb_entry_req_kw_cnt(NODE *entry) {
-    if (entry == KORB_BLK_CPROC) return 0;   /* a method / symbol proc has no entry */
-    const struct korb_kw_info *const kw = (const struct korb_kw_info *)entry->u.node_entry.kw_info;
-    for (uint32_t i = 0; kw != NULL && i < kw->count; i++) if (kw->entries[i].deflt == NULL) return 1;
-    return 0;
-}
 static struct Node **korb_entry_opt_defaults(NODE *entry) { return (struct Node **)entry->u.node_entry.opt_defaults; }
 static uint32_t korb_entry_req_cnt(NODE *entry) { return entry->u.node_entry.req_cnt; }
 static const struct korb_kw_info *korb_entry_kw_info(NODE *entry) { return (const struct korb_kw_info *)entry->u.node_entry.kw_info; }
@@ -20901,6 +20894,8 @@ KORB_HASH_ITER_FN(korb_m_hash_max_by)
 KORB_HASH_ITER_FN(korb_m_hash_filter_map)
 KORB_HASH_ITER_FN(korb_m_hash_partition)
 KORB_HASH_ITER_FN(korb_m_hash_find)
+KORB_HASH_ITER_FN(korb_m_hash_grep)
+KORB_HASH_ITER_FN(korb_m_hash_grep_v)
 KORB_HASH_ITER_FN(korb_m_hash_find_all)
 KORB_HASH_ITER_FN(korb_m_hash_find_index)
 KORB_HASH_ITER_FN(korb_m_hash_group_by)
@@ -21499,8 +21494,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod_blk(c, KORB_C_HASH, "max", korb_m_hash_max, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "min", korb_m_hash_min__it, -1);
     korb_def_cmethod_blk(c, KORB_C_HASH, "zip", korb_m_hash_zip__it, -1);
-    korb_def_cmethod(c, KORB_C_HASH, "grep", korb_m_hash_grep, 1);
-    korb_def_cmethod(c, KORB_C_HASH, "grep_v", korb_m_hash_grep_v, 1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "grep", korb_m_hash_grep__it, 1);
+    korb_def_cmethod_blk(c, KORB_C_HASH, "grep_v", korb_m_hash_grep_v__it, 1);
 
     /* Range */
     korb_def_cmethod(c, KORB_C_RANGE, "begin", korb_m_range_begin, 0);
@@ -21616,6 +21611,8 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_PROC, "arity", korb_m_proc_arity, 0);
     korb_def_cmethod(c, KORB_C_PROC, "parameters", korb_m_proc_parameters, -1);
     korb_def_cmethod(c, KORB_C_PROC, "__builtin_params", korb_m_proc_builtin_params, 1);
+    korb_def_cmethod(c, KORB_C_PROC, "__blockarg_proc", korb_m_proc_blockarg, 0);
+    korb_def_cmethod(c, KORB_C_PROC, "__map_cold?", korb_m_proc_map_cold_p, 0);
     korb_def_cmethod(c, KORB_C_PROC, "source_location", korb_m_proc_source_location, 0);
     korb_def_cmethod(c, KORB_C_PROC, "__source_range_info", korb_m_proc_source_range_info, 0);   /* prelude wraps: Proc#source_range */
     korb_def_cmethod(c, KORB_C_PROC, "==",  korb_m_proc_eq, 1);     /* #eql? is an alias of #== (same rfn) */

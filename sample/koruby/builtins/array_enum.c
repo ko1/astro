@@ -1802,6 +1802,7 @@ static RESULT korb_m_ary_repeated_permutation(CTX *c, korb_value *slots, korb_re
 /* Array#to_h — elements (or block results) must be 2-element arrays → Hash. */
 static RESULT korb_m_ary_to_h(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     (void)a;
+    if (UNLIKELY(korb_blk_lambda_p(block, def_env, cself))) return korb_range_via_enum(c, slots, self, "to_h", a, block, def_env, cself);   /* rb_yield_force_blockarg */
     slots[0] = UNWRAP(korb_hash_new(c, slots, SELF_ARY->len));
     korb_ref dst = KORB_REF_AT(&slots[0]);
     for (uint32_t i = 0; ; i++) {

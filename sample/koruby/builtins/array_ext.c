@@ -1600,6 +1600,9 @@ static RESULT korb_m_ary_zip(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return korb_m_ary_zip_core(c, slots, self, a, block, def_env, cself, false);
 }
 static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool en) {
+    /* rb_block_arity() > 1: a lambda / Method that requires 2+ gets the row spread, any other the row */
+    const korb_sword_t lam_ar = !en && UNLIKELY(korb_blk_lambda_p(block, def_env, cself)) ? korb_proc_arity_of(c, VAL2PROC(KORB_CSELF_VAL(cself))) : 0;
+    const bool spread = lam_ar > 1;
     const uint32_t k = KORB_SLICE_LEN(a);
     if (!en && VAL2ARY(KORB_REF_GET(self))->len == 0)    /* empty Array: no rows; only #to_ary is asked (CRuby take_items); Enumerable#zip validates the rest */
     {   /* take_items still asks each argument #to_ary (a wrong-typed answer raises) */
@@ -1702,13 +1705,9 @@ static RESULT korb_m_ary_zip_core(CTX *c, korb_value *slots, korb_ref self, korb
                 slots[3] = korb_ary_ptr(ra)[0];
                 r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, cself);
             } else
-            if (UNLIKELY(ra->len > 8 && def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && korb_entry_params_cnt(block) >= 2 &&
-                         !korb_entry_has_rest(block) && korb_entry_opt_defaults(block) == NULL &&
-                         (uint32_t)korb_entry_params_cnt(block) != ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
-                return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)korb_entry_params_cnt(block));
-            else if (UNLIKELY(def_env == KORB_BLK_FWD && VAL2PROC(*cself)->is_lambda && ra->len <= 8 &&
-                         korb_entry_params_cnt(block) + korb_entry_req_kw_cnt(block) >= 2 && !korb_entry_has_rest(block) &&
-                         korb_entry_opt_defaults(block) == NULL)) {   /* a lambda of 2+ required params (a required keyword counts one) gets the row spread (CRuby) */
+            if (UNLIKELY(spread && ra->len > 8 && lam_ar != (korb_sword_t)ra->len))   /* too wide to spread in the slots: the arity error CRuby gives */
+                return korb_raise(c, slots + 3, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %d)", ra->len, (int)lam_ar);
+            else if (UNLIKELY(spread && ra->len <= 8)) {
                 const uint32_t rn = ra->len;
                 for (uint32_t j = 0; j < rn; j++) slots[3 + j] = korb_ary_ptr(ra)[j];   /* the row spread in rooted cells */
                 r = korb_block_yield(c, slots + 3 + rn, block, def_env, &slots[3], rn, cself);

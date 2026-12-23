@@ -1439,6 +1439,12 @@ static RESULT korb_enum_snap_gen(CTX *c, korb_value *slots, korb_ref *const self
  * cycle (2) or lazy generator (4), reify the block to a Proc and append the op;
  * on a plain generator (3) materialize eagerly first, then collect like an eager
  * enum (0). */
+static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd (range.c) */
+/* a lambda / Method block: its binding depends on how many values each yield had, which the materialized Array has lost */
+static inline bool korb_blk_lambda_p(NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    return block != NULL && (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) && KORB_PROC_P(KORB_CSELF_VAL(cself)) &&
+           VAL2PROC(KORB_CSELF_VAL(cself))->is_lambda;
+}
 static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char *op, bool is_map,
                            NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
@@ -1448,6 +1454,11 @@ static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char 
         slots[0] = KORB_REF_GET(self);                          /* eager Enumerator → to_enum(:op) */
         slots[1] = ID2SYM(korb_intern(c->vm, op, (uint32_t)strlen(op)));
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
+    }
+    if (UNLIKELY(!SELF_ENUM->lazy && korb_blk_lambda_p(block, def_env, cself))) {
+        const korb_sword_t ar = is_map ? korb_proc_arity_of(c, VAL2PROC(KORB_CSELF_VAL(cself))) : 0;
+        if (is_map ? ar > 1 || ar < -2 : strcmp(op, "take_while") != 0)   /* map: Hash#each looks at the arity ({k: v}.each.map(&->(k, v) { })) */
+            return korb_range_via_enum(c, slots, self, op, KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
     }
     if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) {
         /* Stream the generator and apply the op per value: CRuby runs the block
@@ -1524,6 +1535,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slic
         }
         return korb_lazy_chain2(c, slots + 2, self, op, slots[0], slots[1]);
     }
+    if (UNLIKELY(korb_blk_lambda_p(block, def_env, cself))) return korb_range_via_enum(c, slots, self, op, a, block, def_env, cself);
     RESULT av = korb_m_enum_to_a(c, slots, self, a);             /* eager (0/2/3): materialize + Array#grep */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
@@ -1544,6 +1556,7 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         return korb_lazy_chain(c, slots + 1, self, "uniq", slots[0]);
     }
+    if (block != NULL) return korb_range_via_enum(c, slots, self, "uniq", a, block, def_env, cself);   /* the block gets each yield's values spread */
     RESULT av = korb_m_enum_to_a(c, slots, self, a);             /* eager */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
