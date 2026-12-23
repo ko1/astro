@@ -5079,13 +5079,26 @@ korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uin
     if (pfix != UINT32_MAX && korb_enc_ascii_compat_idx(vm, pfix)) KORB_STR_ENC_SET(r, pfix);
     return RESULT_OK(r);
 }
+/* A /n pattern whose text is not 7-bit (\xHH >= 0x80, \p, a raw high byte) is fixed to BINARY (rb_reg_initialize's fixed_enc). */
+static __attribute__((noinline, cold)) bool korb_re_n_pins(const struct korb_vm *const vm, const korb_value source, const uint32_t flags) {
+    if (!KORB_STRING_P(source)) return false;
+    uint32_t fixed;
+    return korb_re_preprocess_check(vm, korb_str_ptr(VAL2STR(source)), VAL2STR(source)->len, KORB_ENC_BINARY, (flags & 8u) != 0, &fixed) == NULL && fixed != UINT32_MAX;
+}
+/* a \p piece from a binary pattern pins the whole to BINARY */
+static __attribute__((noinline, cold)) uint32_t korb_dregx_bin_flags(const struct korb_vm *const vm, const korb_value src, const uint32_t flags) {
+    return !(flags & (64u | 128u | 256u | 512u)) && korb_re_n_pins(vm, src, flags) ? flags | KORB_RE_FIXENC : flags;
+}
 uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, const uint32_t flags) {
     if (!KORB_STRING_P(src)) return flags;
     if (KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
         KORB_STR_ENC_SET(src, KORB_ENC_BINARY);
     else if ((flags & 512u) && KORB_STR_ENC(src) != KORB_ENC_UTF8 && korb_str_ascii_only_p(vm, src))
         KORB_STR_ENC_SET(src, KORB_ENC_UTF8);         /* /u: a forced-binary escape piece is still UTF-8 text */
-    if ((flags & (64u | 128u | 256u | 512u)) || !korb_re_literal_high(korb_str_ptr(VAL2STR(src)), VAL2STR(src)->len)) return flags;
+    if ((flags & (64u | 128u | 256u | 512u)) || !korb_re_literal_high(korb_str_ptr(VAL2STR(src)), VAL2STR(src)->len)) {
+        if (UNLIKELY(KORB_STR_ENC(src) == KORB_ENC_BINARY)) return korb_dregx_bin_flags(vm, src, flags);
+        return flags;
+    }
     if (KORB_STR_ENC(src) == KORB_ENC_USASCII) KORB_STR_ENC_SET(src, KORB_ENC_BINARY);   /* CRuby: a high escape makes it binary */
     return flags | KORB_RE_FIXENC;                    /* and pins the pattern to that encoding */
 }
@@ -7022,6 +7035,7 @@ static uint32_t korb_re_u8_flags(const struct korb_vm *const vm, const korb_valu
     return r->flags;
 }
 static RESULT korb_re_alloc(CTX *c, korb_value *slots, korb_value source, uint32_t flags) {
+    if (UNLIKELY(flags & 128u) && korb_re_n_pins(c->vm, source, flags)) flags |= KORB_RE_FIXENC;
     korb_ref sref = SLOTS_PUSH(slots, source);          /* root source across alloc */
     KorbRegexp *r = korb_alloc(c, slots, sizeof(KorbRegexp), KORB_OBJ_REGEXP);
     r->flags = flags;
@@ -20454,6 +20468,7 @@ RESULT korb_re_str_aref(CTX *c, korb_value *slots, korb_ref self, korb_value re,
 RESULT korb_re_str_span(CTX *c, korb_value *slots, korb_ref self, korb_value re, korb_value group_or_nil, bool *found, uint32_t *bs, uint32_t *be, bool write);
 RESULT korb_re_str_index(CTX *c, korb_value *slots, korb_ref self, korb_value re, long startc, bool bytes);
 RESULT korb_re_str_rindex(CTX *c, korb_value *slots, korb_ref self, korb_value re, long stop, bool bytes, bool have_stop);
+RESULT korb_re_back_g(CTX *c, korb_value *slots, korb_value subj, korb_value re, long stopb);
 RESULT korb_re_literal_regexp(CTX *c, korb_value *slots, korb_value pv, korb_value *out);   /* String → escaped literal Regexp */
 /* Kernel#raise-style args → fully-built exception, OK(exc) = deliverable /
  * RAISE = argument error (defined below; shared by Thread#raise / Fiber#raise). */

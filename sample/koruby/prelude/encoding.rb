@@ -2224,10 +2224,8 @@ class Regexp
     utf8 = __utf8_escape?(src)
     o = options
     if (o & 32) != 0                               # /n (NOENCODING)
-      # a \xNN escape above 0x7f makes the pattern binary; otherwise it is
-      # plain 7-bit and CRuby reports US-ASCII
-      bin = src.scan(/\\x([0-9a-fA-F]{1,2})/).any? { |h| h[0].to_i(16) > 0x7f }
-      return (bin || !src.ascii_only?) ? Encoding::ASCII_8BIT : Encoding::US_ASCII
+      # fixed (asked for, or by a \xNN above 0x7f, \p, a raw high byte: korb_re_n_pins) is binary; else plain 7-bit
+      return (o & 16) != 0 ? Encoding::ASCII_8BIT : Encoding::US_ASCII
     end
     # /e and /s fix the pattern to EUC-JP / Windows-31J; koruby does not
     # transcode, so only the reported encoding follows the modifier.
@@ -2417,27 +2415,42 @@ class String
 end
 
 class String
-  # String#rindex / #byterindex with a \G pattern: \G is the limit `stopb` (a byte offset) at every start, so
-  # the part before it must end there and the part after start there.  Returns [position, MatchData] for the
-  # latest start (the position in characters unless `bytes`), or nil.  The MatchData is the two halves matched
-  # in a row from that start (its groups may split differently from the engine's own backward search).
-  private def __rindex_g(re, stopb, bytes)
+  # The backward searches (rindex / byterindex / rpartition) with a \G pattern: \G is where the search starts, the
+  # byte offset `stopb`.  Returns `re` with every \G replaced by an assertion that holds only there.
+  private def __back_g(re, stopb)
     src = re.source
-    i = src.index("\\G")
-    return nil unless i
-    before, after = src[0, i], src[i + 2..]
-    rest = Regexp.escape(byteslice(stopb..) || "")
-    head = Regexp.new("\\G(?:#{before})(?=#{rest}\\z)", re.options)
-    tail = Regexp.new("\\G(?:#{after})", re.options)
-    whole = Regexp.new("\\G(?:#{before})(?:#{after})", re.options)
-    stop_c = byteslice(0, stopb).length
-    return nil unless tail.match?(self, stop_c)
-    stop_c.downto(0) do |ci|
-      next unless head.match?(self, ci)
-      m = whole.match(self, ci) or next
-      return [bytes ? m.byteoffset(0)[0] : m.begin(0), m]
+    enc = src.encoding
+    src = src.encode(Encoding::UTF_8) unless enc.ascii_compatible?
+    rest = byteslice(stopb..)
+    at = if stopb == 0 then "\\A"
+         elsif rest.empty? then "\\z"
+         elsif encoding.ascii_compatible? && (re.options & Regexp::NOENCODING) == 0   # the text itself fails early
+           "(?=(?-imx:#{Regexp.escape(rest)})\\z)"
+         else
+           # /n reads any subject byte by byte; 100000 is the longest repeat there is
+           q, r = ((re.options & Regexp::NOENCODING) != 0 ? rest.bytesize : rest.length).divmod(100_000)
+           "(?=(?m:#{"(?:.{100000}){#{q}}" if q > 0}.{#{r}})\\z)"
+         end
+    depth = 0                                       # of character classes, where \G is a plain G
+    ext = (re.options & Regexp::EXTENDED) != 0
+    out = src[0, 0].dup
+    pos = 0
+    while (m = src.match(((ext && depth == 0) ? /\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?|\]|#[^\n]*/m : /\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?|\]/m), pos))
+      t = m[0]
+      out << src[pos...m.begin(0)] << ((t == "\\G" && depth == 0) ? at : t)
+      if t.start_with?("[") then depth += 1
+      elsif t == "]" && depth > 0 then depth -= 1
+      end
+      pos = m.end(0)
     end
-    nil
+    out << src[pos..]
+    out = out.encode(enc) unless enc.ascii_compatible?
+    verbose, $VERBOSE = $VERBOSE, nil               # the pattern has warned already
+    begin
+      re.timeout ? Regexp.new(out, re.options, timeout: re.timeout) : Regexp.new(out, re.options)
+    ensure
+      $VERBOSE = verbose
+    end
   end
 end
 

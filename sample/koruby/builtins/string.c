@@ -3422,8 +3422,6 @@ static RESULT korb_str_gsub_into(CTX *c, korb_value *slots, korb_ref self, korb_
     bool wide_be;
     if (korb_re_load(c->vm).fn != NULL && (korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(KORB_REF_GET(self))) ||
                                            (KORB_STR_ENC(pv) == KORB_STR_ENC(KORB_REF_GET(self)) &&
-                                            (KORB_SLICE_LEN(a) < 2 || !KORB_STRING_P(KORB_SLICE_GET(a, 1)) ||
-                                             KORB_STR_ENC(KORB_SLICE_GET(a, 1)) == KORB_STR_ENC(KORB_REF_GET(self))) &&   /* an ASCII UTF-8 replacement stays on the byte path (its \0 expands to the wide match) */
                                             korb_enc_fixed_unit(c->vm, KORB_STR_ENC(KORB_REF_GET(self)), &wide_be) != 0))) {   /* UTF-16/32 pattern in the receiver's own encoding: the engine reads code units */
         korb_value litre; RESULT cr = korb_re_literal_regexp(c, slots, pv, &litre);
         if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
@@ -3561,8 +3559,10 @@ static RESULT korb_str_partition_re(CTX *c, korb_value *slots, korb_ref self, ko
     KORB_RE_MATCH(m); KORB_RE_MATCH(last); last.matched = 0;
     size_t start = 0;
     CHECK(korb_re_check_subject(c, slots + 1, KORB_REF_GET(self)));
+    slots[1] = slots[0];                               /* what the scan runs: \G is the end for a backward one */
+    if (reverse) slots[1] = UNWRAP(korb_re_back_g(c, slots + 2, KORB_REF_GET(self), slots[0], (long)VAL2STR(KORB_REF_GET(self))->len));
     for (;;) {
-        RESULT rr = korb_re_run(c, slots + 1, slots[0], KORB_REF_GET(self), start, &m);
+        RESULT rr = korb_re_run(c, slots + 2, slots[1], KORB_REF_GET(self), start, &m);
         if (UNLIKELY(rr.state != KORB_NORMAL)) return rr;
         if (rr.value != KORB_TRUE || !m.matched) break;
         korb_re_match_copy(&last, &m); last.matched = 1;

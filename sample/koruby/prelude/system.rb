@@ -2994,9 +2994,12 @@ class Regexp
   private_class_method :__lookahead_captures?
   def self.timeout; @__timeout; end
   def self.timeout=(sec)
-    if sec.nil?
+    if nil.equal?(sec)
       @__timeout = nil
     else
+      case sec when String, Symbol, true, false   # NUM2DBL
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(sec)} into Float"
+      end
       f = Float(sec)
       raise ArgumentError, "invalid timeout: #{sec}" if f.nan? || f <= 0
       @__timeout = __timeout_norm(f)   # the uint64 nanoseconds CRuby keeps: clamped, or none when below 1 ns
@@ -3119,10 +3122,11 @@ class Regexp
     src = __source_raw                    # #source asks #encoding, which asks here
     return false if src.nil?              # Regexp.allocate: no pattern yet (CRuby answers false)
     return true if (options & Regexp::FIXEDENCODING) != 0
+    return false if (options & Regexp::NOENCODING) != 0
     return true unless src.encoding.ascii_compatible?
     return true if __utf8_escape?(src)    # \u{8768} pins the pattern to UTF-8
     return true unless src.ascii_only?
-    src.scan(/\\x([0-9a-fA-F]{1,2})/).any? { |h| h[0].to_i(16) > 0x7f }
+    src.gsub("\\\\", "").scan(/\\x([0-9a-fA-F]{1,2})/).any? { |h| h[0].to_i(16) > 0x7f }   # `\\\\x` is not an escape
   end
 
   # Regexp.new/.compile build the object outright, so #initialize only ever runs
