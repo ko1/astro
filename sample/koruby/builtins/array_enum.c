@@ -1929,31 +1929,56 @@ static RESULT korb_m_ary_each_index(CTX *c, korb_value *slots, korb_ref self, ko
 }
 
 static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
-/* A 64-bit hash for uniq/Set-style dedup: dispatch #hash for a user object (so
- * elements are compared by hash first, and #eql? only when hashes match, like
- * CRuby's st_table), else the intrinsic value hash. */
-static RESULT korb_elem_hash(CTX *c, korb_value *slots, korb_value v, uint64_t *out) {
-    /* an Array subclass instance whose #hash / #eql? are Array's hashes as a plain Array; one that redefines them is sent #hash */
-    if (!KORB_OBJECT_P(v) && !korb_key_hash_redef_p(c->vm, v) && !(KORB_ARRAY_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) && !korb_ary_sub_plain_key_p(c, v))) { *out = korb_value_hash(v); return RESULT_OK(KORB_NIL); }
-    slots[0] = v;
-    const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "hash", 4), 0, 0, NULL, NULL, NULL);
-    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (FIXNUM_P(r.value)) {
-        *out = (uint64_t)FIX2LONG(r.value);
-        /* an Array whose #hash answers Array#hash of its plain elements takes a plain Array's hash (the content hash),
-         * so it meets a plain [..] in the table (korb_hash_find_ctx_h does the same) */
-        if (UNLIKELY(KORB_ARRAY_P(slots[0])) && korb_ary_elems_plain_p(slots[0])) {
-            slots[1] = r.value;
-            const RESULT ar = korb_m_obj_hash(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
-            if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
-            if (ar.value == slots[1]) *out = korb_value_hash(slots[0]);
+static bool korb_has_user_hash(CTX *c, korb_value v);   /* fwd (hash.c) */
+/* The C hash of an Array whose leaves are immediates / String / Float / Bignum; false: some element's #hash must be asked */
+static bool korb_ary_plain_hash(CTX *const c, const korb_value v, const int depth, uint64_t *const restrict out) {
+    if (depth > 3) return false;                          /* deep (or holding itself): #hash has the cycle guard */
+    if (UNLIKELY(!KORB_PLAIN_BUILTIN(v)) && !korb_ary_sub_plain_key_p(c, v)) return false;
+    const KorbArray *const a = VAL2ARY(v);
+    const korb_value *const p = korb_ary_ptr(a);
+    const uint32_t len = a->len;
+    uint64_t h = 0x345678ULL ^ ((uint64_t)len * 0x9e3779b97f4a7c15ULL);
+    for (uint32_t i = 0; i < len; i++) {
+        const korb_value e = p[i];
+        uint64_t eh;
+        if (AROH_IS_GC_OBJECT(e) && !KORB_STRING_P(e) && !KORB_FLOAT_P(e) && !KORB_BIGNUM_P(e)) {
+            if (!KORB_ARRAY_P(e) || !korb_ary_plain_hash(c, e, depth + 1, &eh)) return false;
         }
+        else eh = korb_value_hash(e);
+        h ^= eh; h *= 1099511628211ULL;
     }
-    else if (KORB_BIGNUM_P(r.value)) *out = (uint64_t)korb_mp_get_ui(VAL2BIG(r.value)->z);
-    else {   /* CRuby: rb_to_int on the result (a Float truncates, a String / nil is a TypeError) */
-        const RESULT cr = korb_hash_result_int(c, slots + 1, r.value);
-        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-        *out = FIXNUM_P(cr.value) ? (uint64_t)FIX2LONG(cr.value) : (uint64_t)korb_mp_get_ui(VAL2BIG(cr.value)->z);
+    *out = h | 1u;
+    return true;
+}
+/* The C hash of an element no Ruby #hash has a say in; false: korb_elem_hash_vis */
+static inline bool korb_elem_hash_plain(CTX *const c, const korb_value v, uint64_t *const restrict out) {
+    if (UNLIKELY(KORB_ARRAY_P(v))) return !korb_key_hash_redef_p(c->vm, v) && korb_ary_plain_hash(c, v, 0, out);
+    if (AROH_IS_GC_OBJECT(v) && !KORB_STRING_P(v) && !KORB_FLOAT_P(v) && !KORB_BIGNUM_P(v)) return false;
+    *out = korb_value_hash(v);
+    return true;
+}
+/* korb_has_user_hash of a plain object, its class's recorded answer read here (one test per element) */
+static inline bool korb_elem_user_hash(CTX *const c, const korb_value v) {
+    if (LIKELY(KORB_OBJECT_P(v)) && LIKELY(VAL2OBJ(v)->klass != KORB_NIL)) {
+        const KorbClass *const k = VAL2CLASS(VAL2OBJ(v)->klass);
+        if (LIKELY(k->hash_user_serial == (uint32_t)c->vm->method_serial + 1u)) return k->hash_user;
+    }
+    return korb_has_user_hash(c, v);
+}
+/* The number #hash answers (rb_any_hash): what an object's own #hash shares with 1.hash or [1].hash */
+static inline __attribute__((always_inline)) RESULT korb_elem_hash_vis(CTX *c, korb_value *slots, const korb_value v, uint64_t *out) {
+    slots[0] = v;
+    RESULT r = korb_elem_user_hash(c, v) ? korb_send_impl(c, slots + 1, c->vm->mid_hash, 0, 0, NULL, NULL, NULL)
+                                         : korb_m_obj_hash(c, slots + 1, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(NULL, 0));
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (UNLIKELY(!FIXNUM_P(r.value) && !KORB_BIGNUM_P(r.value))) {   /* rb_to_int (a Float truncates, a String / nil is a TypeError) */
+        r = korb_hash_result_int(c, slots + 1, r.value);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    }
+    if (FIXNUM_P(r.value)) *out = (uint64_t)FIX2LONG(r.value);
+    else {                                                /* the low word, cut to a Fixnum */
+        const uint64_t lo = (uint64_t)korb_mp_get_ui(VAL2BIG(r.value)->z), top = (uint64_t)3 << 62;
+        *out = korb_mp_sgn(VAL2BIG(r.value)->z) < 0 ? (0 - lo) | top : lo & ~top;
     }
     return RESULT_OK(KORB_NIL);
 }
@@ -1967,7 +1992,8 @@ static RESULT korb_m_ary_uniq_bang(CTX *c, korb_value *slots, korb_ref self, kor
     slots[0] = ur.value;                                    /* the deduped array (rooted) */
     KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));    /* frozen by the block / #hash / #eql? (CRuby) */
     const uint32_t after = VAL2ARY(slots[0])->len;
-    if (after == before || after == SELF_ARY->len) return RESULT_OK(KORB_NIL);   /* no dups removed; against the length the block left (CRuby) */
+    if (after == SELF_ARY->len) return RESULT_OK(KORB_NIL);   /* no dups removed; against the length the block left (CRuby) */
+    if (UNLIKELY(before != SELF_ARY->len)) return korb_m_ary_replace(c, slots + 1, self, KORB_SLICE_MAKE(slots, 1));   /* Ruby resized it: the room may not do */
     KorbArray *const ary = SELF_ARY;                        /* re-read after uniq's allocs */
     const KorbArray *const u = VAL2ARY(slots[0]);
     for (uint32_t i = 0; i < after; i++) ARO_STORE(c, korb_ary_owner(ary), &korb_ary_ptr(ary)[i], korb_ary_ptr(u)[i]);
@@ -1981,6 +2007,7 @@ static void korb_uniq_tab_put(uint32_t *restrict tab, const uint32_t mask, const
     while (tab[s]) s = (s + 1) & mask;
     tab[s] = j + 1;
 }
+static __attribute__((noinline)) RESULT korb_ary_uniq_vis(CTX *c, korb_value *slots, korb_ref self);   /* below */
 static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     const uint32_t n0 = SELF_ARY->len;
@@ -2001,7 +2028,10 @@ static RESULT korb_m_ary_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (i >= VAL2ARY(KORB_REF_GET(self))->len) break;   /* array shrank during iteration */
         slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* e, rooted across hash/eql? dispatch + push */
         uint64_t he;
-        { RESULT hr = korb_elem_hash(c, slots + 1, slots[0], &he); if (UNLIKELY(hr.state != KORB_NORMAL)) { ret = hr; goto done; } }
+        if (UNLIKELY(!korb_elem_hash_plain(c, slots[0], &he))) {   /* start over: the elements so far had no #hash to ask */
+            free(hashes); free(tab);
+            return korb_ary_uniq_vis(c, slots, self);
+        }
         const KorbArray *d = VAL2ARY(KORB_REF_GET(dst));
         bool seen = false;
         for (uint32_t s = (uint32_t)(he ^ (he >> 29)) & tmask; tab[s]; s = (s + 1) & tmask) {
@@ -2056,17 +2086,17 @@ static RESULT korb_ary_includes_eql(CTX *c, korb_value *slots, korb_ref ary, con
 }
 /* A transient hash set over one rooted Array: the entries are indexes into it, so a moving GC during a #hash / #eql?
  * leaves them valid.  ix[j]: index + 1, 0 = empty, UINT32_MAX = taken out (Array#&). */
-struct korb_hset { uint64_t *hs; uint32_t *ix; uint32_t mask, cap_left; };
+struct korb_hset { uint64_t *hs; uint32_t *ix; uint32_t mask, cap_left; bool vis; };   /* vis: hs[] are what #hash answers, else the C hash */
 static void korb_hset_init(struct korb_hset *const s, const uint32_t n) {
     uint32_t cap = 8;
     while (cap < 2 * n + 2) cap <<= 1;
     s->hs = malloc(sizeof(uint64_t) * cap); s->ix = calloc(cap, sizeof(uint32_t));
     if (!s->hs || !s->ix) abort();
-    s->mask = cap - 1; s->cap_left = cap / 2;
+    s->mask = cap - 1; s->cap_left = cap / 2; s->vis = false;
 }
 static void korb_hset_free(struct korb_hset *const s) { free(s->hs); free(s->ix); s->hs = NULL; s->ix = NULL; }
 /* the entry e (hash eh) is eql? to — e.eql?(member), as st's rb_any_cmp — else the empty slot for it; uses slots[0..] */
-static RESULT korb_hset_probe(CTX *c, korb_value *slots, const struct korb_hset *const s, korb_ref src, const korb_value e,
+static inline __attribute__((always_inline)) RESULT korb_hset_probe(CTX *c, korb_value *slots, const struct korb_hset *const s, korb_ref src, const korb_value e,
                               const uint64_t eh, uint32_t *slot, bool *found) {
     slots[0] = e;
     *found = false;
@@ -2078,27 +2108,109 @@ static RESULT korb_hset_probe(CTX *c, korb_value *slots, const struct korb_hset 
         if (*found) { *slot = j; return RESULT_OK(KORB_NIL); }
     }
 }
-/* e's entry (hash computed here) or where it goes; uses slots[0..] */
-static RESULT korb_hset_find(CTX *c, korb_value *slots, const struct korb_hset *const s, korb_ref src, const korb_value e,
-                             uint64_t *eh, uint32_t *slot, bool *found) {
-    slots[0] = e;
-    CHECK(korb_elem_hash(c, slots + 1, slots[0], eh));
-    return korb_hset_probe(c, slots + 1, s, src, slots[0], *eh, slot, found);
+/* room for twice as many (a #hash / #eql? / block grew the array being added); entries go in by index, so that the
+ * earlier of two with one hash is still met first */
+static __attribute__((noinline, cold)) void korb_hset_grow(struct korb_hset *const s) {
+    struct korb_hset t;
+    korb_hset_init(&t, s->mask + 1);
+    uint32_t top = 0;
+    for (uint32_t i = 0; i <= s->mask; i++) if (s->ix[i] != UINT32_MAX && s->ix[i] > top) top = s->ix[i];
+    uint32_t *const at = calloc((size_t)top + 1, sizeof(uint32_t));   /* at[x]: 1 + the slot of the entry x */
+    if (!at) abort();
+    for (uint32_t i = 0; i <= s->mask; i++) if (s->ix[i] != 0 && s->ix[i] != UINT32_MAX) at[s->ix[i]] = i + 1;
+    for (uint32_t x = 1; x <= top; x++) {
+        if (at[x] == 0) continue;
+        const uint64_t h = s->hs[at[x] - 1];
+        uint32_t j = (uint32_t)h & t.mask;
+        while (t.ix[j]) j = (j + 1) & t.mask;
+        t.hs[j] = h; t.ix[j] = x; t.cap_left--;
+    }
+    free(at);
+    t.vis = s->vis;
+    korb_hset_free(s);
+    *s = t;
 }
+/* The first element whose #hash is asked: the entries so far (whose #hash runs no Ruby) are hashed again as #hash answers.
+ * src becomes a copy, as Ruby may change the array from now on and the set keeps its members. */
+static RESULT korb_hset_to_vis(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src) {
+    const uint32_t n = VAL2ARY(KORB_REF_GET(src))->len;
+    slots[0] = UNWRAP(korb_ary_new(c, slots, n));
+    for (uint32_t i = 0; i < n; i++) CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i]));
+    KORB_REF_SET(src, slots[0]);
+    for (uint32_t i = 0; i <= s->mask; i++) {
+        if (s->ix[i] == 0 || s->ix[i] == UINT32_MAX) continue;
+        CHECK(korb_elem_hash_vis(c, slots, korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[s->ix[i] - 1], &s->hs[i]));
+    }
+    s->vis = true;
+    korb_hset_grow(s);                                    /* put each at its new hash */
+    return RESULT_OK(KORB_NIL);
+}
+/* korb_hset_find once an element's #hash has been asked (src: the set's own array) */
+static inline __attribute__((always_inline)) RESULT korb_hset_find_vis_i(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src,
+                                                                         const korb_value e, uint64_t *eh, uint32_t *slot, bool *found) {
+    slots[0] = e;
+    if (!s->vis) CHECK(korb_hset_to_vis(c, slots + 1, s, src));
+    CHECK(korb_elem_hash_vis(c, slots + 1, slots[0], eh));
+    *found = false;
+    for (uint32_t j = (uint32_t)*eh & s->mask; ; j = (j + 1) & s->mask) {
+        const uint32_t x = s->ix[j];
+        *slot = j;
+        if (x == 0) return RESULT_OK(KORB_NIL);
+        if (x == UINT32_MAX || s->hs[j] != *eh) continue;
+        const korb_value m = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[x - 1];
+        if (m == slots[0]) *found = true;
+        else if (!korb_eq_needs_send(m) && !korb_eq_needs_send(slots[0]) && !korb_key_hash_redef_p(c->vm, slots[0])) *found = korb_value_eql(slots[0], m);
+        else {
+            slots[1] = slots[0]; slots[2] = m;
+            const RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eql, 0, 1, NULL, NULL, NULL);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            *found = KORB_TRUTHY(r.value);
+        }
+        if (*found) return RESULT_OK(KORB_NIL);
+    }
+}
+static __attribute__((noinline)) RESULT korb_hset_find_vis(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src,
+                                                                const korb_value e, uint64_t *eh, uint32_t *slot, bool *found) {
+    return korb_hset_find_vis_i(c, slots, s, src, e, eh, slot, found);
+}
+/* e's entry (hash computed here) or where it goes; may replace src's array with a copy; uses slots[0..] */
+static inline __attribute__((always_inline)) RESULT korb_hset_find(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src, const korb_value e,
+                             uint64_t *eh, uint32_t *slot, bool *found) {
+    if (UNLIKELY(s->vis || !korb_elem_hash_plain(c, e, eh))) return korb_hset_find_vis(c, slots, s, src, e, eh, slot, found);
+    return korb_hset_probe(c, slots, s, src, e, *eh, slot, found);
+}
+/* korb_hset_of an array with elements whose #hash is asked: src becomes the set's own array */
+static __attribute__((noinline)) RESULT korb_hset_of_vis(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src);
 /* a set of the rooted array's elements, the first of eql? ones kept (ary_to_set); freed on error */
 static RESULT korb_hset_of(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src) {
     const uint32_t n = VAL2ARY(KORB_REF_GET(src))->len;
     korb_hset_init(s, n);
-    for (uint32_t i = 0; i < n && i < VAL2ARY(KORB_REF_GET(src))->len && s->cap_left > 0; i++) {
+    for (uint32_t i = 0; i < n; i++) {
+        const korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
         uint64_t h; uint32_t j; bool f;
-        const RESULT r = korb_hset_find(c, slots, s, src, korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i], &h, &j, &f);
+        if (UNLIKELY(!korb_elem_hash_plain(c, e, &h))) return korb_hset_of_vis(c, slots, s, src);
+        const RESULT r = korb_hset_probe(c, slots, s, src, e, h, &j, &f);
         if (UNLIKELY(r.state != KORB_NORMAL)) { korb_hset_free(s); return r; }
         if (!f) { s->hs[j] = h; s->ix[j] = i + 1; s->cap_left--; }
     }
     return RESULT_OK(KORB_NIL);
 }
+/* korb_ary_union_into from src[i] on, once an element's #hash is asked */
+static __attribute__((noinline)) RESULT korb_ary_union_vis(CTX *c, korb_value *slots, korb_ref dst, struct korb_hset *const s, korb_ref src, uint32_t i) {
+    for (; i < VAL2ARY(KORB_REF_GET(src))->len; i++) {
+        slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
+        if (UNLIKELY(s->cap_left == 0)) korb_hset_grow(s);
+        uint64_t h; uint32_t j; bool f;
+        CHECK(korb_hset_find_vis_i(c, slots + 1, s, dst, slots[0], &h, &j, &f));
+        if (f) continue;
+        CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
+        s->hs[j] = h; s->ix[j] = VAL2ARY(KORB_REF_GET(dst))->len; s->cap_left--;
+    }
+    return RESULT_OK(KORB_NIL);
+}
 /* rb_ary_union / rb_ary_union_set: each element of the rooted src not yet in dst is pushed (s: dst's set, or NULL to scan) */
 static RESULT korb_ary_union_into(CTX *c, korb_value *slots, korb_ref dst, struct korb_hset *const s, korb_ref src) {
+    if (s != NULL && s->vis) return korb_ary_union_vis(c, slots, dst, s, src, 0);
     for (uint32_t i = 0; i < VAL2ARY(KORB_REF_GET(src))->len; i++) {
         slots[0] = korb_ary_ptr(VAL2ARY(KORB_REF_GET(src)))[i];
         if (s == NULL) {
@@ -2106,13 +2218,33 @@ static RESULT korb_ary_union_into(CTX *c, korb_value *slots, korb_ref dst, struc
             if (!has) CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
             continue;
         }
-        if (s->cap_left == 0) break;
         uint64_t h; uint32_t j; bool f;
-        CHECK(korb_hset_find(c, slots + 1, s, dst, slots[0], &h, &j, &f));
+        if (UNLIKELY(!korb_elem_hash_plain(c, slots[0], &h))) return korb_ary_union_vis(c, slots, dst, s, src, i);
+        if (UNLIKELY(s->cap_left == 0)) korb_hset_grow(s);
+        CHECK(korb_hset_probe(c, slots + 1, s, dst, slots[0], h, &j, &f));
         if (f) continue;
         CHECK(korb_ary_push_val(c, slots + 1, dst, slots[0]));
         s->hs[j] = h; s->ix[j] = VAL2ARY(KORB_REF_GET(dst))->len; s->cap_left--;
     }
+    return RESULT_OK(KORB_NIL);
+}
+static RESULT korb_ary_uniq_vis(CTX *c, korb_value *slots, korb_ref self) {
+    korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+    struct korb_hset s;
+    korb_hset_init(&s, SELF_ARY->len);
+    s.vis = true;
+    const RESULT r = korb_ary_union_vis(c, slots, dst, &s, self, 0);
+    korb_hset_free(&s);
+    return UNLIKELY(r.state != KORB_NORMAL) ? r : RESULT_OK(KORB_REF_GET(dst));
+}
+static RESULT korb_hset_of_vis(CTX *c, korb_value *slots, struct korb_hset *const s, korb_ref src) {
+    korb_hset_free(s);
+    korb_ref own = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, 4)));
+    korb_hset_init(s, VAL2ARY(KORB_REF_GET(src))->len);
+    s->vis = true;
+    const RESULT r = korb_ary_union_vis(c, slots, own, s, src, 0);
+    if (UNLIKELY(r.state != KORB_NORMAL)) { korb_hset_free(s); return r; }
+    KORB_REF_SET(src, KORB_REF_GET(own));
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
@@ -2130,7 +2262,7 @@ static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_s
     korb_ref keys = KORB_REF_AT(&slots[1]);
     struct korb_yseq ys;
     CHECK(korb_yseq_init(c, slots + 3, &ys, block, def_env, cself));
-    struct korb_hset hs;   /* the keys by hash (a scan of every key made it quadratic); a block that grows self past it scans */
+    struct korb_hset hs;   /* the keys by hash (a scan of every key made it quadratic); a block that grows self past it grows the table */
     korb_hset_init(&hs, SELF_ARY->len);
     RESULT ret = RESULT_OK(KORB_NIL);
     for (uint32_t i = 0; ; i++) {
@@ -2140,13 +2272,13 @@ static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_s
         if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
         slots[3] = ret.value;                                      /* key */
         bool seen; uint64_t h = 0; uint32_t j = 0;
-        if (hs.cap_left > 0) ret = korb_hset_find(c, slots + 4, &hs, keys, slots[3], &h, &j, &seen);
-        else ret = korb_ary_includes_eql(c, slots + 4, keys, slots[3], &seen);
+        if (UNLIKELY(hs.cap_left == 0)) korb_hset_grow(&hs);
+        ret = korb_hset_find(c, slots + 4, &hs, keys, slots[3], &h, &j, &seen);
         if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
         if (!seen) {
             ret = korb_ary_push_val(c, slots + 4, keys, slots[3]);
             if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
-            if (hs.cap_left > 0) { hs.hs[j] = h; hs.ix[j] = VAL2ARY(KORB_REF_GET(keys))->len; hs.cap_left--; }
+            hs.hs[j] = h; hs.ix[j] = VAL2ARY(KORB_REF_GET(keys))->len; hs.cap_left--;
             ret = korb_ary_push_val(c, slots + 4, dst, slots[2]);
             if (UNLIKELY(ret.state != KORB_NORMAL)) goto done;
         }
