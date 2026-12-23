@@ -438,7 +438,8 @@ korb_send_cached_full(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink,
         if (ic->kind == KORB_IC_REFNO && ic->klass == korb_value_klass(vm, recv))
             return korb_refno_call(c, slots, mid, flink, argc, ic, recv);
         RESULT rr;
-        if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, caller_self)) return rr;
+        const korb_value cs = ic->nonself && recv == caller_self ? korb_nonself_caller(c, recv, mid, caller_self) : caller_self;
+        if (korb_refined_dispatch(c, slots, mid, korb_flink_line(flink), argc, recv, NULL, NULL, NULL, &rr, framed, cs)) return rr;
         recv = slots[-(korb_sword_t)argc - 1];          /* not handled: it may still have run Ruby (as in korb_send_impl) */
     }
     /* a class receiver's key is its metaclass, made at its first send (one with methods of its own has it already) */
@@ -1269,8 +1270,16 @@ korb_nonself_caller(CTX *c, korb_value recv, uint32_t mid, korb_value caller_sel
 {
     const korb_value klass = korb_dispatch_class(c, recv);
     korb_value def_class = KORB_NIL;
-    const struct korb_method *const m = KORB_CLASS_P(klass) ? korb_mcache_find(c->vm, klass, mid, &def_class) : NULL;
+    const struct korb_method *m = NULL;
+    if (UNLIKELY(c->vm->refinements_active) && c->refinements != KORB_NIL && KORB_CLASS_P(klass)) m = korb_refined_find(c, klass, mid, &def_class);
+    if (m == NULL && KORB_CLASS_P(klass)) m = korb_mcache_find(c->vm, klass, mid, &def_class);
     return m != NULL && m->visibility == 1 ? KORB_VIS_OUTSIDE : caller_self;
+}
+/* an operator node's deopt send (KP_DEOPT staged its link) */
+__attribute__((noinline)) RESULT
+korb_send_op(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_flink flink)
+{
+    return korb_send_vis(c, slots, mid, line, argc, korb_op_caller(c, slots[-(korb_sword_t)argc - 1], mid, flink, korb_carry_self(c)));
 }
 static __attribute__((noinline)) RESULT
 korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
@@ -2294,6 +2303,28 @@ korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uin
 }
 static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
+/* `new` undef'd on the metaclass of cls or of an ancestor (Integer / Rational ...; 2: on it alone, Data) */
+static bool
+korb_class_no_new_p(const korb_value cls)
+{
+    for (korb_value k = cls; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) if (VAL2CLASS(k)->no_new == 1 || (VAL2CLASS(k)->no_new == 2 && k == cls)) return true;
+    return false;
+}
+/* `sc.new` of a singleton class: the NoMethodError of an undef'd `new` (Binding) first, Proc.new's missing block, else the TypeError (CRuby) */
+RESULT
+korb_singleton_new_raise(CTX *c, korb_value *slots, const korb_value self, NODE *const block, const uint32_t line)
+{
+    struct korb_vm *const vm = c->vm;
+    korb_value rk = VAL2CLASS(self)->superclass;   /* the object's class */
+    while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
+    if (korb_class_no_new_p(rk) || (KORB_CLASS_P(rk) && vm->new_undef_cnt != 0 && korb_method_undefed_p(vm, korb_dispatch_class(c, rk), vm->mid_new))) {
+        char cnm[192]; korb_desc_inspect(c, self, cnm, sizeof cnm);
+        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
+    }
+    if (block == NULL && korb_builtin_base_class(vm, self) == KORB_C_PROC)
+        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "tried to create Proc object without a block");
+    return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
+}
 /* Class#new: korb_send_impl_vis's cascade for builtin-backed and plain classes (every path returns). */
 static RESULT
 korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block, korb_value *def_env,
@@ -2305,12 +2336,13 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
         goto seq_payload;
     }
     {
-        if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
-        if (UNLIKELY(korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
+        const bool itself = vm->super_new_skip == KORB_TRUE;   /* korb_m_class_new_alias: an undef'd / overridden `new` does not matter (the prelude's `alias __new new; undef new`) */
+        if (UNLIKELY(itself ? korb_class_no_new_p(self) : korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
             char cnm[192]; if (VAL2CLASS(self)->name_sym) korb_class_qname_into(c, self, cnm, sizeof cnm); else korb_desc_inspect(c, self, cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
         }
+        if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
+            return korb_singleton_new_raise(c, slots, self, block, line);
         /* A user-defined `def self.new` (e.g. the Thread stub) overrides the built-in
          * allocator: dispatch it with the args + block.  The non-block path resolves
          * this in node_send_cached; this shared path (block / send) must too.  A
@@ -2337,17 +2369,19 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                  * and is a sibling of the defining class, not its descendant —
                  * re-dispatching to it is an infinite recursion
                  * (concurrent-ruby's Synchronization::SafeInitialization). */
-                if (korb_super_new_skip_p(c, self, sdef, skip)) snew = NULL;
+                if (skip == KORB_TRUE || korb_super_new_skip_p(c, self, sdef, skip)) snew = NULL;   /* KORB_TRUE: korb_m_class_new_alias, Class#new itself */
             }
             /* A user `def self.new` (ISEQ), a builtin singleton `new` (CFUNC —
              * Regexp/Time/File/Dir) or a `define_method(:new, ...)` singleton (DM)
              * all override the default allocator; the direct path resolves this in
              * node_send_cached, this shared (send/block) path must too. */
+            /* Class.new is Class's own singleton method: a Class#new (instance method) override never sees it (CRuby) */
+            if (UNLIKELY(snew != NULL && self == korb_builtin_class_obj(vm, KORB_C_CLASS) && KORB_CLASS_P(sdef) && !VAL2CLASS(sdef)->is_singleton)) snew = NULL;
             if (snew && (snew->kind == KORB_METHOD_ISEQ || snew->kind == KORB_METHOD_CFUNC ||
                          snew->kind == KORB_METHOD_DM))
                 return korb_dispatch_method(c, slots, snew, mid, line, argc, sdef, block, def_env, captured_self, true);
         }
-        if (UNLIKELY(vm->new_undef_cnt != 0) &&       /* `undef_method :new` hides the default allocator too */
+        if (UNLIKELY(vm->new_undef_cnt != 0) && !itself &&   /* `undef_method :new` hides the default allocator too */
             korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), vm->mid_new)) {
             char unm[192]; korb_class_qname_into(c, self, unm, sizeof unm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for %s %s",
@@ -3059,8 +3093,11 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                     if (block != NULL && argc >= 1)   /* same rule as Hash.new: one or the other, not both */
                         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc);
                     if (block != NULL) {
-                        slots[2] = UNWRAP(korb_make_proc(c, slots + 2, block, def_env, KORB_CSELF_VAL(captured_self), 0));
-                        VAL2PROC(slots[2])->brk_orphan = 1;   /* as Hash.new */
+                        if (def_env == KORB_BLK_FWD) slots[2] = KORB_CSELF_VAL(captured_self);   /* new(&pr): pr itself, as Hash.new */
+                        else {
+                            slots[2] = UNWRAP(korb_make_proc(c, slots + 2, block, def_env, KORB_CSELF_VAL(captured_self), 0));
+                            VAL2PROC(slots[2])->brk_orphan = 1;   /* as Hash.new */
+                        }
                         CHECK(korb_hash_dp_arity_check(c, slots + 3, slots[2]));
                         ARO_STORE(c, VAL2HASH(slots[1]), (korb_value *)(uintptr_t)&VAL2HASH(slots[1])->default_proc, slots[2]);
                     } else {
@@ -3347,6 +3384,19 @@ korb_m_builtin_class_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a
     return korb_class_aref(c, slots + argc, argc, KORB_REF_GET(self));
 }
 
+/* `Klass.new` from outside with Klass's own `new` private / protected: *out = its NoMethodError (or method_missing's answer) */
+static __attribute__((noinline)) bool
+korb_new_vis_refused(CTX *c, korb_value *slots, const uint32_t line, const uint32_t argc, const korb_value self,
+                     NODE *block, korb_value *def_env, korb_value *captured_self, const korb_value caller_self, RESULT *out)
+{
+    const korb_value ncls = korb_dispatch_class(c, self);
+    korb_value ndef = KORB_NIL;
+    const struct korb_method *const nm = KORB_CLASS_P(ncls) ? korb_mcache_find(c->vm, ncls, c->vm->mid_new, &ndef) : NULL;
+    if (LIKELY(nm == NULL || nm->visibility == 0)) return false;
+    bool handled = false;
+    *out = korb_check_call_vis_blk(c, slots, nm, c->vm->mid_new, line, self, caller_self, ndef, argc, &handled, 0, block, def_env, captured_self);
+    return handled || out->state != KORB_NORMAL;
+}
 static RESULT
 korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                    NODE *block, korb_value *def_env, korb_value *captured_self, const korb_value caller_self)
@@ -3496,9 +3546,13 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
         return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method '%s' for module Kernel", korb_sym_msg_name(vm, mid));
     }
     else if (KORB_CLASS_P(self) && mid == vm->mid_new) {
+        if (caller_self != KORB_UNDEF && korb_class_new_kind(c, self) == 2) {   /* 2: it may have a `new` of its own, and a private one (private_class_method :new) */
+            RESULT vr;
+            if (UNLIKELY(korb_new_vis_refused(c, slots, line, argc, self, block, def_env, captured_self, caller_self, &vr))) return vr;
+        }
         /* CRuby's opt_new gave way; `Class.new` is a C singleton method there, always traced */
         if (UNLIKELY(vm->trace_mask & KORB_TRE_CFUNCS) && (vm->class_new_redefined || self == korb_builtin_class_obj(vm, KORB_C_CLASS))) {
-            if (!c->new_traced) return korb_new_traced(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);   /* the branch reads no caller_self */
+            if (!c->new_traced) return korb_new_traced(c, slots, mid, line, argc, block, def_env, captured_self, KORB_UNDEF);   /* visibility is checked above */
             c->new_traced = false;
         }
         const RESULT nr = korb_send_new_cascade(c, slots, mid, line, argc, block, def_env, captured_self, recv_slot, self);

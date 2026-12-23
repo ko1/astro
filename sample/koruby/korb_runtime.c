@@ -463,6 +463,12 @@ bool korb_fstring_p(const struct korb_vm *const vm, const korb_value v) {
     const KorbString *const s = VAL2STR(v);
     return korb_fstr_find(vm, korb_str_ptr(s), s->len, KORB_STR_ENC(v)) == v;
 }
+/* `def obj.m` with no singleton class to give: an fstring, or a heap Integer / Float / Symbol (TypeError ahead of the frozen check) */
+bool korb_singleton_denied_p(const struct korb_vm *const vm, const korb_value v) {
+    if (korb_fstring_p(vm, v)) return true;
+    const enum korb_class kc = korb_class_of(v);
+    return kc == KORB_C_INTEGER || kc == KORB_C_FLOAT || kc == KORB_C_SYMBOL;
+}
 
 RESULT
 korb_float_new(CTX *c, korb_value *slots, double d)
@@ -2543,6 +2549,7 @@ static uint32_t korb_fmt_int(korb_sword_t n, int base, char *buf);   /* defined 
 
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);   /* fwd: slots-aware inspect/to_s (container elements dispatch #inspect) */
 static RESULT korb_inspect_take_exc(CTX *c);   /* fwd: re-raise what an element's #inspect raised */
+static struct korb_method *korb_class_own_method(korb_value cls, uint32_t mid);   /* fwd (define_method's same-definition test) */
 static void korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);
 /* String interpolation step: acc (a String) + to_s(part).  String parts take
  * the direct concat path; other values render through korb_fprint_to_s_s (whose
@@ -5963,8 +5970,10 @@ static RESULT korb_m_struct_s_inspect(CTX *c, korb_value *slots, korb_ref self, 
     char *buf = NULL; size_t sz = 0;
     FILE *const ms = open_memstream(&buf, &sz);
     if (!ms) { fprintf(stderr, "koruby: open_memstream failed\n"); abort(); }
-    korb_fprint_class_tostr(c, ms, KORB_REF_GET(self));
-    if (KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->struct_kwinit == 1) fputs("(keyword_init: true)", ms);
+    korb_value kls = KORB_REF_GET(self);
+    while (KORB_CLASS_P(kls) && VAL2CLASS(kls)->is_singleton && KORB_CLASS_P(VAL2CLASS(kls)->superclass)) kls = VAL2CLASS(kls)->superclass;   /* rb_class_name: a singleton shows its real class */
+    korb_fprint_class_tostr(c, ms, kls);
+    if (KORB_CLASS_P(kls) && VAL2CLASS(kls)->struct_kwinit == 1) fputs("(keyword_init: true)", ms);
     fclose(ms);
     const RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     free(buf);
@@ -6717,6 +6726,7 @@ static bool korb_plain_ident_p(const struct korb_vm *vm, const uint32_t id) {
     return true;
 }
 static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self, const char *kind) {
+    c->inspect_exc = KORB_NIL;                              /* a stale parked exception (korb_raise_frozen_at) must not surface here */
     const korb_value klass = korb_obj_real_klass(KORB_REF_GET(self));
     /* CRuby only prints the class name when its path is permanent: a struct
      * const-set under an anonymous namespace renders as "#<struct a=1>". */
@@ -6754,6 +6764,8 @@ static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self,
     }
     fputc('>', ms);
     fclose(ms);
+    { const RESULT pe = korb_inspect_take_exc(c);   /* a member's #inspect raised: CRuby does not swallow it */
+      if (UNLIKELY(pe.state != KORB_NORMAL)) { free(buf); return pe; } }
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     if (LIKELY(r.state == KORB_NORMAL)) {   /* CRuby builds it in a BINARY buffer: ASCII-only stays BINARY, else the first non-ASCII piece's encoding */
         if (korb_str_bytes_ascii_p(buf, (uint32_t)sz)) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
@@ -8799,6 +8811,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
+    m->vis_clone = 0; m->zsuper_gone = 0;   /* a `def m` over `private :m`'s clone is a method of its own: korb_vis_clones_resync must not refresh it */
     if (k->is_singleton && (mid == korb_intern_lit(vm, "hash", 4) || mid == korb_intern_lit(vm, "eql?", 4))) vm->hash_key_redef |= KORB_HKR_SING;
     return m;
 }
@@ -8862,6 +8875,8 @@ static bool korb_universal_send_p(const struct korb_vm *const vm, const uint32_t
  * #initialize.  Re-dispatching `new` — what Class#[] does — would reach a later
  * override, i.e. the very method that calls the alias: infinite recursion. */
 static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
+static bool korb_class_alloc_plain(CTX *c, korb_value cls);   /* fwd (builtins/set.c) */
+static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 static RESULT korb_sub_new_init(CTX *c, korb_value *slots, korb_ref instref, korb_slice a,
                                 NODE *block, korb_value *def_env, korb_value *captured_self);          /* fwd (defined below) */
 static RESULT korb_thread_s_new(CTX *c, korb_value *slots, korb_slice a, NODE *block, korb_value *def_env, korb_value *captured_self);   /* fwd (thread.c) */
@@ -8875,6 +8890,7 @@ korb_class_new_alloc_init(CTX *c, korb_value *slots, korb_ref self, korb_slice a
     slots[0] = ar.value;                                   /* root the instance across #initialize */
     return korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
+static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value klass);   /* fwd */
 static RESULT
 korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                        NODE *block, korb_value *def_env, korb_value *cself)
@@ -8883,10 +8899,27 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     if (KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_THREAD))
         return korb_thread_s_new(c, slots, a, block, def_env, cself);
     const uint32_t n = KORB_SLICE_LEN(a);
+    if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton))   /* sc.new: the errors of the cascade */
+        return korb_singleton_new_raise(c, slots, KORB_REF_GET(self), block, 0);
+    if (!korb_class_alloc_plain(c, KORB_REF_GET(self)) && !(VAL2CLASS(KORB_REF_GET(self))->is_data && VAL2CLASS(KORB_REF_GET(self))->members != KORB_NIL)) {   /* not a plain object: the dispatch special case, passing over every `new` override */
+        slots[0] = KORB_REF_GET(self);
+        for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
+        c->vm->super_new_skip = KORB_TRUE;
+        const RESULT nr = korb_send_impl(c, slots + 1 + n, c->vm->mid_new, 0, n, block, def_env, cself);
+        c->vm->super_new_skip = KORB_NIL;
+        return nr;
+    }
     const KorbClass *const dk = VAL2CLASS(KORB_REF_GET(self));
     if (dk->is_data && dk->members != KORB_NIL && n > VAL2ARY(dk->members)->len &&
         !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0))))
         return korb_raise_argc(c, slots, n, 0, VAL2ARY(dk->members)->len);
+    if (dk->is_data && dk->members != KORB_NIL && n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0))) {   /* Data.new(q: 1): the keywords reach #initialize as they are */
+        slots[0] = KORB_SLICE_GET(a, 0);
+        const RESULT ar = korb_m_class_allocate(c, slots + 2, self, KORB_SLICE_MAKE(NULL, 0));
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        slots[1] = ar.value;
+        return korb_sub_new_init(c, slots + 2, KORB_REF_AT(&slots[1]), KORB_SLICE_MAKE(&slots[0], 1), block, def_env, cself);
+    }
     if (dk->is_data && dk->members != KORB_NIL && n > 0 && !(n == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {
         /* rb_data_s_new: positional values reach #initialize as member keywords */
         for (uint32_t i = 0; i < n; i++) slots[3 + i] = KORB_SLICE_GET(a, i);
@@ -9352,7 +9385,10 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
         korb_check_basic_op_redef(c, slots[0], mid);
         korb_perf_warn_flush_link(c, slots + 2, a.p + KORB_FLINK_OFF);
         struct korb_redef_msg rm;
-        korb_warn_method_redef_caller(c, &rm, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
+        const struct korb_method *const same = korb_class_own_method(slots[0], mid);
+        if (same != NULL && same->kind == tmp.kind && same->body == tmp.body && same->dm_proc == tmp.dm_proc && same->rfn == tmp.rfn)
+            rm.len = 0, rm.big = NULL;               /* the very definition it already has: no "method redefined" (rb_method_definition_eq) */
+        else korb_warn_method_redef_caller(c, &rm, slots[0], mid, a.p + KORB_FLINK_OFF, 0);
         const char *const src_label = tmp.label_src ? tmp.label_src : korb_bt_label(c, tmp.mid, &tmp);
         struct korb_method *dst = korb_class_method_slot(c->vm, VAL2CLASS(slots[0]), mid);
         *dst = tmp;                                      /* copy the definition */
@@ -9581,13 +9617,22 @@ static uint16_t korb_ops_flags_get(const struct korb_vm *const vm) {
     return (uint16_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
                       vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4 | vm->ctx->eqq_defined_any << 5 |
                       vm->aref_redefined << 6 | vm->arr_shl_redefined << 7 | vm->str_shl_redefined << 8 |
-                      vm->hash_aref_redefined << 9 | vm->int_aref_redefined << 10);
+                      vm->hash_aref_redefined << 9 | vm->int_aref_redefined << 10 | vm->ctx->bang_imm_redefined << 11);
 }
 static void korb_ops_flags_set(struct korb_vm *const vm, const uint16_t f) {
     vm->ctx->basic_op_redefined = f & 1; vm->ctx->strary_op_redefined = (f >> 1) & 1; vm->ctx->value_eq_redefined = (f >> 2) & 1;
     vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1; vm->ctx->eqq_defined_any = (f >> 5) & 1;
     vm->aref_redefined = (f >> 6) & 1; vm->arr_shl_redefined = (f >> 7) & 1; vm->str_shl_redefined = (f >> 8) & 1;
-    vm->hash_aref_redefined = (f >> 9) & 1; vm->int_aref_redefined = (f >> 10) & 1;
+    vm->hash_aref_redefined = (f >> 9) & 1; vm->int_aref_redefined = (f >> 10) & 1; vm->ctx->bang_imm_redefined = (f >> 11) & 1;
+}
+/* Can a `!` defined / undef'd / aliased on `klass` be found by an immediate (nil / true / false / Integer / Float / Symbol)?  A module may be included anywhere. */
+static bool korb_bang_reaches_imm(struct korb_vm *const vm, const korb_value klass)
+{
+    if (!KORB_CLASS_P(klass) || VAL2CLASS(klass)->is_module) return true;
+    static const int imm[] = { KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE };
+    for (size_t i = 0; i < sizeof imm / sizeof imm[0]; i++)
+        if (korb_class_has_ancestor(korb_builtin_class_obj(vm, imm[i]), klass)) return true;
+    return false;
 }
 #define KORB_OPS_FORCED 0x7dfu   /* every op flag but eqq_defined_any (bit 5) */
 /* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
@@ -9639,7 +9684,10 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     /* A user-defined `!` (Delegator, BasicObject proxies) makes node_opt_not dispatch
      * instead of negating in place; one flag for the whole VM keeps the common
      * `!bool` free. */
-    if (!vm->ctx->bang_redefined && mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;
+    if (mid == korb_intern_lit(vm, "!", 1)) {
+        vm->ctx->bang_redefined = true;
+        if (!vm->ctx->bang_imm_redefined && korb_bang_reaches_imm(vm, klass)) vm->ctx->bang_imm_redefined = true;
+    }
     /* Array#[] / Array#[]= redefinition deopts the node_opt_aref/node_opt_aset fast path. */
     if (!vm->aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
         (mid == vm->mid_aref || mid == vm->mid_aset))
@@ -10513,7 +10561,10 @@ korb_class_undef_slot(struct korb_vm *vm, KorbClass *k, korb_value cls, uint32_t
         vm->mid_undefed = p; vm->mid_undefed_cap = cap;
     }
     vm->mid_undefed[mid] = 1;
-    if (mid == korb_intern_lit(vm, "!", 1)) vm->ctx->bang_redefined = true;   /* node_opt_not must send it now */
+    if (mid == korb_intern_lit(vm, "!", 1)) {   /* node_opt_not must send it now */
+        vm->ctx->bang_redefined = true;
+        if (!vm->ctx->bang_imm_redefined && korb_bang_reaches_imm(vm, cls)) vm->ctx->bang_imm_redefined = true;
+    }
     if (UNLIKELY(korb_universal_send_p(vm, mid))) vm->send_undef_cnt++;
     else if (UNLIKELY(mid == vm->mid_new)) vm->new_undef_cnt++;   /* .new is a dispatch special case too */
     um->mid = mid; um->orig_mid = mid;
@@ -14424,6 +14475,19 @@ korb_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
     }
     return korb_a_type_name(v);
 }
+/* a singleton class the prelude made for its own use (a curried Proc, Enumerator#chunk): the object has none in CRuby */
+static bool
+korb_singleton_prelude_only_p(struct korb_vm *const vm, const korb_value sing)
+{
+    const KorbClass *const k = VAL2CLASS(sing);
+    for (uint32_t i = 0; i < k->method_cnt; i++) {
+        const struct korb_method *const m = k->methods[i];
+        const NODE *const b = m->kind == KORB_METHOD_ISEQ ? m->body : m->kind == KORB_METHOD_DM && KORB_PROC_P(m->dm_proc) ? VAL2PROC(m->dm_proc)->iseq : NULL;
+        uint32_t fs = 0, ln = 0;
+        if (b == NULL || b == KORB_BLK_CPROC || !korb_get_srcloc(vm, b, &fs, &ln) || strcmp(korb_sym_name(vm, fs), KORB_PRELUDE_FILE) != 0) return false;
+    }
+    return k->method_cnt != 0;
+}
 
 /* NoMethodError's receiver text: korb_recv_desc, except an object that has a
  * singleton class reads "#<Foo:0x…>" (CRuby). */
@@ -14432,9 +14496,10 @@ korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, si
 {
     if (v == c->vm->top_self) { snprintf(buf, sz, "main"); return buf; }   /* name_err_mesg_to_str */
     if (UNLIKELY(KORB_CLASS_P(v) && korb_env_obj_p(c, v))) { snprintf(buf, sz, "#<Object:0x%016zx>", korb_inspect_addr(c, v)); return buf; }   /* ENV is a module here, an Object with singleton methods in CRuby */
-    const korb_value sing = KORB_OBJECT_P(v) ? korb_own_singleton_class(c->vm, v) : KORB_NIL;
-    if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
-        const korb_value rk = korb_obj_real_klass(v);
+    const korb_value sing = KORB_CLASS_P(v) ? KORB_NIL : korb_own_singleton_class(c->vm, v);   /* a String / Proc / ... with a singleton too */
+    if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only && (KORB_OBJECT_P(v) || !korb_singleton_prelude_only_p(c->vm, sing))) {
+        korb_value rk = KORB_OBJECT_P(v) ? korb_obj_real_klass(v) : korb_class_obj_of(c, v);
+        while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
         const korb_value cls = rk == KORB_NIL ? korb_builtin_class_obj(c->vm, KORB_C_OBJECT) : rk;   /* a clone of main (load's wrap self): Object */
         if (KORB_CLASS_P(cls)) {
             char nm[192], at[32];
@@ -15397,7 +15462,7 @@ bool korb_attr_overridden_p(CTX *c, korb_value klass, uint32_t mid)
     return false;
 }
 
-RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled) {
+RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, korb_value caller_self, bool *handled) {
     /* The last rung of the arithmetic ladders: every builtin case for this
      * operator has already been tried and declined, so a method the receiver's
      * class actually defines is the right answer whatever the receiver's type
@@ -15410,7 +15475,7 @@ RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, 
     const uint32_t mid = korb_intern(c->vm, op, (uint32_t)strlen(op));
     if (korb_responds_to(c, l, mid) || KORB_OBJECT_P(l)) {
         slots[0] = l; slots[1] = rhs; *handled = true;
-        return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
+        return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, caller_self);   /* the line names the site in a NoMethodError */
     }
     *handled = false;
     return RESULT_OK(KORB_NIL);
@@ -15519,7 +15584,7 @@ RESULT korb_mul_slow_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, 
  * (respond_to? / method_missing) may run Ruby. */
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line) {
     slots[0] = rhs;
-    bool h; const RESULT ur = korb_user_binop(c, slots + 1, KORB_REF_GET(lhs), rhs, op, line, &h);
+    bool h; const RESULT ur = korb_user_binop(c, slots + 1, KORB_REF_GET(lhs), rhs, op, line, korb_carry_self(c), &h);
     if (h) return ur;
     return korb_raise_op_nomethod(c, slots + 1, line, op, KORB_REF_GET(lhs), slots[0]);
 }
@@ -15597,6 +15662,15 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
  * ivar, apply the operator through the same ladder node_opt_plus / node_opt_minus use,
  * then store.  `self` is re-read from the frame for the store because the
  * operator can run Ruby and move the object. */
+/* a user operator of `@x += v`: @x is not written `self`, so a private one is refused */
+static __attribute__((noinline)) RESULT
+korb_ivar_arith_send(CTX *c, korb_value *slots, const int32_t self_off, const korb_value cur, const korb_value rhs, const uint32_t sub, const uint32_t line)
+{
+    const uint32_t mid = korb_intern(c->vm, sub ? "-" : "+", 1);
+    const korb_value caller = korb_op_caller(c, cur, mid, 0, slots[self_off]);
+    slots[0] = cur; slots[1] = rhs;
+    return korb_send_vis(c, slots + 2, mid, line, 1, caller);
+}
 static __attribute__((noinline)) RESULT
 korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                      uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
@@ -15625,8 +15699,7 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
 
     korb_value val;
     if (UNLIKELY(c->basic_op_redefined)) {
-        slots[0] = cur; slots[1] = rhs;
-        val = UNWRAP(korb_send(c, slots + 2, korb_intern(c->vm, sub ? "-" : "+", 1), line, 1));
+        val = UNWRAP(korb_ivar_arith_send(c, slots, self_off, cur, rhs, sub, line));
     }
     else if (FIXNUM_P(cur) && FIXNUM_P(rhs)) {
         korb_sword_t s;
@@ -15648,6 +15721,10 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     else if (FIXNUM_P(cur) && KORB_FLOAT_P(rhs)) {
         const double a = (double)FIX2LONG(cur), b = korb_float_val(rhs);
         val = UNWRAP(korb_flo(c, slots, sub ? a - b : a + b));
+    }
+    else if (AROH_IS_GC_OBJECT(cur) && !((KORB_STRING_P(cur) || KORB_ARRAY_P(cur)) && KORB_PLAIN_BUILTIN(cur)) && !KORB_BIGNUM_P(cur)
+             && !KORB_FLOAT_P(cur) && !KORB_RATIONAL_P(cur) && !KORB_COMPLEX_P(cur)) {
+        val = UNWRAP(korb_ivar_arith_send(c, slots, self_off, cur, rhs, sub, line));
     }
     else {
         korb_value *sp = slots;
@@ -18441,7 +18518,9 @@ RESULT
 korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, korb_value *self_cell, uint32_t line)
 {
     korb_value *const def_env = (korb_value *)((uintptr_t)fbase | 1u);   /* a live frame base (node_send_blk's form) */
-    const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "each", 4), line, 0, blk, def_env, self_cell);
+    const uint32_t mid = korb_intern_lit(c->vm, "each", 4);
+    const korb_value caller = korb_op_caller(c, slots[0], mid, 0, KORB_CSELF_VAL(self_cell));
+    const RESULT r = korb_send_impl_vis(c, slots + 1, mid, line, 0, blk, def_env, self_cell, caller);   /* a private #each is refused */
     if (r.state == KORB_BREAK && korb_break_owned(c, blk, def_env)) return RESULT_OK(r.value);
     if (r.state == KORB_NORMAL) return RESULT_OK(KORB_UNDEF);
     return r;
@@ -22947,6 +23026,11 @@ korb_fprint_rb_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         slots[0] = v;
         const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "inspect", 7), 0, 0, NULL, NULL, NULL);
         if (r.state == KORB_NORMAL && KORB_STRING_P(r.value)) { korb_fwrite_inspected(c, fp, r.value); return; }
+        if (r.state == KORB_NORMAL) {                   /* rb_inspect: a non-String result goes through rb_obj_as_string (nil → "", :sym → "sym") */
+            slots[1] = r.value;
+            const RESULT r2 = korb_send_impl(c, slots + 2, korb_intern_lit(c->vm, "to_s", 4), 0, 0, NULL, NULL, NULL);
+            if (r2.state == KORB_NORMAL && KORB_STRING_P(r2.value)) { korb_fwrite_inspected(c, fp, r2.value); return; }
+        }
         v = slots[0];                                   /* the send can GC */
     }
     korb_fprint_inspect_s(c, slots, fp, v);
@@ -22978,7 +23062,7 @@ korb_fprint_cpx_dispatch(CTX *c, korb_value *slots, FILE *fp, korb_value v, bool
 static bool
 korb_fprint_user_inspect(CTX *c, korb_value *slots, FILE *fp, korb_value v)
 {
-    if (slots == NULL) return false;
+    if (slots == NULL || UNLIKELY(c->inspect_exc != KORB_NIL)) return false;   /* (a parked exception: later elements are not asked) */
     slots[0] = v;                                                /* callers re-read slots[0] after a false return, also from the early ones below */
     if (KORB_CLASS_P(v) ||                                       /* a class, or a builtin subclass's instance (Sexp < Array), */
         (!KORB_OBJECT_P(v) && AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS))) {
@@ -23097,6 +23181,7 @@ korb_fprint_set_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
 static void
 korb_fprint_inspect_d(CTX *c, korb_value *slots, FILE *fp, korb_value v, int depth)
 {
+    if (UNLIKELY(c->inspect_exc != KORB_NIL)) return;    /* an earlier element's #inspect raised: CRuby stops there, later elements are not asked */
     /* an element that is a builtin subclass's instance with its own #inspect (never the
      * receiver itself: that #inspect may call super into this printer) */
     if (depth > 0 && slots != NULL && AROH_IS_GC_OBJECT(v) && !KORB_OBJECT_P(v) &&
