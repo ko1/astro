@@ -3969,9 +3969,11 @@ EVAL_node_send_inl_NIL_P(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint6
 KORB_SDI_DEF(CLASS, 0, { return RESULT_OK(kl); })
 KORB_SDI_DEF(INSTANCE_OF_P, 1, { if (KORB_CLASS_P(a0)) return KORB_SDI_BOOL(kl == a0); })
 KORB_SDI_DEF(EMPTY_P, 0, {
-    if (KORB_STRING_P(r)) return KORB_SDI_BOOL(VAL2STR(r)->len == 0);
-    if (KORB_ARRAY_P(r)) return KORB_SDI_BOOL(VAL2ARY(r)->len == 0);
-    if (KORB_HASH_P(r)) return KORB_SDI_BOOL(VAL2HASH(r)->len == 0);
+    if (LIKELY(AROH_IS_GC_OBJECT(r))) {
+        if (KORB_STRING_P(r)) return KORB_SDI_BOOL(VAL2STR(r)->len == 0);
+        if (KORB_ARRAY_P(r)) return KORB_SDI_BOOL(VAL2ARY(r)->len == 0);
+        if (LIKELY(KORB_HASH_P(r))) return KORB_SDI_BOOL(VAL2HASH(r)->len == 0);
+    }
 })
 KORB_SDI_DEFX(BYTESIZE, 0, KORB_SDI_KL_STR, 1, { return RESULT_OK(LONG2FIX((korb_sword_t)VAL2STR(r)->len)); })
 KORB_SDI_DEF(SIZE, 0, {
