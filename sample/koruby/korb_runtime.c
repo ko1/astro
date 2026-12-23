@@ -8875,6 +8875,7 @@ static bool korb_universal_send_p(const struct korb_vm *const vm, const uint32_t
  * #initialize.  Re-dispatching `new` — what Class#[] does — would reach a later
  * override, i.e. the very method that calls the alias: infinite recursion. */
 static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (builtins/set.c) */
+static bool korb_class_alloc_plain(CTX *c, korb_value cls);   /* fwd (builtins/set.c) */
 static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 static RESULT korb_sub_new_init(CTX *c, korb_value *slots, korb_ref instref, korb_slice a,
                                 NODE *block, korb_value *def_env, korb_value *captured_self);          /* fwd (defined below) */
@@ -8889,23 +8890,7 @@ korb_class_new_alloc_init(CTX *c, korb_value *slots, korb_ref self, korb_slice a
     slots[0] = ar.value;                                   /* root the instance across #initialize */
     return korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
-static RESULT korb_thread_alloc_handle(CTX *c, korb_value *slots);   /* fwd (thread.c) */
-static RESULT korb_raise_thread_error(CTX *c, korb_value *slots, const char *msg);   /* fwd (thread.c) */
 static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value klass);   /* fwd */
-/* Class#new of a Thread subclass outside the dispatch special case: a real thread, not a plain object */
-static __attribute__((noinline, cold)) RESULT
-korb_thread_sub_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
-{
-    slots[0] = UNWRAP(korb_thread_alloc_handle(c, slots + 1));
-    korb_klass_override_set(c, slots[0], KORB_REF_GET(self));
-    CHECK(korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself));
-    if (UNLIKELY(VAL2THREAD(slots[0])->rep->blk == KORB_NIL)) {   /* its #initialize never called super */
-        char cn[256]; korb_class_desc_into(c, KORB_REF_GET(self), cn, sizeof cn);
-        char msg[320]; snprintf(msg, sizeof msg, "uninitialized thread - check '%s#initialize'", cn);
-        return korb_raise_thread_error(c, slots + 1, msg);
-    }
-    return RESULT_OK(slots[0]);
-}
 static RESULT
 korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                        NODE *block, korb_value *def_env, korb_value *cself)
@@ -8913,29 +8898,16 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     /* Thread has no allocator: its new is the dispatch special case (the logging gem wraps Thread.new) */
     if (KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_THREAD))
         return korb_thread_s_new(c, slots, a, block, def_env, cself);
-    const enum korb_class base = korb_builtin_base_class(c->vm, KORB_REF_GET(self));
-    if (UNLIKELY(base == KORB_C_PROC && block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
-    if (UNLIKELY(base == KORB_C_THREAD))   /* a subclass with a `new` of its own entry (private_class_method :new) */
-        return korb_thread_sub_new(c, slots, self, a, block, def_env, cself);
     const uint32_t n = KORB_SLICE_LEN(a);
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton))   /* sc.new: the errors of the cascade */
         return korb_singleton_new_raise(c, slots, KORB_REF_GET(self), block, 0);
-    if (UNLIKELY(KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_CLASS))) {   /* Class.new: its own singleton `new`, not an allocation of Class */
+    if (!korb_class_alloc_plain(c, KORB_REF_GET(self)) && !(VAL2CLASS(KORB_REF_GET(self))->is_data && VAL2CLASS(KORB_REF_GET(self))->members != KORB_NIL)) {   /* not a plain object: the dispatch special case, passing over every `new` override */
         slots[0] = KORB_REF_GET(self);
         for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-        return korb_send_impl(c, slots + 1 + n, c->vm->mid_new, 0, n, block, def_env, cself);
-    }
-    {   /* no `new` of its own on the receiver's metaclass chain (Struct.new / Data.define / Set ...): the cascade, skipping Class#new itself (this alias) */
-        korb_value sdef = KORB_NIL;
-        const struct korb_method *const sm = korb_find_method_c(c->vm, korb_dispatch_class(c, KORB_REF_GET(self)), c->vm->mid_new, &sdef);
-        if (sm != NULL && sdef == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && !VAL2CLASS(KORB_REF_GET(self))->is_data) {
-            slots[0] = KORB_REF_GET(self);
-            for (uint32_t i = 0; i < n; i++) slots[1 + i] = KORB_SLICE_GET(a, i);
-            c->vm->super_new_skip = sdef;
-            const RESULT nr = korb_send_impl(c, slots + 1 + n, c->vm->mid_new, 0, n, block, def_env, cself);
-            c->vm->super_new_skip = KORB_NIL;
-            return nr;
-        }
+        c->vm->super_new_skip = KORB_TRUE;
+        const RESULT nr = korb_send_impl(c, slots + 1 + n, c->vm->mid_new, 0, n, block, def_env, cself);
+        c->vm->super_new_skip = KORB_NIL;
+        return nr;
     }
     const KorbClass *const dk = VAL2CLASS(KORB_REF_GET(self));
     if (dk->is_data && dk->members != KORB_NIL && n > VAL2ARY(dk->members)->len &&

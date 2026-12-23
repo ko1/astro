@@ -2303,6 +2303,13 @@ korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uin
 }
 static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
+/* `new` undef'd on the metaclass of cls or of an ancestor (Integer / Rational ...; 2: on it alone, Data) */
+static bool
+korb_class_no_new_p(const korb_value cls)
+{
+    for (korb_value k = cls; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) if (VAL2CLASS(k)->no_new == 1 || (VAL2CLASS(k)->no_new == 2 && k == cls)) return true;
+    return false;
+}
 /* `sc.new` of a singleton class: the NoMethodError of an undef'd `new` (Binding) first, Proc.new's missing block, else the TypeError (CRuby) */
 RESULT
 korb_singleton_new_raise(CTX *c, korb_value *slots, const korb_value self, NODE *const block, const uint32_t line)
@@ -2310,9 +2317,7 @@ korb_singleton_new_raise(CTX *c, korb_value *slots, const korb_value self, NODE 
     struct korb_vm *const vm = c->vm;
     korb_value rk = VAL2CLASS(self)->superclass;   /* the object's class */
     while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
-    bool nonew = false;                            /* Rational / Complex ...: `new` undef'd on the class's own metaclass, ahead of any Class#new */
-    for (korb_value k = rk; KORB_CLASS_P(k) && !nonew; k = VAL2CLASS(k)->superclass) nonew = VAL2CLASS(k)->no_new == 1;
-    if (nonew || (KORB_CLASS_P(rk) && vm->new_undef_cnt != 0 && korb_method_undefed_p(vm, korb_dispatch_class(c, rk), vm->mid_new))) {
+    if (korb_class_no_new_p(rk) || (KORB_CLASS_P(rk) && vm->new_undef_cnt != 0 && korb_method_undefed_p(vm, korb_dispatch_class(c, rk), vm->mid_new))) {
         char cnm[192]; korb_desc_inspect(c, self, cnm, sizeof cnm);
         return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
     }
@@ -2331,7 +2336,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
         goto seq_payload;
     }
     {
-        if (UNLIKELY(korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
+        const bool itself = vm->super_new_skip == KORB_TRUE;   /* korb_m_class_new_alias: an undef'd / overridden `new` does not matter (the prelude's `alias __new new; undef new`) */
+        if (UNLIKELY(itself ? korb_class_no_new_p(self) : korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
             char cnm[192]; if (VAL2CLASS(self)->name_sym) korb_class_qname_into(c, self, cnm, sizeof cnm); else korb_desc_inspect(c, self, cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
         }
@@ -2363,7 +2369,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                  * and is a sibling of the defining class, not its descendant —
                  * re-dispatching to it is an infinite recursion
                  * (concurrent-ruby's Synchronization::SafeInitialization). */
-                if (korb_super_new_skip_p(c, self, sdef, skip)) snew = NULL;
+                if (skip == KORB_TRUE || korb_super_new_skip_p(c, self, sdef, skip)) snew = NULL;   /* KORB_TRUE: korb_m_class_new_alias, Class#new itself */
             }
             /* A user `def self.new` (ISEQ), a builtin singleton `new` (CFUNC —
              * Regexp/Time/File/Dir) or a `define_method(:new, ...)` singleton (DM)
@@ -2375,7 +2381,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                          snew->kind == KORB_METHOD_DM))
                 return korb_dispatch_method(c, slots, snew, mid, line, argc, sdef, block, def_env, captured_self, true);
         }
-        if (UNLIKELY(vm->new_undef_cnt != 0) &&       /* `undef_method :new` hides the default allocator too */
+        if (UNLIKELY(vm->new_undef_cnt != 0) && !itself &&   /* `undef_method :new` hides the default allocator too */
             korb_method_undefed_p(c->vm, korb_dispatch_class(c, self), vm->mid_new)) {
             char unm[192]; korb_class_qname_into(c, self, unm, sizeof unm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for %s %s",

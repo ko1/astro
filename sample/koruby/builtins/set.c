@@ -1569,7 +1569,7 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
     bool undefd = false;
     for (uint32_t j = 0; j < k->method_cnt; j++)
         if (k->methods[j]->mid == mid) {
-            if (UNLIKELY(k->methods[j]->kind == KORB_METHOD_UNDEF && !k->methods[j]->zsuper_gone)) { undefd = true; break; }   /* `undef_method :m; public :m`: NameError */
+            if (UNLIKELY(k->methods[j]->kind == KORB_METHOD_UNDEF && !k->methods[j]->zsuper_gone && !k->is_module)) { undefd = true; break; }   /* `undef_method :m; public :m`: NameError */
             k->methods[j]->visibility = vis;
             return RESULT_OK(KORB_NIL);
         }
