@@ -1224,7 +1224,7 @@ static inline bool korb_eq_needs_send(korb_value v) {
     if (!AROH_IS_GC_OBJECT(v)) return false;                        /* immediates never dispatch */
     const uint16_t fl = ((const AroObjectHeader *)(uintptr_t)v)->flags;
     const unsigned t = KORB_OBJ_TYPE(v);
-    if (LIKELY(!(fl & KORB_FL_HAS_KLASS)) && (t == KORB_OBJ_STRING || t == KORB_OBJ_FLOAT || t == KORB_OBJ_BIGNUM))
+    if (LIKELY(!(fl & KORB_FL_HAS_KLASS)) && LIKELY(t == KORB_OBJ_STRING || t == KORB_OBJ_FLOAT || t == KORB_OBJ_BIGNUM))
         return false;
     if (t == KORB_OBJ_OBJECT) return true;
     return korb_eq_needs_send_slow(v);
