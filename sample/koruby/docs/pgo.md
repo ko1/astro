@@ -48,7 +48,7 @@ KORUBY_PROFILE=p.prof ./koruby --pg-compile app.rb
 
 - code repo の本体（メソッド・ブロック・実行時に合成する入口 `korb_synth_node_ready`）のうち、prelude・boot（rubygems・`-r`）・重複でないもの。判定は main.c の `korb_prof_body_ok` 1 か所。
 - main スクリプトと読み込んだファイルの top level は自分の D を持たない（1 回しか走らない）。読み込んだファイルの top は、焼く側はロード時（D を付ける前）に焼き、走る側も D を付ける前に結ぶ。
-- binding の eval の本体は焼く側・走る側とも結ばない（今の AOT と同じ）。
+- binding の eval（文字列の class_eval / instance_eval / eval）の本体は、P に入口 100 回以上（`KORUBY_EVALBIND_MIN`）の記録があるものだけ、走る側で結ぶ（2026-12-23、fd0a179eb。`KORUBY_EVALBIND_OFF=1` で無効）。採取（`--plain` + `KORUBY_PROFILE`）のときはその本体も数える。P の無い AOT は今までどおり結ばない。
 
 ## ビルドの切り替え
 
