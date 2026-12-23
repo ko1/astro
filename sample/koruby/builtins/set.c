@@ -4496,6 +4496,7 @@ static RESULT korb_m_exc_backtrace_locations(CTX *c, korb_value *slots, korb_ref
     const korb_value bt = VAL2EXC(v)->backtrace;
     if (!KORB_ARRAY_P(bt)) return RESULT_OK(VAL2EXC(v)->bt_user ? KORB_FALSE : KORB_NIL);
     const KorbArray *const ary = VAL2ARY(bt);
+    if (ary->len == 0 && VAL2EXC(v)->bt_user) return RESULT_OK(KORB_FALSE);   /* set_backtrace([]): no positions either */
     for (uint32_t i = 0; i < ary->len; i++)
         if (KORB_STRING_P(korb_ary_ptr(ary)[i]))
             return RESULT_OK(VAL2EXC(v)->bt_user ? KORB_FALSE : KORB_NIL);
@@ -4536,7 +4537,7 @@ static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self,
     }
     KorbException *const e = VAL2EXC(KORB_REF_GET(self));
     ARO_STORE(c, e, &e->backtrace, slots[0]);
-    e->bt_user = 1;
+    e->bt_user = (slots[0] == KORB_NIL) ? 0 : 1;   /* set_backtrace(nil): the raise captures its own */
     return RESULT_OK(slots[0]);
 }
 /* The message as STORED (nil when never set) — Marshal dumps that, not the

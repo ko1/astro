@@ -828,7 +828,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         slots[1] = v;                                      /* root the source across the alloc */
         KorbException *ne = korb_alloc(c, slots + 2, sizeof(KorbException), KORB_OBJ_EXCEPTION);
         const KorbException *se = VAL2EXC(slots[1]);        /* re-read: alloc may have GC-moved the source */
-        ne->etype = se->etype; ne->line = se->line;
+        ne->etype = se->etype; ne->line = se->line; ne->bt_user = se->bt_user;   /* a set backtrace has no positions, on the copy too */
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->msg,       se->msg);
         korb_exc_class_set(c, ne, se->exc_class);
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->cause,     se->cause);
