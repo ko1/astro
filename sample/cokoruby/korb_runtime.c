@@ -30749,6 +30749,7 @@ korb_ctx_new(void)
     c->vm->sigfd = -1;                                  /* calloc's 0 is a real fd */
     korb_sdi_preinit(c->vm);
     { const char *const e = getenv("KORUBY_HW_CHECK"); c->vm->hw_check = e ? (uint32_t)strtoul(e, NULL, 10) : 0; }   /* see AROH_VISIT_ROOTS */
+    c->vm->gc_trace = getenv("KORUBY_GC_TRACE") != NULL;
     { const char *const e = getenv("KORUBY_QUAR"); c->vm->quar_max = e ? (uint32_t)strtoul(e, NULL, 10) : 16384u; }   /* dead classes held back per ic clear */
     { const char *const e = getenv("KORUBY_DC_CHECK"); c->vm->dc_check = e && e[0] && strcmp(e, "0") != 0 ? (uint8_t)atoi(e) : 0; }   /* EXPERIMENT acct48 audit: see korb_dc_check */
                                /* calloc's NULL would match a Ruby method's rfn */
