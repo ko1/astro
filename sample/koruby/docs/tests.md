@@ -175,7 +175,19 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
   - koruby で流した記録は見つからない（2026-12-24 に docs・trials・memory を grep した）。道具も無い。
   - `bootstraptest/runner.rb` は、テストごとに `--ruby=` の処理系を子プロセスで起こして出力を比べる形で、test-unit や拡張を使わない。互換の入口の試験として、test-all より軽く流せる見込みである（未確認）。
 - **`t/cov/cruby/test_*.rb`（38 本）は別物。** koruby のカバレッジのテストから生成した test-unit の形のファイルで、CRuby の `test/ruby` へ上げるためのもの。CRuby 由来ではない。
-- 2026-12-24 に、今の master で test-all を流し直し、btest を初めて流すことにした（結果が出たらここを直す）。
+- **2026-12-24 の流し直し**（sp3、koruby dcf029598、CRuby 8c579c076a、`~/ruby/src/trials/2026-12-24-koruby-cruby-tests`）:
+  - btest（初回）: 全部通ったファイルは koruby 24 / 35（CRuby 35 / 35）、テストは koruby 2,043 / 2,163。runner は koruby を相手に最後まで動き、35 ファイルで約 5 分（うち test_ractor が 196 秒）。落ちた 120 件のうち約 60 は Ractor の隔離の検査が無いこと、約 14 は `RubyVM::YJIT` があるのに `simulate_oom!` などが無いこと。残りは `class` の本体の `break` / `next`（8）、定数の探索（約 5）、`remove_const(:TrueClass)` の後の `true.inspect`（3）、動的な Symbol の alias（2）、SEGV 1 件（test_class 48、`Symbol.dup` の `allocate`）など。
+  - test-all（720 ファイル）:
+
+    | | ファイル | 全部通った | 失敗あり | 件数の行が出ない | failures | errors | tests |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | koruby | 720 | 538 | 151 | 31 | 491 | 3,370 | 20,268 |
+    | CRuby | 720 | 692 | 11 | 17（mkmf） | 12 | 2 | 23,122 |
+
+    - 「全部通った」には、koruby では 0 件しか走らないファイル（CRuby では走る）が混じる: 11/23 は 556 のうち 80 本、今回は 538 のうち 43 本。実際に走って全部通ったのは 476 → 495 本。
+    - 11/23 との差は koruby だけの結果ではない（CRuby もテストのファイルも変わった。悪くなった 93 本のうち 71 本はテストの側が変わっている）。本物の退行の数は切り分けていない。
+    - errors の多くは今回も test_ast（2,826）と test_compile_prism（191）。
+  - どちらも、まだ全体テスト（gate）には入れていない。
 
 #### ruby-bench の micro
 - `make rubybench-all` が ruby/ruby-bench の 1 ファイルの micro を全部流して CRuby と結果を比べる。rubyharness の README には 26 / 31 が一致とある（日付は未確認）。
