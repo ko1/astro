@@ -2419,7 +2419,6 @@ struct CTX_struct {
      * while one is already being built. */
     bool      in_frozen_msg;
     korb_value     inspect_exc;
-    uint32_t  inspect_nest;     /* depth of the default #inspect / #to_s entries: only the outermost clears a stale inspect_exc */
     bool      inspect_text;     /* the #inspect being built showed a String (or a non-US-ASCII element result): not US-ASCII */
     korb_value     throw_tag;     /* active `throw` tag while a KORB_THROW unwinds (GC-visited) */
     /* the containers #hash is working on, outermost first (rooted cells), and the green thread of each: a

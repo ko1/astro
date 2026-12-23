@@ -6725,15 +6725,8 @@ static bool korb_plain_ident_p(const struct korb_vm *vm, const uint32_t id) {
         if (!(p[i] >= 0x80 || p[i] == '_' || (p[i] >= 'a' && p[i] <= 'z') || (p[i] >= 'A' && p[i] <= 'Z') || (p[i] >= '0' && p[i] <= '9'))) return false;
     return true;
 }
-static RESULT korb_struct_inspect_impl_i(CTX *c, korb_value *slots, korb_ref self, const char *kind);
 static RESULT korb_struct_inspect_impl(CTX *c, korb_value *slots, korb_ref self, const char *kind) {
-    c->inspect_nest++;
-    const RESULT r = korb_struct_inspect_impl_i(c, slots, self, kind);
-    c->inspect_nest--;
-    return r;
-}
-static RESULT korb_struct_inspect_impl_i(CTX *c, korb_value *slots, korb_ref self, const char *kind) {
-    if (c->inspect_nest == 1) c->inspect_exc = KORB_NIL;    /* a stale parked exception (korb_raise_frozen_at) must not surface here; only the outermost clears */
+    c->inspect_exc = KORB_NIL;                              /* a stale parked exception (korb_raise_frozen_at) must not surface here */
     const korb_value klass = korb_obj_real_klass(KORB_REF_GET(self));
     /* CRuby only prints the class name when its path is permanent: a struct
      * const-set under an anonymous namespace renders as "#<struct a=1>". */
