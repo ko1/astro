@@ -1510,7 +1510,7 @@ node_opt_not(CTX *c, NODE *n, korb_value *slots, korb_value v@eval, korb_flink f
     (void)n;
     /* `!obj` is a real method call in Ruby; only heap objects can carry an
      * override, and the VM-wide flag keeps `!bool` a plain negation. */
-    if (UNLIKELY(c->bang_redefined && (AROH_IS_GC_OBJECT(v) || c->vm->ops_trace_forced)))
+    if (UNLIKELY(c->bang_redefined))   /* any value: `def Object#!` reaches !1 / !nil too */
         return korb_not_generic(c, slots, v, flink);   /* an override's send: shared, out of line (sdi29) */
     return RESULT_OK(KORB_TRUTHY(v) ? KORB_FALSE : KORB_TRUE);
 }
@@ -2202,7 +2202,7 @@ node_singleton_def(CTX *c, NODE *n, korb_value *slots, korb_id mid, NODE *body, 
         korb_class_def_method(c, korb_class_obj_of(c, obj), mid, body, entry, params_cnt, req_cnt, post_cnt, rest_slot, locals_cnt, uses_block, (struct Node **)opt_defaults, kw_info, param_info, locals_info);
         return RESULT_OK(ID2SYM(mid));
     }
-    if (UNLIKELY(korb_fstring_p(c->vm, obj))) return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* before the frozen check (CRuby) */
+    if (UNLIKELY(korb_singleton_denied_p(c->vm, obj))) return korb_raise(c, slots, KORB_E_TYPE, korb_def_line(c->vm, body, entry), "can't define singleton");   /* before the frozen check (CRuby) */
     KORB_CHECK_FROZEN_AT(c, slots, obj, korb_def_line(c->vm, body, entry));   /* `def frozen_obj.m` → FrozenError, at the def (an endless one / in a block had no statement line) */
     obj = KORB_REF_GET(recv);                            /* the check is a may-GC call */
     korb_value sing = UNWRAP(korb_obj_singleton(c, slots, obj));

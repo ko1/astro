@@ -3488,6 +3488,8 @@ static RESULT korb_re_emit_warnings(CTX *c, korb_value *slots, const korb_value 
     return r;
 }
 static RESULT korb_m_re_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton))   /* a metaclass has no instances */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't create instance of singleton class");
     if (UNLIKELY(KORB_SLICE_LEN(a) == 0)) return korb_raise_argc(c, slots, 0, 1, 2);
     if (UNLIKELY(KORB_SLICE_LEN(a) > 2)) {   /* arity before the source is converted; a trailing timeout: hash is not positional */
         const uint32_t np = KORB_SLICE_LEN(a) - (korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u);

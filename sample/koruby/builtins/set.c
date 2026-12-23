@@ -566,6 +566,7 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (LIKELY(cr.state == KORB_NORMAL)) KORB_STR_ENC_SET(cr.value, KORB_ENC_BINARY);
         return cr;
     }
+    c->inspect_exc = KORB_NIL;                            /* see korb_m_obj_inspect */
     bool any_to_s = false;                                /* rb_any_to_s: BINARY */
     const bool bin_to_s = !KORB_RANGE_P(KORB_REF_GET(self)) && korb_inspect_binary_p(KORB_REF_GET(self));
     const bool range_to_s = KORB_RANGE_P(KORB_REF_GET(self)) && !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rbegin) &&
@@ -589,6 +590,8 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         korb_fprint_to_s_s(c, slots, ms, v);            /* containers dispatch element #inspect (may GC) */
     }
     fclose(ms);
+    { const RESULT pe = korb_inspect_take_exc(c);   /* an element's #inspect raised (Set[o]): CRuby does not swallow it */
+      if (UNLIKELY(pe.state != KORB_NORMAL)) { free(buf); return pe; } }
     const bool numeric_ascii = KORB_RATIONAL_P(KORB_REF_GET(self)) || KORB_COMPLEX_P(KORB_REF_GET(self));   /* before the alloc: a moving GC */
     RESULT r = korb_str_new(c, slots, buf ? buf : "", (uint32_t)sz);
     free(buf);
