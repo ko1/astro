@@ -556,7 +556,14 @@ static RESULT korb_m_proc_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sl
         KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);   /* CRuby: BINARY unless a non-ASCII class name / path made it UTF-8 */
     return r;
 }
+static RESULT korb_m_obj_to_s_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    c->inspect_nest++;
+    const RESULT r = korb_m_obj_to_s_i(c, slots, self, a);
+    c->inspect_nest--;
+    return r;
+}
+static RESULT korb_m_obj_to_s_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)))) {   /* Kernel#to_s bound to a class: rb_any_to_s, not Module#to_s */
         char b[48];
@@ -566,7 +573,7 @@ static RESULT korb_m_obj_to_s(CTX *c, korb_value *slots, korb_ref self, korb_sli
         if (LIKELY(cr.state == KORB_NORMAL)) KORB_STR_ENC_SET(cr.value, KORB_ENC_BINARY);
         return cr;
     }
-    c->inspect_exc = KORB_NIL;                            /* see korb_m_obj_inspect */
+    if (c->inspect_nest == 1) c->inspect_exc = KORB_NIL;   /* see korb_m_obj_inspect */
     bool any_to_s = false;                                /* rb_any_to_s: BINARY */
     const bool bin_to_s = !KORB_RANGE_P(KORB_REF_GET(self)) && korb_inspect_binary_p(KORB_REF_GET(self));
     const bool range_to_s = KORB_RANGE_P(KORB_REF_GET(self)) && !KORB_STRING_P(VAL2RANGE(KORB_REF_GET(self))->rbegin) &&
@@ -927,14 +934,21 @@ static RESULT korb_hash_inspect(CTX *c, korb_value *slots, korb_ref self) {
     return r.state == KORB_NORMAL ? RESULT_OK(slots[0]) : r;
 }
 
+static RESULT korb_m_obj_inspect_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 static RESULT korb_m_obj_inspect(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    c->inspect_nest++;
+    const RESULT r = korb_m_obj_inspect_i(c, slots, self, a);
+    c->inspect_nest--;
+    return r;
+}
+static RESULT korb_m_obj_inspect_i(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     if (KORB_ARRAY_P(KORB_REF_GET(self))) return korb_ary_inspect(c, slots, self);
     if (KORB_HASH_P(KORB_REF_GET(self))) return korb_hash_inspect(c, slots, self);
     /* Start clean: a formatter call that does NOT re-raise (korb_raise_frozen_at
      * builds its message this way) can leave one parked, and it must not surface
      * here.  Nested #inspect clears before anything of ours is parked. */
-    c->inspect_exc = KORB_NIL;
+    if (c->inspect_nest == 1) c->inspect_exc = KORB_NIL;   /* only the outermost: a nested entry must keep what the outer element parked */
     korb_value v0 = KORB_REF_GET(self);
     if (UNLIKELY(KORB_CLASS_P(v0))) return korb_m_obj_to_s(c, slots, self, a);   /* bound to a class: rb_any_to_s */
     /* A plain object inspects as "#<Class:0x.. @a=1, @b=2>" — and as "#<Class:0x..>"

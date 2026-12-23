@@ -2307,6 +2307,7 @@ struct CTX_struct {
     bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_opt_eq's korb_value_eq shortcut */
     bool eqq_redefined;         /* `===` on a builtin that case/when and `in` compare without a send (Symbol, String, nil, …) */
     bool eqq_defined_any;       /* some `===` defined after boot (`def self.===`): a pattern looks its #=== up (korb_pat_caseeq) */
+    bool bang_imm_redefined;    /* that `!` can also reach nil / true / false / Integer / Float / Symbol (a module, or Object / BasicObject / Numeric ...): Delegator's alone cannot */
     bool bang_redefined;        /* `!` in any class: node_opt_not (BasicObject proxies such as Delegator) */
     uint8_t sched_busy;         /* VM-wide: runq_head || blop_npending — a method entry / block return / loop must yield now and then */
     uint32_t interrupt_flag;    /* CRuby's ec->interrupt_flag: the timer thread (korb_timer_start) sets it while others wait;
@@ -2418,6 +2419,7 @@ struct CTX_struct {
      * while one is already being built. */
     bool      in_frozen_msg;
     korb_value     inspect_exc;
+    uint32_t  inspect_nest;     /* depth of the default #inspect / #to_s entries: only the outermost clears a stale inspect_exc */
     bool      inspect_text;     /* the #inspect being built showed a String (or a non-US-ASCII element result): not US-ASCII */
     korb_value     throw_tag;     /* active `throw` tag while a KORB_THROW unwinds (GC-visited) */
     /* the containers #hash is working on, outermost first (rooted cells), and the green thread of each: a
