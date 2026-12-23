@@ -592,7 +592,7 @@ RESULT korb_trace_bmethod(CTX *c, korb_value *sc, uint32_t ev, const struct korb
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
 RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
-void korb_trace_new_code(CTX *c, struct Node *root);   /* code parsed while tracing joins in */
+void korb_trace_new_code(struct korb_vm *vm, struct Node *root);   /* code parsed while tracing joins in */
 RESULT korb_trace_event(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val);   /* raise / rescue / thread / script events */
 RESULT korb_trace_event_at(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val, uint32_t line);   /* … at a known line */
 void korb_ub_mid_used_note(struct korb_vm *vm, uint32_t mid);   /* a def by this name uses its block */
@@ -1749,6 +1749,7 @@ void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n);   /* parse.c: the per-argc entries it built */
+NODE  *korb_dm_bref_of(struct korb_vm *vm, NODE *entry, bool bind);   /* a define_method block's entry with a `$~` of its own (parse.c: bind = false) */
 NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
@@ -1860,7 +1861,8 @@ static inline korb_value korb_bref_pop(CTX *c) {
 }
 const korb_value *korb_bref_returned_home_loc(const CTX *c, const korb_value *base);   /* korb_runtime.c */
 uint32_t korb_bref_entry_from(const CTX *c, const korb_value *g);   /* korb_runtime.c */
-RESULT korb_bref_block_isolated(CTX *c, const korb_value *base, NODE *body, korb_value *slots);   /* korb_runtime.c */
+uint64_t korb_bref_block_enter(CTX *c, const korb_value *base, const korb_value *hb, uint32_t caller_home);   /* korb_runtime.c */
+void korb_bref_block_leave(CTX *c, const korb_value *base, uint64_t scope);
 korb_value korb_bref_closed_class(const CTX *c, const korb_value *base);
 const korb_value *korb_bref_active_class(const CTX *c, korb_value env);
 RESULT korb_bref_run_closed_class(CTX *c, const korb_value *base, korb_value env, NODE *body, korb_value *slots);

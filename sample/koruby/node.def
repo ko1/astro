@@ -4749,39 +4749,11 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
-    const korb_value *hb = korb_block_bref_home(c, base);
-    if (hb == NULL && !caller_home) {
-        const korb_value class_env = korb_bref_closed_class(c, base);
-        if (class_env != KORB_NIL) {
-            hb = korb_bref_active_class(c, class_env);
-            if (hb == NULL) return korb_bref_run_closed_class(c, base, class_env, body, slots);
-        }
-    }
-    uint32_t k;
-    if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
-        if (caller_home) {   /* the home was a C-like method (CRuby's ifunc): `$~` is its caller's, parked by the first entry above it */
-            hb = korb_bref_returned_home_loc(c, base);
-            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-            k = korb_bref_entry_from(c, hb);
-        } else {
-            hb = korb_bref_isolated_outer(c, base);
-            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-            k = korb_bref_home_index(c, hb);
-        }
-    } else k = korb_bref_home_index(c, hb);
-    if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
-    korb_value *cell = korb_re_tilde_cell(c);
-    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
-    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
-    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
-    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
-    *cell = c->bref_saved[k];
-    if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
+    const korb_value *const hb = korb_block_bref_home(c, base);
+    if (LIKELY(hb != NULL && hb < base) && LIKELY(korb_bref_home_index(c, hb) == UINT32_MAX)) return EVAL_ARG(c, body);   /* the cell is the home's already */
+    const uint64_t scope = korb_bref_block_enter(c, base, hb, caller_home);
     const RESULT r = EVAL_ARG(c, body);
-    cell = korb_re_tilde_cell(c);                       /* re-read: the table may have grown */
-    c->bref_saved[k] = *cell;
-    if (kl != UINT32_MAX) c->bref_ll[kl] = *korb_lastline_cell(c);
-    *cell = korb_bref_pop(c);
+    if (UNLIKELY(scope != 0)) korb_bref_block_leave(c, base, scope);
     return r;
 }
 

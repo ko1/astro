@@ -3068,6 +3068,15 @@ kp_defines_method_p(struct kp_ctx *tc, uint32_t mid)
     return !strcmp(nm, "define_method") || !strcmp(nm, "define_singleton_method");
 }
 
+/* EXPERIMENT DMSD: into the store (a run builds them at define_method).  With P the `$~` copy is needed before the load puts
+ * D on the body it shares: P's record is found by the H without D. */
+static void
+kp_dm_entries(struct korb_vm *const vm, NODE *const entry)
+{
+    NODE *const scoped = OPTION.baking || OPTION.prof_run ? korb_dm_bref_of(vm, entry, false) : NULL;
+    if (OPTION.baking) korb_dm_entry_of(vm, scoped ? scoped : entry, false);
+}
+
 /* `Proc.new { }` / `Fiber.new { }` / `Enumerator.new { }` (also `::Fiber`) written with a literal block: that call returns
  * before the block runs, so a `break` directly in it raises LocalJumpError where it stands (CRuby) */
 static void
@@ -3572,7 +3581,7 @@ transduce_func_call_1(struct kp_ctx *tc, const pm_call_node_t *cn)
         NODE *entry = kp_block_entry(tc, cn->block);
         kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
-        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
+        if (dm_blk && entry) kp_dm_entries(tc->c->vm, entry);
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `f(*arr) { ... }` — build the args Array and dispatch dynamically with
          * the block threaded (one staged child = the args array). */
@@ -4031,7 +4040,7 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         NODE *entry = kp_block_entry(tc, cn->block);
         kp_mark_orphan_literal(tc, cn, entry);
         tc->next_block_is_dm = false;
-        if (OPTION.baking && dm_blk && entry) korb_dm_entry_of(tc->c->vm, entry, false);   /* EXPERIMENT DMSD: into the store (a run builds it at define_method) */
+        if (dm_blk && entry) kp_dm_entries(tc->c->vm, entry);
         if (!entry) return kp_unsupported(tc, (const pm_node_t *)cn, "&block argument (only literal block or &:sym)");
         /* `recv.m(*arr) { ... }` — build the args Array and dispatch dynamically
          * with the block threaded (two staged children: recv + the args array). */
@@ -8880,7 +8889,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
     }
 
     kp_parser_free(parser, arena, options);
-    if (UNLIKELY(c->vm->trace_swapped) && ast) korb_trace_new_code(c, ast);   /* parsed while tracing */
+    if (UNLIKELY(c->vm->trace_swapped) && ast) korb_trace_new_code(c->vm, ast);   /* parsed while tracing */
     return ast;
 }
 
@@ -9126,6 +9135,6 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     if (serr && tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }   /* the real reason, not the generic */
     c->vm->last_syntax_sysstack = tc.stack_overflow;
     kp_parser_free(parser, arena, options);
-    if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c, ast);   /* parsed while tracing */
+    if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c->vm, ast);   /* parsed while tracing */
     return serr ? NULL : ast;   /* binding in alternative pattern → SyntaxError */
 }
