@@ -941,8 +941,8 @@ core/io/buffer/and_spec.rb	8	0	0	8
 core/io/buffer/bit_count_spec.rb	9	0	0	9
 core/io/buffer/empty_spec.rb	14	0	0	14
 core/io/buffer/external_spec.rb	3	0	0	3
-core/io/buffer/for_spec.rb	8	0	0	8
-core/io/buffer/free_spec.rb	12	0	0	12
+core/io/buffer/for_spec.rb	8	1	0	7
+core/io/buffer/free_spec.rb	13	2	0	11
 core/io/buffer/initialize_spec.rb	20	0	0	20
 core/io/buffer/internal_spec.rb	3	0	0	3
 core/io/buffer/locked_spec.rb	9	0	0	9
@@ -958,8 +958,8 @@ core/io/buffer/resize_spec.rb	26	0	0	26
 core/io/buffer/shared_spec.rb	4	0	0	4
 core/io/buffer/slice_spec.rb	8	0	0	8
 core/io/buffer/source_spec.rb	13	0	0	13
-core/io/buffer/string_spec.rb	7	0	0	7
-core/io/buffer/transfer_spec.rb	10	0	0	10
+core/io/buffer/string_spec.rb	7	1	0	6
+core/io/buffer/transfer_spec.rb	11	2	0	9
 core/io/buffer/valid_spec.rb	18	0	0	18
 core/io/buffer/view_spec.rb	21	0	0	21
 core/io/buffer/write_spec.rb	4	0	0	4
