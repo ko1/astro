@@ -9247,6 +9247,7 @@ struct korb_bref_scan {
 };
 extern const struct NodeKind kind_node_bref_block;
 
+static bool korb_entry_walk_defaults(const struct node_entry_struct *e, bool (*fn)(NODE *, void *), void *arg, const bool *stop);   /* fwd */
 static bool
 korb_bref_scan_node(NODE *const n, void *const arg)
 {
@@ -9255,6 +9256,10 @@ korb_bref_scan_node(NODE *const n, void *const arg)
     struct korb_bref_scan *const scan = arg;
     if (scan->found) return false;
     const struct NodeKind *const kind = n->head.kind;
+    if (kind == &kind_node_entry) {   /* an inner block's parameter defaults are not in its body */
+        korb_entry_walk_defaults(&n->u.node_entry, korb_bref_scan_node, scan, &scan->found);
+        return !scan->found;
+    }
     if (kind == &kind_node_backref || kind == &kind_node_bref_block || kind == &kind_node_caseeq) {
         scan->found = true;
         return false;
@@ -9305,22 +9310,33 @@ korb_super_scan_node(NODE *const n, void *const arg)
                                                     &kind_node_super_fwd_lv, &kind_node_super_fwd_outer, &kind_node_defined_super, &kind_node_defined_super_outer };
     bool *const found = arg;
     const struct NodeKind *const kind = n->head.kind;
+    if (kind == &kind_node_entry) {   /* an inner block's parameter defaults are not in its body */
+        if (!*found) if (korb_entry_walk_defaults(&n->u.node_entry, korb_super_scan_node, found, found)) *found = true;
+        return !*found;
+    }
     for (uint32_t i = 0; i < sizeof kinds / sizeof *kinds && !*found; i++) *found = kind == kinds[i];
     return !*found && kind != &kind_node_def && kind != &kind_node_singleton_def;
 }
-/* `super` in the block: its body, the blocks inside, its parameters' defaults */
+/* walk the parameter defaults of a block (they are void * operands, korb_node_walk does not reach them).  true: the walk cannot tell (no param_info) */
+static bool
+korb_entry_walk_defaults(const struct node_entry_struct *const e, bool (*const fn)(NODE *, void *), void *const arg, const bool *const stop)
+{
+    const struct korb_param_info *const pi = e->param_info;
+    NODE *const *const opts = e->opt_defaults;
+    if (opts != NULL && pi == NULL) return true;
+    uint32_t nopt = 0;
+    for (uint32_t i = 0; opts != NULL && i < pi->n && !*stop; i++) if (pi->e[i].kind == 1) korb_node_walk(opts[nopt++], fn, arg);
+    const struct korb_kw_info *const kw = e->kw_info;
+    for (uint32_t i = 0; kw != NULL && i < kw->count && !*stop; i++) korb_node_walk(kw->entries[i].deflt, fn, arg);
+    return false;
+}
+/* `super` in the block: its body, the blocks inside (and their defaults), its parameters' defaults */
 static bool
 korb_entry_super_p(const struct node_entry_struct *const e)
 {
     bool found = false;
     korb_node_walk(e->body, korb_super_scan_node, &found);
-    const struct korb_param_info *const pi = e->param_info;
-    NODE *const *const opts = e->opt_defaults;
-    if (opts != NULL && pi == NULL) return true;
-    uint32_t nopt = 0;
-    for (uint32_t i = 0; opts != NULL && i < pi->n && !found; i++) if (pi->e[i].kind == 1) korb_node_walk(opts[nopt++], korb_super_scan_node, &found);
-    const struct korb_kw_info *const kw = e->kw_info;
-    for (uint32_t i = 0; kw != NULL && i < kw->count && !found; i++) korb_node_walk(kw->entries[i].deflt, korb_super_scan_node, &found);
+    if (korb_entry_walk_defaults(e, korb_super_scan_node, &found, &found)) return true;
     return found;
 }
 /* One per block (its methods share it, so D goes on the shared body once), dying with the block's unit.  A block with `super` gets
