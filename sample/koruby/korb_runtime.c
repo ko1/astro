@@ -9759,15 +9759,15 @@ static void korb_perf_bop_note(struct korb_vm *const vm, const korb_value klass,
 /* the op deopt flags, packed (korb_trace_force_ops) */
 static uint16_t korb_ops_flags_get(const struct korb_vm *const vm) {
     return (uint16_t)(vm->ctx->basic_op_redefined | vm->ctx->strary_op_redefined << 1 | vm->ctx->value_eq_redefined << 2 |
-                      vm->ctx->eqq_redefined << 3 | vm->ctx->bang_redefined << 4 | vm->ctx->eqq_defined_any << 5 |
+                      vm->ctx->eqq_redefined << 3 | (vm->ctx->bang_mask != KORB_BANG_NONE) << 4 | vm->ctx->eqq_defined_any << 5 |
                       vm->aref_redefined << 6 | vm->arr_shl_redefined << 7 | vm->str_shl_redefined << 8 |
-                      vm->hash_aref_redefined << 9 | vm->int_aref_redefined << 10 | vm->ctx->bang_imm_redefined << 11);
+                      vm->hash_aref_redefined << 9 | vm->int_aref_redefined << 10 | (vm->ctx->bang_mask == KORB_BANG_ALL) << 11);
 }
 static void korb_ops_flags_set(struct korb_vm *const vm, const uint16_t f) {
     vm->ctx->basic_op_redefined = f & 1; vm->ctx->strary_op_redefined = (f >> 1) & 1; vm->ctx->value_eq_redefined = (f >> 2) & 1;
-    vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_redefined = (f >> 4) & 1; vm->ctx->eqq_defined_any = (f >> 5) & 1;
+    vm->ctx->eqq_redefined = (f >> 3) & 1; vm->ctx->bang_mask = (f >> 11) & 1 ? KORB_BANG_ALL : (f >> 4) & 1 ? KORB_BANG_HEAP : KORB_BANG_NONE; vm->ctx->eqq_defined_any = (f >> 5) & 1;
     vm->aref_redefined = (f >> 6) & 1; vm->arr_shl_redefined = (f >> 7) & 1; vm->str_shl_redefined = (f >> 8) & 1;
-    vm->hash_aref_redefined = (f >> 9) & 1; vm->int_aref_redefined = (f >> 10) & 1; vm->ctx->bang_imm_redefined = (f >> 11) & 1;
+    vm->hash_aref_redefined = (f >> 9) & 1; vm->int_aref_redefined = (f >> 10) & 1;
 }
 /* Can a `!` defined / undef'd / aliased on `klass` be found by an immediate (nil / true / false / Integer / Float / Symbol)?  A module may be included anywhere. */
 static bool korb_bang_reaches_imm(struct korb_vm *const vm, const korb_value klass)
@@ -9778,7 +9778,11 @@ static bool korb_bang_reaches_imm(struct korb_vm *const vm, const korb_value kla
         if (korb_class_has_ancestor(korb_builtin_class_obj(vm, imm[i]), klass)) return true;
     return false;
 }
-#define KORB_OPS_FORCED 0x7dfu   /* every op flag but eqq_defined_any (bit 5) */
+static void korb_bang_defined(struct korb_vm *const vm, const korb_value klass)
+{
+    if (vm->ctx->bang_mask != KORB_BANG_ALL) vm->ctx->bang_mask = korb_bang_reaches_imm(vm, klass) ? KORB_BANG_ALL : KORB_BANG_HEAP;
+}
+#define KORB_OPS_FORCED 0xfdfu   /* every op flag but eqq_defined_any (bit 5) */
 /* While :c_call / :c_return are traced the nodes that compute an op in place must send it (CRuby fires the events) */
 void
 korb_trace_force_ops(struct korb_vm *const vm, const bool on)
@@ -9825,13 +9829,8 @@ korb_check_basic_op_redef_body(CTX *c, korb_value klass, uint32_t mid)
     }
     if (vm->boot_done && !vm->reflect_owner_redef && korb_reflect_owner_mid_p(vm, klass, mid))
         vm->reflect_owner_redef = true;
-    /* A user-defined `!` (Delegator, BasicObject proxies) makes node_opt_not dispatch
-     * instead of negating in place; one flag for the whole VM keeps the common
-     * `!bool` free. */
-    if (mid == korb_intern_lit(vm, "!", 1)) {
-        vm->ctx->bang_redefined = true;
-        if (!vm->ctx->bang_imm_redefined && korb_bang_reaches_imm(vm, klass)) vm->ctx->bang_imm_redefined = true;
-    }
+    /* A user-defined `!` (Delegator, BasicObject proxies) makes node_opt_not dispatch instead of negating in place. */
+    if (mid == korb_intern_lit(vm, "!", 1)) korb_bang_defined(vm, klass);
     /* Array#[] / Array#[]= redefinition deopts the node_opt_aref/node_opt_aset fast path. */
     if (!vm->aref_redefined && klass == korb_builtin_class_obj(vm, KORB_C_ARRAY) &&
         (mid == vm->mid_aref || mid == vm->mid_aset))
@@ -9967,7 +9966,7 @@ static RESULT korb_m_obj_not(CTX *c, korb_value *slots, korb_ref self, korb_slic
 
 static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 /* True when `v`'s class (or singleton) defines `!` — node_opt_not's deopt check.
- * Only reached while c->bang_redefined is set. */
+ * Only reached while c->bang_mask is not KORB_BANG_NONE. */
 bool
 korb_find_bang_override(CTX *c, korb_value v)
 {
@@ -10724,10 +10723,7 @@ korb_class_undef_slot(struct korb_vm *vm, KorbClass *k, korb_value cls, uint32_t
         vm->mid_undefed = p; vm->mid_undefed_cap = cap;
     }
     vm->mid_undefed[mid] = 1;
-    if (mid == korb_intern_lit(vm, "!", 1)) {   /* node_opt_not must send it now */
-        vm->ctx->bang_redefined = true;
-        if (!vm->ctx->bang_imm_redefined && korb_bang_reaches_imm(vm, cls)) vm->ctx->bang_imm_redefined = true;
-    }
+    if (mid == korb_intern_lit(vm, "!", 1)) korb_bang_defined(vm, cls);   /* node_opt_not must send it now */
     if (UNLIKELY(korb_universal_send_p(vm, mid))) vm->send_undef_cnt++;
     else if (UNLIKELY(mid == vm->mid_new)) vm->new_undef_cnt++;   /* .new is a dispatch special case too */
     um->mid = mid; um->orig_mid = mid;
@@ -30538,6 +30534,7 @@ korb_ctx_new(void)
 {
     CTX *c = calloc(1, sizeof(CTX));
     if (!c) { fprintf(stderr, "koruby: out of memory (CTX)\n"); abort(); }
+    c->bang_mask = KORB_BANG_NONE;
 
     /* slots: virtual reservation, lazy commit, guard page at the end
      * (v2_design §3.5).  The buffer address is fixed for the CTX lifetime. */

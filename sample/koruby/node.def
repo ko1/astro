@@ -1508,11 +1508,14 @@ NODE_DEF
 node_opt_not(CTX *c, NODE *n, korb_value *slots, korb_value v@eval, korb_flink flink)
 {
     (void)n;
-    /* `!obj` is a real method call in Ruby; only heap objects can carry an
-     * override, and the VM-wide flag keeps `!bool` a plain negation. */
-    if (UNLIKELY(c->bang_redefined && (AROH_IS_GC_OBJECT(v) || c->vm->ops_trace_forced || c->bang_imm_redefined)))   /* bang_imm_redefined: `def Object#!` reaches !1 / !nil too */
-        return korb_not_generic(c, slots, v, flink);   /* an override's send: shared, out of line (sdi29) */
-    return RESULT_OK(KORB_TRUTHY(v) ? KORB_FALSE : KORB_TRUE);
+    /* `!obj` is a real method call.  One test: only nil, and what can find a `!` of its own, leave the line (KORB_BANG_*) */
+    if (UNLIKELY((KORB_WORD(v) & c->bang_mask) == 0)) {
+        if (v == KORB_NIL && c->bang_mask != KORB_BANG_ALL) return RESULT_OK(KORB_TRUE);
+        return korb_not_generic(c, slots, v, flink);   /* shared, out of line (sdi29) */
+    }
+    /* gcc would lay out `if !x` for a true x (an `==` is predicted false); most sites get false (railsbench: 58% false, 26% true / Integer) */
+    if (__builtin_expect_with_probability(v == KORB_FALSE, 1, 0.6)) return RESULT_OK(KORB_TRUE);
+    return RESULT_OK(KORB_FALSE);
 }
 
 // `recv&.m(...) { block }` guard: cond is the (already-evaluated) receiver; if
