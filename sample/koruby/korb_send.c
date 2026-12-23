@@ -1209,12 +1209,12 @@ korb_send_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     return korb_send_blk_ic_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, false);
 }
 
-/* what korb_blk_ic_invoke can call.  A passed-on block's site (!own) shares its cache with its calls without a block,
- * which fill it with any kind (attr_reader, define_method, a C method that takes no block) */
+/* what korb_blk_ic_invoke can call.  A `&blk` site (passed on as is, or through its Proc) shares its cache with its calls
+ * without a block, which fill it with any kind (attr_reader, define_method, a function of Kernel) or none (method_missing) */
 static inline bool
 korb_blk_ic_method_p(const struct korb_method *const m)
 {
-    return m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block);
+    return m != NULL && (m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block));
 }
 static inline struct korb_method *korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
     korb_value klass, NODE *block, korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, bool own, bool any_vis,
@@ -1258,7 +1258,7 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
     const korb_value key = korb_value_klass(c->vm, recv);
     /* the miss path fills only what this invokes (a public ISEQ / block-taking C method; no class receiver, no send) */
     if (LIKELY(ic->klass == key && ic->kind == KORB_IC_INSTANCE && key != KORB_NIL && flink != 0) && LIKELY(!korb_site_refined(c)) &&
-        (own || korb_blk_ic_method_p(ic->m)))
+        LIKELY(korb_blk_ic_method_p(ic->m)))
         return korb_blk_ic_invoke(c, slots, ic->m, ic->def_class, mid, line, argc, recv, block, def_env, captured_self, own);
     return korb_send_blk_miss(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, own);
 }
@@ -1308,12 +1308,12 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
                  korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic, const bool own, const bool any_vis,
                  korb_value *def_class)
 {
-    if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass) && (own || korb_blk_ic_method_p(ic->m))) { *def_class = ic->def_class; return ic->m; }
+    if (LIKELY(ic->kind == KORB_IC_INSTANCE && ic->klass == klass) && LIKELY(korb_blk_ic_method_p(ic->m))) { *def_class = ic->def_class; return ic->m; }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_CFUNCS)) return NULL;
     if (UNLIKELY(c->vm->sym_to_proc_redef) && own && korb_symproc_redef_p(c, block)) return NULL;   /* never cached: the full path asks #to_proc */
     *def_class = KORB_NIL;
     struct korb_method *const m = korb_mcache_find(c->vm, klass, mid, def_class);
-    if (m == NULL || !(any_vis || m->visibility == 0) || !korb_blk_ic_method_p(m)) return NULL;
+    if (!korb_blk_ic_method_p(m) || !(any_vis || m->visibility == 0)) return NULL;
     /* no plain entry for a site that has the block entry's hit (own).  A passed-on block's site has none, and its
      * call without a block takes the plain one (node_send_blkfwd / node_call_blkfwd) */
     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, own ? UINT32_MAX : argc, mid);
