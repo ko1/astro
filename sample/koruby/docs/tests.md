@@ -189,6 +189,7 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
     - errors の多くは今回も test_ast（2,826）と test_compile_prism（191）。
   - どちらも、まだ全体テスト（gate）には入れていない。
   - Ractor のテスト（btest の test_ractor・test_ractor_nt_switch、test-all の test_ractor）は、当面は流さない・数えない（2026-12-24 に決めた）。Ractor を除くと btest は 1,870 / 1,916。
+  - `RubyVM` を触るテスト（btest の `RubyVM::YJIT` の API を使うもの、test-all の test_ast・test_compile_prism・test_iseq など）も、同じく流さない・数えない（2026-12-24 に決めた）。外した後の数は未集計。
 
 #### ruby-bench の micro
 - `make rubybench-all` が ruby/ruby-bench の 1 ファイルの micro を全部流して CRuby と結果を比べる。rubyharness の README には 26 / 31 が一致とある（日付は未確認）。
