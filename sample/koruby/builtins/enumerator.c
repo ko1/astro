@@ -75,7 +75,8 @@ korb_enum_yield_el(CTX *c, korb_value *const cur, NODE *block, korb_value *def_e
 {
     if (UNLIKELY(korb_enum_el_multi(el))) {
         const KorbArray *const a = VAL2ARY(el);
-        const uint32_t n = a->len <= 8 ? a->len : 8;
+        const uint32_t n = a->len;
+        if (UNLIKELY(n > (size_t)(c->slots_limit - cur))) return korb_raise(c, cur, KORB_E_SYSSTACK, 0, "stack level too deep");
         for (uint32_t i = 0; i < n; i++) cur[i] = korb_ary_ptr(a)[i];
         return korb_block_yield(c, cur + n, block, def_env, cur, n, cself);
     }
@@ -1440,10 +1441,19 @@ static RESULT korb_enum_snap_gen(CTX *c, korb_value *slots, korb_ref *const self
  * on a plain generator (3) materialize eagerly first, then collect like an eager
  * enum (0). */
 static RESULT korb_range_via_enum(CTX *c, korb_value *slots, korb_ref self, const char *name, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd (range.c) */
-/* a lambda / Method block: its binding depends on how many values each yield had, which the materialized Array has lost */
+/* a lambda / Method block (a Symbol's binds the same either way): its binding depends on how many values each yield had, which the materialized Array has lost */
 static inline bool korb_blk_lambda_p(NODE *const block, korb_value *const def_env, korb_value *const cself) {
     return block != NULL && (def_env == KORB_BLK_FWD || block == KORB_BLK_CPROC) && KORB_PROC_P(KORB_CSELF_VAL(cself)) &&
-           VAL2PROC(KORB_CSELF_VAL(cself))->is_lambda;
+           VAL2PROC(KORB_CSELF_VAL(cself))->is_lambda && !korb_proc_symbol_p(VAL2PROC(KORB_CSELF_VAL(cself)));
+}
+static bool korb_enum_has_multi(const korb_value ary) {
+    const KorbArray *const v = VAL2ARY(ary);
+    for (uint32_t i = 0; i < v->len; i++) if (korb_enum_el_multi(korb_ary_ptr(v)[i])) return true;
+    return false;
+}
+/* …so Enumerable's own method takes such a block, unless every value held is a single one (3.times: the C loop hands it over as it is) */
+static bool korb_enum_lambda_via_p(const KorbEnumerator *const e, NODE *const block, korb_value *const def_env, korb_value *const cself) {
+    return UNLIKELY(korb_blk_lambda_p(block, def_env, cself)) && (e->mode != 0 || e->lazy || korb_enum_has_multi(e->values));
 }
 static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char *op, bool is_map,
                            NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1455,7 +1465,7 @@ static RESULT korb_lazy_op(CTX *c, korb_value *slots, korb_ref self, const char 
         slots[1] = ID2SYM(korb_intern(c->vm, op, (uint32_t)strlen(op)));
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
-    if (UNLIKELY(!SELF_ENUM->lazy && korb_blk_lambda_p(block, def_env, cself))) {
+    if (!SELF_ENUM->lazy && korb_enum_lambda_via_p(SELF_ENUM, block, def_env, cself)) {
         const korb_sword_t ar = is_map ? korb_proc_arity_of(c, VAL2PROC(KORB_CSELF_VAL(cself))) : 0;
         if (is_map ? ar > 1 || ar < -2 : strcmp(op, "take_while") != 0)   /* map: Hash#each looks at the arity ({k: v}.each.map(&->(k, v) { })) */
             return korb_range_via_enum(c, slots, self, op, KORB_SLICE_MAKE(NULL, 0), block, def_env, cself);
@@ -1535,7 +1545,7 @@ static RESULT korb_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slic
         }
         return korb_lazy_chain2(c, slots + 2, self, op, slots[0], slots[1]);
     }
-    if (UNLIKELY(korb_blk_lambda_p(block, def_env, cself))) return korb_range_via_enum(c, slots, self, op, a, block, def_env, cself);
+    if (korb_enum_lambda_via_p(SELF_ENUM, block, def_env, cself)) return korb_range_via_enum(c, slots, self, op, a, block, def_env, cself);
     RESULT av = korb_m_enum_to_a(c, slots, self, a);             /* eager (0/2/3): materialize + Array#grep */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
@@ -1543,6 +1553,22 @@ static RESULT korb_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slic
 }
 static RESULT korb_m_enum_grep(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)   { return korb_enum_grep(c, slots, self, a, block, def_env, cself, "grep"); }
 static RESULT korb_m_enum_grep_v(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { return korb_enum_grep(c, slots, self, a, block, def_env, cself, "grep_v"); }
+/* Enumerator#uniq { } over values with multi-value yields: the key is the block's answer to the spread values (cold) */
+__attribute__((noinline, cold)) static RESULT
+korb_enum_uniq_multi(CTX *c, korb_value *slots, const korb_ref src, NODE *block, korb_value *def_env, korb_value *cself) {
+    slots[0] = UNWRAP(korb_ary_new(c, slots, 4));
+    slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 8));
+    for (uint32_t i = 0; ; i++) {
+        const KorbArray *const v = VAL2ARY(KORB_REF_GET(src));
+        if (i >= v->len) break;
+        slots[2] = korb_ary_ptr(v)[i];
+        slots[3] = UNWRAP(korb_enum_yield_el(c, slots + 3, block, def_env, cself, slots[2]));
+        const uint32_t seen = VAL2HASH(slots[1])->len;
+        CHECK(korb_hash_set(c, slots + 4, KORB_REF_AT(&slots[1]), KORB_REF_AT(&slots[3]), KORB_TRUE));   /* may send #hash / #eql? */
+        if (VAL2HASH(slots[1])->len != seen) CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[0]), slots[2]));
+    }
+    return RESULT_OK(slots[0]);
+}
 /* Enumerator::Lazy#uniq — lazy: chain (a per-drive seen-Hash dedups, so an
  * infinite source stays productive); eager: delegate to Array#uniq. */
 static RESULT korb_m_ary_uniq_b(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd (array_ext.c) */
@@ -1556,21 +1582,18 @@ static RESULT korb_m_enum_uniq(CTX *c, korb_value *slots, korb_ref self, korb_sl
         }
         return korb_lazy_chain(c, slots + 1, self, "uniq", slots[0]);
     }
-    if (block != NULL) return korb_range_via_enum(c, slots, self, "uniq", a, block, def_env, cself);   /* the block gets each yield's values spread */
+    if (korb_enum_lambda_via_p(SELF_ENUM, block, def_env, cself)) return korb_range_via_enum(c, slots, self, "uniq", a, block, def_env, cself);
     RESULT av = korb_m_enum_to_a(c, slots, self, a);             /* eager */
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
+    if (block != NULL && UNLIKELY(korb_enum_has_multi(slots[0])))   /* a multi-value yield: the block gets the values spread */
+        return korb_enum_uniq_multi(c, slots + 1, KORB_REF_AT(&slots[0]), block, def_env, cself);
     return korb_m_ary_uniq_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 /* Enumerator::Lazy#flat_map / #collect_concat — lazy: chain (korb_lazy_run fans
  * out an Array block result one level); eager: delegate to Array#flat_map. */
 static RESULT korb_m_ary_flat_map(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* fwd */
 static RESULT korb_flat_map_to_ary(CTX *c, korb_value *slots);   /* fwd (array_enum.c) */
-static bool korb_enum_has_multi(const korb_value ary) {
-    const KorbArray *const v = VAL2ARY(ary);
-    for (uint32_t i = 0; i < v->len; i++) if (korb_enum_el_multi(korb_ary_ptr(v)[i])) return true;
-    return false;
-}
 /* Enumerator#flat_map over materialized values that include multi-value yields: re-yield each spread (cold) */
 __attribute__((noinline, cold)) static RESULT
 korb_enum_flat_map_multi(CTX *c, korb_value *slots, const korb_ref src, NODE *block, korb_value *def_env, korb_value *cself) {

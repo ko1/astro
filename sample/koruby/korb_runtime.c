@@ -18601,6 +18601,12 @@ static const uint8_t *korb_bind_destr_entry(CTX *c, korb_value *bf, korb_value *
 static uint32_t korb_entry_post_cnt(NODE *entry)  { return entry->u.node_entry.post_cnt; }    /* trailing required params */
 static struct Node **korb_entry_opt_defaults(NODE *entry) { return (struct Node **)entry->u.node_entry.opt_defaults; }
 static uint32_t korb_entry_req_cnt(NODE *entry) { return entry->u.node_entry.req_cnt; }
+/* `|x = 0, *r|` / `|x = 0, *|` keeps a lone Array: CRuby splats it for a required param or 2+ optionals only (setup_parameters_complex) */
+__attribute__((noinline, cold)) static bool korb_entry_lone_opt_p(const NODE *const e) {
+    const int32_t rs = e->u.node_entry.rest_slot;
+    return e->u.node_entry.opt_defaults != NULL && e->u.node_entry.req_cnt == 0 && e->u.node_entry.post_cnt == 0 &&
+           rs != -1 && e->u.node_entry.params_cnt == (rs >= 0 ? 2u : 1u);
+}
 static const struct korb_kw_info *korb_entry_kw_info(NODE *entry) { return (const struct korb_kw_info *)entry->u.node_entry.kw_info; }
 static const void *korb_entry_param_info(NODE *entry) { return entry->u.node_entry.param_info; }   /* `|&nil|` test, Proc#parameters */
 static int32_t korb_entry_blk_param_slot(NODE *entry) { return entry->u.node_entry.blk_param_slot; }   /* -1 = no `&blk` param */
@@ -19318,7 +19324,8 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                                 (np0 == 1 && korb_entry_rest_slot(block) <= -2));   /* |x,| / |x,*| are multi-param for auto-splat */
         /* `|(a, b)|` alone converts inside the block (CRuby shows its frame); auto-splat does it before */
         const bool in_frame = !auto_splat && (korb_entry_destructure_n(block) > 0 || korb_entry_destructure_spec(block) != NULL);
-        if ((auto_splat || in_frame) && (KORB_OBJECT_P(argv[0]) || (UNLIKELY(c->vm->imm_to_ary_defined) && !AROH_IS_GC_OBJECT(argv[0]) && korb_imm_class_has_conv(c, argv[0], false)))) {
+        if ((auto_splat || in_frame) && (KORB_OBJECT_P(argv[0]) || (UNLIKELY(c->vm->imm_to_ary_defined) && !AROH_IS_GC_OBJECT(argv[0]) && korb_imm_class_has_conv(c, argv[0], false))) &&
+            !(auto_splat && korb_entry_lone_opt_p(block))) {
             const uint32_t to_ary = korb_intern_lit(c->vm, "to_ary", 6);
             /* a closed env (a heap KorbEnv) moves while #to_ary runs: park def_env below the probe, take it back */
             const bool park = !fwd && def_env != NULL;
@@ -19396,7 +19403,8 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
                               : ((np > npost + 1) ? np - npost - 1 : 0);
         /* posts go right after the rest local, or after the front when there is none */
         const uint32_t rs = anon_rest ? nfront - 1 : (uint32_t)korb_entry_rest_slot(block);
-        const bool splat = (!no_splat && (np > 1 || spec != NULL || korb_entry_rest_slot(block) == -2) && argc == 1 && KORB_ARRAY_P(argv[0]));   /* auto-splat one Array (lambda: never; a spec here means a destructured param beside the rest) */
+        const bool splat = (!no_splat && (np > 1 || spec != NULL || korb_entry_rest_slot(block) == -2) && argc == 1 && KORB_ARRAY_P(argv[0]) &&
+                            !(UNLIKELY(opts != NULL) && korb_entry_lone_opt_p(block)));   /* auto-splat one Array (lambda: never; a spec here means a destructured param beside the rest) */
         const uint32_t srcn = splat ? VAL2ARY(argv[0])->len : argc;
         /* Copy the source args into block-frame scratch FIRST (rooted): argv may
          * point at non-scanned C-locals (builtin yielders pass &elem) that the
@@ -21612,6 +21620,7 @@ korb_register_core_methods(CTX *c)
     korb_def_cmethod(c, KORB_C_PROC, "parameters", korb_m_proc_parameters, -1);
     korb_def_cmethod(c, KORB_C_PROC, "__builtin_params", korb_m_proc_builtin_params, 1);
     korb_def_cmethod(c, KORB_C_PROC, "__blockarg_proc", korb_m_proc_blockarg, 0);
+    korb_def_cmethod(c, KORB_C_PROC, "__fb?", korb_m_proc_fb_p, 0);
     korb_def_cmethod(c, KORB_C_PROC, "__map_cold?", korb_m_proc_map_cold_p, 0);
     korb_def_cmethod(c, KORB_C_PROC, "source_location", korb_m_proc_source_location, 0);
     korb_def_cmethod(c, KORB_C_PROC, "__source_range_info", korb_m_proc_source_range_info, 0);   /* prelude wraps: Proc#source_range */

@@ -848,7 +848,9 @@ static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }
 static RESULT korb_m_proc_lambda_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;(void)a; return RESULT_OK(VAL2PROC(KORB_REF_GET(self))->is_lambda ? KORB_TRUE : KORB_FALSE);
+    (void)c;(void)slots;(void)a; 
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    return RESULT_OK(p->is_lambda && !(p->builtin_params & KORB_BPARAMS_ITER) ? KORB_TRUE : KORB_FALSE);   /* a builtin iterator's block is no lambda (CRuby's ifunc) */
 }
 /* Proc#binding: the proc's captured env + self; its locals are the levels of
  * that env chain up to the method / file (a raw frame beyond it has no names). */
@@ -1056,11 +1058,19 @@ __attribute__((noinline, cold)) static RESULT korb_m_proc_blockarg(CTX *c, korb_
     ARO_STORE(c, np, &np->eval_outer_cref, sp->eval_outer_cref);
     return RESULT_OK((korb_value)np);
 }
+/* a Symbol's Proc: a lambda, but the element is its receiver whether it comes packed or not */
+static inline bool korb_proc_symbol_p(const KorbProc *const p) { return p->iseq == NULL && p->meth == 0 && p->self == KORB_NIL; }
+/* Proc#__fb? — Enumerable's enum_yield has to look at each yield's value count for this block: a lambda / Method */
+static RESULT korb_m_proc_fb_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    return RESULT_OK(p->is_lambda && !korb_proc_symbol_p(p) ? KORB_TRUE : KORB_FALSE);
+}
 /* Proc#__map_cold? — Enumerable#map's |a| / |a, b| / || shapes do not fit: a lambda, or a proc with optional params */
 static RESULT korb_m_proc_map_cold_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)c; (void)slots; (void)a;
     const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
-    return RESULT_OK(p->is_lambda || (p->iseq != NULL && p->iseq != KORB_BLK_CPROC && korb_entry_opt_defaults(p->iseq) != NULL) ? KORB_TRUE : KORB_FALSE);
+    return RESULT_OK((p->is_lambda && !korb_proc_symbol_p(p)) || (p->iseq != NULL && p->iseq != KORB_BLK_CPROC && korb_entry_opt_defaults(p->iseq) != NULL) ? KORB_TRUE : KORB_FALSE);
 }
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
