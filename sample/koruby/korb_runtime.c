@@ -2639,7 +2639,7 @@ korb_str_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uint3
     else if (p == KORB_NIL)   { src = "";      slen = 0; }
     else if (p == KORB_TRUE)  { src = "true";  slen = 4; }
     else if (p == KORB_FALSE) { src = "false"; slen = 5; }
-    else if (SYMBOL_P(p))     { src = korb_sym_name(vm, SYM2ID(p)); slen = (uint32_t)strlen(src); }  /* interned, GC-stable */
+    else if (SYMBOL_P(p))     { src = korb_sym_name(vm, SYM2ID(p)); slen = vm->sym_lens[SYM2ID(p)]; }  /* interned, GC-stable */
     else                      { korb_float_to_s(korb_float_val(p), sb); slen = (uint32_t)strlen(sb); src = sb; }
     /* ASCII text onto an owned ASCII-compatible acc keeps acc's encoding (as the copy would): no temporary String */
     if (owned == 1 && !SYMBOL_P(p) && korb_enc_ascii_compat_idx(vm, KORB_STR_ENC(KORB_REF_GET(aref))))
@@ -23402,8 +23402,10 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         fprintf(fp, "%s%s", sharp, korb_sym_name(c->vm, m->mid));
         if (km != NULL && km->orig_mid && km->orig_mid != km->mid)   /* aliased → #renamed(original) */
             fprintf(fp, "(%s)", korb_sym_name(c->vm, km->orig_mid));
+        if (km != NULL && km->kind == KORB_METHOD_DM && km->param_info == NULL) km = korb_dm_mproc_target(c, km);   /* define_method(&meth): the captured Method's signature */
         /* parameter signature + source location for a Ruby-defined method (CRuby shape) */
-        if (km != NULL && ((km->kind == KORB_METHOD_ISEQ && !km->c_like) || (km->kind == KORB_METHOD_DM && km->param_info != NULL))) {   /* define_method carries its block's params */
+        if (km != NULL && ((km->kind == KORB_METHOD_ISEQ && !km->c_like) ||
+                           (km->kind == KORB_METHOD_DM && (km->param_info != NULL || (KORB_PROC_P(km->dm_proc) && VAL2PROC(km->dm_proc)->iseq != NULL))))) {   /* define_method carries its block's params ({} has none: "()") */
             const struct korb_param_info *const pi = (const struct korb_param_info *)km->param_info;
             /* CRuby proc.c method_inspect, the same steps: exactly `*, **, &` is `...`; an anonymous `**` after
              * another param and an anonymous `&` take back the ", " before them */
@@ -23459,12 +23461,17 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
               case KORB_METHOD_ATTR_W: nreq = 1; break;
               case KORB_METHOD_BUILTIN:
               case KORB_METHOD_CFUNC:  if (km->params_cnt < 0) rest = true; else nreq = km->params_cnt; break;
-              default: rest = true; break;              /* define_method without param_info */
+              case KORB_METHOD_DM:                      /* define_method(&:sym): Symbol#to_proc's (_, *) */
+                if (KORB_PROC_P(km->dm_proc) && VAL2PROC(km->dm_proc)->iseq == NULL && VAL2PROC(km->dm_proc)->self == KORB_NIL && VAL2PROC(km->dm_proc)->meth == 0) nreq = 1;
+                rest = true; break;
+              default: rest = true; break;
             }
             fputc('(', fp);
             for (int32_t i = 0; i < nreq; i++) fputs(i ? ", _" : "_", fp);
-            if (rest) fputs("*", fp);
+            if (rest) fputs(nreq ? ", *" : "*", fp);
             fputc(')', fp);
+            if (km->def_file != NULL && !km->c_like && korb_method_srcloc_node(km) == NULL)   /* attr_*: where it was called (= #source_location) */
+                fprintf(fp, " %s:%u", km->def_file, km->def_line);
         } else {
             fputs("(*)", fp);                           /* No definition entry: same variadic signature as #parameters. */
         }
@@ -30473,7 +30480,7 @@ korb_ctx_new(void)
          * call and silently did nothing (KORB_CLASS_P(nil) is false). */
         const korb_value kmod = korb_const_get(c->vm, korb_intern_lit(c->vm, "Kernel", 6));
         if (KORB_CLASS_P(kmod)) {
-            korb_class_def_cfn(c, kmod, "require",          korb_m_kernel_require,          -1);
+            korb_class_def_cfn(c, kmod, "require",          korb_m_kernel_require,          1);
             korb_class_def_cfn(c, kmod, "require_relative", korb_m_kernel_require_relative, 1);
             korb_class_def_cfn(c, kmod, "load",             korb_m_kernel_load,             -1);
             korb_class_def_cfn(c, kmod, "autoload_relative", korb_m_kernel_autoload_relative, 2);

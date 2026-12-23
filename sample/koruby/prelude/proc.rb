@@ -115,7 +115,7 @@ class Method
       # ArgumentError otherwise.
       ps = parameters
       has_rest = ps.any? { |p| p[0] == :rest }
-      max = req + ps.count { |p| p[0] == :opt }
+      max = req + ps.count { |p| p[0] == :opt } + ((ps.any? { |p| p[0] == :key || p[0] == :keyrest } && ps.none? { |p| p[0] == :keyreq }) ? 1 : 0)   # CRuby: optional keywords take one more positional (rb_iseq_min_max_arity)
       if n < req || (!has_rest && n > max)
         raise ArgumentError, "wrong number of arguments (given #{n}, expected #{has_rest ? "#{req}+" : max == req ? req : "#{req}..#{max}"})"
       end
