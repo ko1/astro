@@ -1319,7 +1319,8 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
      * call without a block takes the plain one (node_send_blkfwd / node_call_blkfwd) */
     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, own ? UINT32_MAX : argc, mid);
     if (!own) korb_ic_kwsite(ic, slots, argc);   /* `m(k: v, &blk)`: no entry, as any site that stages keywords */
-    if (ic->klass == klass && (m->blk_entry != NULL || (m->entry_lazy & 1u)) && argc == (uint32_t)m->params_cnt && own) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic */
+    if (ic->klass == klass && (m->blk_entry != NULL || (m->entry_lazy & 1u)) && argc == (uint32_t)m->params_cnt && own &&
+        !(argc != 0 && korb_kwargs_hash_p(slots[-1]))) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic, which does not end a keywords mark */
         ic->body = korb_blk_entry_of(c, m); ic->ekey = klass;
         korb_dc_body_set(c->vm, ic);
     }
