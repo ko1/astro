@@ -5747,42 +5747,50 @@ kp_str_lit(struct kp_ctx *const tc, const pm_node_t *const node, const char *con
 }
 
 /* The bytes of a literal made of literal parts only (nested joins and a `<<~`'s `#{"x"}` included), added to `out`
- * unless NULL; false when two parts' encodings differ (the run-time concat negotiates those). */
+ * unless NULL.  The encoding follows rb_str_buf_append: false when two non-ASCII parts disagree. */
+struct kp_lit_acc { char *out; size_t len; uint8_t enc; bool hi; };
 static bool
-kp_lit_parts(const struct kp_ctx *const tc, const pm_node_t *n, char *const out, size_t *const len, int *const enc)
+kp_lit_parts(const struct kp_ctx *const tc, const pm_node_t *n, struct kp_lit_acc *const a)
 {
     if (PM_NODE_TYPE_P(n, PM_EMBEDDED_STATEMENTS_NODE)) n = ((const pm_embedded_statements_node_t *)n)->statements->body.nodes[0];
     while (PM_NODE_TYPE_P(n, PM_BEGIN_NODE)) n = ((const pm_begin_node_t *)n)->statements->body.nodes[0];
     if (PM_NODE_TYPE_P(n, PM_STRING_NODE)) {
         const pm_string_t *const u = &((const pm_string_node_t *)n)->unescaped;
-        const int e = kp_forced_enc(n->flags, tc->src_enc);
-        if (*enc >= 0 && *enc != e) return false;
-        *enc = e;
-        if (out != NULL) memcpy(out + *len, pm_string_source(u), pm_string_length(u));
-        *len += pm_string_length(u);
+        const uint8_t *const p = pm_string_source(u);
+        const size_t l = pm_string_length(u);
+        const uint8_t e = kp_forced_enc(n->flags, tc->src_enc);
+        bool hi = false;
+        for (size_t i = 0; i < l && !hi; i++) hi = p[i] >= 0x80;
+        if (a->len == 0 || (hi && !a->hi)) a->enc = e;
+        else if (hi && e != a->enc) return false;
+        a->hi |= hi;
+        if (a->out != NULL) memcpy(a->out + a->len, p, l);
+        a->len += l;
         return true;
     }
     if (!PM_NODE_TYPE_P(n, PM_INTERPOLATED_STRING_NODE)) return false;
     const pm_node_list_t *const ps = &((const pm_interpolated_string_node_t *)n)->parts;
     for (size_t i = 0; i < ps->size; i++)
-        if (!kp_lit_parts(tc, ps->nodes[i], out, len, enc)) return false;
+        if (!kp_lit_parts(tc, ps->nodes[i], a)) return false;
     return true;
 }
 /* `"lit"` or a literal joined at parse time: its bytes (unit-owned), or NULL when it is built at run time */
 static const char *
 kp_lit_joined(struct kp_ctx *const tc, const pm_node_t *const n, uint32_t *const len, uint8_t *const enc)
 {
-    size_t total = 0, off = 0; int e = -1;
+    struct kp_lit_acc a = { .enc = tc->src_enc };
     if (!PM_NODE_TYPE_P(n, PM_STRING_NODE) &&
         !(PM_NODE_TYPE_P(n, PM_INTERPOLATED_STRING_NODE) && (n->flags & PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT))) return NULL;
-    if (!kp_lit_parts(tc, n, NULL, &total, &e)) return NULL;
+    if (!kp_lit_parts(tc, n, &a)) return NULL;
+    const size_t total = a.len;
     char *const bytes = korb_node_unit_alloc(tc->na, total + 1);
     if (bytes == NULL) abort();
-    (void)kp_lit_parts(tc, n, bytes, &off, &e);
+    a = (struct kp_lit_acc){ .out = bytes, .enc = tc->src_enc };
+    (void)kp_lit_parts(tc, n, &a);
     bytes[total] = '\0';
     korb_lit_note(tc->c->vm, bytes, (uint32_t)total);
     *len = (uint32_t)total;
-    *enc = e < 0 ? tc->src_enc : (uint8_t)e;
+    *enc = a.enc;
     return bytes;
 }
 
