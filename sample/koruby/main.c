@@ -1659,6 +1659,18 @@ korb_hot_tramp(void)
     return g_hot.active ? g_hot.tramp : NULL;
 }
 
+/* Major GC: the bodies in units about to go leave the table (finish writes every row's dispatcher back; a later
+ * body may get the same address and would find the old row's). */
+void
+korb_hot_purge_dead(struct korb_node_arena *const na)
+{
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < g_hot.n; i++) if (!korb_node_dead_p(na, g_hot.v[i].n)) g_hot.v[w++] = g_hot.v[i];
+    if (w == g_hot.n) return;
+    g_hot.n = w;
+    if (g_hot.tab) korb_hot_tab_build();
+}
+
 static void
 korb_hot_arm(const node_dispatcher_func_t tramp)
 {

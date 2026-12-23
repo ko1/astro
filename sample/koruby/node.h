@@ -702,6 +702,7 @@ void   korb_def_cmethod_blk(CTX *c, enum korb_class cls, const char *name,
 /* Dispatch `recv.mid(args)`: recv at slots[-argc-1], args at slots[-argc..]. */
 RESULT korb_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc);
 RESULT korb_send_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value caller_self);
+korb_value korb_nonself_caller(CTX *c, korb_value recv, uint32_t mid, korb_value caller_self);
 RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg);   /* node_opt_ltlt: String#<< String */
 bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out);   /* node_caseeq */
 RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
@@ -2078,6 +2079,7 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
 /* EXPERIMENT acct48 (korb_runtime.c): the binding stub an instance calls, and the undo when its cache is refilled. */
 RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);
 void korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_method *m);   /* before a bound site's cache is refilled */
+void korb_hot_purge_dead(struct korb_node_arena *na);   /* main.c */
 node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a body may still be on */
 RESULT korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots);   /* main.c: KORUBY_BIND=lazy, a body before its first run */
 
@@ -2386,6 +2388,13 @@ static inline struct korb_inlcache *korb_ic_scratch_init(struct korb_inlcache *i
 {
     korb_ic_init(ic, sizeof *ic);
     ic->reg_next = KORB_IC_NOREG;
+    return ic;
+}
+/* ... standing in for a site's own cache: how the receiver was written goes with it */
+static inline struct korb_inlcache *korb_ic_scratch_site(struct korb_inlcache *const restrict ic, const struct korb_inlcache *const restrict site)
+{
+    korb_ic_scratch_init(ic);
+    ic->nonself = site->nonself;
     return ic;
 }
 /* mid: the name the cache resolves, whose change flushes it (korb_ic_flush_mid).  valid 0 (a refined site, a traced

@@ -2973,7 +2973,8 @@ cokoruby（保守的 GC）との比較で「正確・動かさない」の枠に
 
 ## PGO team の W43 で見つかった委譲の不具合（2026-12-23、記録 trials/2026-12-20-koruby-railsbench-pgo README §51）
 - [x] ruby2_keywords / `...` を 2 段つないだ委譲で、同じ地点が先に素の Hash で呼ばれると、次のキーワードが位置引数の Hash になる（`o.f(1, {k: 2}); o.f(1, k: 2)`）。node_call_splat・node_send_splat の入口の cache が印つきの Hash を見ていなかった。再現 `src/w43/r2k2.rb`、CRuby 3732ab9a9f と一致するように直した。
-- [ ] [P2] 小: 受け手つきの splat の呼び出し `@o.pv(*a)`（受け手が self と同じ object）が private メソッドを呼べる（CRuby は NoMethodError）。splat なしの `@o.pv(a)` は正しい。再現 `src/w43/pv_splat.rb`。
+- [x] [P2] 小: 受け手つきの splat の呼び出し `@o.pv(*a)`（受け手が self と同じ object）が private メソッドを呼べる（CRuby は NoMethodError）。splat なしの `@o.pv(a)` は正しい。再現 `src/w43/pv_splat.rb`。 **【12/23 team 93 w93c で直した】** 同じ穴は splat だけでなく、ブロック・`&blk`・keyword・`**h`・`&.`・`...`・多重代入の左辺・`o[*i] = v` / `op=` にもあった（呼び出しの地点に「受け手は self と書かれていない」印を立てる所が、素の `o.m(a)` にしか無かった）。`self[k], b = 1, 2` の private な []= は、CRuby は self と書いても拒む。回帰は rubyharness t/hand/w93c_private_receiver_is_self.rb。
+- [ ] [P3] 小: private な演算子（`@o + 1`・`-@o`・`@o.+(1)`、受け手は self と同じ object）を呼べてしまう（CRuby は NoMethodError "private method '+' called"）。演算子の node（node_opt_plus など）の冷たい道が可視性を見ない。`self + 1` は CRuby も通すので、「self と書かれていない」印が要る。team 93 で所見だけ。
 
 - [P3][S] 2026-12-23 w92m: `Array.instance_method(:each_slice).bind(Object.new).call(1)`（block なし）が koruby は NoMethodError '__as_slice_n'（Enumerable の prelude の本体が Object に無い内部メソッドを呼ぶ）、CRuby は Enumerator。`define_method(:cl, Integer.instance_method(:clamp))` は koruby TypeError 'must be a subclass of Integer'、CRuby は Comparable#clamp なので通る。bind の緩和は module 側に同名の本体がある場合だけ（C の Integer / Array 版を別の型の受け手に渡さない、aud_b.rb で SEGV した退行の直し）。
 - [P3][S] singleton の C のメソッドの引数の数（team 92 の aud_m.rb、2026-12-23）: `Dir.each_child` / `Dir.foreach` を引数なしで呼ぶと CRuby は Enumerator・koruby は ArgumentError、`Kernel.open` の引数なしの message が CRuby "expected 1..3"・koruby "expected 1+"、ほか singleton の arity / parameters の差が計 11 個。
