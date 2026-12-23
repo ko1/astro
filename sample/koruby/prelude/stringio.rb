@@ -176,6 +176,7 @@ class StringIO
   def pos=(n)
     __check_frozen
     n = __to_int(n)
+    raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
     raise Errno::EINVAL if n < 0
     @__st[0] = n
   end
@@ -184,12 +185,13 @@ class StringIO
   def eof?;    __check_readable_mode; @__st[0] >= @__buf.bytesize; end
   alias eof eof?
   def lineno; @__st[1]; end
-  def lineno=(n)
+  def lineno=(v)
     __check_readable                   # before the conversion, and again after it (it may close this io)
-    n = __to_int(n)
+    n = __to_int(v)
     raise RangeError, "bignum too big to convert into 'long'" if n >= 2**63 || n < -2**63
     __check_readable
     @__st[1] = n
+    v                                  # #send gives back the argument as passed, not its conversion
   end
   def fileno; nil; end
   def pid; nil; end
@@ -249,7 +251,7 @@ class StringIO
       @__writable = !other.closed_write?
       @__append = false
     else
-      unless other.is_a?(String)
+      unless other.nil? || other.is_a?(String)         # nil (with a mode): the null device
         unless other.respond_to?(:to_str)
           raise TypeError, "no implicit conversion of #{Kernel.__cname(other)} into String"
         end
@@ -311,10 +313,12 @@ class StringIO
   def seek(amount, whence = 0)
     __check_frozen
     raise IOError, "closed stream" if closed?
+    conv = !amount.is_a?(Integer) || !(whence.nil? || whence.is_a?(Integer) || whence.is_a?(Symbol))   # only a #to_int can run Ruby code
     amount = __to_int(amount)
     raise RangeError, "bignum too big to convert into 'long'" if amount >= 2**63 || amount < -2**63
     whence = whence.nil? ? 0 : (whence.is_a?(Symbol) && {SET: 0, CUR: 1, END: 2}[whence]) || __to_int(whence)   # :SET / :CUR / :END
     raise Errno::EINVAL, "invalid whence" unless (0..2).cover?(whence)
+    raise IOError, "closed stream" if conv && (!@__readable || @__closed_read) && (!(@__w0.nil? ? @__writable : @__w0) || @__closed_write)   # a conversion may have closed this io: CRuby's CLOSED, which ignores a frozen string's mask
     np = case whence
          when 1 then @__st[0] + amount
          when 2 then @__buf.bytesize + amount
@@ -546,7 +550,7 @@ class StringIO
     if length
       if eof?                                        # at EOF the buffer is emptied even for nil (CRuby)
         outbuf&.clear                                  # clear keeps the buffer's encoding (replace("") would take UTF-8)
-        return length == 0 ? (outbuf || +"") : nil
+        return length == 0 ? (outbuf || String.new) : nil   # String.new: a binary result (CRuby)
       end
       if outbuf                                      # straight into the buffer: no String per read (zip_kit)
         outbuf.__send__(:__copy_bytes, @__buf, @__st[0], length > @__buf.bytesize ? @__buf.bytesize : length)   # a bignum length is not a fixnum
@@ -580,7 +584,7 @@ class StringIO
       outbuf = __to_str(outbuf) unless outbuf.nil?
       __check_readable
     end
-    return (outbuf ? outbuf.replace("") : "") if (length.nil? || length == 0) && eof?
+    return (outbuf ? outbuf.clear : (length.nil? ? "" : String.new)) if (length.nil? || length == 0) && eof?
     if eof?
       outbuf.replace("") if outbuf              # CRuby empties the buffer before raising
       raise EOFError, "end of file reached"
@@ -592,7 +596,7 @@ class StringIO
   private :__strio_read, :__sysread
   def sysread(length = nil, outbuf = nil) = __sysread(length, outbuf)
   def readpartial(length = nil, outbuf = nil) = __sysread(length, outbuf)
-  def read_nonblock(length = nil, outbuf = nil, exception: true)
+  def read_nonblock(length, outbuf = nil, exception: true)
     if eof? && !exception
       return nil
     end
@@ -635,8 +639,9 @@ class StringIO
   # CRuby's strio_unget_bytes: put the bytes back at @__st[0], growing the buffer
   # (and shifting the tail right) when there is not enough room in front of it.
   private def __unget_bytes(s)
-    len = @__buf.bytesize
     cl = s.bytesize
+    return nil if cl == 0                            # nothing to push back: the buffer is not extended up to pos (CRuby)
+    len = @__buf.bytesize
     pos = @__st[0]
     if cl > pos
       ex = cl - (pos < len ? pos : len)
@@ -699,16 +704,22 @@ class StringIO
     elsif !sep.nil? && !sep.is_a?(String)
       sep = Kernel.__string_value(sep)              # a #to_str answering nil / a non-String is "can't convert"
     end
-    if !limit.nil? && !limit.is_a?(Integer)
-      raise TypeError, "no implicit conversion of #{Kernel.__cname(limit)} into Integer" unless limit.respond_to?(:to_int)
-      limit = limit.to_int
+    if !limit.nil?
+      unless limit.is_a?(Integer)
+        raise TypeError, "no implicit conversion of #{Kernel.__cname(limit)} into Integer" unless limit.respond_to?(:to_int)
+        limit = limit.to_int
+      end
+      raise RangeError, "bignum too big to convert into 'long'" if limit.bit_length > 63   # NUM2LONG
     end
     limit = nil if limit && limit < 0               # a negative limit means "no limit"
     if sep && @__buf
       enc_io = @__enc || @__buf.encoding            # CRuby's prepare_getline_args: the separator must be in the io's encoding
       if sep.encoding != enc_io && (!sep.ascii_only? || (sep.bytesize > 0 && !enc_io.ascii_compatible?))
-        raise ArgumentError, "encoding mismatch: #{enc_io.name} IO with #{sep.encoding.name} RS" unless sep.equal?($/)
-        sep = "\n".encode(enc_io)
+        __check_readable                              # readability is checked before the separator's encoding (CRuby)
+        unless @__null                                # the null device has no string to compare with
+          raise ArgumentError, "encoding mismatch: #{enc_io.name} IO with #{sep.encoding.name} RS" unless sep.equal?($/)
+          sep = "\n".encode(enc_io)
+        end
       end
     end
     [sep, limit]
@@ -847,6 +858,7 @@ class StringIO
   # ---- encoding --------------------------------------------------------------
   def set_encoding(ext, int = nil, **opts)
     __check_frozen
+    ext = Kernel.__string_value(ext) unless nil.equal?(ext) || ext.is_a?(String) || ext.is_a?(Encoding)   # StringValue
     enc = if nil.equal?(ext)
             Encoding.default_external
           else
