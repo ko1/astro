@@ -126,10 +126,11 @@ static inline float korb_pack_f32(const double d) {
 static RESULT korb_pack_numeric_to_f(CTX *c, korb_value *sc, korb_value e, double *out) {
     const char *const on = korb_coerce_name(c, e);
     sc[0] = e;
-    const RESULT r = korb_send_impl(c, sc + 1, korb_intern_lit(c->vm, "to_f", 4), 0, 0, NULL, NULL, NULL);
+    const RESULT r = korb_check_funcall(c, sc + 1, &e, korb_intern_lit(c->vm, "to_f", 4));   /* the result replaces e */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-    if (!KORB_FLOAT_P(r.value)) return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, r.value));
-    *out = korb_float_val(r.value);
+    if (r.value == KORB_FALSE) return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Float", on);   /* no #to_f */
+    if (!KORB_FLOAT_P(e)) return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, e));
+    *out = korb_float_val(e);
     return RESULT_OK(KORB_NIL);
 }
 static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *out) {
@@ -443,7 +444,7 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 korb_value e = korb_ary_ptr(ary)[ai++];
                 double dv;
                 if (!korb_num_to_d(e, &dv)) {   /* nil/true/false/String → TypeError */
-                    if (KORB_OBJECT_P(e) && korb_obj_is_numeric(c, e)) {   /* a Numeric subclass: rb_to_float calls #to_f */
+                    if ((KORB_OBJECT_P(e) && korb_obj_is_numeric(c, e)) || KORB_COMPLEX_P(e)) {   /* a Numeric subclass / Complex: rb_to_float calls #to_f */
                         const RESULT fr = korb_pack_numeric_to_f(c, slots + 2, e, &dv);
                         if (UNLIKELY(fr.state != KORB_NORMAL)) { free(ob); return fr; }
                         ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }
