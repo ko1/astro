@@ -973,8 +973,9 @@ static inline struct korb_rt_entry *korb_rt_set(struct korb_vm *const vm, const 
 }
 static inline const struct korb_rt_entry *korb_rt_find(const struct korb_vm *const vm, const struct korb_rt_entry *const restrict e,
                                                        const korb_value rk, const uint32_t mid, const bool priv) {
-    for (int w = 0; w < 2; w++)
-        if (e[w].serial == vm->method_serial && e[w].klass == rk && e[w].mid == mid && e[w].priv == priv) return &e[w];
+    /* way 0 holds the newer answer: its hit falls through */
+    if (LIKELY(e[0].serial == vm->method_serial) && LIKELY(e[0].klass == rk) && LIKELY(e[0].mid == mid) && LIKELY(e[0].priv == priv)) return &e[0];
+    if (e[1].serial == vm->method_serial && e[1].klass == rk && e[1].mid == mid && e[1].priv == priv) return &e[1];
     return NULL;
 }
 static inline void korb_rt_fill(const struct korb_vm *const vm, struct korb_rt_entry *const restrict e,

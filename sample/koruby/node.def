@@ -4039,10 +4039,10 @@ KORB_SDI_DEF(INCLUDE_P, 1, {
 KORB_SDI_DEFX(ENCODING, 0, KORB_SDI_KL_STR, 1, KORB_SDI_DIRECT(0))   /* liquid-compile: 70k per iteration */
 KORB_SDI_DEF(RESPOND_TO_P, 1, {
     const struct korb_vm *const vm = c->vm;
-    if (SYMBOL_P(a0) && !(UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL)) {
+    if (LIKELY(SYMBOL_P(a0)) && !(UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL)) {
         const uint32_t mid = SYM2ID(a0);
         const struct korb_rt_entry *const e = korb_rt_find(vm, korb_rt_set(c->vm, kl, mid, false), kl, mid, false);
-        if (e) return KORB_SDI_BOOL(e->ans);
+        if (LIKELY(e != NULL)) return KORB_SDI_BOOL(e->ans);
     }
     KORB_SDI_DIRECT(1)
 })
