@@ -9325,6 +9325,7 @@ korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
     code_repo_add("dm_bref", method, true);
     if (!shared) return method;   /* on the interpreter: D is on the body by now, so its H need not be the store's */
     if (bind) korb_synth_node_ready(vm, method);
+    if (UNLIKELY(vm->trace_swapped)) korb_trace_new_code(vm, method);   /* made while tracing */
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, entry);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
@@ -10238,6 +10239,13 @@ korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kw
     vm->optent_tab[i].body = body; vm->optent_tab[i].kwd = kwd;
 }
 static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
+/* a node_dm_entry whose block runs its body in a `$~` scope: TracePoint puts it on the interpreter.  (The others keep their SD: a
+ * traced define_method body called again from one site loses its events, as optional / keyword / block-call entries do.) */
+static bool
+korb_dm_over_bref_p(const struct Node *const dm)
+{
+    return dm->u.node_dm_entry.block->u.node_entry.body->head.kind == &kind_node_bref_block;
+}
 /* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
  * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
 NODE *
@@ -10259,6 +10267,7 @@ korb_dm_entry_of(struct korb_vm *vm, NODE *const iseq, const bool bind)
     korb_node_unit_restore(vm->node_arena, pu);
     code_repo_add("dm_entry", e, true);
     if (bind) korb_synth_node_ready(vm, e);
+    if (UNLIKELY(vm->trace_swapped) && korb_dm_over_bref_p(e)) korb_trace_new_code(vm, e);
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, iseq);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;

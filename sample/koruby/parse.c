@@ -8883,7 +8883,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
     }
 
     kp_parser_free(parser, arena, options);
-    if (UNLIKELY(c->vm->trace_swapped) && ast) korb_trace_new_code(c, ast);   /* parsed while tracing */
+    if (UNLIKELY(c->vm->trace_swapped) && ast) korb_trace_new_code(c->vm, ast);   /* parsed while tracing */
     return ast;
 }
 
@@ -9129,6 +9129,6 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
     if (serr && tc.syntax_err) { c->vm->last_syntax_msg = tc.syntax_err; c->vm->last_syntax_compile = tc.syntax_compile; }   /* the real reason, not the generic */
     c->vm->last_syntax_sysstack = tc.stack_overflow;
     kp_parser_free(parser, arena, options);
-    if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c, ast);   /* parsed while tracing */
+    if (UNLIKELY(c->vm->trace_swapped) && ast && !serr) korb_trace_new_code(c->vm, ast);   /* parsed while tracing */
     return serr ? NULL : ast;   /* binding in alternative pattern → SyntaxError */
 }

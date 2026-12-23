@@ -131,6 +131,12 @@ korb_trace_walk_from(struct korb_vm *const vm, const uint32_t from)
         struct Node *const n = vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK].n;
         korb_node_walk(n, korb_trace_visit, &w);
     }
+    /* the define_method entries of `$~` blocks (korb_dm_bref_of) are above the recorded body, their SDs have it inside */
+    for (uint32_t i = 0; i < vm->optent_cap; i++) {
+        const struct korb_optent *const oe = &vm->optent_tab[i];
+        korb_node_walk(oe->dmb, korb_trace_visit, &w);
+        if (oe->dm != NULL && korb_dm_over_bref_p(oe->dm)) korb_node_walk(oe->dm, korb_trace_visit, &w);
+    }
     free(w.seen);
 }
 
@@ -151,9 +157,9 @@ korb_trace_swap(struct korb_vm *const vm, const bool on)
 }
 
 void
-korb_trace_new_code(CTX *const c, struct Node *const root)
+korb_trace_new_code(struct korb_vm *const vm, struct Node *const root)
 {
-    struct korb_trace_walk w = { c->vm, NULL, 0, 0 };
+    struct korb_trace_walk w = { vm, NULL, 0, 0 };
     korb_node_walk(root, korb_trace_visit, &w);
     free(w.seen);
 }
