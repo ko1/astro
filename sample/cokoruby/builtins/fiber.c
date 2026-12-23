@@ -1102,6 +1102,86 @@ korb_cons_range(CTX *c, void *ctx, void (*fn)(void *, void **), const void *lo, 
     }
 }
 
+/* ---- KORUBY_GC_TRACE: per collection, how much the conservative scan alone keeps alive (stderr) ----------------
+ * Slow on purpose (a heap walk per word that reaches a new object); without the env only korb_cons_range runs. */
+#include <unwind.h>
+#include <dlfcn.h>
+#define KORB_GCT_TOP 3
+struct korb_gct {
+    size_t reached;                      /* bytes reached so far */
+    size_t hits, fresh;                  /* words that name an object / one not reached before */
+    struct { size_t bytes, osz; const void *at; } top[KORB_GCT_TOP];
+};
+struct korb_gct_sum { CTX *c; size_t bytes, objs; };
+static void
+korb_gct_add(void *arg, void *o)
+{
+    struct korb_gct_sum *const s = arg;
+    if (aro_gc_reached_p(s->c, o)) { s->bytes += aro_gc_size_of(o); s->objs++; }
+}
+static struct korb_gct_sum
+korb_gct_reached(CTX *c)
+{
+    aro_gc_ephemeron_mark(c, NULL);   /* NULL is no object: this only drains the gray stack */
+    struct korb_gct_sum s = {c, 0, 0};
+    aro_gc_each_object(c, korb_gct_add, &s);
+    return s;
+}
+static void
+korb_gct_range(CTX *c, void *ctx, void (*fn)(void *, void **), const void *lo, const void *hi, struct korb_gct *const t)
+{
+    for (const uintptr_t *p = (const uintptr_t *)(((uintptr_t)lo + 7u) & ~(uintptr_t)7u); (const void *)p < hi; p++) {
+        void *o = aro_gc_object_containing(c, (const void *)*p);
+        if (!o) continue;
+        t->hits++;
+        const bool seen = aro_gc_reached_p(c, o);
+        fn(ctx, &o);
+        if (seen) continue;
+        t->fresh++;
+        const size_t now = korb_gct_reached(c).bytes, d = now - t->reached;
+        t->reached = now;
+        int k = KORB_GCT_TOP;
+        while (k > 0 && t->top[k - 1].bytes < d) k--;
+        if (k == KORB_GCT_TOP) continue;
+        memmove(&t->top[k + 1], &t->top[k], (KORB_GCT_TOP - 1 - k) * sizeof t->top[0]);
+        t->top[k].bytes = d; t->top[k].osz = aro_gc_size_of(o); t->top[k].at = p;
+    }
+}
+struct korb_gct_frames { int n; uintptr_t cfa[256], ip[256]; };
+static _Unwind_Reason_Code
+korb_gct_frame(struct _Unwind_Context *u, void *arg)
+{
+    struct korb_gct_frames *const f = arg;
+    if (f->n == 256) return _URC_END_OF_STACK;
+    f->cfa[f->n] = _Unwind_GetCFA(u); f->ip[f->n] = _Unwind_GetIP(u); f->n++;
+    return _URC_NO_REASON;
+}
+/* the function whose frame holds the stack word at a (frame i lies in [cfa[i-1], cfa[i])) */
+static void
+korb_gct_where(const struct korb_gct_frames *const f, const void *const a, char *const buf, const size_t n)
+{
+    for (int i = 1; i < f->n; i++) {
+        if ((uintptr_t)a >= f->cfa[i - 1] && (uintptr_t)a < f->cfa[i]) {
+            Dl_info di;
+            if (dladdr((void *)(f->ip[i] - 1), &di) && di.dli_sname)
+                snprintf(buf, n, "%s+%#lx#%d", di.dli_sname, (unsigned long)(f->ip[i] - (uintptr_t)di.dli_saddr), i);
+            else
+                snprintf(buf, n, "%s+%#lx#%d", di.dli_fname ? di.dli_fname : "?", (unsigned long)(f->ip[i] - (uintptr_t)di.dli_fbase), i);
+            return;
+        }
+    }
+    if ((uintptr_t)a < f->cfa[0]) { snprintf(buf, n, "regs"); return; }
+    /* past the unwound frames (AOT code has no unwind info): name the next return address above a */
+    for (const uintptr_t *p = (const uintptr_t *)a + 1; p < (const uintptr_t *)a + 128; p++) {
+        Dl_info di;
+        if (dladdr((void *)*p, &di) && di.dli_sname && *p - (uintptr_t)di.dli_saddr < 0x10000) {
+            snprintf(buf, n, "below:%s+%#lx@+%td", di.dli_sname, (unsigned long)(*p - (uintptr_t)di.dli_saddr), (const char *)p - (const char *)a);
+            return;
+        }
+    }
+    snprintf(buf, n, "other");
+}
+
 /* the C stack range [lo, hi) that holds sp: the process stack, a fiber's or a green thread's */
 static bool
 korb_cons_stack_of(const CTX *c, const char *sp, const char **hi)
@@ -1119,7 +1199,7 @@ korb_cons_stack_of(const CTX *c, const char *sp, const char **hi)
 }
 
 static void
-korb_cons_from(CTX *c, void *ctx, void (*fn)(void *, void **), const void *sp)
+korb_cons_from(CTX *c, void *ctx, void (*fn)(void *, void **), const void *sp, struct korb_gct *const t)
 {
     const char *hi;
     if (sp == NULL) return;
@@ -1127,7 +1207,8 @@ korb_cons_from(CTX *c, void *ctx, void (*fn)(void *, void **), const void *sp)
         fprintf(stderr, "cokoruby: a saved stack pointer %p is on no known C stack\n", sp);
         abort();
     }
-    korb_cons_range(c, ctx, fn, sp, hi);
+    if (t) korb_gct_range(c, ctx, fn, sp, hi, t);
+    else korb_cons_range(c, ctx, fn, sp, hi);
 }
 
 /* The running C stack (registers spilled by setjmp into this frame) and every switched-out one: a suspended
@@ -1139,20 +1220,49 @@ korb_cons_cstacks(CTX *c, void *ctx, void (*fn)(void *, void **))
     jmp_buf jb;
     __builtin_unwind_init();   /* spill every callee-saved register here: glibc's setjmp keeps rbp mangled in jb */
     setjmp(jb);
-    korb_cons_from(c, ctx, fn, &jb);
+    struct korb_gct gt, *const t = UNLIKELY(c->vm->gc_trace) ? &gt : NULL;
+    struct korb_gct_sum pre = {c, 0, 0};
+    if (t) { memset(t, 0, sizeof *t); pre = korb_gct_reached(c); t->reached = pre.bytes; }
+    korb_cons_from(c, ctx, fn, &jb, t);
+    const size_t main_fresh = t ? t->fresh : 0;
     bool other = false;
     for (const KorbFiberRep *f = c->vm->fiber_list; f; f = f->link) {
-        if (f->fstate == 2 && f->fsp) { korb_cons_from(c, ctx, fn, f->fsp); other = true; }
+        if (f->fstate == 2 && f->fsp) { korb_cons_from(c, ctx, fn, f->fsp, t); other = true; }
         /* a finished fiber still allocates (backtrace, LocalJumpError) before it switches back */
-        if ((f->fstate == 1 || f == c->vm->running_fiber) && f->resume_uctx) { korb_cons_from(c, ctx, fn, *(void *const *)f->resume_uctx); other = true; }
+        if ((f->fstate == 1 || f == c->vm->running_fiber) && f->resume_uctx) { korb_cons_from(c, ctx, fn, *(void *const *)f->resume_uctx, t); other = true; }
     }
-    for (const struct korb_thread *t = c->vm->thread_list; t; t = t->next)
-        if (t != c->vm->cur_thread && t->started && t->state != KORB_TH_DEAD && t->fsp) { korb_cons_from(c, ctx, fn, t->fsp); other = true; }
+    for (const struct korb_thread *th = c->vm->thread_list; th; th = th->next)
+        if (th != c->vm->cur_thread && th->started && th->state != KORB_TH_DEAD && th->fsp) { korb_cons_from(c, ctx, fn, th->fsp, t); other = true; }
     if (other && !korb_fctx_on(c->vm)) {   /* ucontext keeps the registers in the ucontext_t, not on the stack */
         fprintf(stderr, "cokoruby: the conservative scan needs korb_fctx stack switching (no CET shadow stack)\n");
         abort();
     }
     /* korb_value arrays that live in the CTX (malloc'd, not scanned otherwise) */
-    korb_cons_range(c, ctx, fn, c->hash_outer, c->hash_outer + c->hash_outer_n);
-    korb_cons_range(c, ctx, fn, c->seteq_pair, c->seteq_pair + c->seteq_n);
+    if (t) {
+        korb_gct_range(c, ctx, fn, c->hash_outer, c->hash_outer + c->hash_outer_n, t);
+        korb_gct_range(c, ctx, fn, c->seteq_pair, c->seteq_pair + c->seteq_n, t);
+    }
+    else {
+        korb_cons_range(c, ctx, fn, c->hash_outer, c->hash_outer + c->hash_outer_n);
+        korb_cons_range(c, ctx, fn, c->seteq_pair, c->seteq_pair + c->seteq_n);
+    }
+    if (t) {
+        const struct korb_gct_sum all = korb_gct_reached(c);
+        struct korb_gct_frames fr = {0};
+        _Unwind_Backtrace(korb_gct_frame, &fr);
+        fprintf(stderr, "__KORUBY_GCT__ gc=%zu heap=%zu alloc=%zu precise=%zu/%zu cons=%zu/%zu hits=%zu fresh=%zu/%zu frames=%d",
+                aro_gc_count(c) + 1, aro_gc_heap_bytes(c), aro_gc_total_bytes(c), pre.bytes, pre.objs,
+                all.bytes - pre.bytes, all.objs - pre.objs, t->hits, main_fresh, t->fresh, fr.n);
+        for (int k = 0; k < KORB_GCT_TOP && t->top[k].bytes; k++) {
+            char w[160];
+            if ((const char *)t->top[k].at >= (const char *)&jb && (const char *)t->top[k].at < c->cstack_main_hi)
+                korb_gct_where(&fr, t->top[k].at, w, sizeof w);
+            else
+                snprintf(w, sizeof w, "elsewhere");
+            fprintf(stderr, " top%d=%zu:obj%zu@%s+%td/-%td=%#lx", k, t->top[k].bytes, t->top[k].osz, w,
+                    (const char *)t->top[k].at - (const char *)&jb, c->cstack_main_hi - (const char *)t->top[k].at,
+                    (unsigned long)*(const uintptr_t *)t->top[k].at);
+        }
+        fputc('\n', stderr);
+    }
 }
