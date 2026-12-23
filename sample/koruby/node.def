@@ -76,6 +76,8 @@ korb_str_frozen_fill(CTX *c, korb_value *slots, const char *bytes, uint32_t len,
 RESULT
 korb_not_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink)
 {
+    /* no immediate can find a `!` (nor a refined one, nor is it traced): v is a heap object, and only its class matters */
+    if (LIKELY(c->bang_mask != KORB_BANG_ALL) && LIKELY(korb_obj_bang_default_p(c, v))) return RESULT_OK(KORB_FALSE);
     if (!c->vm->ops_trace_forced && c->refinements == KORB_NIL && !korb_find_bang_override(c, v)) return RESULT_OK(KORB_TRUTHY(v) ? KORB_FALSE : KORB_TRUE);
     slots[0] = v;
     return KP_DEOPT(c, flink, slots + 1, korb_send_op(c, slots + 1, korb_intern_lit(c->vm, "!", 1), korb_flink_line(flink), 0, flink));

@@ -1270,6 +1270,13 @@ RESULT korb_str_dup_pub(CTX *c, korb_value *slots, korb_value *src);
 RESULT korb_str_intern_sym(CTX *c, korb_value *slots, korb_value sv, uint32_t line);   /* builtins/string.c */
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);
 bool korb_find_bang_override(CTX *c, korb_value v);
+/* `!v` of a heap object is known to be BasicObject's: korb_find_bang_override answered so for its class (or singleton) and no method changed since. */
+static inline bool
+korb_obj_bang_default_p(const CTX *const c, const korb_value v)
+{
+    const korb_value k = korb_hdr_klass(v);
+    return k != KORB_NIL && VAL2CLASS(k)->bang_dflt_serial == (uint32_t)c->vm->method_serial + 1u;
+}
 void korb_relocate_object_methods(CTX *c, korb_value *slots);
 RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_sing);
 RESULT korb_class_dup(CTX *c, korb_value *slots, korb_value src);

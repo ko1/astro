@@ -9964,7 +9964,6 @@ static RESULT korb_m_obj_not(CTX *c, korb_value *slots, korb_ref self, korb_slic
     return RESULT_OK(KORB_TRUTHY(KORB_REF_GET(self)) ? KORB_FALSE : KORB_TRUE);
 }
 
-static struct korb_method *korb_find_method_c(struct korb_vm *vm, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
 /* True when `v`'s class (or singleton) defines `!` — node_opt_not's deopt check.
  * Only reached while c->bang_mask is not KORB_BANG_NONE. */
 bool
@@ -9972,9 +9971,12 @@ korb_find_bang_override(CTX *c, korb_value v)
 {
     const korb_value k = korb_dispatch_class(c, v);
     if (!KORB_CLASS_P(k)) return false;
-    const struct korb_method *const m = korb_find_method_c(c->vm, k, korb_intern_lit(c->vm, "!", 1), NULL);
+    korb_value def = KORB_NIL;
+    const struct korb_method *const m = korb_mcache_find(c->vm, k, korb_intern_lit(c->vm, "!", 1), &def);   /* marks the name looked up: a later `def !` moves the serial */
     /* none: undef'd (method_missing).  `alias_method :!, :nil?` is a CFUNC too; `private :!` keeps the function */
-    return m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_obj_not || m->visibility != 0;
+    if (m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_obj_not || m->visibility != 0) return true;
+    if (AROH_IS_GC_OBJECT(v) && korb_hdr_klass(v) == k) VAL2CLASS(k)->bang_dflt_serial = (uint32_t)c->vm->method_serial + 1u;
+    return false;
 }
 
 extern const struct NodeKind kind_node_ivar_get;   /* auto-attr detection */
