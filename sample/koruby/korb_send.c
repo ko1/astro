@@ -1263,6 +1263,15 @@ korb_send_blk_ic_x(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
         return korb_blk_ic_invoke(c, slots, ic->m, ic->def_class, mid, line, argc, recv, block, def_env, captured_self, own);
     return korb_send_blk_miss(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, ic, own);
 }
+/* the caller_self of a call whose receiver is self at run time but was not written `self`: a private method is refused */
+__attribute__((noinline, cold)) korb_value
+korb_nonself_caller(CTX *c, korb_value recv, uint32_t mid, korb_value caller_self)
+{
+    const korb_value klass = korb_dispatch_class(c, recv);
+    korb_value def_class = KORB_NIL;
+    const struct korb_method *const m = KORB_CLASS_P(klass) ? korb_mcache_find(c->vm, klass, mid, &def_class) : NULL;
+    return m != NULL && m->visibility == 1 ? KORB_VIS_OUTSIDE : caller_self;
+}
 static __attribute__((noinline)) RESULT
 korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,
@@ -1282,6 +1291,8 @@ korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             return korb_blk_ic_invoke(c, slots, m, def_class, mid, line, argc, slots[-(korb_sword_t)argc - 1], block, def_env,
                                       captured_self, own);
     }
+    recv = slots[-(korb_sword_t)argc - 1];
+    if (UNLIKELY(ic->nonself && recv == caller_self)) caller_self = korb_nonself_caller(c, recv, mid, caller_self);
     return korb_send_blk_x(c, slots, mid, line, argc, block, def_env, captured_self, flink, caller_self, own);
 }
 

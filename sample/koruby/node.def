@@ -4235,14 +4235,14 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flin
     if (LIKELY(AROH_IS_GC_OBJECT(rv) && ic->ekey == korb_hdr_klass(rv)) && fits && self_off != INT32_MIN)
         return korb_invoke_entry_ic(c, slots + 4 + N, ic, N);
     struct korb_inlcache scratch;
-    struct korb_inlcache *const use = fits ? ic : korb_ic_scratch_init(&scratch);
+    struct korb_inlcache *const use = fits ? ic : korb_ic_scratch_site(&scratch, ic);
     return korb_send_cached(c, slots + 4 + N, mid, flink, N, use, self_off == INT32_MIN ? KORB_UNDEF : slots[self_off]);
 }
 
 // `recv[*idx] = v` — like node_send_splat, but an element assignment evaluates
 // to the assigned value, which is the LAST element of the staged args array.
 NODE_DEF
-node_send_splat_aset(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, korb_ref recv@eval, korb_ref args@eval)
+node_send_splat_aset(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int32_t self_off, uint32_t nonself, korb_ref recv@eval, korb_ref args@eval)
 {
     const uint32_t line = korb_flink_line(flink);
     korb_flink_stage(c, flink, slots);   /* no header cells here: hand the link to the dispatch */
@@ -4252,7 +4252,9 @@ node_send_splat_aset(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink
     uint32_t N = VAL2ARY(arr)->len;
     slots[0] = rv;
     N = korb_splat_spread(slots + 1, arr, N);
-    CHECK(korb_send(c, slots + N + 1, mid, line, N));
+    korb_value cs = slots[self_off];
+    if (UNLIKELY(nonself != 0 && cs == rv)) cs = korb_nonself_caller(c, rv, mid, cs);
+    CHECK(korb_send_vis(c, slots + N + 1, mid, line, N, cs));
     /* re-read from the staged args array (slots[-1] is scanned, so a GC during
      * the call forwarded it): its last element is the assigned value */
     const KorbArray *const a2 = VAL2ARY(slots[-1]);
@@ -4275,7 +4277,7 @@ node_send_splat_blk(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink 
     slots[0] = 0; slots[1] = flink; slots[2] = 0; slots[3] = rv;   /* the callee's header, as node_send_splat */
     N = korb_splat_spread(slots + 4, arr, N);
     struct korb_inlcache scratch;   /* see node_send_splat */
-    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_site(&scratch, ic);
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, block,
                             (korb_value *)((uintptr_t)&slots[def_env_off] | 1u), &slots[self_off], flink, slots[self_off], use);
 }
@@ -4306,11 +4308,11 @@ node_send_splat_blkproc(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_fl
         const bool fits = LIKELY(korb_ic_splat_fits(ic, slots + 4 + N, N));
         if (LIKELY(AROH_IS_GC_OBJECT(rv) && ic->ekey == korb_hdr_klass(rv)) && fits)   /* node_send_splat's hit */
             return korb_invoke_entry_ic(c, slots + 4 + N, ic, N);
-        return korb_send_cached(c, slots + 4 + N, mid, flink, N, fits ? ic : korb_ic_scratch_init(&scratch), slots[self_off]);
+        return korb_send_cached(c, slots + 4 + N, mid, flink, N, fits ? ic : korb_ic_scratch_site(&scratch, ic), slots[self_off]);
     }
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
-    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_init(&scratch);
+    struct korb_inlcache *const use = LIKELY(korb_ic_entry_fits(ic, N)) ? ic : korb_ic_scratch_site(&scratch, ic);
     return korb_send_blk_ic(c, slots + 4 + N, mid, line, N, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], use);
 }
 
@@ -5208,7 +5210,7 @@ node_send_blkproc(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink fl
         if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) && fits)   /* node_send's hit (_c: `m(k: v, &nil)` stages a marked Hash) */
             return korb_invoke_entry_ic_c(c, cur, ic, argv_cnt - 1 - kw0);
         struct korb_inlcache scratch;
-        return korb_send_cached(c, cur, mid, flink, argv_cnt - 1 - kw0, fits ? ic : korb_ic_scratch_init(&scratch), slots[self_off]);
+        return korb_send_cached(c, cur, mid, flink, argv_cnt - 1 - kw0, fits ? ic : korb_ic_scratch_site(&scratch, ic), slots[self_off]);
     }
     NODE *iseq = VAL2PROC(pv)->iseq;
     if (iseq == NULL) iseq = KORB_BLK_CPROC;             /* Symbol/Method#to_proc: forward as a C-proc block */
@@ -5235,7 +5237,7 @@ node_send_blkfwd(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink fli
         if (LIKELY(AROH_IS_GC_OBJECT(recv) && ic->ekey == korb_hdr_klass(recv)) && fits)   /* node_send's hit */
             return korb_invoke_entry_ic(c, cur, ic, argv_cnt - 1 - kw0);
         struct korb_inlcache scratch;   /* as node_send_blkproc's */
-        return korb_send_cached(c, cur, mid, flink, argv_cnt - 1 - kw0, fits ? ic : korb_ic_scratch_init(&scratch), slots[self_off]);
+        return korb_send_cached(c, cur, mid, flink, argv_cnt - 1 - kw0, fits ? ic : korb_ic_scratch_site(&scratch, ic), slots[self_off]);
     }
     NODE *const iseq = (NODE *)(uintptr_t)(bi & ~(uintptr_t)1u);
     /* the cell holds the def_env as a literal block's site passes it (odd-tagged frame base); a received
@@ -5293,8 +5295,11 @@ node_send_blkfwd_outer(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_fli
         if (iseq == NULL) iseq = KORB_BLK_CPROC;
         return korb_send_blk_ic(c, cur, mid, line, argv_cnt - 1 - kw0, iseq, KORB_BLK_FWD, &slots[proc_off], flink, slots[self_off], ic);
     }
+    const korb_value recv = slots[-(korb_sword_t)argv_cnt];
+    korb_value cs = slots[self_off];
+    if (UNLIKELY(ic->nonself && cs == recv)) cs = korb_nonself_caller(c, recv, mid, cs);
     korb_flink_stage(c, flink, slots - (korb_sword_t)argv_cnt - 2);
-    return korb_send_vis(c, cur, mid, line, argv_cnt - 1 - kw0, slots[self_off]);
+    return korb_send_vis(c, cur, mid, line, argv_cnt - 1 - kw0, cs);
 }
 
 // node_call_blkfwd from inside a block (implicit self): as node_send_blkfwd_outer.
