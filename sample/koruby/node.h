@@ -307,6 +307,7 @@ void korb_prof_exit(const struct korb_vm *vm, struct korb_prof *p, struct Node *
 struct korb_prof_record;
 uint64_t korb_prof_rec_hn(const struct korb_prof_record *r);
 uint64_t korb_prof_rec_h(const struct korb_prof_record *r);
+uint64_t korb_prof_rec_calls(const struct korb_prof_record *r);
 const struct korb_prof_record *korb_prof_find_rec(const struct korb_vm *vm, struct korb_prof *p, struct Node *b);
 int korb_prof_apply(const struct korb_vm *vm, struct korb_prof *p, struct Node *b, const struct korb_prof_record *r, uint32_t *ncount, uint32_t *nkind);
 void korb_prof_kind(struct korb_prof_walk *w, struct Node *n);

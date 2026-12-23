@@ -1373,11 +1373,38 @@ bake_at_exit(CTX *c, NODE *ast)
 #endif
 }
 
+/* EXPERIMENT EVALBIND (idea koruby-pg-eval-bodies-bind): a binding eval's bodies under PGO.  A collecting run counts them
+ * like a file's; a run of the app with its P binds the ones P counted KORUBY_EVALBIND_MIN (100) entries or more of (the
+ * bake's exit made their SDs: they are repo rows, and got D by the same record).  Binding costs a body's weave, which a
+ * string evaluated once never pays back.  The others, and every one without P (AOT), stay on the interpreter. */
+static void
+korb_eval_bodies_pg(CTX *c, uint32_t repo_from)
+{
+    struct korb_vm *const vm = c->vm;
+    if (!vm->prof || vm->boot_repo_end == 0 || getenv("KORUBY_EVALBIND_OFF")) return;   /* the boot's (a gemspec's eval) get no D, as its files */
+    if (OPTION.plain) { korb_prof_install(NULL, repo_from); return; }
+    if (OPTION.baking) return;   /* bake_code_store marks and compiles the rows alive at exit */
+    const uint32_t to = code_repo_count();
+    struct korb_prof_mark *const pm = korb_prof_bind_range(vm, repo_from, to);
+    if (!pm) return;
+    const char *const me = getenv("KORUBY_EVALBIND_MIN");
+    const uint64_t min = me && *me ? strtoull(me, NULL, 10) : 100;
+    astro_hash_memo_begin();
+    for (uint32_t i = repo_from; i < to; i++) {
+        if (!pm[i - repo_from].r || korb_prof_rec_calls(pm[i - repo_from].r) < min) continue;
+        if (OPTION.bind_lazy) korb_lazy_add(vm, code_repo_body_at(i), &pm[i - repo_from], false);
+        else korb_bind_body(code_repo_body_at(i));
+    }
+    korb_hash_memo_done();
+    korb_prof_bind_done(repo_from, to, pm);
+    koruby_instantiate_sds(NULL, repo_from);
+}
+
 void
 korb_load_time_specialize(CTX *c, NODE *ast, uint32_t repo_from, const char *file)
 {
     (void)file;
-    if (ast == NULL) return;   /* a binding eval's bodies: neither baked nor bound */
+    if (ast == NULL) { korb_eval_bodies_pg(c, repo_from); return; }   /* a binding eval's bodies: AOT neither bakes nor binds them */
 #if KORB_BONSAI_TRACE
     if (ast != NULL) korb_bonsai_graft(c, ast, repo_from, file);
 #endif
