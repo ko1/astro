@@ -2183,8 +2183,9 @@ RESULT korb_blk_entry_ret_cold_call(CTX *c, RESULT r, korb_value *slots, const s
 static inline __attribute__((always_inline, no_stack_protector)) bool
 korb_invoke_blk_entry_ok(const CTX *c, const korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
 {
-    return c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL &&
-           slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit;
+    /* LIKELY on each test, as korb_super_sd_ok: the callers' one LIKELY left the hit out of line */
+    return LIKELY(c->def_definee == KORB_NIL) && LIKELY(c->cvar_cref == KORB_NIL) &&
+           LIKELY(slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit);
 }
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc,
