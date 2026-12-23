@@ -1558,7 +1558,13 @@ kp_bpt_visit(const pm_node_t *node, void *data)
     struct kp_bpt *const st = data;
     if (!st->ok) return PM_VISIT_SKIP;
     switch (PM_NODE_TYPE(node)) {
-      case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
+      case PM_SINGLETON_CLASS_NODE:   /* its receiver, and a def's, runs in this body's scope */
+        pm_visit_node(((const pm_singleton_class_node_t *)node)->expression, kp_bpt_visit, data);
+        return PM_VISIT_SKIP;
+      case PM_DEF_NODE:
+        if (((const pm_def_node_t *)node)->receiver) pm_visit_node(((const pm_def_node_t *)node)->receiver, kp_bpt_visit, data);
+        return PM_VISIT_SKIP;
+      case PM_CLASS_NODE: case PM_MODULE_NODE:
         return PM_VISIT_SKIP;                                    /* a new scope: the method's locals are not visible */
       case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
         st->depth++;
@@ -1628,7 +1634,13 @@ kp_abp_visit(const pm_node_t *node, void *data)
     struct kp_abp *const st = data;
     if (!st->ok) return PM_VISIT_SKIP;
     switch (PM_NODE_TYPE(node)) {
-      case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
+      case PM_SINGLETON_CLASS_NODE:   /* its receiver, and a def's, runs in this body's scope */
+        pm_visit_node(((const pm_singleton_class_node_t *)node)->expression, kp_abp_visit, data);
+        return PM_VISIT_SKIP;
+      case PM_DEF_NODE:
+        if (((const pm_def_node_t *)node)->receiver) pm_visit_node(((const pm_def_node_t *)node)->receiver, kp_abp_visit, data);
+        return PM_VISIT_SKIP;
+      case PM_CLASS_NODE: case PM_MODULE_NODE:
         return PM_VISIT_SKIP;
       case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
         st->depth++;
