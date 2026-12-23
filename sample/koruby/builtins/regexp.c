@@ -3240,7 +3240,8 @@ __attribute__((noinline)) RESULT korb_re_back_g(CTX *c, korb_value *slots, korb_
     if (korb_byte_find(korb_str_ptr(src), src->len, "\\G", 2) < 0 &&
         (korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(sv)) ||
          (korb_byte_find(korb_str_ptr(src), src->len, "\\\0G", 3) < 0 && korb_byte_find(korb_str_ptr(src), src->len, "\\\0\0\0G", 5) < 0))) return RESULT_OK(re);
-    slots[0] = subj; slots[1] = re; slots[2] = LONG2FIX(stopb);
+    const long slen = (long)VAL2STR(subj)->len;          /* byterindex may ask past the end: the end */
+    slots[0] = subj; slots[1] = re; slots[2] = LONG2FIX(stopb < slen ? stopb : slen);
     if ((VAL2RE(re)->flags & (128u | KORB_RE_FIXENC)) != 128u) CHECK(korb_re_check_enc(c, slots + 3, slots[1], slots[0]));   /* before the copy joins the two texts (an unpinned /n only warns: once, in the search) */
     return korb_send(c, slots + 3, korb_intern_lit(c->vm, "__back_g", 8), 0, 2);
 }
