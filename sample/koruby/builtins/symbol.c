@@ -743,9 +743,10 @@ static RESULT korb_m_proc_call(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT
 korb_proc_call_ends(CTX *c, korb_value *slots, const korb_value pv, RESULT r, const bool is_lam, const korb_value *const from)
 {
-    if (UNLIKELY(r.state == KORB_RETURN && !is_lam && c->return_target != NULL && c->return_target >= slots && KORB_PROC_P(pv)) &&
+    if (UNLIKELY(r.state == KORB_RETURN && !is_lam && (c->return_target == NULL || c->return_target >= slots) && KORB_PROC_P(pv)) &&
         VAL2PROC(pv)->iseq != NULL && VAL2PROC(pv)->iseq != KORB_BLK_CPROC && VAL2PROC(pv)->iseq->head.flags.lambda_lit) {
-        /* a define_method'd entry run as a plain proc: its lambda mark stopped the return here; CRuby returns from the home */
+        /* a define_method'd entry, or a lambda literal's (Proc#__blockarg_proc: NULL, its own `return`), run as a plain proc:
+         * its lambda mark stopped the return here; CRuby returns from the home */
         korb_value *const home = korb_proc_home_frame(VAL2PROC(pv)->env);
         c->return_target = (home != NULL && home >= c->slots && home < c->slots_limit) ? home : NULL;   /* NULL: LocalJumpError below */
     }
@@ -847,7 +848,9 @@ static RESULT korb_m_proc_hash(CTX *c, korb_value *slots, korb_ref self, korb_sl
     return RESULT_OK(LONG2FIX((korb_sword_t)(h >> 2)));
 }
 static RESULT korb_m_proc_lambda_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)c;(void)slots;(void)a; return RESULT_OK(VAL2PROC(KORB_REF_GET(self))->is_lambda ? KORB_TRUE : KORB_FALSE);
+    (void)c;(void)slots;(void)a; 
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    return RESULT_OK(p->is_lambda && !(p->builtin_params & KORB_BPARAMS_ITER) ? KORB_TRUE : KORB_FALSE);   /* a builtin iterator's block is no lambda (CRuby's ifunc) */
 }
 /* Proc#binding: the proc's captured env + self; its locals are the levels of
  * that env chain up to the method / file (a raw frame beyond it has no names). */
@@ -939,6 +942,10 @@ static void korb_kw_arity_flags(const void *kwp, bool *req, bool *opt, bool *kwr
 static korb_sword_t korb_method_arity(const struct korb_method *km);   /* fwd (defined below) */
 static const struct korb_method *korb_dm_mproc_target(CTX *c, const struct korb_method *km);   /* fwd */
 static korb_sword_t korb_proc_arity_of(CTX *c, const KorbProc *const p) {
+    if (UNLIKELY(p->builtin_params & KORB_BPARAMS_ITER)) {
+        const korb_sword_t req = p->builtin_params & KORB_BPARAMS_REQ;
+        return (p->builtin_params & KORB_BPARAMS_REST) ? -req - 1 : req;
+    }
     if (p->iseq == NULL) {
         if (p->self != KORB_NIL || p->meth != 0) {        /* Method#to_proc → the bound method's own arity (nil.method(:x) has a nil self) */
             const korb_value klass = korb_dispatch_class(c, p->self);
@@ -1033,6 +1040,38 @@ static RESULT korb_m_proc_builtin_params(CTX *c, korb_value *slots, korb_ref sel
     VAL2PROC(KORB_REF_GET(self))->builtin_params = (uint8_t)FIX2LONG(KORB_SLICE_GET(a, 0));
     return RESULT_OK(KORB_REF_GET(self));
 }
+/* Proc#__blockarg_proc — rb_yield_force_blockarg runs a lambda literal as a plain block: it takes the packed values like a proc, its `return`
+ * leaves the enclosing method and its `break` is orphaned.  Any other Proc (Method / Symbol) is answered as it is. */
+__attribute__((noinline, cold)) static RESULT korb_m_proc_blockarg(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)a;
+    const korb_value v = KORB_REF_GET(self);
+    if (!VAL2PROC(v)->is_lambda || VAL2PROC(v)->iseq == NULL || VAL2PROC(v)->iseq == KORB_BLK_CPROC) return RESULT_OK(v);
+    KorbProc *const np = korb_alloc(c, slots, sizeof(KorbProc), KORB_OBJ_PROC);
+    const KorbProc *const sp = VAL2PROC(KORB_REF_GET(self));         /* re-read: the alloc may have moved it */
+    np->iseq = sp->iseq; np->sym_mid = sp->sym_mid;
+    np->refined_copy = sp->refined_copy; np->ruby2_kw = sp->ruby2_kw;
+    np->brk_orphan = 1;
+    ARO_STORE(c, np, &np->env, sp->env);
+    ARO_STORE(c, np, &np->self, sp->self);
+    ARO_STORE(c, np, &np->refine_set, sp->refine_set);
+    ARO_STORE(c, np, &np->eval_cref, sp->eval_cref);
+    ARO_STORE(c, np, &np->eval_outer_cref, sp->eval_outer_cref);
+    return RESULT_OK((korb_value)np);
+}
+/* a Symbol's Proc: a lambda, but the element is its receiver whether it comes packed or not */
+static inline bool korb_proc_symbol_p(const KorbProc *const p) { return p->iseq == NULL && p->meth == 0 && p->self == KORB_NIL; }
+/* Proc#__fb? — Enumerable's enum_yield has to look at each yield's value count for this block: a lambda / Method */
+static RESULT korb_m_proc_fb_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    return RESULT_OK(p->is_lambda && !korb_proc_symbol_p(p) ? KORB_TRUE : KORB_FALSE);
+}
+/* Proc#__map_cold? — Enumerable#map's |a| / |a, b| / || shapes do not fit: a lambda, or a proc with optional params */
+static RESULT korb_m_proc_map_cold_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    (void)c; (void)slots; (void)a;
+    const KorbProc *const p = VAL2PROC(KORB_REF_GET(self));
+    return RESULT_OK((p->is_lambda && !korb_proc_symbol_p(p)) || (p->iseq != NULL && p->iseq != KORB_BLK_CPROC && korb_entry_opt_defaults(p->iseq) != NULL) ? KORB_TRUE : KORB_FALSE);
+}
 static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CFUNC_SIGS_ENSURE(c, slots);
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a) - (KORB_SLICE_LEN(a) >= 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, KORB_SLICE_LEN(a) - 1)) ? 1u : 0u), 0, 0);   /* lambda: only */
@@ -1067,6 +1106,11 @@ static RESULT korb_m_proc_parameters(CTX *c, korb_value *slots, korb_ref self, k
     slots[1] = UNWRAP(korb_ary_new(c, slots + 1, n ? n : 1));
     korb_ref res = KORB_REF_AT(&slots[1]);
     if (UNLIKELY(bparams != 0)) {                        /* a builtin's anonymous signature (Proc#__builtin_params) */
+        if (bparams & KORB_BPARAMS_ITER) {
+            for (uint32_t i = 0; i < (bparams & KORB_BPARAMS_REQ); i++) CHECK(korb_param_push(c, slots + 2, res, "req"));
+            if (bparams & KORB_BPARAMS_REST) CHECK(korb_param_push(c, slots + 2, res, "rest"));
+            return RESULT_OK(KORB_REF_GET(res));
+        }
         CHECK(korb_param_push(c, slots + 2, res, bparams == 1 ? "rest" : "req"));
         return RESULT_OK(KORB_REF_GET(res));
     }

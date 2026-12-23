@@ -1709,14 +1709,8 @@ static RESULT korb_m_range_uniq(CTX *c, korb_value *slots, korb_ref self, korb_s
     return korb_m_ary_uniq_b(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_range_minmax_by(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    (void)a;
     if (UNLIKELY(block == NULL)) { slots[0] = KORB_REF_GET(self); slots[1] = ID2SYM(korb_intern_lit(c->vm, "minmax_by", 9)); return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1); }
-    slots[0] = UNWRAP(korb_range_by(c, slots, self, block, def_env, cself, -1));   /* min_by */
-    slots[1] = UNWRAP(korb_range_by(c, slots + 1, self, block, def_env, cself, 1)); /* max_by */
-    slots[2] = UNWRAP(korb_ary_new(c, slots + 2, 2));
-    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[0]));
-    CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[2]), slots[1]));
-    return RESULT_OK(KORB_REF_GET(KORB_REF_AT(&slots[2])));
+    return korb_range_via_enum(c, slots, self, "minmax_by", a, block, def_env, cself);   /* the block once per element */
 }
 /* no block → the prelude's sized enumerator for `meth` */
 static RESULT korb_range_enum_nb(CTX *c, korb_value *slots, korb_ref self, const char *meth) {

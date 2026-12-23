@@ -566,6 +566,9 @@ typedef struct KorbEnv {
 
 /* Proc / lambda: an immortal body descriptor (node_entry) + the captured env +
  * the captured self.  KORB_OBJ_PROC. */
+/* KorbProc.builtin_params of a builtin iterator's block (rb_lambda_call / rb_block_call2): low 5 bits = required args,
+ * REST: takes any number more, PAIR: Hash#each yields it key and value (IFUNC_YIELD_OPTIMIZABLE) */
+enum { KORB_BPARAMS_ITER = 0x80, KORB_BPARAMS_REST = 0x40, KORB_BPARAMS_PAIR = 0x20, KORB_BPARAMS_REQ = 0x1f };
 typedef struct KorbProc {
     AroObjectHeader head;            /* KORB_OBJ_PROC */
     korb_value ARO_GC_EDGE klass;    /* korb_hdr_klass: the dispatch class (0 = not known yet) */
@@ -582,7 +585,8 @@ typedef struct KorbProc {
     uint8_t  refined_copy;           /* refine_set came from Proc#refined, not from the defining scope */
     uint8_t  ruby2_kw;               /* Proc#ruby2_keywords — same meaning as korb_method.ruby2_kw */
     uint8_t  brk_orphan;             /* made by `proc { }` / Proc.new: its `break` target (that call) is gone */
-    uint8_t  builtin_params;         /* 1: Proc#parameters is [[:rest]], 2: [[:req]] (a builtin's, e.g. a composed Proc / Hash#to_proc); 0: from the body */
+    uint8_t  builtin_params;         /* 1: Proc#parameters is [[:rest]], 2: [[:req]] (a builtin's, e.g. a composed Proc / Hash#to_proc); 0: from the body;
+                                      * KORB_BPARAMS_ITER | bits: the block a builtin iterator hands to #each (CRuby's ifunc arity) */
     uint8_t  brk_own;                /* made by a method's `&b`: brk_ctx names the thread / fiber its `break` target runs on */
     uintptr_t brk_ctx;
     const korb_value *brk_base;           /* …and brk_base / brk_id that method's frame: the break is orphaned once it is gone */

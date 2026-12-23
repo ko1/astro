@@ -6,10 +6,42 @@ module Enumerable
   # user block forward the raw values so block arity destructures them.  For a
   # single-value each, `a.size == 1` so behaviour is unchanged.
   def __each_el; each { |*a| yield(a.size <= 1 ? a[0] : a); nil }; end   # nil: a kept block answers nil (a C block function)
-  # rb_yield_force_blockarg: a lambda taking more than one positional gets the values of a multi-value yield spread
-  # (`each_with_index.find(&->(x, i) { })`); a single yielded Array stays whole.  `w` is the yield's values.
-  def __fb_spread?(blk) = blk.lambda? && ((ar = blk.arity) > 1 || ar < -1)
-  def __fbc(blk, w) = w.size > 1 ? blk.call(*w) : blk.call(w[0])
+  # enum_yield for a lambda (the callers ask Proc#__fb? once: a lambda but not a Symbol's, which takes the element either way; a plain block keeps its own loop): 2+ values go packed by
+  # rb_yield_force_blockarg (the lambda binds them like a proc), one value as it is, none as none.
+  private def __fbc(pb, blk, w) = ((n = w.size) > 1 ? pb.call(w) : n == 1 ? blk.call(w[0]) : blk.call)
+  # Yields (the element, the block's value) for each yield of #each; pair: Hash#each hands over key and value (find only).
+  private def __fb_each(blk, pair: false)
+    pb = blk.__send__(:__blockarg_proc)
+    each(&(::Proc.new { |*w|
+      n = w.size
+      if n > 1 then yield(w, pb.call(w)) else yield(w[0], (n == 1 ? blk.call(w[0]) : blk.call)) end
+      nil
+    }).__send__(:__builtin_params, pair ? 0xe0 : 0xc0))
+  end
+  private def __fb_filter(blk, want)   # its own loop: one block level less per element than __fb_each
+    pb = blk.__send__(:__blockarg_proc); r = []
+    each { |*w|
+      if w.size == 1 then e = w[0]; v = blk.call(e) else e = w.empty? ? nil : w; v = __fbc(pb, blk, w) end
+      r << e if (v ? want : !want)
+      nil
+    }
+    r
+  end
+  # Enumerable#map is rb_lambda_call: the values go on as yielded (a lambda checks their number), and the block #each gets
+  # answers the user block's own required count (Hash#each looks at it)
+  private def __map_fb(blk)
+    r = []
+    ar = blk.arity
+    req = ar < 0 ? -ar - 1 : ar
+    ps = blk.parameters
+    if ps.size == 1 && ps[0][0] == :req                  # ->(x) { }: the block itself checks for one value
+      each(&->(a) { r << blk.call(a); nil }.__send__(:__builtin_params, 0x81))
+      return r
+    end
+    rest = ps.any? { |t, _| t == :rest }
+    each(&(::Proc.new { |*w| r << blk.call(*w); nil }).__send__(:__builtin_params, 0x80 | (rest ? 0x40 : 0) | (req > 1 ? 0x20 : 0) | (req > 31 ? 31 : req)))
+    r
+  end
   # rb_to_int: an Integer as-is, else #to_int, else TypeError (not NoMethodError).
   def __as_int(n)
     unless Integer === n
@@ -29,12 +61,16 @@ module Enumerable
   # the block `each` gets has the caller's block's arity (CRuby: an #each may look at it)
   def map(&blk)
     return __to_enum_sized(__callee__) unless blk
+    return __map_fb(blk) if blk.__send__(:__map_cold?)
     r = []
     case blk.arity
     when 1 then each { |a| r << blk.call(a) }
     when 2 then each { |a, b| r << blk.call(a, b) }
     when 0 then each { r << blk.call }
-    else        each { |*a| r << blk.call(*a) }
+    when -1 then each { |*a| r << blk.call(*a) }
+    else
+      return __map_fb(blk) unless blk.lambda?   # a Symbol's
+      each { |*a| r << blk.call(*a) }
     end
     r
   end
@@ -42,15 +78,16 @@ module Enumerable
   # filter methods pass the GATHERED element (a single Array when each yields
   # multiple) to the block; the block auto-splats by its arity. (map/flat_map
   # spread instead: a 1-arg block gets the first value.)
-  def select(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e if blk.call(e) }; r; end
+  def select(&blk); return __to_enum_sized(__callee__) unless blk; return __fb_filter(blk, true) if blk.__send__(:__fb?); r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e if blk.call(e) }; r; end
   alias filter select
   alias find_all select
-  def reject(&blk); return __to_enum_sized(:reject) unless blk; r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless blk.call(e) }; r; end
+  def reject(&blk); return __to_enum_sized(:reject) unless blk; return __fb_filter(blk, false) if blk.__send__(:__fb?); r = []; each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless blk.call(e) }; r; end
   # enum_grep is C: with a block, === sets the caller's $~ (the block reads it); a plain Regexp without one leaves $~ alone
   def grep(pattern, &blk)
     __caller_backref()
     r = []
     if !blk && Regexp === pattern && Regexp.equal?(pattern.class) then each { |*a| e = a.size <= 1 ? a[0] : a; r << e if pattern.match?(e) }
+    elsif blk && blk.__send__(:__fb?) then pb = blk.__send__(:__blockarg_proc); each { |*w| r << __fbc(pb, blk, w) if pattern === (w.size <= 1 ? w[0] : w); nil }
     else each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) if pattern === e }
     end
     r
@@ -59,6 +96,7 @@ module Enumerable
     __caller_backref()
     r = []
     if !blk && Regexp === pattern && Regexp.equal?(pattern.class) then each { |*a| e = a.size <= 1 ? a[0] : a; r << e unless pattern.match?(e) }
+    elsif blk && blk.__send__(:__fb?) then pb = blk.__send__(:__blockarg_proc); each { |*w| r << __fbc(pb, blk, w) unless pattern === (w.size <= 1 ? w[0] : w); nil }
     else each { |*a| e = a.size <= 1 ? a[0] : a; r << (blk ? blk.call(e) : e) unless pattern === e }
     end
     r
@@ -67,7 +105,7 @@ module Enumerable
   # (koruby's Enumerator is eager, so this materializes; fine for finite sources.)
   def chain(*others) = Enumerator::Chain.new(self, *others)
   def flat_map(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); r.concat(v); elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); r.concat(ary); elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{Kernel.__cname(v)} into Array (#{Kernel.__cname(v)}#to_ary gives #{Kernel.__cname(ary)})"; end; else; r << v; end }; r; end
-  def find(ifnone = (no_arg = true; nil), &blk); return (no_arg ? __to_enum_sized(__callee__) : __to_enum_sized(__callee__, ifnone)) unless blk; res = nil; found = false; sp = __fb_spread?(blk); each { |*a| e = a.size <= 1 ? a[0] : a; if (sp ? __fbc(blk, a) : blk.call(e)); res = e; found = true; break; end }; found ? res : (ifnone ? ifnone.call : nil); end
+  def find(ifnone = (no_arg = true; nil), &blk); return (no_arg ? __to_enum_sized(__callee__) : __to_enum_sized(__callee__, ifnone)) unless blk; res = nil; found = false; if blk.__send__(:__fb?) then __fb_each(blk, pair: true) { |e, v| if v; res = e; found = true; break; end } else each { |*a| e = a.size <= 1 ? a[0] : a; if blk.call(e); res = e; found = true; break; end } end; found ? res : (ifnone ? ifnone.call : nil); end
   alias detect find
   def to_a(*args, **kw)
     r = []
@@ -270,21 +308,19 @@ module Enumerable
     buf = buf.sort(&blk)
     rev ? buf.reverse : buf
   end
-  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :min_by, blk); end; return __by_extreme_fb(-1, blk) if __fb_spread?(blk); __by_extreme(-1) { |x| yield(x) }; end
-  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :max_by, blk); end; return __by_extreme_fb(1, blk) if __fb_spread?(blk); __by_extreme(1) { |x| yield(x) }; end
+  def min_by(n = nil, &blk); return __to_enum_sized(:min_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :min_by, blk); end; return __by_extreme_fb(-1, blk) if blk.lambda?; __by_extreme(-1) { |x| yield(x) }; end
+  def max_by(n = nil, &blk); return __to_enum_sized(:max_by) unless blk; if n; n = __nmin_n(n); return n == 0 ? [] : __nby(n, :max_by, blk); end; return __by_extreme_fb(1, blk) if blk.lambda?; __by_extreme(1) { |x| yield(x) }; end
   # min_by(n) / max_by(n): the keys are taken while #each runs (nmin_i calls the block there: a kept block still calls it), then Array's nmin port picks.
   private def __nby(n, meth, blk)
     xs = []; ks = []
-    if __fb_spread?(blk) then each { |*w| xs << (w.size <= 1 ? w[0] : w); ks << __fbc(blk, w); nil }
+    if blk.__send__(:__fb?) then __fb_each(blk) { |x, k| xs << x; ks << k }
     else __each_el { |x| xs << x; ks << blk.call(x) }
     end
     (0...xs.size).to_a.__send__(meth, n) { |i| ks[i] }.map! { |i| xs[i] }
   end
   private def __by_extreme_fb(want, blk)
     best = nil; bk = nil; f = true
-    each { |*w|
-      x = w.size <= 1 ? w[0] : w
-      k = __fbc(blk, w)
+    __fb_each(blk) { |x, k|
       if f
         best = x; bk = k; f = false
       else
@@ -312,8 +348,8 @@ module Enumerable
   def sort(&blk); entries.sort(&blk); end   # not #to_a: a Hash subclass's own #each decides (CRuby enum_sort)
   def sort_by(&blk)
     return __to_enum_sized(:sort_by) unless blk
-    if __fb_spread?(blk)                                 # keys from the spread values, then the elements in key order
-      xs = []; ks = []; each { |*w| xs << (w.size <= 1 ? w[0] : w); ks << __fbc(blk, w); nil }
+    if blk.__send__(:__fb?)                                       # the keys, then the elements in key order
+      xs = []; ks = []; __fb_each(blk) { |x, k| xs << x; ks << k }
       return (0...xs.size).to_a.sort_by! { |i| ks[i] }.map! { |i| xs[i] }
     end
     a = []; ks = []; __each_el { |x| a << x; ks << yield(x) }   # keys while #each runs (sort_by_i): a kept block still calls it
@@ -343,11 +379,12 @@ module Enumerable
     # the first pass yields straight off #each (CRuby only buffers as it goes;
     # a `break` in the block must stop before the source is drained)
     buf = []
-    if __fb_spread?(blk)                                 # keep each yield's values to spread them on every pass
-      each { |*w| buf << w; __fbc(blk, w) }
+    if blk.__send__(:__fb?)                                       # keep each yield's values: every pass hands them over the same way
+      pb = blk.__send__(:__blockarg_proc)
+      each { |*w| buf << w; __fbc(pb, blk, w); nil }
       return nil if buf.empty?
-      if ni.nil? then loop { buf.each { |w| __fbc(blk, w) } }
-      else (ni - 1).times { buf.each { |w| __fbc(blk, w) } }
+      if ni.nil? then loop { buf.each { |w| __fbc(pb, blk, w) } }
+      else (ni - 1).times { buf.each { |w| __fbc(pb, blk, w) } }
       end
       return nil
     end
@@ -371,8 +408,8 @@ module Enumerable
     end
     self
   end
-  def partition(&blk); return __to_enum_sized(:partition) unless blk; a = []; b = []; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; if blk.call(e); a << e; else; b << e; end }; [a, b]; end
-  def group_by; return __to_enum_sized(:group_by) unless block_given?; h = {}; each { |*a| x = a.size <= 1 ? a[0] : a; k = a.empty? ? yield : yield(x); h[k] = [] unless h.key?(k); h[k] << x; nil }; h; end   # CRuby: a no-value yield calls the block with no args
+  def partition(&blk); return __to_enum_sized(:partition) unless blk; a = []; b = []; if blk.__send__(:__fb?); __fb_each(blk) { |e, v| (v ? a : b) << e }; return [a, b]; end; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; if blk.call(e); a << e; else; b << e; end }; [a, b]; end
+  def group_by(&blk); return __to_enum_sized(:group_by) unless blk; h = {}; if blk.__send__(:__fb?); __fb_each(blk) { |x, k| h[k] = [] unless h.key?(k); h[k] << x }; return h; end; each { |*a| x = a.size <= 1 ? a[0] : a; k = a.empty? ? yield : yield(x); h[k] = [] unless h.key?(k); h[k] << x; nil }; h; end   # CRuby: a no-value yield calls the block with no args
   def tally(*args); h = args.empty? ? {} : [].tally(*args); __each_el { |x| h[x] = (h.key?(x) ? h[x] : 0) + 1 }; h; end   # [].tally checks the argument as CRuby does, before #each
   # CRuby yields [key, elements] pairs from an Enumerator whose #size is nil.
   def chunk(&blk)
@@ -449,7 +486,17 @@ module Enumerable
   def take(n); n = __as_int(n); raise ArgumentError, "attempt to take negative size" if n < 0; return [] if n == 0; r = []; __each_el { |x| r << x; break if r.size >= n }; r; end
   def drop(n); n = __as_int(n); raise ArgumentError, "attempt to drop negative size" if n < 0; r = []; i = 0; __each_el { |x| r << x if i >= n; i += 1 }; r; end
   def take_while(&blk); return __to_enum_sized(:take_while) unless blk; r = []; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; break unless blk.call(*ar); r << e }; r; end
-  def drop_while(&blk); return __to_enum_sized(:drop_while) unless blk; r = []; dropping = true; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; dropping = false if dropping && !blk.call(e); r << e unless dropping }; r; end
+  def drop_while(&blk); return __to_enum_sized(:drop_while) unless blk; return __fb_drop_while(blk) if blk.__send__(:__fb?); r = []; dropping = true; each { |*ar| e = ar.size <= 1 ? ar[0] : ar; dropping = false if dropping && !blk.call(e); r << e unless dropping }; r; end
+  private def __fb_drop_while(blk)
+    pb = blk.__send__(:__blockarg_proc); r = []; dropping = true
+    each { |*w|
+      e = w.size <= 1 ? w[0] : w
+      dropping = false if dropping && !__fbc(pb, blk, w)
+      r << e unless dropping
+      nil
+    }
+    r
+  end
   # one pass over each in pairs, as CRuby's minmax_i (never self's #min / #max: sequel's Dataset#min takes a column)
   def minmax(&blk)
     mn = mx = last = nil; pend = init = false
@@ -481,7 +528,6 @@ module Enumerable
   private def __mm_cmp(a, b, blk); c = blk ? blk.call(a, b) : (a <=> b); ::Kernel.__cmperr(a, b) if c.nil?; c; end
   def minmax_by(&blk)
     return __to_enum_sized(:minmax_by) unless blk
-    sp = __fb_spread?(blk)
     mn = mx = mnk = mxk = hx = hk = nil; f = true; held = false
     # elements go in pairs as enum.c minmax_by_i does (the order shows in the comparison error)
     upd = ->(lo, lok, hi, hik) {
@@ -494,9 +540,10 @@ module Enumerable
         (mx = hi; mxk = hik) if c > 0
       end
     }
+    pb = blk.__send__(:__fb?) ? blk.__send__(:__blockarg_proc) : nil
     each { |*w|
       x = w.size <= 1 ? w[0] : w
-      k = sp ? __fbc(blk, w) : (w.size != 1 && (w.empty? || blk.arity < 0)) ? yield(*w) : yield(x)                # the block runs once per element
+      k = pb ? __fbc(pb, blk, w) : w.empty? ? yield : yield(x)   # the block runs once per element
       if held
         held = false
         c = (hk <=> k); ::Kernel.__cmperr(hk, k) if c.nil?
@@ -533,7 +580,7 @@ module Enumerable
       r << row; i += 1
     end
     return r unless blk
-    if blk.lambda? then r.each { |row| row.size == 1 ? blk.call(row[0]) : blk.send(:__zip_row, row) } else r.each { |row| yield(row.size == 1 ? row[0] : row) } end   # enum_yield_array
+    if blk.lambda? then pb = blk.__send__(:__blockarg_proc); r.each { |row| row.size == 1 ? blk.call(row[0]) : pb.call(row) } else r.each { |row| yield(row.size == 1 ? row[0] : row) } end   # enum_yield_array
     nil
   end
   def filter_map(&blk); return __to_enum_sized(:filter_map) unless blk; r = []; each { |*ar| v = blk.call(*ar); r << v if v }; r; end
@@ -542,8 +589,9 @@ module Enumerable
   def uniq; seen = {}; r = []; each { |*a| x = a.size <= 1 ? a[0] : a; k = block_given? ? yield(*a) : x; unless seen.key?(k); seen[k] = true; r << x; end; nil }; r; end   # CRuby: the block gets the yielded values spread (rb_yield_values2)
   def each_entry(*args, &blk)
     return __to_enum_sized(:each_entry, *args) unless blk
-    if __fb_spread?(blk)
-      each(*args) { |*w| __fbc(blk, w) }
+    if blk.lambda?
+      pb = blk.__send__(:__blockarg_proc)
+      each(*args) { |*w| w.size == 1 ? blk.call(w[0]) : __fbc(pb, blk, w); nil }
     elsif args.empty?
       __each_el { |x| yield x }
     else
@@ -552,12 +600,17 @@ module Enumerable
     self
   end
   def compact; r = []; __each_el { |x| r << x unless x.nil? }; r; end
-  private :__each_el, :__as_int, :__fb_spread?, :__fbc   # koruby internals, not part of the public API
-  # Range's builtins turn to these for an endless range, which they cannot make an array of
-  %i[map find find_index each_slice each_cons each_with_index take_while take any? all? none? one? sum count sort_by min max minmax uniq zip].each do |m|
+  private :__each_el, :__as_int   # koruby internals, not part of the public API
+  # Range's builtins turn to these for an endless range, which they cannot make an array of; Enumerator's for a lambda block
+  %i[select filter find_all reject partition group_by drop_while grep grep_v filter_map flat_map map collect find find_index each_slice each_cons each_with_index take_while take any? all? none? one? sum count sort_by min max minmax minmax_by uniq zip].each do |m|
     alias_method :"__enum_#{m}", m
     private :"__enum_#{m}"
   end
+end
+
+class Array
+  # Array#to_h with a lambda block: rb_yield_force_blockarg
+  private def __enum_to_h(&blk) = (pb = blk.__send__(:__blockarg_proc); to_h { |e| pb.call(e) })
 end
 
 # MatchData pattern-matching support.

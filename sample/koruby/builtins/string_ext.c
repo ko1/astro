@@ -2764,8 +2764,15 @@ static RESULT korb_m_enum_##name(CTX *c, korb_value *slots, korb_ref self, korb_
     slots[0] = av.value;                                                                      \
     return aryfn(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);            \
 }
-ENUM_DELEGATE_BLK(group_by,    korb_m_ary_group_by)
-ENUM_DELEGATE_BLK(partition,   korb_m_ary_partition)
+#define ENUM_DELEGATE_BLK_L(name, aryfn)   /* …but a lambda goes to Enumerable's */ \
+ENUM_DELEGATE_BLK(name##_ary, aryfn) \
+static RESULT korb_m_enum_##name(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) { \
+    if (korb_enum_lambda_via_p(SELF_ENUM, block, def_env, cself)) return korb_range_via_enum(c, slots, self, #name, a, block, def_env, cself); \
+    return korb_m_enum_##name##_ary(c, slots, self, a, block, def_env, cself); \
+}
+ENUM_DELEGATE_BLK_L(group_by,  korb_m_ary_group_by)
+ENUM_DELEGATE_BLK_L(partition, korb_m_ary_partition)
+#undef ENUM_DELEGATE_BLK_L
 ENUM_DELEGATE_BLK(minmax,      korb_m_ary_minmax)
 static RESULT korb_m_ary_zip_en(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     return korb_m_ary_zip_core(c, slots, self, a, block, def_env, cself, true);
@@ -2775,9 +2782,18 @@ ENUM_DELEGATE_BLK(zip,         korb_m_ary_zip_en)
 static RESULT korb_m_enum_find_index(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                      NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK_OPT1(c, slots, KORB_SLICE_LEN(a));   /* Enumerable#find_index says "expected 1" */
+    if (KORB_SLICE_LEN(a) == 0 && korb_enum_lambda_via_p(SELF_ENUM, block, def_env, cself)) return korb_range_via_enum(c, slots, self, "find_index", a, block, def_env, cself);
     RESULT av = korb_m_enum_to_a(c, slots, self, a);
     if (UNLIKELY(av.state != KORB_NORMAL)) return av;
     slots[0] = av.value;
+    if (block != NULL && KORB_SLICE_LEN(a) == 0 && UNLIKELY(korb_enum_has_multi(slots[0]))) {   /* a multi-value yield: the block gets the values spread */
+        for (uint32_t i = 0; i < VAL2ARY(slots[0])->len; i++) {
+            const RESULT r = korb_enum_yield_el(c, slots + 1, block, def_env, cself, korb_ary_ptr(VAL2ARY(slots[0]))[i]);
+            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            if (KORB_TRUTHY(r.value)) return RESULT_OK(LONG2FIX(i));
+        }
+        return RESULT_OK(KORB_NIL);
+    }
     return korb_m_ary_find_index(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
 static RESULT korb_m_enum_tally(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {

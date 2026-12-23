@@ -670,7 +670,8 @@ korb_hash_each_loop(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_
     /* a forwarded lambda (&lam / &obj.method(:m)) gets ONE [k, v] argument, so
      * its arity check sees 1 (CRuby yields the pair; only a proc block unpacks) */
     const bool lambda_blk = def_env == KORB_BLK_FWD && KORB_PROC_P(*captured_self) && VAL2PROC(*captured_self)->is_lambda;
-    const uint32_t np = lambda_blk ? 1 : korb_entry_params_cnt(block);
+    const bool pair_blk = def_env == KORB_BLK_FWD && KORB_PROC_P(*captured_self) && (VAL2PROC(*captured_self)->builtin_params & KORB_BPARAMS_PAIR);
+    const uint32_t np = lambda_blk ? 1 : UNLIKELY(pair_blk) ? 2 : korb_entry_params_cnt(block);
     struct korb_yseq ys = { 0 };   /* set up only for |k, v| (the only branch that calls it) */
     if (np >= 2) CHECK(korb_yseq_init(c, slots + 1, &ys, block, def_env, captured_self));
     for (uint32_t i = 0; ; ) {
