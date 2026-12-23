@@ -1271,15 +1271,21 @@ static RESULT korb_m_ary_find_index(CTX *c, korb_value *slots, korb_ref self, ko
 static korb_method_blk_fn korb_rbfn_canon(const korb_method_blk_fn f) { return f == korb_m_ary_index ? korb_m_ary_find_index : f; }
 /* Method#== / UnboundMethod#==: same kind (bound vs unbound), same receiver/owner,
  * and the SAME underlying definition — so aliases (to_int↔to_i) compare equal. */
+static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd */
 static RESULT korb_m_meth_eq(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots;
     const korb_value ov = KORB_SLICE_GET(a, 0);
     if (!KORB_METHOD_P(ov)) return RESULT_OK(KORB_FALSE);
     const KorbMethod *const m1 = VAL2METH(KORB_REF_GET(self));
     const KorbMethod *const m2 = VAL2METH(ov);
     if (m1->unbound != m2->unbound) return RESULT_OK(KORB_FALSE);
-    if (m1->missing || m2->missing)   /* no definition to compare: same receiver + same name */
-        return RESULT_OK((m1->missing && m2->missing && m1->recv == m2->recv && m1->mid == m2->mid) ? KORB_TRUE : KORB_FALSE);
+    if (m1->missing || m2->missing) {   /* no definition to compare: same receiver + same name */
+        bool eq = m1->recv == m2->recv && m1->mid == m2->mid;
+        if (eq && m1->missing != m2->missing) {   /* unbind.bind of a ghost keeps the missing entry (CRuby): the bound one has no definition either */
+            const KorbMethod *const o = m1->missing ? m2 : m1;
+            eq = !o->unbound && o->from_super && korb_meth_resolve(c, o) == NULL;
+        } else if (eq) eq = m1->missing && m2->missing;
+        return RESULT_OK(eq ? KORB_TRUE : KORB_FALSE);
+    }
     /* bound methods must share the receiver object; unbound ones only need the
      * same underlying definition (extracting from different subclasses is equal). */
     if (!m1->unbound && m1->recv != m2->recv) return RESULT_OK(KORB_FALSE);
@@ -1308,6 +1314,12 @@ static RESULT korb_m_meth_eq(CTX *c, korb_value *slots, korb_ref self, korb_slic
       case KORB_METHOD_ATTR_W:  same = e1->attr_ivar == e2->attr_ivar; break;
       case KORB_METHOD_DM:      same = e1->dm_proc == e2->dm_proc; break;
       default:                  same = false;
+    }
+    /* CRuby compares the lookup class too: a module's method found by lookup (klass = the receiver's class) is not the
+     * same Method as unbind.bind of it (klass = the module).  Cold: only a pair that differs in how it was made. */
+    if (same && !m1->unbound && m1->from_super != m2->from_super) {
+        const korb_value ow = UNWRAP(korb_m_meth_owner(c, slots, self, a));
+        if (KORB_CLASS_P(ow) && VAL2CLASS(ow)->is_module) same = false;
     }
     return RESULT_OK(same ? KORB_TRUE : KORB_FALSE);
 }
@@ -1595,6 +1607,11 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
     else if (pos != 0 && pos <= n && mro[pos - 1] == korb_refinement_target(c->vm, cur_owner)) di = pos - 2;   /* a refinement: walk on from its class */
     else for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
+    if (di >= 0 && !m->from_super) {   /* koruby's Integer#clamp is CRuby's Comparable#clamp: super starts above that module */
+        const korb_value ro = korb_reflect_owner(c, cur_owner, m->mid);
+        if (KORB_CLASS_P(ro) && ro != cur_owner)
+            for (int i = di + 1; i < n; i++) if (mro[i] == ro) { di = i; break; }
+    }
     {   const korb_value tgt = di < 0 ? korb_refinement_target(c->vm, cur_owner) : KORB_NIL;
         if (KORB_CLASS_P(tgt))                                      /* a refinement's super: the refined class's own, then up */
             for (int i = 0; i < n; i++) if (mro[i] == tgt) { di = i - 1; break; }
@@ -1903,6 +1920,10 @@ static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
         if (e != NULL && KORB_CLASS_P(e->owner)) slots[0] = e->owner;
     }
     if (korb_case_eq(c, slots[0], slots[1])) return true;            /* owner === obj  ⇔  obj.is_a?(owner) */
+    {   /* only on a mismatch (the table scan is cold): Integer#clamp is CRuby's Comparable#clamp, any object binds */
+        const korb_value ro = korb_reflect_owner(c, slots[0], mid);
+        if (KORB_CLASS_P(ro)) slots[0] = ro;
+    }
     if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_module) {
         const korb_value tgt = korb_refinement_target(c->vm, slots[0]);   /* a refinement's: an instance of what it refines */
         if (!KORB_CLASS_P(tgt)) return true;                         /* a module's method binds to any object (Ruby 3.0+) */
