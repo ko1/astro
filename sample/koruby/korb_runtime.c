@@ -14936,12 +14936,7 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
         const struct korb_method *const m = KORB_CLASS_P(dcls) ? korb_find_method_c(c->vm, dcls, c->vm->mid_eqq, &def) : NULL;
         user = m != NULL && m->kind != KORB_METHOD_CFUNC;
     }
-    if (!user) {
-        *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
-        if (UNLIKELY(!*out) && UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref))) && (FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat)))
-            return korb_pat_num_eq_obj(c, cur, pat, subjref, line, out);
-        return RESULT_OK(KORB_NIL);
-    }
+    if (!user) { *out = korb_case_eq(c, pat, KORB_REF_GET(subjref)); return RESULT_OK(KORB_NIL); }
     cur[0] = pat; cur[1] = KORB_REF_GET(subjref);
     const RESULT er = korb_send(c, cur + 2, c->vm->mid_eqq, line, 1);
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
@@ -14958,14 +14953,23 @@ korb_pat_num_eq_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subj
     *out = KORB_TRUTHY(er.value);
     return RESULT_OK(KORB_NIL);
 }
+/* A value pattern missed on a user object: an Integer / Float literal still asks the object's #== (num_equal) */
+static __attribute__((noinline, cold)) RESULT
+korb_pat_miss_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line)
+{
+    if ((FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat))) {
+        bool hit = false;
+        CHECK(korb_pat_num_eq_obj(c, cur, pat, subjref, line, &hit));
+        if (hit) return RESULT_OK(KORB_TRUE);
+    }
+    return RESULT_OK(KORB_FALSE);
+}
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
     if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && !KORB_REGEXP_P(pat) && c->refinements == KORB_NIL &&
                !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
         *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
-        if (UNLIKELY(!*out) && UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref))) && (FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat)))
-            return korb_pat_num_eq_obj(c, cur, pat, subjref, line, out);
         return RESULT_OK(KORB_NIL);
     }
     return korb_pat_caseeq_slow(c, cur, pat, subjref, line, out);
@@ -14990,6 +14994,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
         CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
         if (hit) return RESULT_OK(KORB_TRUE);
         korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
+        if (UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref)))) return korb_pat_miss_obj(c, cur + 4, cur[3], subjref, p->line);
         return RESULT_OK(KORB_FALSE);
       }
       case 7: {                                          /* pin `^var`: EVAL in the match frame (base) so the
@@ -15003,6 +15008,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
         CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
         if (hit) return RESULT_OK(KORB_TRUE);
         korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
+        if (UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref)))) return korb_pat_miss_obj(c, cur + 4, cur[3], subjref, p->line);
         return RESULT_OK(KORB_FALSE);
       }
       case 2: {                                          /* array pattern [e0..en) — Array, else #deconstruct'd to one */
