@@ -8799,6 +8799,7 @@ korb_class_method_slot(struct korb_vm *const vm, KorbClass *const k, uint32_t mi
     m->super_owner = KORB_NIL;             /* a redefinition drops any inherited alias origin */
     m->label_src = NULL;
     m->sdef = 0;
+    m->vis_clone = 0; m->zsuper_gone = 0;   /* a `def m` over `private :m`'s clone is a method of its own: korb_vis_clones_resync must not refresh it */
     if (k->is_singleton && (mid == korb_intern_lit(vm, "hash", 4) || mid == korb_intern_lit(vm, "eql?", 4))) vm->hash_key_redef |= KORB_HKR_SING;
     return m;
 }
@@ -8875,6 +8876,23 @@ korb_class_new_alloc_init(CTX *c, korb_value *slots, korb_ref self, korb_slice a
     slots[0] = ar.value;                                   /* root the instance across #initialize */
     return korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
+static RESULT korb_thread_alloc_handle(CTX *c, korb_value *slots);   /* fwd (thread.c) */
+static RESULT korb_raise_thread_error(CTX *c, korb_value *slots, const char *msg);   /* fwd (thread.c) */
+static enum korb_class korb_builtin_base_class(struct korb_vm *vm, korb_value klass);   /* fwd */
+/* Class#new of a Thread subclass outside the dispatch special case: a real thread, not a plain object */
+static __attribute__((noinline, cold)) RESULT
+korb_thread_sub_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself)
+{
+    slots[0] = UNWRAP(korb_thread_alloc_handle(c, slots + 1));
+    korb_klass_override_set(c, slots[0], KORB_REF_GET(self));
+    CHECK(korb_sub_new_init(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself));
+    if (UNLIKELY(VAL2THREAD(slots[0])->rep->blk == KORB_NIL)) {   /* its #initialize never called super */
+        char cn[256]; korb_class_desc_into(c, KORB_REF_GET(self), cn, sizeof cn);
+        char msg[320]; snprintf(msg, sizeof msg, "uninitialized thread - check '%s#initialize'", cn);
+        return korb_raise_thread_error(c, slots + 1, msg);
+    }
+    return RESULT_OK(slots[0]);
+}
 static RESULT
 korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                        NODE *block, korb_value *def_env, korb_value *cself)
@@ -8882,6 +8900,10 @@ korb_m_class_new_alias(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
     /* Thread has no allocator: its new is the dispatch special case (the logging gem wraps Thread.new) */
     if (KORB_REF_GET(self) == korb_builtin_class_obj(c->vm, KORB_C_THREAD))
         return korb_thread_s_new(c, slots, a, block, def_env, cself);
+    const enum korb_class base = korb_builtin_base_class(c->vm, KORB_REF_GET(self));
+    if (UNLIKELY(base == KORB_C_PROC && block == NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "tried to create Proc object without a block");
+    if (UNLIKELY(base == KORB_C_THREAD))   /* a subclass with a `new` of its own entry (private_class_method :new) */
+        return korb_thread_sub_new(c, slots, self, a, block, def_env, cself);
     const uint32_t n = KORB_SLICE_LEN(a);
     const KorbClass *const dk = VAL2CLASS(KORB_REF_GET(self));
     if (dk->is_data && dk->members != KORB_NIL && n > VAL2ARY(dk->members)->len &&
@@ -15657,7 +15679,8 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
         const double a = (double)FIX2LONG(cur), b = korb_float_val(rhs);
         val = UNWRAP(korb_flo(c, slots, sub ? a - b : a + b));
     }
-    else if (KORB_OBJECT_P(cur)) {
+    else if (AROH_IS_GC_OBJECT(cur) && !((KORB_STRING_P(cur) || KORB_ARRAY_P(cur)) && KORB_PLAIN_BUILTIN(cur)) && !KORB_BIGNUM_P(cur)
+             && !KORB_FLOAT_P(cur) && !KORB_RATIONAL_P(cur) && !KORB_COMPLEX_P(cur)) {
         val = UNWRAP(korb_ivar_arith_send(c, slots, self_off, cur, rhs, sub, line));
     }
     else {
@@ -18452,7 +18475,9 @@ RESULT
 korb_for_each(CTX *c, korb_value *slots, struct Node *blk, korb_value *fbase, korb_value *self_cell, uint32_t line)
 {
     korb_value *const def_env = (korb_value *)((uintptr_t)fbase | 1u);   /* a live frame base (node_send_blk's form) */
-    const RESULT r = korb_send_impl(c, slots + 1, korb_intern_lit(c->vm, "each", 4), line, 0, blk, def_env, self_cell);
+    const uint32_t mid = korb_intern_lit(c->vm, "each", 4);
+    const korb_value caller = korb_op_caller(c, slots[0], mid, 0, KORB_CSELF_VAL(self_cell));
+    const RESULT r = korb_send_impl_vis(c, slots + 1, mid, line, 0, blk, def_env, self_cell, caller);   /* a private #each is refused */
     if (r.state == KORB_BREAK && korb_break_owned(c, blk, def_env)) return RESULT_OK(r.value);
     if (r.state == KORB_NORMAL) return RESULT_OK(KORB_UNDEF);
     return r;

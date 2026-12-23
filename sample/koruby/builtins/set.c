@@ -1563,18 +1563,23 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         if (UNLIKELY(mr.state != KORB_NORMAL)) return mr;
         selfv = slots[0]; k = VAL2CLASS(selfv);          /* the conversion ran Ruby: re-read the (moved) class */
     }
+    bool undefd = false;
     for (uint32_t j = 0; j < k->method_cnt; j++)
-        if (k->methods[j]->mid == mid) { k->methods[j]->visibility = vis; return RESULT_OK(KORB_NIL); }
+        if (k->methods[j]->mid == mid) {
+            if (UNLIKELY(k->methods[j]->kind == KORB_METHOD_UNDEF && !k->methods[j]->zsuper_gone)) { undefd = true; break; }   /* `undef_method :m; public :m`: NameError */
+            k->methods[j]->visibility = vis;
+            return RESULT_OK(KORB_NIL);
+        }
     /* inherited/included method: CRuby adds a visibility-override entry on this
      * class — copy the ancestor definition into a local slot with the new
      * visibility, keeping the original owner so `super` still resolves above it. */
     korb_value adef = KORB_NIL;
-    const struct korb_method *src = korb_class_find_method(selfv, mid, &adef);
-    if (src == NULL && UNLIKELY(c->vm->refinements_active)) {   /* `refine C do public :m end`: m from C's ancestry (CRuby's zsuper entry) */
+    const struct korb_method *src = undefd ? NULL : korb_class_find_method(selfv, mid, &adef);
+    if (src == NULL && !undefd && UNLIKELY(c->vm->refinements_active)) {   /* `refine C do public :m end`: m from C's ancestry (CRuby's zsuper entry) */
         const korb_value tgt = korb_refinement_target(c->vm, selfv);
         if (KORB_CLASS_P(tgt)) src = korb_class_find_method(tgt, mid, &adef);
     }
-    if (src == NULL) {
+    if (src == NULL && !undefd) {
         /* a Kernel-level method (they all live on Kernel after boot), an Object
          * instance method, or a top-level def in the global function table:
          * `public :puts` inside a fresh Module has to copy from one of those,
