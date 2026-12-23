@@ -1681,8 +1681,8 @@ static RESULT korb_hash_minmax_by(CTX *c, korb_value *slots, korb_ref self, NODE
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[5] = r.value;
         if (!have) { slots[0] = slots[4]; slots[1] = slots[5]; have = true; continue; }
-        int cmp = korb_cmp_full(c, slots[5], slots[1]);
-        if (UNLIKELY(cmp == 2)) CHECK(korb_cmp_spaceship(c, slots + 6, slots[5], slots[1], &cmp));   /* user object key → <=> */
+        int cmp;
+        CHECK(korb_cmp_keys(c, slots + 6, slots[5], slots[1], &cmp));
         if ((want < 0 && cmp < 0) || (want > 0 && cmp > 0)) { slots[0] = slots[4]; slots[1] = slots[5]; }
     }
     return RESULT_OK(slots[0]);
