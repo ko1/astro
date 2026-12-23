@@ -175,7 +175,7 @@ static RESULT korb_m_ary_insert(CTX *c, korb_value *slots, korb_ref self, korb_s
 static RESULT korb_hash_sort_cmp_key(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
     (void)ud;
     const korb_value ka = korb_ary_ptr(VAL2ARY(a))[0], kb = korb_ary_ptr(VAL2ARY(b))[0];
-    if (UNLIKELY(korb_eq_needs_send(ka) || korb_eq_needs_send(kb) || KORB_CLASS_P(ka) || KORB_CLASS_P(kb)))
+    if (UNLIKELY(korb_cmp_needs_send(ka) || korb_cmp_needs_send(kb)))
         return korb_cmp_spaceship(c, slots, a, b, out);   /* whole pairs: Array#<=> dispatches the keys' own <=> (Gem::Version) */
     const int cmp = korb_cmp_full(c, ka, kb);
     if (UNLIKELY(cmp == 2 || cmp == 0)) return korb_cmp_spaceship(c, slots, a, b, out);   /* incomparable keys fail the whole-pair comparison; equal keys (1 and 1.0) leave it to the values */

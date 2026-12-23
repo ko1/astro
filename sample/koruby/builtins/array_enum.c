@@ -167,6 +167,41 @@ static RESULT korb_m_ary_sum_b(CTX *c, korb_value *slots, korb_ref self, korb_sl
 
 /* min (want=-1) / max (want=1) by <=> */
 static RESULT korb_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, int *out);   /* fwd */
+/* Is v's <=> possibly Ruby's own?  Any instance of a builtin's subclass counts, a String's too (OPTIMIZED_CMP takes
+ * only rb_cString itself); so do user objects, classes and containers of them. */
+static inline bool korb_cmp_needs_send(const korb_value v) {
+    if (!AROH_IS_GC_OBJECT(v)) return false;
+    if (UNLIKELY(((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS)) return true;
+    const unsigned t = KORB_OBJ_TYPE(v);
+    if (LIKELY(t == KORB_OBJ_STRING || t == KORB_OBJ_FLOAT || t == KORB_OBJ_BIGNUM)) return false;
+    return t == KORB_OBJ_OBJECT || t == KORB_OBJ_CLASS || korb_eq_needs_send_slow(v);
+}
+/* a String that is no subclass's instance (one test of the type and the klass bit) */
+static inline bool korb_plain_str_p(const korb_value v) {
+    return AROH_IS_GC_OBJECT(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & (KORB_OBJ_TYPE_MASK | KORB_FL_HAS_KLASS)) == KORB_OBJ_STRING;
+}
+/* korb_cmp_full of two such Strings, without its type cascade; equal bytes leave the encodings to it */
+static inline int korb_cmp_plain_str(CTX *const c, const korb_value a, const korb_value b) {
+    const KorbString *const x = VAL2STR(a), *const y = VAL2STR(b);
+    const uint32_t xl = x->len, yl = y->len;
+    const int r = memcmp(korb_str_ptr(x), korb_str_ptr(y), xl < yl ? xl : yl);
+    if (LIKELY(r != 0)) return r < 0 ? -1 : 1;
+    if (xl != yl) return xl < yl ? -1 : 1;
+    return korb_cmp_full(c, a, b);
+}
+/* min_by / max_by / minmax_by: a <=> b of two keys */
+static inline RESULT korb_cmp_keys(CTX *const c, korb_value *const slots, const korb_value a, const korb_value b, int *const out) {
+    if (FIXNUM_P(a) && FIXNUM_P(b)) {
+        *out = ((korb_sword_t)a > (korb_sword_t)b) - ((korb_sword_t)a < (korb_sword_t)b);
+        return RESULT_OK(KORB_NIL);
+    }
+    if (korb_plain_str_p(a) && korb_plain_str_p(b)) { *out = korb_cmp_plain_str(c, a, b); return RESULT_OK(KORB_NIL); }
+    if (LIKELY(!korb_cmp_needs_send(a) && !korb_cmp_needs_send(b))) {
+        *out = korb_cmp_full(c, a, b);
+        if (LIKELY(*out != 2)) return RESULT_OK(KORB_NIL);
+    }
+    return korb_cmp_spaceship(c, slots, a, b, out);
+}
 struct korb_sort_blk { NODE *block; korb_value *def_env; korb_value *cself; };
 typedef RESULT (*korb_sort_cmp_fn)(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out);
 static RESULT korb_ary_sort_ref(CTX *c, korb_value *slots, korb_ref aref, korb_sort_cmp_fn cmp, const void *ud);   /* fwd */
@@ -187,7 +222,7 @@ static RESULT korb_ary_minmax_x(CTX *c, korb_value *slots, korb_ref self, int wa
         korb_value e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];
         int cmp;
         /* CRuby's ary_max_generic / ary_min_generic: `best <=> e`, replaced only when strictly better */
-        if (UNLIKELY(korb_eq_needs_send(e) || korb_eq_needs_send(slots[0]) || KORB_CLASS_P(e) || KORB_CLASS_P(slots[0]))) {   /* user/Comparable/class → dispatch <=> */
+        if (UNLIKELY(korb_cmp_needs_send(e) || korb_cmp_needs_send(slots[0]))) {   /* user/Comparable/class → dispatch <=> */
             slots[1] = e;                                             /* root e across the dispatch */
             if (opt) { slots[2] = slots[1]; slots[3] = slots[0]; } else { slots[2] = slots[0]; slots[3] = slots[1]; }
             const RESULT r = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
@@ -657,7 +692,7 @@ static RESULT korb_sort_cmp_block(CTX *c, korb_value *slots, korb_value a, korb_
 }
 static RESULT korb_sort_cmp_spaceship(CTX *c, korb_value *slots, korb_value a, korb_value b, const void *ud, int *out) {
     (void)ud;
-    if (UNLIKELY(korb_eq_needs_send(a) || korb_eq_needs_send(b) || KORB_CLASS_P(a) || KORB_CLASS_P(b)))
+    if (UNLIKELY(korb_cmp_needs_send(a) || korb_cmp_needs_send(b)))
         return korb_cmp_spaceship(c, slots, a, b, out);
     const int r = korb_cmp_full(c, a, b);
     if (UNLIKELY(r == 2)) return korb_raise_cmperr(c, slots, 0, a, b, false);
@@ -688,6 +723,13 @@ static RESULT korb_sort_cmp_spaceship_bang(CTX *c, korb_value *slots, korb_value
     if (UNLIKELY(KORB_SORT_RECV_FROZEN(g))) return korb_sort_bang_frozen(c, slots, g->recv, LONG2FIX(*out), out);
     return RESULT_OK(KORB_NIL);
 }
+/* The one-pass part of korb_cmp_needs_send: a user object, a class (Module#<=>, Rails::Railtie.<=>) or an instance of a
+ * builtin's subclass.  Containers are left out: korb_cmp_full stops at what it can't compare. */
+static inline bool korb_own_cmp_p(const korb_value v) {
+    if (!AROH_IS_GC_OBJECT(v)) return false;
+    const unsigned t = KORB_OBJ_TYPE(v);
+    return (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_HAS_KLASS) || t == KORB_OBJ_OBJECT || t == KORB_OBJ_CLASS;
+}
 /* Sort *dst by the default <=>; bang: sort!'s receiver, else NULL.  `slots` is free above dst. */
 static inline __attribute__((always_inline)) RESULT korb_ary_sort_default(CTX *const c, korb_value *const slots, const korb_ref dst, const korb_ref *const bang) {
     /* korb_cmp_full is GC-free for builtin types so the items pointer stays valid; reordering existing
@@ -699,7 +741,7 @@ static inline __attribute__((always_inline)) RESULT korb_ary_sort_default(CTX *c
     for (uint32_t i = 0; i < dn; i++) {
         const korb_value e = dd0[i];
         if (!FIXNUM_P(e)) all_fix = false;
-        if (KORB_OBJECT_P(e) || KORB_CLASS_P(e)) { has_obj = true; break; }   /* user object / class (Module#<=>, Rails::Railtie.<=>) → dispatch */
+        if (korb_own_cmp_p(e)) { has_obj = true; break; }   /* → dispatch */
     }
     if (all_fix) {                      /* homogeneous Fixnum → callback-free typed sort */
         if (dn > 1) korb_fix_qsort(dd0, 0, (korb_sword_t)dn - 1);
@@ -885,6 +927,13 @@ static inline int korb_qs_key_cmp(struct korb_qs_keyst *const st, const uint32_t
 #define KORB_QS_CMPFN korb_qs_key_cmp
 KORB_QS_DEFINE(korb_qs_key, uint32_t, struct korb_qs_keyst)
 #undef KORB_QS_CMPFN
+/* the same when every key is a plain String */
+static inline int korb_qs_strkey_cmp(struct korb_qs_keyst *const st, const uint32_t *const p, const uint32_t *const q) {
+    return korb_cmp_plain_str(st->c, st->k[*p], st->k[*q]);
+}
+#define KORB_QS_CMPFN korb_qs_strkey_cmp
+KORB_QS_DEFINE(korb_qs_strkey, uint32_t, struct korb_qs_keyst)
+#undef KORB_QS_CMPFN
 /* enum.c's rb_uniform_intro_sort_2: sort_by over keys that are all Fixnum / Float is an (unstable) intro sort of the
  * (key, element) pairs, not rb_qsort_in_place, so ties come out in CRuby's order and a NaN is blamed on CRuby's pair. */
 struct korb_usd { korb_value v, i; };
@@ -994,12 +1043,18 @@ static RESULT korb_sort_by_cols(CTX *c, korb_value *slots, korb_ref vals, korb_r
             free(pr);
             return RESULT_OK(KORB_REF_GET(vals));
         }
+        bool all_str = true;
+        for (uint32_t i = 0; i < n; i++) {
+            if (LIKELY(korb_plain_str_p(kdat[i]))) continue;
+            all_str = false;
+            if (korb_own_cmp_p(kdat[i])) goto dispatch_sort;
+        }
         uint32_t *const perm = malloc(sizeof(uint32_t) * (n ? n : 1));
         if (!perm) return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory");
         uint32_t *const src = perm;
         for (uint32_t i = 0; i < n; i++) src[i] = i;
         struct korb_qs_keyst ks = { c, kdat };
-        const bool bail = !korb_qs_key(&ks, perm, n);   /* not comparable by value: <=> below */
+        const bool bail = !(all_str ? korb_qs_strkey : korb_qs_key)(&ks, perm, n);   /* not comparable by value: <=> below */
         if (bail) { free(perm); goto dispatch_sort; }
         korb_value *const old = malloc(sizeof(korb_value) * 2u * (n ? n : 1));   /* libc copy of both columns */
         if (!old) { free(perm); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "out of memory"); }
@@ -1098,8 +1153,8 @@ static RESULT korb_ary_minmax_by(CTX *c, korb_value *slots, korb_ref self, NODE 
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         slots[3] = r.value;
         if (!have) { slots[0] = slots[2]; slots[1] = slots[3]; have = true; continue; }
-        int cmp = korb_cmp_full(c, slots[3], slots[1]);
-        if (UNLIKELY(cmp == 2)) CHECK(korb_cmp_spaceship(c, slots + 4, slots[3], slots[1], &cmp));   /* user object key → <=> */
+        int cmp;
+        CHECK(korb_cmp_keys(c, slots + 4, slots[3], slots[1], &cmp));
         if ((want < 0 && cmp < 0) || (want > 0 && cmp > 0)) { slots[0] = slots[2]; slots[1] = slots[3]; }
     }
     return RESULT_OK(slots[0]);
@@ -1137,8 +1192,11 @@ static RESULT korb_m_ary_max_by(CTX *c, korb_value *slots, korb_ref self, korb_s
 }
 /* OPTIMIZED_CMP(a, b): a nil `<=>` raises naming (a, b). */
 static RESULT korb_mmb_cmp(CTX *c, korb_value *slots, const korb_value a, const korb_value b, int *out) {
-    int cmp = korb_cmp_full(c, a, b);
-    if (LIKELY(cmp != 2)) { *out = cmp; return RESULT_OK(KORB_NIL); }
+    if (korb_plain_str_p(a) && korb_plain_str_p(b)) { *out = korb_cmp_plain_str(c, a, b); return RESULT_OK(KORB_NIL); }
+    if (LIKELY(!korb_cmp_needs_send(a) && !korb_cmp_needs_send(b))) {
+        const int cmp = korb_cmp_full(c, a, b);
+        if (LIKELY(cmp != 2)) { *out = cmp; return RESULT_OK(KORB_NIL); }
+    }
     slots[0] = slots[2] = a; slots[1] = slots[3] = b;   /* 2, 3 keep the pair for the message */
     RESULT r = korb_send(c, slots + 4, c->vm->mid_cmp, 0, 1);
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
