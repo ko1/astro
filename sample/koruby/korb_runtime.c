@@ -27383,6 +27383,7 @@ korb_node_gc_purge(CTX *c)
     korb_ic_flush_all(vm);                       /* the registry lists thread through the caches inside nodes */
     korb_ic_flush_list(&vm->icreg_any, NULL);
     korb_trace_purge_dead(vm);
+    korb_hot_purge_dead(vm->node_arena);
     uint32_t w = 0;
     for (uint32_t k = 0; k < vm->refine_cross_cnt; k++)
         if (!korb_node_dead_p(vm->node_arena, vm->refine_cross[k])) vm->refine_cross[w++] = vm->refine_cross[k];
