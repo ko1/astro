@@ -3891,9 +3891,9 @@ EVAL_node_send_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_
         const korb_flink_t link = slots[-(korb_sword_t)argv_cnt - 2]; \
         const bool framed = KORB_FLINK_FRAMED(link); \
         korb_value *const cbase = &slots[-(korb_sword_t)(ARGC)]; \
-        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0; \
+        const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;   /* a site drops its link only past 4095 cells */ \
         const RESULT rr = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, (ARGC))); \
-        if (framed) korb_cframe_leave(c, saved); \
+        if (LIKELY(framed)) korb_cframe_leave(c, saved); \
         if (LIKELY(rr.state == KORB_NORMAL)) return rr; \
         return korb_call_ret_cold(c, rr, link, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC)); \
     }
