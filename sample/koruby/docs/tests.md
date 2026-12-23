@@ -188,6 +188,7 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
     - 11/23 との差は koruby だけの結果ではない（CRuby もテストのファイルも変わった。悪くなった 93 本のうち 71 本はテストの側が変わっている）。本物の退行の数は切り分けていない。
     - errors の多くは今回も test_ast（2,826）と test_compile_prism（191）。
   - どちらも、まだ全体テスト（gate）には入れていない。
+  - Ractor のテスト（btest の test_ractor・test_ractor_nt_switch、test-all の test_ractor）は、当面は流さない・数えない（2026-12-24 に決めた）。Ractor を除くと btest は 1,870 / 1,916。
 
 #### ruby-bench の micro
 - `make rubybench-all` が ruby/ruby-bench の 1 ファイルの micro を全部流して CRuby と結果を比べる。rubyharness の README には 26 / 31 が一致とある（日付は未確認）。
