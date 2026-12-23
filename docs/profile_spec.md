@@ -124,7 +124,7 @@ node_send(..., struct korb_inlcache *ic@ref, ...)
 - 値を求める関数（`korb_kind_of`、`korb_ic_calltype`）は body が呼ぶ普通の関数。ASTro には登録しない。
 - 初期値（走らせていないときに使う値）は `@kind_profile(名前 = 値)` で書ける。省略は 0 = `default` の道。
 - **koruby の今の実装（2026-12-08）とのずれ**:
-  - 算術・比較・`[]` の 11 ノード（`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
+  - 算術・比較・`[]` の 12 ノード（node_opt_neq は node_opt_eq と同じ種類と腕。`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
   - 呼び出しの種類（node_call / node_send / node_send_blk の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
   - 呼び出しの種類の値（`KORB_SH_*`、node_call / node_send / node_send_blk。P の schema 5 から）。集める走行は当たり方を 8 つに分けて見て、P には次の 1 つにして書く。1 回目の呼び出し（空のキャッシュ）の外れは数えない。
 

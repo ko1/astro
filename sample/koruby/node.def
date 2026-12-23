@@ -1402,13 +1402,22 @@ korb_neq_generic(CTX *c, korb_value *slots, korb_value l, korb_value rhs, uint64
     return korb_neq_body(c, slots, l, rhs, flink, &c->vm->op_ic[KORB_OPIC_NEQ]);
 }
 #endif
-NODE_DEF
+NODE_DEF @kind_profile(ty)
 node_opt_neq(CTX *c, NODE *n, korb_value *slots, korb_ref lhs@eval, korb_value rhs@eval, korb_flink flink)
 {
-    (void)n;
     const korb_value l = KORB_REF_GET(lhs);
-    if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !c->basic_op_redefined))    /* two fixnums: != is identity */
-        return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
+    KORB_KIND_EVERY(c, n, l, rhs);
+    /* the kinds and arms of node_opt_eq */
+    if (ASTRO_KIND(ty) == 0 || ASTRO_KIND(ty) == KORB_TY2(KORB_TY_FIX, KORB_TY_FIX)) {
+        if (LIKELY(FIXNUM_P(l) && FIXNUM_P(rhs) && !c->basic_op_redefined))    /* two fixnums: != is identity */
+            return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
+    } else if (ASTRO_KIND(ty) == KORB_TY2(KORB_TY_STR, KORB_TY_STR)) {
+        if (LIKELY(KORB_STRING_P(l) && KORB_STRING_P(rhs) && KORB_PLAIN_BUILTIN(l) && KORB_PLAIN_BUILTIN(rhs) && !c->value_eq_redefined && !c->basic_op_redefined))
+            return RESULT_OK(korb_value_eq(l, rhs) ? KORB_FALSE : KORB_TRUE);
+    } else if ((ASTRO_KIND(ty) >> 4) == KORB_TY_IMM) {   /* nil / true / false / Symbol lhs: identity */
+        if (LIKELY(KORB_TY_IMM_P(l) && !c->value_eq_redefined && !c->basic_op_redefined)) return RESULT_OK(l != rhs ? KORB_TRUE : KORB_FALSE);
+    }
+    ASTRO_KIND_SEE(ty, korb_kind_eq(l, rhs));
     return korb_neq_generic(c, slots, l, rhs, flink);
 }
 
