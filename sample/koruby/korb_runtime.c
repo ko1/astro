@@ -5166,17 +5166,6 @@ korb_bref_entry_from(const CTX *const c, const korb_value *const g)
     }
     return k;
 }
-/* node_bref_block for a block whose home frame has returned: `$~` / `$_` start at nil and leave the caller's alone */
-RESULT
-korb_bref_block_isolated(CTX *c, const korb_value *const base, NODE *const body, korb_value *const slots)
-{
-    korb_value *const cell = korb_re_tilde_cell(c);
-    korb_bref_push(c, *cell, base, true);
-    *cell = KORB_NIL;
-    const RESULT r = EVAL(c, body, slots);
-    *korb_re_tilde_cell(c) = korb_bref_pop(c);
-    return r;
-}
 /* The block at `base` was written in a METHOD that has returned (a file's or a class body's top level that returned keeps
  * the shared cell, as before; a define_method body is a method of its own) */
 bool
@@ -5268,20 +5257,80 @@ korb_bref_active_class(const CTX *const c, const korb_value env)
     return NULL;
 }
 
-RESULT
-korb_bref_run_closed_class(CTX *const c, const korb_value *const base, const korb_value env, NODE *const body, korb_value *const slots)
+static void
+korb_bref_class_enter(CTX *const c, const korb_value *const base, const korb_value env)
 {
     korb_bref_enter(c, (const korb_value *)((uintptr_t)base | KORB_BREF_CLOSED_CLASS), true);
     const KorbEnv *const before = VAL2ENV(env);
     const korb_value *const saved = korb_items_data((KorbArrayItems *)(uintptr_t)before->vals) + before->n - 2;
     *korb_re_tilde_cell(c) = saved[0];
     *korb_lastline_cell(c) = saved[1];
-    const RESULT r = EVAL(c, body, slots);
+}
+static void
+korb_bref_class_leave(CTX *const c, const korb_value *const base)
+{
     KorbEnv *const after = VAL2ENV(korb_bref_closed_class(c, base));
     korb_env_store(c, after, after->n - 2, *korb_re_tilde_cell(c));
     korb_env_store(c, after, after->n - 1, *korb_lastline_cell(c));
     korb_bref_leave(c);
+}
+RESULT
+korb_bref_run_closed_class(CTX *const c, const korb_value *const base, const korb_value env, NODE *const body, korb_value *const slots)
+{
+    korb_bref_class_enter(c, base, env);
+    const RESULT r = EVAL(c, body, slots);
+    korb_bref_class_leave(c, base);
     return r;
+}
+
+/* node_bref_block around its body, which the node itself runs: a body handed to a C function here ran on the interpreter.
+ * What enter did, for leave: 0 nothing, else a kind and, for HOME, the bref entries that hold the home's `$~` / `$_`. */
+enum { KORB_BREF_SC_ISOLATED = 1, KORB_BREF_SC_CLASS = 2, KORB_BREF_SC_HOME = 3 };
+uint64_t
+korb_bref_block_enter(CTX *const c, const korb_value *const base, const uint32_t caller_home)
+{
+    const korb_value *hb = korb_block_bref_home(c, base);
+    if (hb == NULL && !caller_home) {
+        const korb_value class_env = korb_bref_closed_class(c, base);
+        if (class_env != KORB_NIL) {
+            hb = korb_bref_active_class(c, class_env);
+            if (hb == NULL) { korb_bref_class_enter(c, base, class_env); return KORB_BREF_SC_CLASS; }
+        }
+    }
+    uint32_t k;
+    if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
+        /* caller_home: the home was a C-like method (CRuby's ifunc), `$~` is its caller's, parked by the first entry above it */
+        hb = caller_home ? korb_bref_returned_home_loc(c, base) : korb_bref_isolated_outer(c, base);
+        if (hb == NULL) {   /* `$~` / `$_` start at nil and leave the caller's alone */
+            korb_value *const cell = korb_re_tilde_cell(c);
+            korb_bref_push(c, *cell, base, true);
+            *cell = KORB_NIL;
+            return KORB_BREF_SC_ISOLATED;
+        }
+        k = caller_home ? korb_bref_entry_from(c, hb) : korb_bref_home_index(c, hb);
+    } else k = korb_bref_home_index(c, hb);
+    if (LIKELY(k == UINT32_MAX)) return 0;
+    korb_value *const cell = korb_re_tilde_cell(c);
+    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
+    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
+    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
+    *cell = c->bref_saved[k];
+    if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
+    return (uint64_t)(uint32_t)(kl + 1u) << 32 | (uint64_t)k << 2 | KORB_BREF_SC_HOME;
+}
+void
+korb_bref_block_leave(CTX *const c, const korb_value *const base, const uint64_t scope)
+{
+    const uint32_t kind = (uint32_t)scope & 3u;
+    if (kind == KORB_BREF_SC_CLASS) { korb_bref_class_leave(c, base); return; }
+    korb_value *const cell = korb_re_tilde_cell(c);
+    if (kind == KORB_BREF_SC_HOME) {
+        const uint32_t k = (uint32_t)scope >> 2, kl1 = (uint32_t)(scope >> 32);
+        c->bref_saved[k] = *cell;
+        if (kl1 != 0) c->bref_ll[kl1 - 1u] = *korb_lastline_cell(c);
+    }
+    *cell = korb_bref_pop(c);
 }
 
 /* The same from an outer-scope link `h` (an EP cell's value). */
