@@ -502,7 +502,7 @@ static RESULT korb_m_ary_aset(CTX *c, korb_value *slots, korb_ref self, korb_sli
         const korb_sword_t eraw = e;
         if (b < 0) b += len;
         if (UNLIKELY(b < 0)) {                              /* begin below the array start → RangeError */
-            if (endless) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld.. out of range", (long)braw);
+            if (endless) return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld%s out of range", (long)braw, excl ? "..." : "..");
             return korb_raise(c, slots, KORB_E_RANGE, 0, "%ld%s%ld out of range", (long)braw, excl ? "..." : "..", (long)eraw);
         }
         if (!endless && e < 0) e += len;

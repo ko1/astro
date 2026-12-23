@@ -1327,6 +1327,16 @@ static RESULT korb_range_by(CTX *c, korb_value *slots, korb_ref self, NODE *bloc
 }
 /* min_by(n) / max_by(n): the elements as an Array, then Array's n-extreme (the Enumerable form) */
 static RESULT korb_range_by_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool want_max) {
+    {   /* an endless Integer range never ends by itself: each element reaches the block (until it breaks / raises), as Enumerable#min_by(n) iterates */
+        const KorbRange *const rg = VAL2RANGE(KORB_REF_GET(self));
+        if (UNLIKELY(rg->rend == KORB_NIL) && FIXNUM_P(rg->rbegin)) {
+            for (korb_sword_t i = FIX2LONG(VAL2RANGE(KORB_REF_GET(self))->rbegin); ; i++) {
+                slots[0] = LONG2FIX(i);   /* 2^62 steps away from a Fixnum overflow */
+                const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
+    }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }

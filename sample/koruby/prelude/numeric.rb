@@ -373,8 +373,8 @@ class Rational
     d = self / other
     d.is_a?(Float) ? d : d.to_f
   end
-  def negative?; numerator < 0; end
-  def positive?; numerator > 0; end
+  def negative?; numerator.negative?; end
+  def positive?; numerator.positive?; end
   def real?; true; end
   # coerce keeps exactness: Integer/Rational -> Rational, Float -> Float.
   # A Complex with an exact zero imaginary part is exact too; anything else is

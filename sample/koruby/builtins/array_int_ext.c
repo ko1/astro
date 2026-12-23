@@ -642,7 +642,7 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     cur = r.value;
                 }
-                else if (UNLIKELY(c->vm->hash_aref_redefined)) {      /* a Ruby-level #default override answers (rb_hash_default_value) */
+                else {      /* a Ruby-level #default override (a subclass's or a singleton's) answers (rb_hash_default_value) */
                     const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
                     const korb_value cls = korb_dispatch_class(c, cur);
                     const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, dmid, NULL) : NULL;
@@ -653,7 +653,6 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                         cur = r.value;
                     } else cur = hc->default_val;
                 }
-                else cur = hc->default_val;
             }
         }
         else if (KORB_ARRAY_P(cur)) {
