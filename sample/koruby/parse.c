@@ -146,10 +146,8 @@ struct kp_ctx {
     bool pending_depth_shift; /* the next pushed frame is an END { } body (see kp_frame.depth_shift) */
     bool pending_lambda_body; /* the next pushed frame is a lambda body (see kp_frame.lambda_body) */
     uint8_t src_enc;          /* KORB_ENC_* for this file's string literals (from the magic comment) */
-    bool fsl_false;           /* an explicit `# frozen_string_literal: false` — literals are plain, not chilled */
-    bool fsl_true;            /* an explicit `# frozen_string_literal: true` (or --enable-frozen-string-literal).
-                               * prism reports it per StringNode, but NOT on an InterpolatedStringNode whose parts
-                               * are all literal (a `<<~` heredoc), so that case reads the file's setting here. */
+    uint8_t fsl_mode;         /* the file's frozen_string_literal: 0 mutable / 1 chilled / 2 frozen.  A StringNode carries
+                               * its own; one joined from literal parts (`"a" "b"`, a `<<~` heredoc) reads this. */
     const char *syntax_err;   /* a compile-time error found while lowering (bad Regexp literal): parse fails */
     bool syntax_compile;      /* …one CRuby's compile.c raises (Invalid yield): its backtrace is the path alone */
     bool stack_overflow;      /* transduce ran into cstack_limit: SystemStackError, as CRuby's compile */
@@ -2028,6 +2026,7 @@ kp_lit_obj(struct kp_ctx *const tc, const pm_node_t *const node)
     return n;
 }
 
+static const char *kp_lit_joined(struct kp_ctx *tc, const pm_node_t *n, uint32_t *len, uint8_t *enc);   /* fwd */
 /* malloc-backed copy of a pm_string (NODE operands are immortal) */
 static const char *
 kp_strdup_pm(struct kp_ctx *const tc, const pm_string_t *s, uint32_t *len_out)
@@ -3717,14 +3716,11 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
      * `.freeze` yields a private frozen copy and `-it` finds an unrelated pool
      * entry instead (rubyspec core/string/uminus). */
     const bool lit_uminus = strcmp(name, "-@") == 0 && !OPTION.debug_fsl && !tc->c->vm->parse_debug_fsl;   /* `-"lit"`: opt_str_uminus */
-    if (argc == 0 && cn->block == NULL && (strcmp(name, "freeze") == 0 || lit_uminus) &&
-        !(cn->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) &&
-        PM_NODE_TYPE_P(cn->receiver, PM_STRING_NODE)) {
-        const pm_string_node_t *const sn = (const pm_string_node_t *)cn->receiver;
-        uint32_t slen;
-        const char *const sbytes = kp_strdup_pm(tc, &sn->unescaped, &slen);
-        korb_lit_note(tc->c->vm, sbytes, slen);
-        const uint8_t senc = kp_forced_enc(sn->base.flags, tc->src_enc);
+    uint32_t slen; uint8_t senc;
+    const char *const sbytes =
+        argc == 0 && cn->block == NULL && cn->receiver != NULL && (strcmp(name, "freeze") == 0 || lit_uminus) &&
+        !(cn->base.flags & PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) ? kp_lit_joined(tc, cn->receiver, &slen, &senc) : NULL;
+    if (sbytes != NULL) {
         if (senc == KORB_ENC_UTF8 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(tc->na, sbytes, slen, tc->fname, line);
         return (senc != KORB_ENC_UTF8) ? ALLOC_node_str_enc(tc->na, sbytes, slen, senc, 2u)
                                        : ALLOC_node_str_freeze_lit(tc->na, sbytes, slen, line, lit_uminus ? 1u : 0u);
@@ -5737,6 +5733,83 @@ kp_forced_enc(pm_node_flags_t flags, uint8_t src_enc)
     return src_enc;
 }
 
+/* A String literal's node: `mode` 0 mutable / 1 chilled / 2 frozen. */
+static NODE *
+kp_str_lit(struct kp_ctx *const tc, const pm_node_t *const node, const char *const bytes, const uint32_t len, const uint8_t enc, const uint32_t mode)
+{
+    if (enc != KORB_ENC_UTF8) return ALLOC_node_str_enc(tc->na, bytes, len, enc, mode);
+    const bool dbg = OPTION.debug_fsl || tc->c->vm->parse_debug_fsl;
+    if (mode == 2) return UNLIKELY(dbg) ? ALLOC_node_str_frozen_dbg(tc->na, bytes, len, tc->fname, kp_line(tc, node))
+                                        : ALLOC_node_str_frozen(tc->na, bytes, len);
+    if (mode == 1) return UNLIKELY(dbg) ? ALLOC_node_str_chilled_dbg(tc->na, bytes, len, tc->fname, kp_line(tc, node))
+                                        : ALLOC_node_str_chilled(tc->na, bytes, len);
+    return ALLOC_node_str(tc->na, bytes, len);
+}
+
+/* The bytes of a literal made of literal parts only (nested joins and a `<<~`'s `#{"x"}` included), added to `out`
+ * unless NULL.  The encoding follows rb_str_buf_append: false when two non-ASCII parts disagree. */
+struct kp_lit_acc { char *out; size_t len; uint8_t enc; bool hi; };
+static bool
+kp_lit_parts(const struct kp_ctx *const tc, const pm_node_t *n, struct kp_lit_acc *const a)
+{
+    if (PM_NODE_TYPE_P(n, PM_EMBEDDED_STATEMENTS_NODE)) n = ((const pm_embedded_statements_node_t *)n)->statements->body.nodes[0];
+    while (PM_NODE_TYPE_P(n, PM_BEGIN_NODE)) n = ((const pm_begin_node_t *)n)->statements->body.nodes[0];
+    if (PM_NODE_TYPE_P(n, PM_STRING_NODE)) {
+        const pm_string_t *const u = &((const pm_string_node_t *)n)->unescaped;
+        const uint8_t *const p = pm_string_source(u);
+        const size_t l = pm_string_length(u);
+        const uint8_t e = kp_forced_enc(n->flags, tc->src_enc);
+        bool hi = false;
+        for (size_t i = 0; i < l && !hi; i++) hi = p[i] >= 0x80;
+        if (a->len == 0 || (hi && !a->hi)) a->enc = e;
+        else if (hi && e != a->enc) return false;
+        a->hi |= hi;
+        if (a->out != NULL) memcpy(a->out + a->len, p, l);
+        a->len += l;
+        return true;
+    }
+    if (!PM_NODE_TYPE_P(n, PM_INTERPOLATED_STRING_NODE)) return false;
+    const pm_node_list_t *const ps = &((const pm_interpolated_string_node_t *)n)->parts;
+    for (size_t i = 0; i < ps->size; i++)
+        if (!kp_lit_parts(tc, ps->nodes[i], a)) return false;
+    return true;
+}
+/* `"lit"` or a literal joined at parse time: its bytes (unit-owned), or NULL when it is built at run time */
+static const char *
+kp_lit_joined(struct kp_ctx *const tc, const pm_node_t *const n, uint32_t *const len, uint8_t *const enc)
+{
+    struct kp_lit_acc a = { .enc = tc->src_enc };
+    if (!PM_NODE_TYPE_P(n, PM_STRING_NODE) &&
+        !(PM_NODE_TYPE_P(n, PM_INTERPOLATED_STRING_NODE) && (n->flags & PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT))) return NULL;
+    if (!kp_lit_parts(tc, n, &a)) return NULL;
+    const size_t total = a.len;
+    char *const bytes = korb_node_unit_alloc(tc->na, total + 1);
+    if (bytes == NULL) abort();
+    a = (struct kp_lit_acc){ .out = bytes, .enc = tc->src_enc };
+    (void)kp_lit_parts(tc, n, &a);
+    bytes[total] = '\0';
+    korb_lit_note(tc->c->vm, bytes, (uint32_t)total);
+    *len = (uint32_t)total;
+    *enc = a.enc;
+    return bytes;
+}
+
+/* __FILE__'s encoding: a require's / eval's name keeps its own; an eval given no name is BINARY when
+ * ASCII only (CRuby's rb_sprintf).  load_fname_enc is 0 = UTF-8, else the encoding + 1, with
+ * KORB_FNAME_ENC_EVAL (alone = no name given) from eval and friends. */
+static uint8_t
+kp_fname_enc(const struct kp_ctx *const tc, const uint32_t len)
+{
+    const uint32_t fe = tc->c->vm->load_fname_enc, e = fe & ~KORB_FNAME_ENC_EVAL;
+    const bool ev = (fe & KORB_FNAME_ENC_EVAL) != 0;
+    if (LIKELY(fe == 0) || (ev && !tc->in_eval)) return KORB_ENC_UTF8;   /* a file loaded by an eval's code is not the eval's */
+    if (ev && e != 0) return (uint8_t)(e - 1);
+    bool hi = false;
+    for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)tc->fname[i] >= 0x80;
+    if (ev) return hi ? KORB_ENC_UTF8 : KORB_ENC_BINARY;
+    return hi ? (uint8_t)(e - 1) : KORB_ENC_UTF8;
+}
+
 /* Same for a regexp literal, where the encoding rides on the modifier bits:
  * a forced binary source reads as /n, a forced UTF-8 one as /u. */
 static uint32_t
@@ -6430,13 +6503,8 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const uint8_t lenc = kp_forced_enc(sn->base.flags, tc->src_enc);
         /* # frozen_string_literal: true → frozen; no comment either way →
          * chilled (Ruby 3.4+); an explicit `false` opts out. */
-        const uint32_t mode = (sn->base.flags & PM_STRING_FLAGS_FROZEN) ? 2u : (tc->fsl_false ? 0u : 1u);
-        if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(tc->na, bytes, len, lenc, mode);
-        if (mode == 2 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_frozen_dbg(tc->na, bytes, len, tc->fname, kp_line(tc, node));
-        if (mode == 2) return ALLOC_node_str_frozen(tc->na, bytes, len);
-        if (mode == 1 && UNLIKELY(OPTION.debug_fsl || tc->c->vm->parse_debug_fsl)) return ALLOC_node_str_chilled_dbg(tc->na, bytes, len, tc->fname, kp_line(tc, node));
-        if (mode == 1) return ALLOC_node_str_chilled(tc->na, bytes, len);
-        return ALLOC_node_str(tc->na, bytes, len);
+        const uint32_t mode = (sn->base.flags & PM_STRING_FLAGS_FROZEN) ? 2u : (sn->base.flags & PM_STRING_FLAGS_MUTABLE) ? 0u : 1u;
+        return kp_str_lit(tc, node, bytes, len, lenc, mode);
       }
       case PM_MATCH_LAST_LINE_NODE: {      /* `if /pat/` → /pat/ =~ $_ (the node is laid out as a regexp literal) */
         pm_regular_expression_node_t re;
@@ -6611,11 +6679,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_TRUE_NODE:  return ALLOC_node_lit(tc->na, KORB_TRUE);
       case PM_FALSE_NODE: return ALLOC_node_lit(tc->na, KORB_FALSE);
       case PM_SOURCE_FILE_NODE: {                                    /* __FILE__ */
-        const uint32_t fl = (uint32_t)strlen(tc->fname);
-        const uint32_t fe = tc->c->vm->load_fname_enc;               /* a require by a non-UTF-8 name: its encoding (CRuby) */
-        bool hi = (fe & KORB_FNAME_ENC_EVAL) != 0;                   /* eval's fname keeps its encoding even when ASCII only */
-        for (uint32_t i = 0; i < fl && !hi; i++) hi = (unsigned char)tc->fname[i] >= 0x80;
-        if (UNLIKELY(fe != 0) && hi) return ALLOC_node_str_enc(tc->na, tc->fname, fl, (fe & ~KORB_FNAME_ENC_EVAL) - 1, 0);
+        const uint32_t fl = (uint32_t)strlen(tc->fname), mode = tc->fsl_mode;
+        const uint8_t enc = kp_fname_enc(tc, fl);
+        if (enc != KORB_ENC_UTF8) return ALLOC_node_str_enc(tc->na, tc->fname, fl, enc, mode);
+        if (mode == 2) return ALLOC_node_str_frozen(tc->na, tc->fname, fl);
+        if (mode == 1) return ALLOC_node_str_chilled(tc->na, tc->fname, fl);
         return ALLOC_node_str(tc->na, tc->fname, fl);
       }
       case PM_POST_EXECUTION_NODE: {     /* END { } — an at_exit handler over the current scope */
@@ -6845,39 +6913,11 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         const pm_interpolated_string_node_t *in = (const pm_interpolated_string_node_t *)node;
         /* the node's own flag bits are FROZEN/MUTABLE here, not forced encoding:
          * each part carries its own, and the concat negotiates from there */
-        /* All-literal parts (a heredoc with no interpolation, `"a" "b"`): CRuby
-         * makes ONE static literal out of them, so `# frozen_string_literal: true`
-         * freezes it and it is not rebuilt per evaluation.  Concatenating at
-         * parse time needs every part to agree on the encoding. */
-        {
-            uint8_t lenc = tc->src_enc; bool all_lit = true; size_t total = 0;
-            for (size_t i = 0; i < in->parts.size; i++) {
-                const pm_node_t *const pt = in->parts.nodes[i];
-                if (!PM_NODE_TYPE_P(pt, PM_STRING_NODE)) { all_lit = false; break; }
-                const uint8_t e = kp_forced_enc(pt->flags, tc->src_enc);
-                if (i == 0) lenc = e; else if (e != lenc) { all_lit = false; break; }
-                total += pm_string_length(&((const pm_string_node_t *)pt)->unescaped);
-            }
-            if (all_lit) {
-                char *const bytes = korb_node_unit_alloc(tc->na, total + 1);
-                if (bytes == NULL) abort();
-                size_t off = 0;
-                for (size_t i = 0; i < in->parts.size; i++) {
-                    const pm_string_t *const u = &((const pm_string_node_t *)in->parts.nodes[i])->unescaped;
-                    const size_t l = pm_string_length(u);
-                    memcpy(bytes + off, pm_string_source(u), l);
-                    off += l;
-                }
-                bytes[total] = '\0';
-                korb_lit_note(tc->c->vm, bytes, (uint32_t)total);
-                const uint32_t mode = ((in->base.flags & PM_INTERPOLATED_STRING_NODE_FLAGS_FROZEN) || tc->fsl_true) ? 2u
-                                    : (tc->fsl_false ? 0u : 1u);
-                if (lenc != KORB_ENC_UTF8) return ALLOC_node_str_enc(tc->na, bytes, (uint32_t)total, lenc, mode);
-                if (mode == 2) return ALLOC_node_str_frozen(tc->na, bytes, (uint32_t)total);
-                if (mode == 1) return ALLOC_node_str_chilled(tc->na, bytes, (uint32_t)total);
-                return ALLOC_node_str(tc->na, bytes, (uint32_t)total);
-            }
-        }
+        /* All-literal parts (a heredoc with no interpolation, `"a" "b"`): CRuby makes ONE literal out of them,
+         * so the file's frozen_string_literal applies and it is not rebuilt per evaluation. */
+        uint32_t len; uint8_t lenc;
+        const char *const bytes = kp_lit_joined(tc, node, &len, &lenc);
+        if (bytes != NULL) return kp_str_lit(tc, node, bytes, len, lenc, tc->fsl_mode);
         return build_dstr(tc, in->parts.nodes, in->parts.size);
       }
       case PM_INTERPOLATED_SYMBOL_NODE: {     /* :"...#{ }..." → the dstr, interned (no #to_sym send) */
@@ -8675,9 +8715,6 @@ kp_stash_syntax_msg(CTX *c, const pm_parser_t *parser)
     c->vm->last_syntax_sysstack = stackerr;   /* SystemStackError, as transduce's own overflow */
 }
 
-/* An explicit `# frozen_string_literal: false` opts the file out of chilled
- * literals; no comment at all means chilled (Ruby 3.4+).  prism only reports the
- * `true` case through PM_STRING_FLAGS_FROZEN, so scan the magic-comment area. */
 /* koruby's own prelude stands in for CRuby's C implementation: mutating a
  * literal in there is an implementation detail no CRuby program can see, so it
  * is not chilled (`Marshal.dump` built its buffer with `out = ""; out << …` and
@@ -8687,25 +8724,22 @@ kp_internal_source(const char *const fname)
 {
     return fname != NULL && strcmp(fname, KORB_PRELUDE_FILE) == 0;
 }
-/* `want_true` picks which explicit value to report; both answer false when the
- * magic comment is absent. */
-static bool
-kp_fsl_is(const char *src, size_t len, bool want_true)
+/* The command line's (or the prelude's) frozen_string_literal; a magic comment overrides it (prism). */
+static void
+kp_fsl_options(pm_options_t *const options, const char *const fname)
 {
-    const size_t scan = len < 4096 ? len : 4096;
-    for (size_t i = 0; i + 24 < scan; i++) {
-        if (src[i] != 'f' || memcmp(src + i, "frozen_string_literal", 21) != 0) continue;
-        size_t j = i + 21;
-        while (j < scan && (src[j] == ' ' || src[j] == '\t')) j++;
-        if (j < scan && src[j] == ':') j++;
-        while (j < scan && (src[j] == ' ' || src[j] == '\t')) j++;
-        if (want_true) return j + 4 <= scan && memcmp(src + j, "true", 4) == 0;
-        return j + 5 <= scan && memcmp(src + j, "false", 5) == 0;
-    }
-    return false;
+    if (kp_internal_source(fname) || OPTION.fsl_off) pm_options_frozen_string_literal_set(options, false);
+    else if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);
 }
-static bool kp_fsl_false(const char *src, size_t len) { return kp_fsl_is(src, len, false); }
-static bool kp_fsl_true(const char *src, size_t len)  { return kp_fsl_is(src, len, true); }
+static uint8_t
+kp_fsl_mode(const pm_parser_t *const parser)
+{
+    switch (pm_parser_frozen_string_literal(parser)) {
+      case PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED:  return 2;
+      case PM_OPTIONS_FROZEN_STRING_LITERAL_DISABLED: return 0;
+      default:                                        return 1;
+    }
+}
 
 static void
 kp_parser_free(pm_parser_t *const parser, pm_arena_t *const arena, pm_options_t *const options)
@@ -8721,7 +8755,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
                         bool in_eval)
 {
     pm_options_t *const options = pm_options_new();
-    if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
+    kp_fsl_options(options, fname);
     pm_options_filepath_set(options, fname, strlen(fname));
     if (!in_eval && strcmp(fname, "-e") == 0) pm_options_command_line_set(options, PM_OPTIONS_COMMAND_LINE_E);   /* no unused-variable warnings at its top level */
     /* eval(str): the program starts in the STRING's encoding, which a magic
@@ -8783,8 +8817,7 @@ kp_parse_source_at_body(CTX *c, const char *src, size_t len, const char *fname, 
         .c = c, .na = c->vm->node_arena,
         .fname = fname,
         .src_enc = kp_src_enc(c, parser, src, len, src_enc),
-        .fsl_false = kp_fsl_false(src, len) || kp_internal_source(fname) || OPTION.fsl_off,
-        .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
+        .fsl_mode = kp_fsl_mode(parser),
         .seed_class_name = cref_name,
         .seed_chain = cref_chain,
         .seed_chain_len = cref_chain_len,
@@ -8949,7 +8982,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
                           bool cref_is_caller, struct korb_eval_nest *const nest)
 {
     pm_options_t *const options = pm_options_new();
-    if (OPTION.frozen_literals) pm_options_frozen_string_literal_set(options, true);   /* --enable-frozen-string-literal */
+    kp_fsl_options(options, fname);
     pm_options_filepath_set(options, fname, strlen(fname));
     /* eval(str): the program starts in the STRING's encoding, which a magic
      * comment on the first line may then override (prism applies the same
@@ -9039,7 +9072,7 @@ kp_parse_binding_eval_body(CTX *c, const char *src, size_t len, const char *fnam
         outer[lv].locals = ls;
     }
     struct kp_ctx tc = { .parser = parser, .c = c, .na = c->vm->node_arena, .fname = fname, .src_enc = kp_src_enc(c, parser, src, len, src_enc),
-                         .fsl_false = kp_fsl_false(src, len) || OPTION.fsl_off, .fsl_true = kp_fsl_true(src, len) || OPTION.frozen_literals,
+                         .fsl_mode = kp_fsl_mode(parser),
                          .eval_method_mid = method_mid,
                          .seed_class_name = cref_name, .seed_chain = cref_chain, .seed_chain_len = cref_chain_len,
                          .seed_cref_is_caller = cref_is_caller, .eval_nest = nest,

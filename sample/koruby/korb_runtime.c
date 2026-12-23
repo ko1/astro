@@ -873,6 +873,9 @@ static RESULT korb_m_str_initialize(CTX *c, korb_value *slots, korb_ref self, ko
 static RESULT korb_m_set_initialize(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself);   /* set.c — Set subclass .new */
 static RESULT korb_eval_run(CTX *c, korb_value *slots, NODE *ast, korb_value *cur, const char *fname, korb_value cref);   /* defined below */
 static const char *korb_recv_desc(CTX *c, korb_value *slots, korb_value v, char *buf, size_t bufsz);   /* fwd: "an instance of Foo" */
+/* an eval's file name when none was given (compared by address: a caller may pass "(eval)" itself) */
+static const char korb_eval_no_name[] = "(eval)";
+static uint32_t korb_eval_call_name(CTX *c, const korb_value *link, char *buf, size_t bsz);   /* fwd */
 static RESULT korb_eval_str_self(CTX *c, korb_value *slots, korb_value str, korb_value self_val, const char *fname, int32_t line, korb_value cref);   /* defined below — for instance/class_eval(String) in set.c */
 static RESULT korb_caller_ary(CTX *c, korb_value *slots, uint32_t d, uint32_t start, uint32_t len);   /* fwd: Thread#backtrace renders another thread's snapshot */
 static RESULT korb_m_bind_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (Binding#eval) */
@@ -17960,7 +17963,7 @@ korb_unchill(CTX *c, korb_value *slots, korb_value v)
     korb_value made = KORB_NIL;                          /* --debug-frozen-string-literal: where the literal was made */
     if (fl & KORB_FL_HAS_IVARS) {                      /* the ivar is the mark: set only by a debug parse */
         const korb_value di = korb_ivar_get(c, v, ID2SYM(korb_intern_lit(c->vm, "__debug_created_info", 20)));
-        if (KORB_ARRAY_P(di) && VAL2ARY(di)->len == 2 && korb_ary_ptr(VAL2ARY(di))[0] == v) made = korb_ary_ptr(VAL2ARY(di))[1];
+        if (KORB_ARRAY_P(di) && VAL2ARY(di)->len == 3 && korb_ary_ptr(VAL2ARY(di))[0] == v) made = korb_ary_ptr(VAL2ARY(di))[1];
     }
     if (!KORB_STRING_P(made)) {
         korb_warn_deprecated_at(c, slots, file, line, "literal string will be frozen in the future "
@@ -24562,16 +24565,17 @@ korb_bi_dir(CTX *c, korb_value *slots, korb_slice args)
          * dirname of that name. */
         if (r->kind == KORB_FID_MAIN && r->file == NULL) {
             const char *const ef = korb_bt_cur_file(c->vm);
-            if (!ef || strncmp(ef, "(eval", 5) == 0) return RESULT_OK(KORB_NIL);
+            if (!ef || ef == korb_eval_no_name || strncmp(ef, "(eval at ", 9) == 0) return RESULT_OK(KORB_NIL);
             f = ef; from_caller = true;
         } else
         /* absolute only: a relative caller name cannot be resolved again once
          * Dir.chdir moved the CWD, which is what cur_load_abs is for. */
         if (r->file && r->file[0] == '/') { f = r->file; from_caller = true; }
+        else if (r->file && strncmp(r->file, "(eval at ", 9) == 0) return RESULT_OK(KORB_NIL);   /* a block / method an unnamed eval made */
     }
     /* CRuby answers nil only for an eval with no file of its own; `-e` and stdin
      * get File.dirname of the name, which is ".".  Measured, not assumed. */
-    if (!f || strcmp(f, "(eval)") == 0) return RESULT_OK(KORB_NIL);
+    if (!f || f == korb_eval_no_name) return RESULT_OK(KORB_NIL);
     const bool no_path = (strcmp(f, "-e") == 0 || strcmp(f, "-") == 0);
     char real[4096];
     if (no_path) return korb_str_new(c, slots, ".", 1);
@@ -25164,6 +25168,10 @@ static RESULT korb_m_kernel_load(CTX *c, korb_value *slots, korb_ref self, korb_
 static RESULT
 korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
 {
+    uint32_t csym = 0, cline = 0;
+    const char *const cf = korb_caller_pos(c, args.p + KORB_FLINK_OFF, &csym, &cline) ? korb_sym_name(c->vm, csym) : NULL;
+    if (UNLIKELY(cf != NULL && strncmp(cf, "(eval at ", 9) == 0))   /* an eval given no file: before the argument is looked at (CRuby) */
+        return korb_raise(c, slots, KORB_E_LOADERR, 0, "cannot infer basepath");
     korb_value nv = KORB_SLICE_GET(args, 0);
     if (UNLIKELY(!KORB_STRING_P(nv))) { CHECK(korb_load_path_arg(c, slots, &nv)); slots[0] = nv; }
     const uint32_t name_enc = KORB_STR_ENC(nv);           /* for the LoadError's text */
@@ -25176,13 +25184,7 @@ korb_bi_require_relative(CTX *c, korb_value *slots, korb_slice args)
      * defined in a/b/helper.rb and called later resolved against the caller.
      * Fall back to it when the walk finds no Ruby frame (eval, a C-driven call). */
     const char *base = c->vm->cur_load_file ? c->vm->cur_load_file : (c->vm->script_name ? c->vm->script_name : ".");
-    {
-        uint32_t csym = 0, cline = 0;
-        if (korb_caller_pos(c, args.p + KORB_FLINK_OFF, &csym, &cline)) {
-            const char *const cf = korb_sym_name(c->vm, csym);
-            if (cf && cf[0] == '/') base = cf;   /* absolute only: see __dir__ */
-        }
-    }
+    if (cf && cf[0] == '/') base = cf;   /* absolute only: see __dir__ */
     if (base[0] != '/' && c->vm->cur_load_abs) base = c->vm->cur_load_abs;
     char basedir[4096]; snprintf(basedir, sizeof basedir, "%s", base);
     char *slash = strrchr(basedir, '/'); if (slash) *slash = '\0'; else snprintf(basedir, sizeof basedir, ".");
@@ -27549,7 +27551,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     *cref_cell = cref;
     if (KORB_STRING_P(*src_slot) && UNLIKELY(!korb_enc_ascii_compat_idx(c->vm, KORB_STR_ENC(*src_slot))))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid source encoding");   /* UTF-16/32 source (CRuby's parser) */
-    if (strcmp(fname, "(eval)") == 0) {                 /* CRuby 3.3+: default is "(eval at FILE:LINE)" (callsite ≈ the binding's site) */
+    if (fname == korb_eval_no_name) {                   /* CRuby 3.3+: default is "(eval at FILE:LINE)" (callsite ≈ the binding's site) */
         const struct Node *const sn = VAL2BIND(*bind_slot)->src_node;
         uint32_t fsym = VAL2BIND(*bind_slot)->src_file, ln = VAL2BIND(*bind_slot)->src_line;
         if ((sn && korb_get_srcloc(c->vm, sn, &fsym, &ln)) || fsym != 0) {
@@ -27844,21 +27846,37 @@ static RESULT korb_bi_eval_b(CTX *c, korb_value *slots, korb_slice args, const b
 }
 static RESULT korb_bi_eval_b1(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_eval_b(c, slots, args, true); }
 static RESULT korb_bi_eval_bn(CTX *c, korb_value *slots, korb_slice args) { return korb_bi_eval_b(c, slots, args, false); }
+/* "(eval at FILE:LINE)" of the call at `link`: its length, 0 when unknown or too long */
+static uint32_t
+korb_eval_call_name(CTX *c, const korb_value *const link, char *const buf, const size_t bsz)
+{
+    uint32_t fs = 0, ln = 0;
+    if (!korb_caller_pos(c, link, &fs, &ln) || fs == 0) return 0;
+    const int len = snprintf(buf, bsz, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
+    return len > 0 && (size_t)len < bsz ? (uint32_t)len : 0;
+}
+/* that name as eval's file argument: BINARY when ASCII only, as CRuby's rb_sprintf makes it */
+static RESULT
+korb_eval_name_str(CTX *c, korb_value *slots, const char *const buf, const uint32_t len)
+{
+    const RESULT r = korb_str_new(c, slots, buf, len);
+    bool hi = false;
+    for (uint32_t i = 0; i < len && !hi; i++) hi = (unsigned char)buf[i] >= 0x80;
+    if (LIKELY(r.state == KORB_NORMAL) && !hi) KORB_STR_ENC_SET(r.value, KORB_ENC_BINARY);
+    return r;
+}
 /* a `using` inside the evaluated string ends with it (the caller's scope keeps its own set) */
 static RESULT
 korb_bi_eval(CTX *c, korb_value *slots, korb_slice args)
 {
     if (KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1))) {
         if (KORB_SLICE_LEN(args) == 2) {            /* the default file names the CALL's line, not the binding's (CRuby) */
-            uint32_t fs = 0, ln = 0;
             char buf[512];
-            if (korb_caller_pos(c, args.p - 3, &fs, &ln) && fs != 0) {
-                const int len = snprintf(buf, sizeof buf, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
-                if (len > 0 && (size_t)len < sizeof buf) {
-                    korb_value *const w = (korb_value *)(uintptr_t)args.p;
-                    w[2] = UNWRAP(korb_str_new(c, w + 3, buf, (uint32_t)len));
-                    return korb_bi_eval_body(c, w + 3, KORB_SLICE_MAKE(w, 3));
-                }
+            const uint32_t len = korb_eval_call_name(c, args.p - 3, buf, sizeof buf);
+            if (len > 0) {
+                korb_value *const w = (korb_value *)(uintptr_t)args.p;
+                w[2] = UNWRAP(korb_eval_name_str(c, w + 3, buf, len));
+                return korb_bi_eval_body(c, w + 3, KORB_SLICE_MAKE(w, 3));
             }
         }
         return korb_bi_eval_body(c, slots, args);   /* an explicit Binding shares its scope's set (CRuby) */
@@ -27882,27 +27900,21 @@ korb_m_bind_eval(CTX *c, korb_value *slots, korb_ref self, korb_slice a)
     for (uint32_t i = given; i > 1; i--) w[i] = w[i - 1];
     w[1] = KORB_REF_GET(self);
     if (given == 1) {
-        uint32_t fs = 0, ln = 0;
         char buf[512];
-        if (korb_caller_pos(c, a.p - 3, &fs, &ln) && fs != 0) {
-            const int len = snprintf(buf, sizeof buf, "(eval at %s:%u)", korb_sym_name(c->vm, fs), ln);
-            if (len > 0 && (size_t)len < sizeof buf) {
-                w[2] = UNWRAP(korb_str_new(c, w + 3, buf, (uint32_t)len));
-                n = 3;
-            }
+        const uint32_t len = korb_eval_call_name(c, a.p - 3, buf, sizeof buf);
+        if (len > 0) {
+            w[2] = UNWRAP(korb_eval_name_str(c, w + 3, buf, len));
+            n = 3;
         }
     }
     return korb_bi_eval_body(c, w + n, KORB_SLICE_MAKE(w, n));
 }
-/* eval(src, b, fname, ...): a non-UTF-8 fname's encoding rides along to the parse (its __FILE__ keeps it, CRuby) */
+/* eval(src, b, fname, ...): the fname's encoding rides along to the parse (its __FILE__ keeps it, CRuby) */
 static RESULT
 korb_bi_eval_body(CTX *c, korb_value *slots, korb_slice args)
 {
-    const bool enc_name = KORB_SLICE_LEN(args) >= 3 && KORB_STRING_P(KORB_SLICE_GET(args, 2)) && KORB_STR_ENC(KORB_SLICE_GET(args, 2)) != KORB_ENC_UTF8;
-    if (LIKELY(!enc_name && c->vm->load_fname_enc == 0))
-        return korb_bi_eval_body_in(c, slots, args);
     const uint32_t saved = c->vm->load_fname_enc;   /* a nested eval must not inherit the outer name's encoding */
-    c->vm->load_fname_enc = enc_name ? (KORB_STR_ENC(KORB_SLICE_GET(args, 2)) + 1) | KORB_FNAME_ENC_EVAL : 0;
+    c->vm->load_fname_enc = KORB_FNAME_ENC_EVAL;    /* no name yet: the body below adds a given one's */
     const RESULT r = korb_bi_eval_body_in(c, slots, args);
     c->vm->load_fname_enc = saved;
     return r;
@@ -27935,7 +27947,7 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
     const bool have_bind = KORB_SLICE_LEN(args) >= 2 && KORB_BINDING_P(KORB_SLICE_GET(args, 1));
     /* optional 3rd/4th args: the filename and first line the source is reported
      * as (CRuby uses them for __FILE__ / __LINE__ / backtraces) */
-    const char *fname = "(eval)"; int32_t eline = 1;
+    const char *fname = korb_eval_no_name; int32_t eline = 1;
     if (UNLIKELY(KORB_SLICE_LEN(args) > 4))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..4)", KORB_SLICE_LEN(args));
     if (KORB_SLICE_LEN(args) >= 3) {                    /* file: nil is a TypeError too (CRuby) */
@@ -27950,6 +27962,8 @@ korb_bi_eval_body_in(CTX *c, korb_value *slots, korb_slice args)
             slots[0] = fr.value;
         }
         const KorbString *const fs = VAL2STR(slots[0]);
+        if (UNLIKELY(memchr(korb_str_ptr(fs), 0, fs->len) != NULL)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "string contains null byte");
+        c->vm->load_fname_enc = KORB_FNAME_ENC_EVAL | (KORB_STR_ENC(slots[0]) + 1);
         fname = korb_sym_name(c->vm, korb_intern(c->vm, korb_str_ptr(fs), fs->len));   /* interned → outlives the frame */
         sv = KORB_SLICE_GET(args, 0);                 /* the dispatch above may have moved the source */
     }
