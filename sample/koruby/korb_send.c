@@ -4910,10 +4910,10 @@ korb_entry_overflow_at(CTX *c, korb_value *slots, const uint32_t params_cnt)
     return korb_entry_raise_at_site(c, korb_raise(c, slots, KORB_E_SYSSTACK, 0, "stack level too deep"), slots - params_cnt);
 }
 __attribute__((noinline, cold)) RESULT
-korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t locals_cnt)
+korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t live_cnt)
 {
     const RESULT r = korb_interrupts(c, slots);
-    return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - locals_cnt);
+    return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - live_cnt);
 }
 
 /* ====================================================================================================

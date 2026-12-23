@@ -1702,7 +1702,7 @@ RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm
 RESULT korb_selfsend_entry_run(CTX *c, korb_value *slots, uint32_t argc, uint32_t mid);   /* node_selfsend_entry's body (korb_send.c) */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* a stack overflow with no frame of its own */
-RESULT korb_entry_interrupts(CTX *c, korb_value *slots, uint32_t locals_cnt);   /* node_simple_entry's poll: slots is the body cursor */
+RESULT korb_entry_interrupts(CTX *c, korb_value *slots, uint32_t live_cnt);   /* node_simple_entry's poll: slots is above its args and locals */
 RESULT korb_entry_overflow_at(CTX *c, korb_value *slots, uint32_t params_cnt);   /* sdi28: an entry's, its frame is at slots - params_cnt */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
