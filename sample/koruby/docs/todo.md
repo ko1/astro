@@ -2974,6 +2974,12 @@ cokoruby（保守的 GC）との比較で「正確・動かさない」の枠に
 
 ## PGO team の W43 で見つかった委譲の不具合（2026-12-23、記録 trials/2026-12-20-koruby-railsbench-pgo README §51）
 - [x] ruby2_keywords / `...` を 2 段つないだ委譲で、同じ地点が先に素の Hash で呼ばれると、次のキーワードが位置引数の Hash になる（`o.f(1, {k: 2}); o.f(1, k: 2)`）。node_call_splat・node_send_splat の入口の cache が印つきの Hash を見ていなかった。再現 `src/w43/r2k2.rb`、CRuby 3732ab9a9f と一致するように直した。
+- [ ] [P3][S] 2026-12-23 正規表現の literal を、省略可能引数の既定値の中で初めて評価したとき、本体の `$~` が nil（callfix、entries2 の review の 5。再現の全部は ~/ruby/src/trials/2026-12-23-koruby-callfix/src/light5_6.rb）: `def a8(a, b = ("abc" =~ /b/; $~[0])) = [a, b, $~ && $~.to_a]` の 1 回目の `a8(1)` が `#=> [1, "b", nil]`（expected: `[1, "b", ["b"]]`）。2 回目からは正しい。rest つき（`a, b = (...), *r`）とキーワードつき（`a, b = (...), k: 1`）は 2 回目も nil。原因は未調査。
+- [ ] [P3][S] 2026-12-23 引数の渡し方の細かい差 4 つ（同、review の 6。再現は同じ light5_6.rb と、~/ruby/src/trials/2026-12-23-koruby-pgo-codex-review/repro/claude_table_gen.rb の zsuper・lambda の表）。`def r2(*a) = a; self.class.send(:ruby2_keywords, :r2); f = r2(k: 1)` として:
+  - `def n0(**nil) = :ok; n0(*f)` の文言が `no keywords accepted`（expected: `wrong number of arguments (given 1, expected 0)`）。
+  - `lambda { || 1 }.call(*[1], **{k: 2})` の個数が `given 2, expected 0`（expected: `given 1, expected 0`）。
+  - ruby2_keywords の Hash を受けた引数を、引数を書かない super で渡す: `class P; def m(*r, **o) = [r, o]; end; class C < P; def m(*r, z) = super; end; C.new.m(*f)` が `[[{k: 1}], {}]`（expected: `[[], {k: 1}]`）。表で違うのは rest の後に必須がある形（`*r, z`・`a, *r, z`・`a, b = 1, *r, z`）だけ。
+  - `h = {}; proc { |a, b = 1| [a, b] }.call(**h)` が `[{}, 1]`（expected: `[nil, 1]`）。`|a, *r|`・`|a|`・`|a, b|` は正しい。
 - [ ] [P2] 小: 受け手つきの splat の呼び出し `@o.pv(*a)`（受け手が self と同じ object）が private メソッドを呼べる（CRuby は NoMethodError）。splat なしの `@o.pv(a)` は正しい。再現 `src/w43/pv_splat.rb`。
 
 - [P3][S] 2026-12-23 w92m: `Array.instance_method(:each_slice).bind(Object.new).call(1)`（block なし）が koruby は NoMethodError '__as_slice_n'（Enumerable の prelude の本体が Object に無い内部メソッドを呼ぶ）、CRuby は Enumerator。`define_method(:cl, Integer.instance_method(:clamp))` は koruby TypeError 'must be a subclass of Integer'、CRuby は Comparable#clamp なので通る。bind の緩和は module 側に同名の本体がある場合だけ（C の Integer / Array 版を別の型の受け手に渡さない、aud_b.rb で SEGV した退行の直し）。
