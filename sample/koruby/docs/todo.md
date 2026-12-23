@@ -2976,3 +2976,5 @@ cokoruby（保守的 GC）との比較で「正確・動かさない」の枠に
 - [ ] [P2] 小: 受け手つきの splat の呼び出し `@o.pv(*a)`（受け手が self と同じ object）が private メソッドを呼べる（CRuby は NoMethodError）。splat なしの `@o.pv(a)` は正しい。再現 `src/w43/pv_splat.rb`。
 
 - [P3][S] 2026-12-23 w92m: `Array.instance_method(:each_slice).bind(Object.new).call(1)`（block なし）が koruby は NoMethodError '__as_slice_n'（Enumerable の prelude の本体が Object に無い内部メソッドを呼ぶ）、CRuby は Enumerator。`define_method(:cl, Integer.instance_method(:clamp))` は koruby TypeError 'must be a subclass of Integer'、CRuby は Comparable#clamp なので通る。bind の緩和は module 側に同名の本体がある場合だけ（C の Integer / Array 版を別の型の受け手に渡さない、aud_b.rb で SEGV した退行の直し）。
+- [P3][S] singleton の C のメソッドの引数の数（team 92 の aud_m.rb、2026-12-23）: `Dir.each_child` / `Dir.foreach` を引数なしで呼ぶと CRuby は Enumerator・koruby は ArgumentError、`Kernel.open` の引数なしの message が CRuby "expected 1..3"・koruby "expected 1+"、ほか singleton の arity / parameters の差が計 11 個。
+- [P3][S] Method#curry(n) の `def m(...)`（cov_meth128 の K23、team 92、2026-12-23）: CRuby は ArgumentError 0..1、koruby は Proc。parameters が `(*, **, &)` と同じなので prelude では区別できず、param_info に `...` の印が要る（AOT の korb_embed_param_info も）。
