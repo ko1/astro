@@ -8587,6 +8587,8 @@ static void korb_ic_flush_list(struct korb_inlcache **const head, struct korb_in
 void korb_ic_flush_mid(struct korb_vm *vm, const uint32_t mid)
 {
     if (mid < vm->icreg_cap) korb_ic_flush_list(&vm->icreg[mid], KORB_IC_REG_END);
+    if (mid == vm->mid_initialize && vm->mid_new < vm->icreg_cap)   /* a KORB_IC_NEW cache holds the class's initialize */
+        korb_ic_flush_list(&vm->icreg[vm->mid_new], KORB_IC_REG_END);
     korb_ic_flush_list(&vm->icreg_any, NULL);
 }
 /* every listed mid's list (a boot `private :m` flushes all: walking every name's head was 4096+ loads each time) */
@@ -11442,11 +11444,11 @@ bool astro_ld_call_reset(const void *ret, uintptr_t host);
 /* EXPERIMENT acct48: the stub a woven instance calls in place of `(*body->head.dispatcher)(c, body, slots)`.  Unless
  * the body is still on the weave trampoline, the call that brought us here is rewritten to reach its dispatcher
  * directly (a woven SD, or the interpreter's dispatcher of an unbaked body through an arena stub); the site is
- * remembered in vm->dc_tab (ic -> return address) so a refill can undo it.  A polymorphic cache (poly) refills on
- * every class change: it does not bind.  Not inlined: the return
- * address IS the site. */
+ * remembered in vm->dc_tab (ic -> return address) so a refill can undo it.  A site rebound KORB_DC_REBINDS times
+ * (poly) does not bind again: each is a code write.  Not inlined: the return address IS the site. */
 #define KORB_DC_RETS 4   /* call instructions one cache can bind (an SD can call the same site from more than one place) */
-struct korb_dc_ent { const struct korb_inlcache *ic; const void *ret[KORB_DC_RETS]; };
+#define KORB_DC_REBINDS 8   /* railsbench: nearly every site that changes does so at boot, and then keeps one callee */
+struct korb_dc_ent { const struct korb_inlcache *ic; node_dispatcher_func_t d; const void *ret[KORB_DC_RETS]; };   /* d: what every ret calls */
 static struct korb_dc_ent *
 korb_dc_slot(struct korb_vm *vm, const struct korb_inlcache *ic)
 {
@@ -11519,6 +11521,12 @@ korb_raise_argc(CTX *c, korb_value *slots, const uint32_t n, const uint32_t lo, 
     if (hi == UINT32_MAX) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u+)", n, lo);
     return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected %u..%u)", n, lo, hi);
 }
+static void
+korb_dc_unbind(struct korb_dc_ent *const e)
+{
+    for (uint32_t k = 0; k < KORB_DC_RETS; k++)
+        if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
+}
 __attribute__((noinline)) RESULT
 korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic)
 {
@@ -11532,35 +11540,27 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
     if (UNLIKELY(vm->dc_check)) { korb_dc_check(vm, ret, body, ic); return (*d)(c, body, slots); }
     if (!ic->poly && d != korb_hot_tramp() && d != korb_bind_first_dispatch) {
         struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
+        if (e->d != d) { korb_dc_unbind(e); e->d = d; }   /* the body's dispatcher was swapped without a refill */
         uint32_t k = 0;
         while (k < KORB_DC_RETS && e->ret[k] != NULL) k++;
         if (k < KORB_DC_RETS && astro_ld_patch_call(ret, (uintptr_t)d, (uintptr_t)korb_entry_call)) {
             if (e->ic == NULL) { e->ic = ic; vm->dc_n++; ((struct korb_inlcache *)ic)->dc_bound = 1; }   /* ic lives in a node: writable */
             e->ret[k] = ret; vm->dc_patches++;
-        } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a reset site is refused by poly above) */
+        } else vm->dc_unbound++;   /* out of stubs, all KORB_DC_RETS bound, or not a call site (a site rebound too often is refused by poly above) */
     } else vm->dc_unbound++;
     return (*d)(c, body, slots);
 #endif
 }
-/* The site's cache is about to be refilled with `m`: the same method (a serial bump) keeps the binding; another
- * unbinds it and marks the site polymorphic, so it never binds again (each rebind is a code write). */
-static bool
-korb_opt_entry_p(const struct korb_method *m, const NODE *body)
-{
-    if (m->opt_entries == NULL) return false;
-    for (uint32_t i = 0; i <= (uint32_t)m->params_cnt - m->req_cnt; i++) if (m->opt_entries[i] == body) return true;
-    return false;
-}
+/* A bound site's cache has a new ic->body: its calls stay only if they already reach that body's dispatcher (the same
+ * method can come back with another entry: a splat site's argc varies). */
 void
-korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_method *m)
+korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic)
 {
     struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
-    if (e->ic == NULL) return;
-    if (m != NULL && ic->m == m && ic->body != NULL && (ic->body == m->simple_entry || korb_opt_entry_p(m, ic->body))) return;
-    if (m != NULL && ic->m == m && ic->kind == KORB_IC_NEW && ic->body != NULL && ic->body->head.kind == &kind_node_new_entry) return;   /* EXPERIMENT NEWFAST */
-    for (uint32_t k = 0; k < KORB_DC_RETS; k++)
-        if (e->ret[k]) { astro_ld_call_reset(e->ret[k], (uintptr_t)korb_entry_call); e->ret[k] = NULL; }
-    ic->poly = 1; vm->dc_resets++;   /* the entry stays (a tombstone keyed by ic): the site is refused above */
+    if (e->ret[0] == NULL || e->d == ic->body->head.dispatcher) return;   /* none bound (ret fills from 0), or to the right place */
+    korb_dc_unbind(e);
+    if (++ic->dc_bound > KORB_DC_REBINDS) ic->poly = 1;
+    vm->dc_resets++;
 }
 struct korb_inlcache *
 korb_ic_fill_site(CTX *c, struct korb_inlcache *ic, uint64_t serial, korb_value klass,
@@ -27359,7 +27359,7 @@ korb_node_gc_purge(CTX *c)
         for (uint32_t k = 0; k < oc; k++) {
             if (old[k].ic == NULL) continue;
             if (korb_node_dead_p(vm->node_arena, old[k].ic)) {
-                for (uint32_t r = 0; r < KORB_DC_RETS; r++) if (old[k].ret[r]) astro_ld_call_reset(old[k].ret[r], (uintptr_t)korb_entry_call);
+                korb_dc_unbind(&old[k]);
                 continue;
             }
             *korb_dc_slot(vm, old[k].ic) = old[k]; vm->dc_n++;

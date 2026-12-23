@@ -266,7 +266,7 @@ struct korb_inlcache {
     struct Node *body;               /* = m->simple_entry (dispatch の第 2 引数) */
     korb_value ekey;                 /* = klass when body is an entry the SDs jump to, else KORB_IC_NONE: their one compare */
     uint8_t  kind;
-    uint8_t  poly : 1,               /* acct48: the site refilled to another method: it never binds a direct call again */
+    uint8_t  poly : 1,               /* acct48: the site's callee changed KORB_DC_REBINDS times: it never binds a direct call again */
              cflip : 1,              /* the site's class changed once for the same method: further changes keep the key (korb_ic_same_method) */
              pmulti : 1,             /* the site's class changed once to another method: further classes go to `more`, then vm->ptab */
              selfrecv : 1,           /* EXPERIMENT SELFPRIV: the receiver is written `self`: a private / protected method is cached as a plain hit */
@@ -274,7 +274,7 @@ struct korb_inlcache {
                                       * is self at run time (CRuby's rule is the syntax) */
              cblk : 1,               /* cfn is a block-taking C method's (rbfn) */
              baked : 1;              /* only in an SD's constant copy */
-    uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it) */
+    uint8_t  dc_bound;               /* EXPERIMENT acct48: korb_entry_call bound a call to this cache (vm->dc_tab has it): 1 + the times it was unbound */
     uint8_t  cfunc_ok;               /* EXPERIMENT acct46: 1 = m is a C method callable with this site's argc, or a Ruby method with an
                                       * entry that an immediate receiver reaches: korb_send_alt calls it when korb_recv_ic_hit */
     uint32_t smid;                   /* KORB_IC_SEND: the name `send(:name, ...)` resolved (in kind's pad) */
@@ -1703,7 +1703,7 @@ RESULT korb_dm_entry_exit(CTX *c, korb_value *base, const struct korb_method *dm
 RESULT korb_selfsend_entry_run(CTX *c, korb_value *slots, uint32_t argc, uint32_t mid);   /* node_selfsend_entry's body (korb_send.c) */
 RESULT korb_new_entry_run(CTX *c, korb_value *slots, uint32_t argc);   /* node_new_entry's body (korb_send.c), EXPERIMENT NEWFAST */
 RESULT korb_entry_overflow(CTX *c, korb_value *slots);   /* a stack overflow with no frame of its own */
-RESULT korb_entry_interrupts(CTX *c, korb_value *slots, uint32_t locals_cnt);   /* node_simple_entry's poll: slots is the body cursor */
+RESULT korb_entry_interrupts(CTX *c, korb_value *slots, uint32_t live_cnt);   /* node_simple_entry's poll: slots is above its args and locals */
 RESULT korb_entry_overflow_at(CTX *c, korb_value *slots, uint32_t params_cnt);   /* sdi28: an entry's, its frame is at slots - params_cnt */
 /* the C stack's soft guard (korb_runtime.c): a PROT_NONE page under cstack_limit stands in for node_simple_entry's rsp compare */
 #define KORB_SIGSTK_HDR 64                                    /* the alternate signal stack's header: the CTX the fault handler serves */
@@ -2078,7 +2078,13 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
 
 /* EXPERIMENT acct48 (korb_runtime.c): the binding stub an instance calls, and the undo when its cache is refilled. */
 RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);
-void korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic, const struct korb_method *m);   /* before a bound site's cache is refilled */
+void korb_dc_refill(struct korb_vm *vm, struct korb_inlcache *ic);
+/* after every write of ic->body: a cache left without one is not called through, so its calls can wait for the next */
+static inline void
+korb_dc_body_set(struct korb_vm *const vm, struct korb_inlcache *const ic)
+{
+    if (UNLIKELY(ic->dc_bound) && !ic->poly && ic->body != NULL) korb_dc_refill(vm, ic);   /* only a bound site is in vm->dc_tab */
+}
 void korb_hot_purge_dead(struct korb_node_arena *na);   /* main.c */
 node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a body may still be on */
 RESULT korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots);   /* main.c: KORUBY_BIND=lazy, a body before its first run */
@@ -2458,10 +2464,8 @@ static inline void
 korb_ic_fill(struct korb_vm *vm, struct korb_inlcache *ic, uint64_t serial, korb_value klass, struct korb_method *m,
              korb_value def_class, uint8_t kind, uint32_t argc, uint32_t mid)
 {
-    /* EXPERIMENT acct48: a bound site (vm->dc_n: any exist) keeps its direct call when the refill lands on the same
-     * method (a serial bump: railsbench refills every site about once per 250 requests); another method unbinds it */
-    if (UNLIKELY(ic->dc_bound) && !ic->poly) korb_dc_refill(vm, ic, m);   /* only a bound site is in vm->dc_tab */
     korb_ic_fill_raw(vm, ic, serial, klass, m, def_class, kind, argc, mid);
+    korb_dc_body_set(vm, ic);   /* the same callee again (a flush) keeps the site's direct calls */
 }
 
 /* A splat site's argc varies call to call: an entry the cache took for another argc (the simple entry needs all the

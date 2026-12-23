@@ -2008,7 +2008,10 @@ node_simple_entry(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t param
         for (uint32_t i = params_cnt; i < zero_end; i++) base[i] = 0;   /* body locals start nil */
     slots = base + locals_cnt;                  /* the body runs above the frame */
     /* preemption point (CRuby checks interrupts at every leave): a call-only computation (fib) has no loop or block to yield at */
-    if (UNLIKELY(c->interrupt_flag)) CHECK(korb_entry_interrupts(c, slots, locals_cnt));
+    if (UNLIKELY(c->interrupt_flag)) {
+        const uint32_t live = params_cnt > locals_cnt ? params_cnt : locals_cnt;   /* a rest entry's args can pass the locals */
+        CHECK(korb_entry_interrupts(c, base + live, live));
+    }
     const bool bref_scope = UNLIKELY((uses_backref & 3u) != 0);   /* $~ is per method frame */
     if (bref_scope) korb_bref_enter(c, base, (uses_backref & 2u) != 0);   /* out of line: a copy per $~ method was ~160 B (SDSLIM) */
     RESULT r = EVAL_ARG(c, body);
