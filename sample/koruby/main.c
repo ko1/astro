@@ -1890,6 +1890,8 @@ koruby_instantiate_report(void)
 #ifndef KORUBY_GC_SRC
 #define KORUBY_GC_SRC ASTRO_RUNTIME_DIR "/precise_gc/gc_copy.c"
 #endif
+/* sample/astrogre/naraku.mk names the same directory for the Makefile */
+#define KORUBY_NARAKU_DIR KORUBY_SRC_DIR "/../astrogre/vendor/naraku"
 /* wasm has no big reservation (gc_copy_gen's mmap fails): wasi/Makefile's GC_NUM = 5 = gc_copy, whatever the native GC is */
 #define KORUBY_WASI_GC 5
 #define KORUBY_WASI_GC_SRC ASTRO_RUNTIME_DIR "/precise_gc/gc_copy.c"
@@ -1989,22 +1991,22 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
             fprintf(mf, "HOSTCC := %s/bin/clang --target=wasm32-wasip1\n",
                     sdk && sdk[0] ? sdk : "wasi-sdk");
             fprintf(mf,
-                "HOSTCFLAGS := -O2 -w -I%s -I%s/wasi -I%s/prism/include -I%s"
+                "HOSTCFLAGS := -O2 -w -I%s -I%s/wasi -I%s/prism/include -I%s -I%s/include"
                 " -include %s/wasi/wasi_decls.h"
                 " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID"
                 " -DKORB_WASI=1 -DASTRO_DEBUG=0 -DKORB_BIGNUM=3 -DBARUBY_GC=%d"
                 " '-DKORUBY_SRC_DIR=\"/koruby\"' '-DASTRO_RUNTIME_DIR=\"/koruby\"'"
                 " '-DASTRO_PRISM_INC_DIR=\"/koruby\"'\n",
-                KORUBY_SRC_DIR, KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR,
+                KORUBY_SRC_DIR, KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR, KORUBY_NARAKU_DIR,
                 KORUBY_SRC_DIR, KORUBY_WASI_GC);
         } else {
             fprintf(mf, "HOSTCC := %s\n", bcfg->cc ? bcfg->cc : "cc");
             fprintf(mf,
-                "HOSTCFLAGS := -O2 -w -I%s -I%s/prism/include -I%s"
+                "HOSTCFLAGS := -O2 -w -I%s -I%s/prism/include -I%s -I%s/include"
                 " -DASTRO_DEBUG=0 -DKORB_BIGNUM=%d -DBARUBY_GC=%d"
                 " '-DKORUBY_SRC_DIR=\"%s\"' '-DASTRO_RUNTIME_DIR=\"%s\"'"
                 " '-DASTRO_PRISM_INC_DIR=\"%s\"'\n",
-                KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR,
+                KORUBY_SRC_DIR, KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR, KORUBY_NARAKU_DIR,
                 KORB_BIGNUM, BARUBY_GC,
                 KORUBY_SRC_DIR, ASTRO_RUNTIME_DIR, ASTRO_PRISM_INC_DIR);
         }
@@ -2012,7 +2014,7 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
         fprintf(mf, "BIN := %s/koruby\n\n", KORUBY_SRC_DIR);
         fprintf(mf, "OBJS = host/node.o host/korb_runtime.o host/parse.o host/minigmp.o"
                     " host/gc_common.o host/gc_backend.o host/main_embed.o"
-                    " host/_embed.o%s\n",
+                    " host/nk_next.o host/nk_head.o host/nk_info.o host/_embed.o%s\n",
                 wasi ? " host/wasi_missing.o" : "");
         fprintf(mf, "all: $(OBJS)\n");
         fprintf(mf, "host:\n\tmkdir -p host\n");
@@ -2025,6 +2027,8 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
         fprintf(mf, "host/gc_backend.o: %s $(BIN) | host\n"
                     "\t$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@\n",
                 wasi ? KORUBY_WASI_GC_SRC : KORUBY_GC_SRC);
+        fprintf(mf, "host/nk_%%.o: %s/src/encoding/scheme/%%.c $(BIN) | host\n"
+                    "\t$(HOSTCC) $(HOSTCFLAGS) -c $< -o $@\n", KORUBY_NARAKU_DIR);
         fprintf(mf, "host/main_embed.o: %s/main.c $(BIN) | host\n"
                     "\t$(HOSTCC) $(HOSTCFLAGS) -DKORUBY_EMBED=1 -c $< -o $@\n",
                 KORUBY_SRC_DIR);
@@ -2046,12 +2050,13 @@ koruby_do_build(CTX *c, NODE *prelude_ast, uint32_t prelude_locals,
 
     /* 4. Link: host objects + logged SD objects + libprism. */
     const uint32_t n_sd = astro_cs_compile_log_size();
-    /* 8 host + wasi_missing + prism + regex + NULL terminator + slack */
-    const char **objs = calloc(n_sd + 12, sizeof(*objs));
+    /* 11 host + wasi_missing + prism + regex + NULL terminator + slack */
+    const char **objs = calloc(n_sd + 16, sizeof(*objs));
     uint32_t no = 0;
     static const char *const host_objs[] = {
         "host/main_embed.o", "host/_embed.o", "host/node.o", "host/korb_runtime.o",
         "host/parse.o", "host/minigmp.o", "host/gc_common.o", "host/gc_backend.o",
+        "host/nk_next.o", "host/nk_head.o", "host/nk_info.o",   /* the Makefile's NARAKU_SRCS */
     };
     for (size_t i = 0; i < sizeof(host_objs) / sizeof(host_objs[0]); i++) {
         char *p = malloc(strlen(store) + strlen(host_objs[i]) + 2);
