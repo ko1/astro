@@ -4536,8 +4536,9 @@ static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self,
         CHECK(korb_exc_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__bt_orig", 10)), slots[1]));
     }
     KorbException *const e = VAL2EXC(KORB_REF_GET(self));
+    const bool had_bt = KORB_ARRAY_P(e->backtrace);
     ARO_STORE(c, e, &e->backtrace, slots[0]);
-    e->bt_user = (slots[0] == KORB_NIL) ? 0 : 1;   /* set_backtrace(nil): the raise captures its own */
+    e->bt_user = (slots[0] == KORB_NIL && !had_bt) ? 0 : 1;   /* set_backtrace(nil) before a raise: the raise captures its own; after one, its positions stay */
     return RESULT_OK(slots[0]);
 }
 /* The message as STORED (nil when never set) — Marshal dumps that, not the
