@@ -1981,7 +1981,8 @@ class String
     repl = opts[:replace]
     repl = repl.to_str if !repl.nil? && !repl.is_a?(String)
     if repl.nil?
-      repl = __transcode(tenc.name.match?(/\A(?:UTF-(?:8|16|32)|CESU-8)/) ? "\uFFFD" : "?", "UTF-8", to_name, 0, "")
+      # only invalid: / undef: :replace insert it (xml: alone writes charrefs), so the common path builds none
+      repl = (flags & 3) == 0 ? nil : __transcode(tenc.name.match?(/\A(?:UTF-(?:8|16|32)|CESU-8)/) ? "\uFFFD" : "?", "UTF-8", to_name, 0, "")
     elsif repl.encoding.name.casecmp(to_name) != 0
       conv = __transcode(repl, repl.encoding.name, to_name, 0, "")
       # CRuby opens no converter for 7-bit content; else a replacement it cannot convert (rb_econv_set_replacement) is a ConverterNotFoundError
