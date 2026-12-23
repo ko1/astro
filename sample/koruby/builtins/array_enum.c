@@ -2100,16 +2100,24 @@ static inline __attribute__((always_inline)) RESULT korb_hset_probe(CTX *c, korb
         if (*found) { *slot = j; return RESULT_OK(KORB_NIL); }
     }
 }
-/* room for twice as many (a #hash / #eql? / block grew the array being added) */
+/* room for twice as many (a #hash / #eql? / block grew the array being added); entries go in by index, so that the
+ * earlier of two with one hash is still met first */
 static __attribute__((noinline, cold)) void korb_hset_grow(struct korb_hset *const s) {
     struct korb_hset t;
     korb_hset_init(&t, s->mask + 1);
-    for (uint32_t i = 0; i <= s->mask; i++) {
-        if (s->ix[i] == 0 || s->ix[i] == UINT32_MAX) continue;
-        uint32_t j = (uint32_t)s->hs[i] & t.mask;
+    uint32_t top = 0;
+    for (uint32_t i = 0; i <= s->mask; i++) if (s->ix[i] != UINT32_MAX && s->ix[i] > top) top = s->ix[i];
+    uint32_t *const at = calloc((size_t)top + 1, sizeof(uint32_t));   /* at[x]: 1 + the slot of the entry x */
+    if (!at) abort();
+    for (uint32_t i = 0; i <= s->mask; i++) if (s->ix[i] != 0 && s->ix[i] != UINT32_MAX) at[s->ix[i]] = i + 1;
+    for (uint32_t x = 1; x <= top; x++) {
+        if (at[x] == 0) continue;
+        const uint64_t h = s->hs[at[x] - 1];
+        uint32_t j = (uint32_t)h & t.mask;
         while (t.ix[j]) j = (j + 1) & t.mask;
-        t.hs[j] = s->hs[i]; t.ix[j] = s->ix[i]; t.cap_left--;
+        t.hs[j] = h; t.ix[j] = x; t.cap_left--;
     }
+    free(at);
     t.vis = s->vis;
     korb_hset_free(s);
     *s = t;
