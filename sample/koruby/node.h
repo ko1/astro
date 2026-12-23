@@ -1732,6 +1732,7 @@ void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n);   /* parse.c: the per-argc entries it built */
+NODE  *korb_dm_bref_of(struct korb_vm *vm, NODE *entry, bool bind);   /* a define_method block's entry with a `$~` of its own (parse.c: bind = false) */
 NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */

@@ -9212,23 +9212,57 @@ korb_bref_scan_node(NODE *const n, void *const arg)
     return !scan->found && kind != &kind_node_def && kind != &kind_node_singleton_def;
 }
 
+static uint32_t korb_optent_slot(const struct korb_vm *vm, const struct Node *body);   /* fwd */
+static void korb_optent_grow(struct korb_vm *vm);   /* fwd */
+/* One per block (its methods share it, so D goes on the shared body once), dying with the block's unit.
+ * bind = false: the parser's, which the file's load marks with D and binds.  NULL: the block itself will do. */
+NODE *
+korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
+{
+    if (entry == NULL || entry == KORB_BLK_CPROC || entry->head.kind != &kind_node_entry) return NULL;
+    const struct node_entry_struct *const e = &entry->u.node_entry;
+    if (e->body->head.kind == &kind_node_bref_block) return NULL;
+    if (vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &vm->optent_tab[korb_optent_slot(vm, entry)];
+        if (oe->body == entry && oe->dmb != NULL) return oe->dmb;
+    }
+    struct korb_bref_scan scan = { vm, korb_intern_lit(vm, "$~", 2), korb_intern_lit(vm, "$_", 2), false };
+    korb_node_walk(e->body, korb_bref_scan_node, &scan);
+    if (!scan.found) return NULL;
+
+    struct korb_node_unit *const unit = korb_node_unit_reopen(vm->node_arena, entry);
+    NODE *const scoped = ALLOC_node_bref_block(vm->node_arena, e->body, e->locals_cnt, 0);
+    NODE *const method = ALLOC_node_entry(vm->node_arena, scoped, e->params_cnt, e->locals_cnt,
+        e->destructure_n, e->destructure_spec, e->destr_len, e->cap_depth, e->cap_ns, e->cap_yield,
+        e->rest_slot, e->opt_defaults, e->req_cnt, e->kw_info, e->param_info, e->locals_info,
+        e->blk_param_slot, e->post_cnt, e->def_top_off, e->def_line, e->body_label,
+        e->blk_label, e->blk_top_level, e->symproc_mid);
+    korb_node_unit_restore(vm->node_arena, unit);
+    method->head.flags.has_def = entry->head.flags.has_def;
+    uint32_t file, line, start_col, end_line, end_col;
+    if (korb_get_srcloc(vm, entry, &file, &line)) korb_reg_srcloc(vm, method, file, line);
+    if (korb_get_srcrange(vm, entry, &start_col, &end_line, &end_col))
+        korb_reg_srcrange(vm, method, start_col, end_line, end_col);
+    code_repo_add("dm_bref", method, true);
+    if (bind) korb_synth_node_ready(vm, method);
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, entry);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = entry; vm->optent_tab[i].dmb = method;
+    return method;
+}
+
 static void
 korb_dm_scope_proc(CTX *const c, korb_value *const slots)
 {
-    NODE *const entry = VAL2PROC(slots[1])->iseq;
-    if (entry == NULL || entry == KORB_BLK_CPROC || entry->head.kind != &kind_node_entry) return;
-    const struct node_entry_struct *const e = &entry->u.node_entry;
-    if (e->body->head.kind == &kind_node_bref_block) return;
-    struct korb_vm *const vm = c->vm;
-    struct korb_bref_scan scan = { vm, korb_intern_lit(vm, "$~", 2), korb_intern_lit(vm, "$_", 2), false };
-    korb_node_walk(e->body, korb_bref_scan_node, &scan);
-    if (!scan.found) return;
+    NODE *const method = korb_dm_bref_of(c->vm, VAL2PROC(slots[1])->iseq, true);
+    if (method == NULL) return;
 
     /* The original Proc still uses its lexical frame. */
     KorbProc *const proc = korb_alloc(c, slots + 2, sizeof(KorbProc), KORB_OBJ_PROC);
     const KorbProc *const original = VAL2PROC(slots[1]);
     ARO_STORE(c, proc, &proc->klass, original->klass);
-    proc->iseq = original->iseq;
+    proc->iseq = method;
     ARO_STORE(c, proc, &proc->env, original->env);
     ARO_STORE(c, proc, &proc->self, original->self);
     ARO_STORE(c, proc, &proc->refine_set, original->refine_set);
@@ -9245,22 +9279,6 @@ korb_dm_scope_proc(CTX *const c, korb_value *const slots)
     proc->brk_base = original->brk_base;
     proc->brk_id = original->brk_id;   /* raw frame identity */
     slots[1] = (korb_value)proc;
-
-    struct korb_node_unit *const unit = korb_node_unit_reopen(vm->node_arena, entry);
-    NODE *const scoped = ALLOC_node_bref_block(vm->node_arena, e->body, e->locals_cnt, 0);
-    NODE *const method = ALLOC_node_entry(vm->node_arena, scoped, e->params_cnt, e->locals_cnt,
-        e->destructure_n, e->destructure_spec, e->destr_len, e->cap_depth, e->cap_ns, e->cap_yield,
-        e->rest_slot, e->opt_defaults, e->req_cnt, e->kw_info, e->param_info, e->locals_info,
-        e->blk_param_slot, e->post_cnt, e->def_top_off, e->def_line, e->body_label,
-        e->blk_label, e->blk_top_level, e->symproc_mid);
-    korb_node_unit_restore(vm->node_arena, unit);
-    method->head.flags.has_def = entry->head.flags.has_def;
-    VAL2PROC(slots[1])->iseq = method;
-    uint32_t file, line, start_col, end_line, end_col;
-    if (korb_get_srcloc(vm, entry, &file, &line)) korb_reg_srcloc(vm, method, file, line);
-    if (korb_get_srcrange(vm, entry, &start_col, &end_line, &end_col))
-        korb_reg_srcrange(vm, method, start_col, end_line, end_col);
-    code_repo_add("dm_bref", method, true);
 }
 
 static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -10113,7 +10131,7 @@ korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Node **e
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, body);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
-    vm->optent_tab[i] = (struct korb_optent){ body, es, blk, kw, kwd, dm, res, es_n };
+    vm->optent_tab[i] = (struct korb_optent){ body, es, blk, kw, kwd, dm, res, es_n, NULL };
 }
 void
 korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk)

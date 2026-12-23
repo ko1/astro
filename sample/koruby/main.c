@@ -2697,7 +2697,8 @@ main(int argc, char *argv[])
     {   /* @pg_variant bases get room only when this run will read a profile (the bake's, or the app's) */
         const char *const pf = getenv("KORUBY_PROFILE");
         if (!OPTION.plain && ((OPTION.pg_compile && pf && *pf) || (!OPTION.baking && c->vm->prof_app && access(c->vm->prof_app, R_OK) == 0)))
-            korb_node_pg_room_on(c->vm->node_arena);
+            { korb_node_pg_room_on(c->vm->node_arena); OPTION.prof_run = true; }
+        if (OPTION.plain && pf && *pf) OPTION.prof_run = true;
     }
     /* -s: leading `-name[=value]` arguments become globals and leave ARGV. */
     int argv_start = i;
