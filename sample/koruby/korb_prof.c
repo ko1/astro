@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #define KORB_PROF_FMT    2u   /* 2: the shapes' ivar names (shapes_off) */
-#define KORB_PROF_SCHEMA 4u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions, 4: node_and / node_or count their lhs) */
+#define KORB_PROF_SCHEMA 5u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions, 4: node_and / node_or count their lhs, 5: KORB_SH_MISS) */
 #define KORB_PROF_RULE   1u   /* decide / plan */
 
 static const char korb_prof_magic[8] = {'K', 'O', 'R', 'B', 'P', 'R', 'O', 'F'};
@@ -237,18 +237,29 @@ korb_prof_site(struct korb_prof_walk *const w, NODE *const n)
     switch (w->mode) {
       case KORB_PROF_SHAPE: case KORB_PROF_INSTALL: w->nslots++; break;
       case KORB_PROF_RECORD: {
-        const uint32_t l = n->head.flags.ty_observed ? n->head.flags.ty_l & 0x7fu : 0;
-        korb_prof_slot_push(w, l == 0 ? 0 : __builtin_popcount(l) == 1 ? ((uint64_t)(__builtin_ctz(l) + 1) << 2) | 1 : 3, 1);
+        const struct NodeFlags f = n->head.flags;
+        const uint32_t l = f.ty_observed ? f.ty_l & 0x7fu : 0;
+        const bool missed = f.ty_observed && (f.ty_r & 0x80u);   /* on a filled cache: the first call's miss says nothing */
+        const uint32_t v = l == 0 ? (missed ? KORB_SH_MISS : 0u)
+                         : (l & 3u) == 0 ? (l == 1u << (KORB_SH_CFUNC - 1) ? KORB_SH_CFUNC : KORB_SH_MISS)
+                         : __builtin_popcount(l) == 1 ? (uint32_t)__builtin_ctz(l) + 1u : UINT32_MAX;
+        korb_prof_slot_push(w, v == 0 ? 0 : v == UINT32_MAX ? 3 : ((uint64_t)v << 2) | 1, 1);
         break;
       }
       case KORB_PROF_MARK: {
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         const uint32_t v = (uint32_t)(s >> 2);
-        /* only the categories an SD specialises on; node_call's self calls stay as they are */
-        const bool on = w->site_on && (s & 3) == 1 && (v == KORB_SH_ATTR_R || (v == KORB_SH_CFUNC && (n->head.kind == &kind_node_send || korb_pg_base(n->head.kind) == &kind_node_send)) ||
+        const struct NodeKind *const k = n->head.kind;
+        const bool snd = k == &kind_node_send, sdi = n->head.flags.sd_inl != KORB_SDI_NONE && n->head.flags.sd_inl < KORB_SDI_N;
+        const bool one = w->site_on && (s & 3) == 1;
+        /* only the categories an SD specialises on */
+        const bool arm = (v == KORB_SH_ATTR_R && k != &kind_node_send_blk) || (v == KORB_SH_CFUNC && (snd || korb_pg_base(k) == &kind_node_send)) ||
                          /* only a Ruby method's entry at a name the AOT inline sends take (korb_sdi_tab): the plain node_send's SD */
-                         (v == KORB_SH_ENTRY && n->head.kind == &kind_node_send && n->head.flags.sd_inl != KORB_SDI_NONE && n->head.flags.sd_inl < KORB_SDI_N));
-        n->head.flags.pg_hint = on ? (uint8_t)v : 0;
+                         (v == KORB_SH_ENTRY && snd && sdi);
+        /* no entry hit and no arm for it (a C method at node_call / node_send_blk has none): MISS, where the SD is the plain EVAL */
+        const bool miss = !arm && (v == KORB_SH_MISS || v == KORB_SH_CFUNC) && !sdi && (snd || k == &kind_node_call || k == &kind_node_send_blk);
+        const bool on = one && (arm || miss);
+        n->head.flags.pg_hint = !on ? 0 : (uint8_t)(arm ? v : KORB_SH_MISS);
         if (on) w->nkind++;
         w->nslots++;
         break;

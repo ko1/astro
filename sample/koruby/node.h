@@ -2264,8 +2264,9 @@ korb_ty_seen(const struct Node *n)
 typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
+extern const struct NodeKind kind_node_send_blk;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
-enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3 };
+enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3, KORB_SH_MISS = 4 };   /* MISS: never an entry hit; the shared function is laid in line */
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
 /* EXPERIMENT PGARM: an if / and / or's hot arm, from the counts of its @count_profile children in P (D; korb_prof_arm).
  * 0 = unknown (the interp, an SD without P, a tie): the body keeps its order.  Only the layout changes, never the result. */
