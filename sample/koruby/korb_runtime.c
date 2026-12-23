@@ -9974,7 +9974,8 @@ korb_find_bang_override(CTX *c, korb_value v)
     const korb_value k = korb_dispatch_class(c, v);
     if (!KORB_CLASS_P(k)) return false;
     const struct korb_method *const m = korb_find_method_c(c->vm, k, korb_intern_lit(c->vm, "!", 1), NULL);
-    return m == NULL || m->kind != KORB_METHOD_CFUNC;   /* the CFUNC one IS the default; none: undef'd (method_missing) */
+    /* none: undef'd (method_missing).  `alias_method :!, :nil?` is a CFUNC too; `private :!` keeps the function */
+    return m == NULL || m->kind != KORB_METHOD_CFUNC || m->rfn != korb_m_obj_not || m->visibility != 0;
 }
 
 extern const struct NodeKind kind_node_ivar_get;   /* auto-attr detection */
