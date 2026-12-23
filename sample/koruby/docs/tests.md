@@ -166,7 +166,10 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
     - errors 3,299 のうち 2,756 は `test/ruby/test_ast.rb` の 1 本（`RubyVM::AbstractSyntaxTree` が無い）、179 は `test_compile_prism.rb`。
     - 件数の行が出ない 27 本: mkmf 17 本（CRuby のビルドの木を読むので、インストールした CRuby でも通らない）、fiber 5 本・test_regexp・test_socket・test_zlib が時間切れ、test_settracefunc など。
     - ディレクトリごと（全部通ったファイル / ファイル数）: ruby 113 / 165、rubygems 155 / 162、-ext- 80 / 100、psych 43 / 48、openssl 35 / 35、optparse 16 / 16、uri 10 / 10。
-  - その後は全部を流し直していない。`test/ruby` の一部（test_keyword・test_proc など）を、引数の束縛を変えたときに手で流す決まりがあるだけ。10/17 からの `test/ruby` の調べで見つけた差は、rubyharness の手書きのテスト（`*_1017.rb` など）と todo に移してある。
+  - その後、全部は流し直していない。`test/ruby` と `test/rubygems` だけは status のページのために流している（最後は 2026-12-03、koruby 37eb5ab59）:
+    - `test/ruby`: 数えた 129 ファイル・6,951 テストで、失敗 + エラー 401（CRuby 自身は 11）。test_ast・test_compile_prism と、koruby で 0 件の 6 本は数えていない。最後まで走らなかった 7 本（bignum・memory_view・regexp・hash・set・struct・string）も数に入っていない。
+    - `test/rubygems`: 163 ファイル・3,665 テストで、失敗 + エラー 16（CRuby 15）。
+  - ほかに、引数の束縛を変えたときは `test/ruby` の test_keyword・test_proc を手で流す決まりがある。10/17 からの `test/ruby` の調べで見つけた差は、rubyharness の手書きのテスト（`*_1017.rb` など）と todo に移してある。
   - `test/ruby/enc/`（22 ファイル）は `cruby_tests.sh ruby` が直下しか見ないので、数に入っていなかった（todo）。
 - **btest（`bootstraptest/test_*.rb`、35 ファイル）**
   - koruby で流した記録は見つからない（2026-12-24 に docs・trials・memory を grep した）。道具も無い。
