@@ -14942,12 +14942,24 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
     *out = KORB_TRUTHY(er.value);
     return RESULT_OK(KORB_NIL);
 }
+/* Integer#=== / Float#=== of a user object is `subject == pat` (num_equal), so its #== answers */
+static __attribute__((noinline, cold)) RESULT
+korb_pat_num_eq_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
+{
+    cur[0] = KORB_REF_GET(subjref); cur[1] = pat;
+    const RESULT er = korb_send(c, cur + 2, c->vm->mid_eq, line, 1);
+    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    *out = KORB_TRUTHY(er.value);
+    return RESULT_OK(KORB_NIL);
+}
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
     if (LIKELY(!KORB_PROC_P(pat) && !KORB_METHOD_P(pat) && !KORB_OBJECT_P(pat) && !KORB_RANGE_P(pat) && !KORB_REGEXP_P(pat) && c->refinements == KORB_NIL &&
                !c->eqq_redefined && !c->eqq_defined_any)) {   /* the usual: a builtin #=== nobody redefined */
         *out = korb_case_eq(c, pat, KORB_REF_GET(subjref));
+        if (UNLIKELY(!*out) && UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref))) && (FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat)))
+            return korb_pat_num_eq_obj(c, cur, pat, subjref, line, out);
         return RESULT_OK(KORB_NIL);
     }
     return korb_pat_caseeq_slow(c, cur, pat, subjref, line, out);
