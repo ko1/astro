@@ -15397,7 +15397,7 @@ bool korb_attr_overridden_p(CTX *c, korb_value klass, uint32_t mid)
     return false;
 }
 
-RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled) {
+RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, korb_value caller_self, bool *handled) {
     /* The last rung of the arithmetic ladders: every builtin case for this
      * operator has already been tried and declined, so a method the receiver's
      * class actually defines is the right answer whatever the receiver's type
@@ -15410,7 +15410,7 @@ RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, 
     const uint32_t mid = korb_intern(c->vm, op, (uint32_t)strlen(op));
     if (korb_responds_to(c, l, mid) || KORB_OBJECT_P(l)) {
         slots[0] = l; slots[1] = rhs; *handled = true;
-        return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, korb_carry_self(c));   /* the line names the site in a NoMethodError */
+        return korb_send_impl_vis(c, slots + 2, mid, line, 1, NULL, NULL, NULL, caller_self);   /* the line names the site in a NoMethodError */
     }
     *handled = false;
     return RESULT_OK(KORB_NIL);
@@ -15519,7 +15519,7 @@ RESULT korb_mul_slow_n(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, 
  * (respond_to? / method_missing) may run Ruby. */
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line) {
     slots[0] = rhs;
-    bool h; const RESULT ur = korb_user_binop(c, slots + 1, KORB_REF_GET(lhs), rhs, op, line, &h);
+    bool h; const RESULT ur = korb_user_binop(c, slots + 1, KORB_REF_GET(lhs), rhs, op, line, korb_carry_self(c), &h);
     if (h) return ur;
     return korb_raise_op_nomethod(c, slots + 1, line, op, KORB_REF_GET(lhs), slots[0]);
 }
@@ -15597,6 +15597,15 @@ korb_plus_slow(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, uint32_t
  * ivar, apply the operator through the same ladder node_opt_plus / node_opt_minus use,
  * then store.  `self` is re-read from the frame for the store because the
  * operator can run Ruby and move the object. */
+/* a user operator of `@x += v`: @x is not written `self`, so a private one is refused */
+static __attribute__((noinline)) RESULT
+korb_ivar_arith_send(CTX *c, korb_value *slots, const int32_t self_off, const korb_value cur, const korb_value rhs, const uint32_t sub, const uint32_t line)
+{
+    const uint32_t mid = korb_intern(c->vm, sub ? "-" : "+", 1);
+    const korb_value caller = korb_op_caller(c, cur, mid, 0, slots[self_off]);
+    slots[0] = cur; slots[1] = rhs;
+    return korb_send_vis(c, slots + 2, mid, line, 1, caller);
+}
 static __attribute__((noinline)) RESULT
 korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
                      uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line)
@@ -15625,8 +15634,7 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
 
     korb_value val;
     if (UNLIKELY(c->basic_op_redefined)) {
-        slots[0] = cur; slots[1] = rhs;
-        val = UNWRAP(korb_send(c, slots + 2, korb_intern(c->vm, sub ? "-" : "+", 1), line, 1));
+        val = UNWRAP(korb_ivar_arith_send(c, slots, self_off, cur, rhs, sub, line));
     }
     else if (FIXNUM_P(cur) && FIXNUM_P(rhs)) {
         korb_sword_t s;
@@ -15648,6 +15656,9 @@ korb_ivar_arith_rest(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
     else if (FIXNUM_P(cur) && KORB_FLOAT_P(rhs)) {
         const double a = (double)FIX2LONG(cur), b = korb_float_val(rhs);
         val = UNWRAP(korb_flo(c, slots, sub ? a - b : a + b));
+    }
+    else if (KORB_OBJECT_P(cur)) {
+        val = UNWRAP(korb_ivar_arith_send(c, slots, self_off, cur, rhs, sub, line));
     }
     else {
         korb_value *sp = slots;

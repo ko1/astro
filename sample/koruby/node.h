@@ -657,7 +657,7 @@ korb_selfck_leave(CTX *c, korb_value *slots, int32_t self_off, const void *home)
     return r;
 }
 RESULT korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, struct korb_ivcache *ic, uint32_t line);   /* `@x +=`/`-=` off the fixnum fast path */
-RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, bool *handled);
+RESULT korb_user_binop(CTX *c, korb_value *slots, korb_value l, korb_value rhs, const char *op, uint32_t line, korb_value caller_self, bool *handled);
 RESULT korb_binop_or_nomethod(CTX *c, korb_value *slots, korb_ref lhs, korb_value rhs, const char *op, uint32_t line);
 RESULT korb_try_coerce(CTX *c, korb_value *slots, korb_value l, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* node_opt_div coerce path */
 RESULT korb_try_coerce_p(CTX *c, korb_value *slots, korb_value *lp, korb_value *rhs, const char *op, uint32_t line, bool *handled);   /* *lp rooted and written back */
@@ -703,6 +703,7 @@ void   korb_def_cmethod_blk(CTX *c, enum korb_class cls, const char *name,
 RESULT korb_send(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc);
 RESULT korb_send_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value caller_self);
 korb_value korb_nonself_caller(CTX *c, korb_value recv, uint32_t mid, korb_value caller_self);
+RESULT korb_send_op(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_flink flink);
 RESULT korb_str_shl_str(CTX *c, korb_value *slots, korb_ref self, korb_ref arg);   /* node_opt_ltlt: String#<< String */
 bool korb_caseeq_class_cached(CTX *c, korb_value w, korb_value subj, struct korb_inlcache *ic, RESULT *out);   /* node_caseeq */
 RESULT korb_caseeq_memo_miss(CTX *c, korb_value subj, korb_value k, korb_value w, struct korb_inlcache *ic);   /* node_caseeq */
@@ -1487,6 +1488,7 @@ typedef astro_pool_ptr_t korb_u32_ref;
 #define KORB_FLINK_DIST_LO_BITS 12u
 #define KORB_FLINK_DIST_MAX     (1u << KORB_FLINK_DIST_LO_BITS)
 #define KORB_FLINK_LINE_BITS    17u
+#define KORB_FLINK_SELF         ((korb_value)1 << 47)   /* an operator node whose receiver is written `self` (past the wide distance) */
 #define KORB_FLINK_LINE_MIN     (-(1 << (KORB_FLINK_LINE_BITS - 1)))
 #define KORB_FLINK_LINE_MAX     ((1 << (KORB_FLINK_LINE_BITS - 1)) - 1)
 /* The line is SIGNED: `eval(str, file, -100)` is legal Ruby and its frames
@@ -1568,6 +1570,12 @@ static inline korb_value korb_flink_self(const korb_flink flink, const korb_valu
 {
     const korb_value *const b = korb_flink_base(flink, cell);
     return b ? b[-1] : KORB_UNDEF;
+}
+/* An operator send's caller_self: a private operator is reached only through a written `self` */
+static inline korb_value
+korb_op_caller(CTX *const c, const korb_value recv, const uint32_t mid, const korb_flink flink, const korb_value self)
+{
+    return UNLIKELY(recv == self) && !(flink & KORB_FLINK_SELF) ? korb_nonself_caller(c, recv, mid, self) : self;
 }
 /* Same, from a frame base known only at run time (a `yield` inside a block: the
  * block frame's base is where its EP cell is). */

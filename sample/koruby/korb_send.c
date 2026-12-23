@@ -1272,6 +1272,12 @@ korb_nonself_caller(CTX *c, korb_value recv, uint32_t mid, korb_value caller_sel
     const struct korb_method *const m = KORB_CLASS_P(klass) ? korb_mcache_find(c->vm, klass, mid, &def_class) : NULL;
     return m != NULL && m->visibility == 1 ? KORB_VIS_OUTSIDE : caller_self;
 }
+/* an operator node's deopt send (KP_DEOPT staged its link) */
+__attribute__((noinline)) RESULT
+korb_send_op(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_flink flink)
+{
+    return korb_send_vis(c, slots, mid, line, argc, korb_op_caller(c, slots[-(korb_sword_t)argc - 1], mid, flink, korb_carry_self(c)));
+}
 static __attribute__((noinline)) RESULT
 korb_send_blk_miss(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
                    uint32_t argc, NODE *block, korb_value *def_env, korb_value *captured_self, korb_flink flink,

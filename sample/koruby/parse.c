@@ -895,7 +895,7 @@ pop_frame(struct kp_ctx *tc)
      * than naming the wrong one. */
     for (uint32_t i = f->flink_base; i < tc->flink_cnt; i++) {
         const struct kp_flink_fix *const fx = &tc->flink_list[i];
-        *fx->cell = korb_flink_make(fx->line, fx->staged + frame_size);   /* clamps an overflowing distance to 0 */
+        *fx->cell = (*fx->cell & KORB_FLINK_SELF) | korb_flink_make(fx->line, fx->staged + frame_size);   /* clamps an overflowing distance to 0 */
     }
     tc->flink_cnt = f->flink_base;
     for (uint32_t i = 0; i < f->add_cnt; i++) *f->add_cells[i] += (int32_t)frame_size;
@@ -2318,13 +2318,18 @@ kp_def_lead(struct korb_vm *const vm, NODE *const body, const uint32_t frame_siz
     korb_sck_lead_add(vm, s.home, body, frame_size);
 }
 
+/* the link of an operator whose receiver the source wrote as `self` (KORB_FLINK_SELF) */
+static uint64_t kp_flink_self(const uint64_t fl, const pm_node_t *const recv)
+{
+    return fl != 0 && recv != NULL && PM_NODE_TYPE_P(recv, PM_SELF_NODE) ? fl | KORB_FLINK_SELF : fl;
+}
 /* Every binop node stages the same way (lhs by reference, rhs by value = one
  * slot) and reserves no header cells, so they all take the same baked link; the
  * node hands it to whatever dispatch its deopt reaches (node.def KP_DEOPT). */
 static NODE *
-alloc_binop(struct kp_ctx *tc, enum kp_binop op, NODE *lhs, NODE *rhs, uint32_t line)
+alloc_binop_recv(struct kp_ctx *tc, enum kp_binop op, NODE *lhs, NODE *rhs, uint32_t line, const pm_node_t *const recv)
 {
-    const uint64_t fl = kp_flink_at(tc, line, kind_node_opt_plus.slot_count);
+    const uint64_t fl = kp_flink_self(kp_flink_at(tc, line, kind_node_opt_plus.slot_count), recv);
     switch (op) {
       case KP_PLUS:  return KP_LINK(tc, node_opt_plus, lhs, rhs, fl);
       case KP_MINUS: return KP_LINK(tc, node_opt_minus, lhs, rhs, fl);
@@ -2345,6 +2350,8 @@ alloc_binop(struct kp_ctx *tc, enum kp_binop op, NODE *lhs, NODE *rhs, uint32_t 
       default:       abort();
     }
 }
+/* the operator of an op-assign (`@x += v`): its receiver is a value, never the word `self` */
+static NODE *alloc_binop(struct kp_ctx *tc, enum kp_binop op, NODE *lhs, NODE *rhs, uint32_t line) { return alloc_binop_recv(tc, op, lhs, rhs, line, NULL); }
 
 /* ---- calls -------------------------------------------------------------- */
 
@@ -3825,15 +3832,15 @@ transduce_call(struct kp_ctx *tc, const pm_call_node_t *cn)
         NODE *lhs, *rhs;
         WITH_CHAIN(tc, n_slots, (lhs = transduce(tc, cn->receiver),
                                  rhs = transduce(tc, cn->arguments->arguments.nodes[0])));
-        return alloc_binop(tc, op, lhs, rhs, line);
+        return alloc_binop_recv(tc, op, lhs, rhs, line, cn->receiver);
     }
     if (!sn && strcmp(name, "-@") == 0 && argc == 0) {
         NODE *const v = transduce(tc, cn->receiver);
-        return KP_LINK(tc, node_neg, v, kp_flink_at(tc, line, 1));   /* staged from slots + 1: never a 0 distance */
+        return KP_LINK(tc, node_neg, v, kp_flink_self(kp_flink_at(tc, line, 1), cn->receiver));   /* staged from slots + 1: never a 0 distance */
     }
     if (!sn && strcmp(name, "!") == 0 && argc == 0) {
         NODE *const v = transduce(tc, cn->receiver);
-        return KP_LINK(tc, node_opt_not, v, kp_flink_at(tc, line, 1));
+        return KP_LINK(tc, node_opt_not, v, kp_flink_self(kp_flink_at(tc, line, 1), cn->receiver));
     }
 
     /* recv[idx] / recv[idx] = val → type-fast-path nodes (Array+fixnum inline,
