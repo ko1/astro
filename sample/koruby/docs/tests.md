@@ -5,6 +5,7 @@ koruby が「何を、どの試験で守っているか」「変えたら何を�
 期待値はいつも CRuby master（`~/ruby/install/master/bin/ruby`）の出力で、手で書いた期待値は使わない。
 
 - [早見表](#早見表)
+- [比べる相手の CRuby と、spec の置き場](#比べる相手の-cruby-とspec-の置き場)
 - [何を変えたら何を流すか](#何を変えたら何を流すか)
 - [試験の種類](#試験の種類)
   - [互換（CRuby との差）](#互換crubyとの差) / [GC](#gc) / [AOT・PGO・code store](#aotpgocode-store) / [rubyspec](#rubyspec) /
@@ -24,7 +25,7 @@ koruby が「何を、どの試験で守っているか」「変えたら何を�
 | make test（STRESS 64 + PURGE） | GC の rooting 漏れ・動いた後の古いポインタ | 同じ corpus | `make test STRESS=1` | 約 6.7 分 | C の確保・root・moving GC の道を触った回 |
 | 同 + 毎回 major | old 世代と AST の node 単位の走査 | 同じ corpus | gate の `s64major` | 約 12.8 分 | gate |
 | make test-gc | 間隔 64・17 と major の 3 回 | 同じ corpus | `make test-gc` | 未確認（17 は 1 本で 706 s のものがある） | GC の区切り |
-| make rubyspec | 本物の mspec（core / language / library） | CRuby の spec/ruby（ruby/spec の写し）、写したまま | `make rubyspec` | 約 1 分 | 毎回の merge 前 |
+| make rubyspec | 本物の mspec（core / language / library） | CRuby の木の `spec/ruby`（ruby/spec と同期）を書き換えずに。koruby にも rubyharness にも写しは無い | `make rubyspec` | 約 1 分 | 毎回の merge 前 |
 | cext-test | CRuby の C API の層 | 手書きの api_test.c + CRuby の ext/digest・test/digest | `make cext-test` | 約 16 s | cext.c・kompat を触ったら |
 | test-blop | IO の待ちの 3 つの engine | rubyharness の手書き | `make test-blop` | 約 1.3 分 | IO・thread・socket を触ったら |
 | AOT の checksum 4 本 | AOT の SD が interp と同じ結果 | 外の app（DOOM・ruby-bench・mame/optcarrot）、driver で手を入れた | `make doom-aot` ほか | 合計約 3 分 | AOT・node.def・parse.c を触ったら |
@@ -34,6 +35,43 @@ koruby が「何を、どの試験で守っているか」「変えたら何を�
 | 総当たり（12/23） | 1 つの地点の cache を違う形の呼び出しが使い回さない | 不具合の再現から書いた手書き | `lead_blk_site_matrix_1223.rb` ほかを `--plain` と AOT で | 数秒（未計測） | 呼び出しの道・inline cache を触ったら |
 | codeql-check | GC を跨いだ生のポインタ（静的） | koruby のために書いたクエリ | `make codeql-check` | 約 100 s（温まった後） | GC を触ったら（今は緑でない、下） |
 | 全体テスト（gate） | 上のほとんどを base と new で並べる | 上の組み合わせ | `ab_go.sh` → sp3 | 前半 約 24 分・BACK 約 14 分（1 本の木） | merge が 5 件前後溜まったら・設計の変更の前 |
+
+## 比べる相手の CRuby と、spec の置き場
+
+koruby の試験は、ほとんどが「同じものを CRuby で流した結果」と比べる。どの CRuby と、どこにある spec を使うかは、試験ごとに決まり方が違う。
+
+### 何がどこにあるか
+
+| もの | 置き場 | 版の決まり方 |
+|---|---|---|
+| 比べる相手の CRuby | `~/ruby/install/master/bin/ruby` | `install/master` は `master.<revision>` への symlink（2026-12-24 は `master.8c579c076a`）。新しい master に追従する（2026-12-22 に決めた） |
+| make test のテスト | `~/ruby/rubyharness/t/`（別の repo。koruby の木の外） | rubyharness の HEAD。koruby と別に進む |
+| make test の期待値 | 置いていない | 流すたびに、上の CRuby で同じファイルを流して作る |
+| ruby/spec と mspec | CRuby の木の `spec/ruby`・`spec/mspec`。koruby にも rubyharness にも写しは無い | 下の「rubyspec が読む spec」 |
+| rubyspec を流す道具と基準の表 | `sample/koruby/tools/spec_sweep/`（`sweep.rb`・`gate.rb`・`baseline.tsv`） | koruby の commit |
+| AOT / PGO で流す app | optcarrot・DOOM・ruby-bench の clone（[AOT・PGO・code store](#aotpgocode-store) の節） | 各 clone の HEAD |
+
+### 比べる相手の CRuby
+
+- `make test` は `RUBY=` で渡した ruby と比べる。**koruby の Makefile は `RUBY` を決めておらず、rubyharness の既定は PATH の `ruby`**（`harness.mk` の `RUBY ?= ruby`）。`RUBY=~/ruby/install/master/bin/ruby` を付けないと、PATH にある古い版（4.0 系）と比べることになる。
+- 全体テスト（gate）は、道具に書いた revision（`ab_go.sh` の `CREV`）と、手元と sp3 の `install/master` の `RUBY_REVISION` が同じかを最初に確かめ、違えば止まる。
+- CRuby を新しくすると、koruby を変えなくても差の数が動く（例: 2026-12-22 に 3732ab9a9f へ上げて base の差が +55 行、12-23 に 8c579c076a で sort の比較の順が変わり 2 本で差が増えた）。だから差は、いつも同じ CRuby で流した base と new の間で見る。
+
+### rubyspec が読む spec
+
+- `make rubyspec` は `tools/spec_sweep/sweep.rb` が流す。spec の場所は `SPECDIR`、無ければ **`~/ruby/src/master/spec/ruby`**（`sweep.rb` の既定）。
+  - `~/ruby/src/master` は CRuby の開発に使う作業の木である。手元で `make rubyspec` を流すと、その木がいま checkout している commit の spec が流れる。木が別の branch にいれば、結果も変わる。
+- 全体テスト（gate）は作業の木を読まない。比べる相手の CRuby と同じ revision のソースを `git archive` で書き出し（`mk_cruby_src.sh`）、その写しを `SPECDIR` に渡す。写しは revision ごとに `~/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby/<revision>/cruby-src` に置く。
+- spec を rubyharness の submodule にしていないのは、spec が「その版の CRuby の動き」を書いたものだからである。比べる相手の CRuby と版がずれると、CRuby の側の変更が koruby の失敗に見える。CRuby の木の `spec/ruby` は ruby/spec と同期されているので、CRuby の revision を 1 つ決めれば spec も決まる。
+- 基準の表 `baseline.tsv` は、ファイルごとの「例の数・失敗・エラー」である。**どの revision の spec で取ったかは、表の中には書いていない**（commit のメッセージにだけある。今の表は 2026-12-22 の 92c26a831 で、CRuby 3732ab9a9f の spec）。
+
+### 今ある食い違い（2026-12-24）
+
+- 基準の表は 3732ab9a9f の spec、gate が流すのは 8c579c076a の spec。spec の側が変わったファイルは、koruby を変えなくても増減に見えうる（今は base と new の両方で「退行なし」なので表に出ていない）。
+- 手元の `make rubyspec` は作業の木を読むので、gate と同じ spec とは限らない。
+- 手元の `make test` は `RUBY=` を付け忘れると PATH の ruby と比べる。
+
+直す案（未着手）: 手元でも `install/master` の revision に合わせた写しを既定で使う、`baseline.tsv` の先頭に spec の revision を書いて流すときに違えば警告する、koruby の Makefile で `RUBY` の既定を `install/master` にする。
 
 ## 何を変えたら何を流すか
 
