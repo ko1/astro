@@ -1308,7 +1308,10 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
     if (m == NULL || !(any_vis || m->visibility == 0) ||
         !(m->kind == KORB_METHOD_ISEQ || (m->kind == KORB_METHOD_CFUNC && m->uses_block)))
         return NULL;
-    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* no plain entry: a block call never takes it */
+    /* no plain entry for a site that has the block entry's hit (own).  A passed-on block's site has none, and its
+     * call without a block takes the plain one (node_send_blkfwd / node_call_blkfwd) */
+    korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, *def_class, KORB_IC_INSTANCE, own ? UINT32_MAX : argc, mid);
+    if (!own) korb_ic_kwsite(ic, slots, argc);   /* `m(k: v, &blk)`: no entry, as any site that stages keywords */
     if (ic->klass == klass && (m->blk_entry != NULL || (m->entry_lazy & 1u)) && argc == (uint32_t)m->params_cnt && own) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic */
         ic->body = korb_blk_entry_of(c, m); ic->ekey = klass;
     }
@@ -1755,6 +1758,23 @@ korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32
     if (UNLIKELY(r.state == KORB_BREAK) && korb_break_orphan_p(c, def_env, captured_self, korb_link_base(c, slots - (korb_sword_t)argc - 3)))
         return korb_raise_break_lje(c, slots, r.value);
     return r;
+}
+
+/* korb_call_blk_fwd through the site's cache, as korb_call_blk_ic: korb_call_impl looked the method up on every call */
+RESULT
+korb_call_blk_fwd_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self, NODE *block,
+                     korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic)
+{
+    if (LIKELY(!korb_site_refined(c))) {
+        const korb_value key = korb_dispatch_class(c, self);
+        korb_value def_class;
+        struct korb_method *const m = (!KORB_CLASS_P(self) && KORB_CLASS_P(key))
+            ? korb_blk_ic_find(c, slots, mid, line, argc, key, block, def_env, captured_self, ic, false, true, &def_class) : NULL;
+        if (m != NULL)
+            return korb_blk_ic_invoke(c, slots, m, def_class, mid, line, argc, slots[-(korb_sword_t)argc - 1], block, def_env,
+                                      captured_self, false);
+    }
+    return korb_call_blk_fwd(c, slots, mid, line, argc, self, block, def_env, captured_self);
 }
 
 RESULT

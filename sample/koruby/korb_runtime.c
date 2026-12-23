@@ -11281,6 +11281,9 @@ RESULT
 korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                   korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT
+korb_call_blk_fwd_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self, NODE *block,
+                     korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);
+RESULT
 korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self);
 static RESULT
 korb_call_impl(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
@@ -15678,8 +15681,15 @@ korb_ivar_arith_slow(CTX *c, korb_value *slots, int32_t self_off, uint32_t name,
 RESULT
 korb_ivar_arith_ro(CTX *c, korb_value *slots, int32_t self_off, uint32_t name, uint32_t sub, korb_value rhs, uint32_t line)
 {
-    struct korb_ivcache none = {0};
-    return korb_ivar_arith_slow(c, slots, self_off, name, sub, rhs, &none, line);
+    /* the receiver's own entry: an empty cache sent every Float off the kind path to korb_ivar_arith_rest */
+    struct korb_ivcache ro = { .flags = KORB_IVC_FROM_P };
+    const korb_value self = slots[self_off];
+    if (LIKELY(KORB_OBJECT_P(self))) {
+        const uint32_t id = VAL2OBJ(self)->shape_id;
+        const int32_t idx = korb_shape_index(c->vm, id, name);
+        if (LIKELY(idx >= 0)) { ro.shape_id = id; ro.slot = idx; }
+    }
+    return korb_ivar_arith_slow(c, slots, self_off, name, sub, rhs, &ro, line);
 }
 
 /* `-` cold ladder, kept out-of-line so node_opt_minus's SD stays small (mirrors

@@ -188,6 +188,16 @@ korb_prof_slot_push(struct korb_prof_walk *const w, const uint64_t v, const uint
     w->stype[w->nslots] = t;
     w->slot[w->nslots++] = v;
 }
+/* §13.7: a LEAD `@x += v` reruns the body on a value off the SD's path, so it stays only where the SD has the path seen */
+static bool
+korb_prof_arith_lead_ok(const uint64_t s, const uint32_t hint)
+{
+    const uint32_t v = (uint32_t)(s >> 2);
+    if ((s & 3) == 0) return true;    /* fixnums only, or never run */
+    if ((s & 3) != 1) return false;   /* several kinds */
+    if (v == KORB_TY2(KORB_TY_FIX, KORB_TY_FIX)) return true;
+    return hint == v && (v == KORB_TY2(KORB_TY_FLO, KORB_TY_FLO) || v == KORB_TY2(KORB_TY_FLO, KORB_TY_FIX) || v == KORB_TY2(KORB_TY_FIX, KORB_TY_FLO));
+}
 /* the kind slot of a korb_tyhint_t site (§4 word): the run's ty_l / ty_r as one value, poly when korb_tyhint_of gives 0 */
 void
 korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
@@ -209,12 +219,11 @@ korb_prof_kind(struct korb_prof_walk *const w, NODE *const n)
         const uint64_t s = w->nslots < w->pnslots ? w->pslot[w->nslots] : 0;
         const uint32_t v = (uint32_t)(s >> 2);
         n->head.flags.pg_hint = 0;   /* unvisited / poly: the initial value 0 */
-        /* §13.7: several kinds at a LEAD `@x += v` — a value off the SD's path would rerun the body each time */
-        if ((s & 3) == 3 && n->head.kind == &kind_node_ivar_arith) n->u.node_ivar_arith.ic.sck = 0;
         if (w->kind_on && (s & 3) == 1 && (v >> 4) >= 1 && (v >> 4) <= 8 && (v & 15) <= 8) {
             n->head.flags.pg_hint = (uint8_t)v;
             w->nkind++;
         }
+        if (n->head.kind == &kind_node_ivar_arith && !korb_prof_arith_lead_ok(s, n->head.flags.pg_hint)) n->u.node_ivar_arith.ic.sck = 0;
         w->nslots++;
         break;
       }

@@ -857,7 +857,9 @@ RESULT korb_call(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
 RESULT korb_call_blk(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                      korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);
 RESULT korb_call_blk_fwd(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
-                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);   /* node_call_blkfwd */
+                         korb_value self, NODE *block, korb_value *def_env, korb_value *captured_self);   /* node_call_blkfwd_outer */
+RESULT korb_call_blk_fwd_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, korb_value self, NODE *block,
+                            korb_value *def_env, korb_value *captured_self, struct korb_inlcache *ic);   /* node_call_blkfwd */
 
 /* Coerce a `&obj` block argument to a Proc (obj.to_proc), writing it back to *pslot. */
 RESULT korb_blockarg_to_proc(CTX *c, korb_value *slots, korb_value *pslot, uint32_t line);
@@ -2461,6 +2463,14 @@ static inline bool korb_ic_entry_fits(const struct korb_inlcache *const ic, cons
     if (m->opt_entries != NULL && argc >= m->req_cnt && argc <= (uint32_t)m->params_cnt) return ic->body == m->opt_entries[argc - m->req_cnt];
     if (m->rest_entries != NULL && argc >= m->req_cnt && argc - m->req_cnt < KORB_REST_ENTRIES) return ic->body == m->rest_entries[argc - m->req_cnt];
     return false;
+}
+
+/* korb_ic_entry_fits for the argv a splat spread below `top`: a marked Hash last (a splatted ruby2_keywords Hash) is
+ * keywords for the callee's bind, which an entry does not do (a rest entry dropped the mark a ruby2_keywords callee
+ * keeps).  A cache without an entry is the method's only, and serves both. */
+static inline bool korb_ic_splat_fits(const struct korb_inlcache *const ic, const korb_value *const top, const uint32_t argc) {
+    if (ic->ekey == KORB_IC_NONE) return true;
+    return korb_ic_entry_fits(ic, argc) && !(argc != 0 && UNLIKELY(korb_kwargs_hash_p(top[-1])));
 }
 
 /* woven SDs (op/): a call to a miss / error / rare-exit helper is cold, so gcc moves its block to .text.unlikely and the
