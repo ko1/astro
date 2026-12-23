@@ -14475,6 +14475,19 @@ korb_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, size_t sz)
     }
     return korb_a_type_name(v);
 }
+/* a singleton class the prelude made for its own use (a curried Proc, Enumerator#chunk): the object has none in CRuby */
+static bool
+korb_singleton_prelude_only_p(struct korb_vm *const vm, const korb_value sing)
+{
+    const KorbClass *const k = VAL2CLASS(sing);
+    for (uint32_t i = 0; i < k->method_cnt; i++) {
+        const struct korb_method *const m = k->methods[i];
+        const NODE *const b = m->kind == KORB_METHOD_ISEQ ? m->body : m->kind == KORB_METHOD_DM && KORB_PROC_P(m->dm_proc) ? VAL2PROC(m->dm_proc)->iseq : NULL;
+        uint32_t fs = 0, ln = 0;
+        if (b == NULL || b == KORB_BLK_CPROC || !korb_get_srcloc(vm, b, &fs, &ln) || strcmp(korb_sym_name(vm, fs), KORB_PRELUDE_FILE) != 0) return false;
+    }
+    return k->method_cnt != 0;
+}
 
 /* NoMethodError's receiver text: korb_recv_desc, except an object that has a
  * singleton class reads "#<Foo:0x…>" (CRuby). */
@@ -14484,7 +14497,7 @@ korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, si
     if (v == c->vm->top_self) { snprintf(buf, sz, "main"); return buf; }   /* name_err_mesg_to_str */
     if (UNLIKELY(KORB_CLASS_P(v) && korb_env_obj_p(c, v))) { snprintf(buf, sz, "#<Object:0x%016zx>", korb_inspect_addr(c, v)); return buf; }   /* ENV is a module here, an Object with singleton methods in CRuby */
     const korb_value sing = KORB_CLASS_P(v) ? KORB_NIL : korb_own_singleton_class(c->vm, v);   /* a String / Proc / ... with a singleton too */
-    if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only) {
+    if (sing != KORB_NIL && !VAL2CLASS(sing)->eval_only && (KORB_OBJECT_P(v) || !korb_singleton_prelude_only_p(c->vm, sing))) {
         korb_value rk = KORB_OBJECT_P(v) ? korb_obj_real_klass(v) : korb_class_obj_of(c, v);
         while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
         const korb_value cls = rk == KORB_NIL ? korb_builtin_class_obj(c->vm, KORB_C_OBJECT) : rk;   /* a clone of main (load's wrap self): Object */
