@@ -2966,3 +2966,5 @@ cokoruby（保守的 GC）との比較で「正確・動かさない」の枠に
 ## PGO team の W43 で見つかった委譲の不具合（2026-12-23、記録 trials/2026-12-20-koruby-railsbench-pgo README §51）
 - [x] ruby2_keywords / `...` を 2 段つないだ委譲で、同じ地点が先に素の Hash で呼ばれると、次のキーワードが位置引数の Hash になる（`o.f(1, {k: 2}); o.f(1, k: 2)`）。node_call_splat・node_send_splat の入口の cache が印つきの Hash を見ていなかった。再現 `src/w43/r2k2.rb`、CRuby 3732ab9a9f と一致するように直した。
 - [ ] [P2] 小: 受け手つきの splat の呼び出し `@o.pv(*a)`（受け手が self と同じ object）が private メソッドを呼べる（CRuby は NoMethodError）。splat なしの `@o.pv(a)` は正しい。再現 `src/w43/pv_splat.rb`。
+
+- [P3][S] 2026-12-23 w92m: `Array.instance_method(:each_slice).bind(Object.new).call(1)`（block なし）が koruby は NoMethodError '__as_slice_n'（Enumerable の prelude の本体が Object に無い内部メソッドを呼ぶ）、CRuby は Enumerator。`define_method(:cl, Integer.instance_method(:clamp))` は koruby TypeError 'must be a subclass of Integer'、CRuby は Comparable#clamp なので通る。bind の緩和は module 側に同名の本体がある場合だけ（C の Integer / Array 版を別の型の受け手に渡さない、aud_b.rb で SEGV した退行の直し）。

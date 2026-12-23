@@ -1914,7 +1914,8 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
  * actually DEFINED in on return (an UnboundMethod taken from a subclass still
  * binds to any instance of the defining class); slots[1] holds the bind target.
  * Both must be caller slots — the singleton probe below can GC. */
-static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
+static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid, const struct korb_method **const body) {
+    *body = NULL;   /* set when the module's own body replaces the core class's C one (the C one assumes its receiver's type) */
     {   korb_value odef = KORB_NIL;
         const struct korb_method *const e = KORB_CLASS_P(slots[0]) ? korb_class_find_method(slots[0], mid, &odef) : NULL;
         if (e != NULL && KORB_CLASS_P(e->owner)) slots[0] = e->owner;
@@ -1922,7 +1923,8 @@ static bool korb_meth_bind_ok(CTX *c, korb_value *slots, uint32_t mid) {
     if (korb_case_eq(c, slots[0], slots[1])) return true;            /* owner === obj  ⇔  obj.is_a?(owner) */
     {   /* only on a mismatch (the table scan is cold): Integer#clamp is CRuby's Comparable#clamp, any object binds */
         const korb_value ro = korb_reflect_owner(c, slots[0], mid);
-        if (KORB_CLASS_P(ro)) slots[0] = ro;
+        const struct korb_method *const own = KORB_CLASS_P(ro) ? korb_class_own_method(ro, mid) : NULL;
+        if (own != NULL) { slots[0] = ro; *body = own; }   /* no body in the module: stays a TypeError */
     }
     if (KORB_CLASS_P(slots[0]) && VAL2CLASS(slots[0])->is_module) {
         const korb_value tgt = korb_refinement_target(c->vm, slots[0]);   /* a refinement's: an instance of what it refines */
@@ -1951,10 +1953,11 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     slots[0] = m->recv;                                             /* the class it was retrieved from (rooted) */
     slots[1] = KORB_SLICE_GET(a, 0);                               /* obj */
     const uint32_t mid = m->mid;
-    if (UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {
+    const struct korb_method *rbody;
+    if (UNLIKELY(!korb_meth_bind_ok(c, slots, mid, &rbody))) {
         return korb_raise_bind_mismatch(c, slots);
     }
-    struct korb_method *const pinned = VAL2METH(KORB_REF_GET(self))->entry;   /* carry the unbound's definition over */
+    struct korb_method *const pinned = rbody != NULL ? (struct korb_method *)(uintptr_t)rbody : VAL2METH(KORB_REF_GET(self))->entry;   /* carry the unbound's definition over */
     RESULT r = korb_method_new(c, slots + 2, slots[1], mid);       /* bound: recv = obj */
     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
     ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);   /* fix the dispatch to the unbound's owner */
@@ -1980,7 +1983,8 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
     slots[1] = KORB_SLICE_GET(a, 0);                      /* bind target */
-    if (KORB_CLASS_P(slots[0]) && UNLIKELY(!korb_meth_bind_ok(c, slots, mid))) {   /* same test as #bind */
+    const struct korb_method *rbody = NULL;
+    if (KORB_CLASS_P(slots[0]) && UNLIKELY(!korb_meth_bind_ok(c, slots, mid, &rbody))) {   /* same test as #bind */
         return korb_raise_bind_mismatch(c, slots);
     }
     if (UNLIKELY(VAL2METH(KORB_REF_GET(self))->default_new)) {   /* Class#new rebound: run the allocator */
@@ -2006,6 +2010,7 @@ static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, ko
         struct korb_method *entry = m->entry ? (struct korb_method *)(uintptr_t)m->entry
                                              : korb_class_find_method(owner, mid, NULL);
         entry = korb_meth_occ_entry(c, m, entry, KORB_SLICE_GET(a, 0));
+        if (UNLIKELY(rbody != NULL)) entry = (struct korb_method *)(uintptr_t)rbody;   /* the module's body, not the core class's */
         /* the callee window is built here, so its header (identity / link / EP)
          * is staged here too, as Method#call does: korb_invoke_method fills the
          * identity and relies on a zeroed EP */
