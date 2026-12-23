@@ -8587,6 +8587,8 @@ static void korb_ic_flush_list(struct korb_inlcache **const head, struct korb_in
 void korb_ic_flush_mid(struct korb_vm *vm, const uint32_t mid)
 {
     if (mid < vm->icreg_cap) korb_ic_flush_list(&vm->icreg[mid], KORB_IC_REG_END);
+    if (mid == vm->mid_initialize && vm->mid_new < vm->icreg_cap)   /* a KORB_IC_NEW cache holds the class's initialize */
+        korb_ic_flush_list(&vm->icreg[vm->mid_new], KORB_IC_REG_END);
     korb_ic_flush_list(&vm->icreg_any, NULL);
 }
 /* every listed mid's list (a boot `private :m` flushes all: walking every name's head was 4096+ loads each time) */
