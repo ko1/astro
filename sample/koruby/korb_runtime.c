@@ -9263,7 +9263,35 @@ korb_bref_scan_node(NODE *const n, void *const arg)
 
 static uint32_t korb_optent_slot(const struct korb_vm *vm, const struct Node *body);   /* fwd */
 static void korb_optent_grow(struct korb_vm *vm);   /* fwd */
-/* One per block (its methods share it, so D goes on the shared body once), dying with the block's unit.
+static bool
+korb_super_scan_node(NODE *const n, void *const arg)
+{
+    extern const struct NodeKind kind_node_super, kind_node_super_blk, kind_node_super_blkproc, kind_node_super_fwd, kind_node_super_fwd_lv,
+                                 kind_node_super_fwd_outer, kind_node_defined_super, kind_node_defined_super_outer, kind_node_def, kind_node_singleton_def;
+    static const struct NodeKind *const kinds[] = { &kind_node_super, &kind_node_super_blk, &kind_node_super_blkproc, &kind_node_super_fwd,
+                                                    &kind_node_super_fwd_lv, &kind_node_super_fwd_outer, &kind_node_defined_super, &kind_node_defined_super_outer };
+    bool *const found = arg;
+    const struct NodeKind *const kind = n->head.kind;
+    for (uint32_t i = 0; i < sizeof kinds / sizeof *kinds && !*found; i++) *found = kind == kinds[i];
+    return !*found && kind != &kind_node_def && kind != &kind_node_singleton_def;
+}
+/* `super` in the block: its body, the blocks inside, its parameters' defaults */
+static bool
+korb_entry_super_p(const struct node_entry_struct *const e)
+{
+    bool found = false;
+    korb_node_walk(e->body, korb_super_scan_node, &found);
+    const struct korb_param_info *const pi = e->param_info;
+    NODE *const *const opts = e->opt_defaults;
+    if (opts != NULL && pi == NULL) return true;
+    uint32_t nopt = 0;
+    for (uint32_t i = 0; opts != NULL && i < pi->n && !found; i++) if (pi->e[i].kind == 1) korb_node_walk(opts[nopt++], korb_super_scan_node, &found);
+    const struct korb_kw_info *const kw = e->kw_info;
+    for (uint32_t i = 0; kw != NULL && i < kw->count && !found; i++) korb_node_walk(kw->entries[i].deflt, korb_super_scan_node, &found);
+    return found;
+}
+/* One per block (its methods share it, so D goes on the shared body once), dying with the block's unit.  A block with `super` gets
+ * one per method: run after its body returned, `super` finds its method by this entry (korb_dm_entry_on_chain).
  * bind = false: the parser's, which the file's load marks with D and binds.  NULL: the block itself will do. */
 NODE *
 korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
@@ -9278,6 +9306,8 @@ korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
     struct korb_bref_scan scan = { vm, korb_intern_lit(vm, "$~", 2), korb_intern_lit(vm, "$_", 2), false };
     korb_node_walk(e->body, korb_bref_scan_node, &scan);
     if (!scan.found) return NULL;
+    const bool shared = !korb_entry_super_p(e);
+    if (!shared && !bind) return NULL;
 
     struct korb_node_unit *const unit = korb_node_unit_reopen(vm->node_arena, entry);
     NODE *const scoped = ALLOC_node_bref_block(vm->node_arena, e->body, e->locals_cnt, 0);
@@ -9293,6 +9323,7 @@ korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
     if (korb_get_srcrange(vm, entry, &start_col, &end_line, &end_col))
         korb_reg_srcrange(vm, method, start_col, end_line, end_col);
     code_repo_add("dm_bref", method, true);
+    if (!shared) return method;   /* on the interpreter: D is on the body by now, so its H need not be the store's */
     if (bind) korb_synth_node_ready(vm, method);
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, entry);
