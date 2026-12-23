@@ -2303,6 +2303,23 @@ korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, const uin
 }
 static RESULT korb_new_traced(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block,
                               korb_value *def_env, korb_value *captured_self, korb_value caller_self);   /* fwd */
+/* `sc.new` of a singleton class: the NoMethodError of an undef'd `new` (Binding) first, Proc.new's missing block, else the TypeError (CRuby) */
+RESULT
+korb_singleton_new_raise(CTX *c, korb_value *slots, const korb_value self, NODE *const block, const uint32_t line)
+{
+    struct korb_vm *const vm = c->vm;
+    korb_value rk = VAL2CLASS(self)->superclass;   /* the object's class */
+    while (KORB_CLASS_P(rk) && VAL2CLASS(rk)->is_singleton) rk = VAL2CLASS(rk)->superclass;
+    bool nonew = false;                            /* Rational / Complex ...: `new` undef'd on the class's own metaclass, ahead of any Class#new */
+    for (korb_value k = rk; KORB_CLASS_P(k) && !nonew; k = VAL2CLASS(k)->superclass) nonew = VAL2CLASS(k)->no_new == 1;
+    if (nonew || (KORB_CLASS_P(rk) && vm->new_undef_cnt != 0 && korb_method_undefed_p(vm, korb_dispatch_class(c, rk), vm->mid_new))) {
+        char cnm[192]; korb_desc_inspect(c, self, cnm, sizeof cnm);
+        return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
+    }
+    if (block == NULL && korb_builtin_base_class(vm, self) == KORB_C_PROC)
+        return korb_raise(c, slots, KORB_E_ARGUMENT, line, "tried to create Proc object without a block");
+    return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
+}
 /* Class#new: korb_send_impl_vis's cascade for builtin-backed and plain classes (every path returns). */
 static RESULT
 korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc, NODE *block, korb_value *def_env,
@@ -2314,12 +2331,12 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
         goto seq_payload;
     }
     {
-        if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
-            return korb_raise(c, slots, KORB_E_TYPE, line, "can't create instance of singleton class");
         if (UNLIKELY(korb_new_undefined_p(c, self))) {   /* undefined up the chain, no `self.new` answers (Rational / Complex / BigDecimal) */
             char cnm[192]; if (VAL2CLASS(self)->name_sym) korb_class_qname_into(c, self, cnm, sizeof cnm); else korb_desc_inspect(c, self, cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for class %s", cnm);
         }
+        if (UNLIKELY(VAL2CLASS(self)->is_singleton))   /* a metaclass has no instances (CRuby) */
+            return korb_singleton_new_raise(c, slots, self, block, line);
         /* A user-defined `def self.new` (e.g. the Thread stub) overrides the built-in
          * allocator: dispatch it with the args + block.  The non-block path resolves
          * this in node_send_cached; this shared path (block / send) must too.  A
@@ -2352,6 +2369,8 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
              * Regexp/Time/File/Dir) or a `define_method(:new, ...)` singleton (DM)
              * all override the default allocator; the direct path resolves this in
              * node_send_cached, this shared (send/block) path must too. */
+            /* Class.new is Class's own singleton method: a Class#new (instance method) override never sees it (CRuby) */
+            if (UNLIKELY(snew != NULL && self == korb_builtin_class_obj(vm, KORB_C_CLASS) && KORB_CLASS_P(sdef) && !VAL2CLASS(sdef)->is_singleton)) snew = NULL;
             if (snew && (snew->kind == KORB_METHOD_ISEQ || snew->kind == KORB_METHOD_CFUNC ||
                          snew->kind == KORB_METHOD_DM))
                 return korb_dispatch_method(c, slots, snew, mid, line, argc, sdef, block, def_env, captured_self, true);

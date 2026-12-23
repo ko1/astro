@@ -1286,6 +1286,8 @@ static RESULT korb_m_time_initialize(CTX *c, korb_value *slots, korb_ref self, k
 static RESULT korb_m_time_init_copy(CTX *c, korb_value *slots, korb_ref self, korb_slice a);
 
 static RESULT korb_m_time_new(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    if (UNLIKELY(KORB_CLASS_P(KORB_REF_GET(self)) && VAL2CLASS(KORB_REF_GET(self))->is_singleton))   /* a metaclass has no instances */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "can't create instance of singleton class");
     if (UNLIKELY(korb_sub_overrides_init_p(c, KORB_REF_GET(self),
                                            korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4))))) {
         slots[0] = UNWRAP(korb_obj_new(c, slots, KORB_REF_GET(self)));   /* a Time is all ivars */

@@ -167,9 +167,10 @@ module Marshal
     when Struct then _dump_struct(o, out, st)
     when Set                                           # CRuby: a plain object carrying @hash
       snm = _class_name(o.class)
-      raise TypeError, "can't dump anonymous class #{o.class}" if snm.nil?
       uiv = o.instance_variables
       out << "I" unless uiv.empty?                     # user ivars ride outside the 'o' record
+      _wrap_prefix(o, o.class, out, st)                # 'e' extends; a singleton with methods raises here, ahead of the anonymous-class check
+      raise TypeError, "can't dump anonymous class #{o.class}" if snm.nil?
       h = Hash.new(false)                              # CRuby's compat hash: default false, 'C:Hash' if by identity
       h.compare_by_identity if o.compare_by_identity?
       o.each { |e| h[e] = true }
@@ -345,10 +346,10 @@ module Marshal
 
   def self._dump_struct(o, out, st)
     name = _class_name(o.class)
-    raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
     uiv = o.instance_variables
     out << "I" unless uiv.empty?
-    _wrap_prefix(o, o.class, out, st)                  # 'e' extends only
+    _wrap_prefix(o, o.class, out, st)                  # 'e' extends only; a singleton with methods is refused before the class name is looked at (w_extended)
+    raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
     out << "S"; _symdump(name.to_sym, out, st)
     mem = o.members; vals = o.to_a
     _long(mem.length, out)
@@ -358,8 +359,8 @@ module Marshal
 
   def self._dump_data(o, out, st)
     name = _class_name(o.class)
-    raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
     _wrap_prefix(o, o.class, out, st)                  # 'e' extends only ('S' carries the name)
+    raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
     out << "S"; _symdump(name.to_sym, out, st)
     mem = o.class.members
     _long(mem.length, out)

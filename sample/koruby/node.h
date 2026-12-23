@@ -847,6 +847,8 @@ struct korb_kw_info  { uint32_t count; int32_t kwrest_slot; struct korb_kw_entry
 
 /* method machinery */
 bool   korb_fstring_p(const struct korb_vm *vm, korb_value v);
+bool   korb_singleton_denied_p(const struct korb_vm *vm, korb_value v);
+RESULT korb_singleton_new_raise(CTX *c, korb_value *slots, korb_value self, struct Node *block, uint32_t line);
 void   korb_builtin_define(CTX *c, const char *name, korb_builtin_fn fn,
                            int32_t params_cnt);
 /* `self` is the callee's receiver (the caller's self for a no-receiver call);

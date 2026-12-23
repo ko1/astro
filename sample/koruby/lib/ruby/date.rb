@@ -305,7 +305,10 @@ class Date
   def infinite? = false   # Float::INFINITY <=> date asks it (flo_cmp), as for Date::Infinity
 
   def self.civil(y = -4712, m = 1, d = 1, sg = ITALY)
-    y, = __trunc(__num!(y, "year")); m, = __trunc(__num!(m, "month")); d, fr = __trunc(__num!(d, "day"))
+    y, = __trunc(__num!(y, "year")); m = __num!(m, "month"); d, fr = __trunc(__num!(d, "day"))
+    # the month is a C int (NUM2INT): a non-finite Float is a RangeError, not the FloatDomainError of floor
+    raise RangeError, "float #{m.nan? ? 'NaN' : (m > 0 ? 'Inf' : '-Inf')} out of range of integer" if m.is_a?(Float) && !m.finite?
+    m, = __trunc(m)
     sg = __val2sg(sg)
     jd = _valid_civil_jd(y, m, d, sg) or raise Date::Error, "invalid date"
     __frac_new(jd, fr, sg)
