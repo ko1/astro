@@ -3093,8 +3093,11 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                     if (block != NULL && argc >= 1)   /* same rule as Hash.new: one or the other, not both */
                         return korb_raise(c, slots, KORB_E_ARGUMENT, line, "wrong number of arguments (given %u, expected 0)", argc);
                     if (block != NULL) {
-                        slots[2] = UNWRAP(korb_make_proc(c, slots + 2, block, def_env, KORB_CSELF_VAL(captured_self), 0));
-                        VAL2PROC(slots[2])->brk_orphan = 1;   /* as Hash.new */
+                        if (def_env == KORB_BLK_FWD) slots[2] = KORB_CSELF_VAL(captured_self);   /* new(&pr): pr itself, as Hash.new */
+                        else {
+                            slots[2] = UNWRAP(korb_make_proc(c, slots + 2, block, def_env, KORB_CSELF_VAL(captured_self), 0));
+                            VAL2PROC(slots[2])->brk_orphan = 1;   /* as Hash.new */
+                        }
                         CHECK(korb_hash_dp_arity_check(c, slots + 3, slots[2]));
                         ARO_STORE(c, VAL2HASH(slots[1]), (korb_value *)(uintptr_t)&VAL2HASH(slots[1])->default_proc, slots[2]);
                     } else {
