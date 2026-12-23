@@ -4207,7 +4207,7 @@ NODE_DEF
 node_send_splat(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flink, int32_t self_off, korb_ref recv@eval, korb_ref args@eval, struct korb_inlcache *ic@ref)
 {
     (void)n; (void)recv; (void)args;
-    const korb_value rv = slots[-2];
+    korb_value rv = slots[-2];
     const korb_value arr = slots[-1];
     uint32_t N = VAL2ARY(arr)->len;
     /* the callee's bottom header below the receiver, as node_call_splat lays it (parse.c bakes the link's
@@ -4224,6 +4224,7 @@ node_send_splat(CTX *c, NODE *n, korb_value *slots, korb_id mid, korb_flink flin
         ((AroObjectHeader *)(uintptr_t)eh)->flags |= KORB_FL_KWARGS;
         slots[4 + N] = eh;
         N++;
+        rv = slots[3];   /* the allocation can move it, and the hit below reads its class */
     }
     const bool fits = LIKELY(korb_ic_splat_fits(ic, slots + 4 + N, N));
     /* node_send's hit, as node_call_splat's: korb_send_cached took 65 instructions more a call (a synthesized send keeps its way) */
