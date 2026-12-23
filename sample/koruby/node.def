@@ -4747,7 +4747,9 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
-    const uint64_t scope = korb_bref_block_enter(c, base, caller_home);   /* 0: the cell is the home's already */
+    const korb_value *const hb = korb_block_bref_home(c, base);
+    if (LIKELY(hb != NULL && hb < base) && LIKELY(korb_bref_home_index(c, hb) == UINT32_MAX)) return EVAL_ARG(c, body);   /* the cell is the home's already */
+    const uint64_t scope = korb_bref_block_enter(c, base, hb, caller_home);
     const RESULT r = EVAL_ARG(c, body);
     if (UNLIKELY(scope != 0)) korb_bref_block_leave(c, base, scope);
     return r;

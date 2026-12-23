@@ -5284,12 +5284,12 @@ korb_bref_run_closed_class(CTX *const c, const korb_value *const base, const kor
 }
 
 /* node_bref_block around its body, which the node itself runs: a body handed to a C function here ran on the interpreter.
+ * The node calls enter when the home frame `hb` (korb_block_bref_home) is gone or its `$~` is parked.
  * What enter did, for leave: 0 nothing, else a kind and, for HOME, the bref entries that hold the home's `$~` / `$_`. */
 enum { KORB_BREF_SC_ISOLATED = 1, KORB_BREF_SC_CLASS = 2, KORB_BREF_SC_HOME = 3 };
 uint64_t
-korb_bref_block_enter(CTX *const c, const korb_value *const base, const uint32_t caller_home)
+korb_bref_block_enter(CTX *const c, const korb_value *const base, const korb_value *hb, const uint32_t caller_home)
 {
-    const korb_value *hb = korb_block_bref_home(c, base);
     if (hb == NULL && !caller_home) {
         const korb_value class_env = korb_bref_closed_class(c, base);
         if (class_env != KORB_NIL) {

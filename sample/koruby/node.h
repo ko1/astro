@@ -1845,7 +1845,7 @@ static inline korb_value korb_bref_pop(CTX *c) {
 }
 const korb_value *korb_bref_returned_home_loc(const CTX *c, const korb_value *base);   /* korb_runtime.c */
 uint32_t korb_bref_entry_from(const CTX *c, const korb_value *g);   /* korb_runtime.c */
-uint64_t korb_bref_block_enter(CTX *c, const korb_value *base, uint32_t caller_home);   /* korb_runtime.c */
+uint64_t korb_bref_block_enter(CTX *c, const korb_value *base, const korb_value *hb, uint32_t caller_home);   /* korb_runtime.c */
 void korb_bref_block_leave(CTX *c, const korb_value *base, uint64_t scope);
 korb_value korb_bref_closed_class(const CTX *c, const korb_value *base);
 const korb_value *korb_bref_active_class(const CTX *c, korb_value env);
