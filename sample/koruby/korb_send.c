@@ -890,6 +890,7 @@ korb_new_entry_install(struct korb_vm *const vm, struct korb_inlcache *const ic,
     }
     if (vm->new_entries[argc] == NULL) vm->new_entries[argc] = ALLOC_node_new_entry(vm->node_arena, argc);
     ic->body = vm->new_entries[argc]; ic->ekey = klass; ic->ckey = KORB_IC_NONE;   /* an entry now: not the C method's own call */
+    korb_dc_body_set(vm, ic);
 }
 
 /* `obj.x = v` of attr_writer :x, as korb_dispatch_method's ATTR_W arm (three calls nearer) */
@@ -1143,7 +1144,7 @@ korb_send_kw(CTX *c, korb_value *slots, uint32_t mid, korb_flink flink, struct k
                  * an INSTANCE hit as a public, present method */
                 if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0) {
                     korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), klass, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);   /* argc differs: no plain entry */
-                    if (ic->klass == klass && korb_kw_site_dense_p(c, m, pos_argc, kw_syms, kw_argc)) { ic->body = m->kw_entry; ic->ekey = KORB_KW_EKEY(klass); }   /* node_send_kw's */
+                    if (ic->klass == klass && korb_kw_site_dense_p(c, m, pos_argc, kw_syms, kw_argc)) { ic->body = m->kw_entry; ic->ekey = KORB_KW_EKEY(klass); korb_dc_body_set(c->vm, ic); }   /* node_send_kw's */
                 }
             }
             if (m != NULL && m->kind == KORB_METHOD_ISEQ && m->visibility == 0)
@@ -1320,6 +1321,7 @@ korb_blk_ic_find(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_
     if (!own) korb_ic_kwsite(ic, slots, argc);   /* `m(k: v, &blk)`: no entry, as any site that stages keywords */
     if (ic->klass == klass && (m->blk_entry != NULL || (m->entry_lazy & 1u)) && argc == (uint32_t)m->params_cnt && own) {   /* node_send_blk / node_call_blk: korb_invoke_blk_entry_ic */
         ic->body = korb_blk_entry_of(c, m); ic->ekey = klass;
+        korb_dc_body_set(c->vm, ic);
     }
     /* EXPERIMENT BLKSITE: korb_send_blk_site / korb_call_blk_site call it themselves */
     if (ic->klass == klass && m->kind == KORB_METHOD_CFUNC && (m->params_cnt < 0 || (uint32_t)m->params_cnt == argc) && own)
@@ -1645,6 +1647,7 @@ korb_call_kw(CTX *c, korb_value *slots, uint32_t mid, uint32_t line,
             korb_ic_fill(c->vm, ic, korb_ic_serial_mc(c), key, m, def_class, KORB_IC_INSTANCE, UINT32_MAX, mid);
             if (ic->klass == key && m != NULL && m->kind == KORB_METHOD_ISEQ && korb_kw_site_dense_p(c, m, pos_argc, kw_syms, kw_argc)) {
                 ic->body = m->kw_entry; ic->ekey = KORB_KW_EKEY(key);   /* node_call_kw's */
+                korb_dc_body_set(c->vm, ic);
             }
         }
     }
@@ -2085,6 +2088,7 @@ korb_selfsend_install(struct korb_vm *const vm, struct korb_inlcache *const ic, 
     NODE **const e = &vm->send_entries[mid == vm->mid___send__][argc];
     if (*e == NULL) *e = ALLOC_node_selfsend_entry(vm->node_arena, argc, mid);
     ic->body = *e; ic->ekey = key; ic->ckey = KORB_IC_NONE;
+    korb_dc_body_set(vm, ic);
 }
 
 /* Invoke a resolved user-instance method with EXPLICIT self (implicit-call
