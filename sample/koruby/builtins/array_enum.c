@@ -434,145 +434,57 @@ static RESULT korb_cmp_block(CTX *c, korb_value *slots, korb_value lhs, korb_val
     return korb_cmpint_slots(c, slots, r.value, out);
 }
 
-/* util.c's rb_qsort_in_place (mm.c): an in-place quick sort, so a comparator that logs or raises sees CRuby's pairs in
- * CRuby's order and ties land where CRuby puts them.  CMP(st, p, q) takes element pointers and gives the sign, or
- * KORB_QS_ABORT to stop (NAME returns false).  chklim: from 63 elements on, a run that looks ordered is checked once. */
+/* array.c's rb_ary_merge_sort (CRuby de71ec2ea5): n <= 4 insertion sort, else halves + merge, so a comparator that logs
+ * or raises sees CRuby's pairs in CRuby's order and ties stay stable.  CMP(st, p, q) takes element pointers and gives
+ * the sign, or KORB_QS_ABORT to stop (NAME returns false).  The work buffer is malloc'd (not on the GC heap). */
 #define KORB_QS_ABORT INT_MIN
 #define KORB_QS_CMP(t, p, q) do { (t) = KORB_QS_CMPFN(st, (p), (q)); if (UNLIKELY((t) == KORB_QS_ABORT)) return false; } while (0)
 #define KORB_QS_DEFINE(NAME, T, ST) \
-static inline void NAME##_swap(T *const p, T *const q) { const T t = *p; *p = *q; *q = t; } \
-static inline void NAME##_rot3(T *const p, T *const q, T *const r) { const T t = *p; *p = *q; *q = *r; *r = t; } \
-/* the median of three; NULL = aborted */ \
-static T *NAME##_med3(ST *const st, T *const a, T *const b, T *const c) { \
-    const int ab = KORB_QS_CMPFN(st, a, b); if (UNLIKELY(ab == KORB_QS_ABORT)) return NULL; \
-    const int bc = KORB_QS_CMPFN(st, b, c); if (UNLIKELY(bc == KORB_QS_ABORT)) return NULL; \
-    if (ab < 0 ? bc < 0 : bc > 0) return b; \
-    const int ac = KORB_QS_CMPFN(st, a, c); if (UNLIKELY(ac == KORB_QS_ABORT)) return NULL; \
-    return ab < 0 ? (ac < 0 ? c : a) : (ac < 0 ? a : c); \
+static bool NAME##_rec(ST *const st, T *const ptr, T *const buf, const size_t n) { \
+    int t; \
+    if (n <= 4) { \
+        T *const end = ptr + n; \
+        for (T *i = ptr + 1; i < end; i++) { \
+            for (T *j = i; j > ptr; j--) { \
+                KORB_QS_CMP(t, j - 1, j); \
+                if (t <= 0) break; \
+                const T tmp = *(j - 1); *(j - 1) = *j; *j = tmp; \
+            } \
+        } \
+        return true; \
+    } \
+    T *left = ptr, *const left_end = ptr + n / 2; \
+    T *right = left_end, *const right_end = ptr + n; \
+    if (!NAME##_rec(st, left, buf, n / 2)) return false; \
+    if (!NAME##_rec(st, right, buf, n - n / 2)) return false; \
+    KORB_QS_CMP(t, right - 1, right); \
+    if (t <= 0) return true;                              /* already in order */ \
+    T *out = buf; \
+    do { \
+        KORB_QS_CMP(t, left, right); \
+        if (t <= 0) *out++ = *left++; else *out++ = *right++; \
+    } while (left < left_end && right < right_end); \
+    memmove(right - (left_end - left), left, sizeof(T) * (size_t)(left_end - left));   /* the rest of the right is in place */ \
+    memcpy(ptr, buf, sizeof(T) * (size_t)(out - buf)); \
+    return true; \
 } \
 static bool NAME(ST *const st, T *const base, const size_t nel) { \
     if (nel <= 1) return true; \
-    struct { T *L, *R; } stack[64], *top = stack; \
-    T *L = base, *R = base + nel - 1, *l, *r, *m; \
-    size_t chklim = 63; \
-    int t; \
-    bool eq_l, eq_r;                                      /* every element of that side equals the median */ \
-    for (;;) { \
-        if (L + 1 == R) { \
-            KORB_QS_CMP(t, L, R); \
-            if (t > 0) NAME##_swap(L, R); \
-            goto nxt; \
-        } \
-        l = L; r = R; \
-        size_t n = (size_t)(r - l) + 1; \
-        m = l + (n >> 1); \
-        if (n >= 60) { \
-            T *m1, *m3; \
-            if (n >= 200) { \
-                n >>= 3; \
-                m1 = NAME##_med3(st, l + n, l + 2 * n, l + 3 * n); if (UNLIKELY(!m1)) return false; \
-                m3 = NAME##_med3(st, m + n, m + 2 * n, m + 3 * n); if (UNLIKELY(!m3)) return false; \
-            } else { n >>= 2; m1 = l + n; m3 = m + n; } \
-            m = NAME##_med3(st, m1, m, m3); if (UNLIKELY(!m)) return false; \
-        } \
-        KORB_QS_CMP(t, l, m); \
-        if (t < 0) { \
-            KORB_QS_CMP(t, m, r); \
-            if (t < 0) {                                  /* 3-5-7: already ascending? */ \
-                if (chklim && nel >= chklim) { \
-                    chklim = 0; \
-                    T *p = l; \
-                    for (; p < r; p++) { KORB_QS_CMP(t, p, p + 1); if (t > 0) break; } \
-                    if (p >= r) goto nxt; \
-                } \
-                goto loopA; \
+    if (nel <= 4) return NAME##_rec(st, base, NULL, nel); \
+    T *const buf = malloc(sizeof(T) * nel); \
+    if (UNLIKELY(!buf)) { /* out of memory: the O(n^2) insertion sort needs no buffer */ \
+        int t; \
+        for (T *i = base + 1; i < base + nel; i++) \
+            for (T *j = i; j > base; j--) { \
+                KORB_QS_CMP(t, j - 1, j); \
+                if (t <= 0) break; \
+                const T tmp = *(j - 1); *(j - 1) = *j; *j = tmp; \
             } \
-            if (t > 0) { \
-                KORB_QS_CMP(t, l, r); \
-                if (t <= 0) NAME##_swap(m, r);            /* 3-5-4 */ \
-                else NAME##_rot3(r, m, l);                /* 3-5-2 */ \
-                goto loopA; \
-            } \
-            goto loopB;                                   /* 3-5-5 */ \
-        } \
-        if (t > 0) { \
-            KORB_QS_CMP(t, m, r); \
-            if (t > 0) {                                  /* 7-5-3: already descending? */ \
-                if (chklim && nel >= chklim) { \
-                    chklim = 0; \
-                    T *p = l; \
-                    for (; p < r; p++) { KORB_QS_CMP(t, p, p + 1); if (t < 0) break; } \
-                    if (p >= r) { while (l < r) NAME##_swap(l++, r--); goto nxt; } \
-                } \
-                NAME##_swap(l, r); goto loopA; \
-            } \
-            if (t < 0) { \
-                KORB_QS_CMP(t, l, r); \
-                if (t <= 0) { NAME##_swap(l, m); goto loopB; }   /* 7-5-8 */ \
-                NAME##_rot3(l, m, r); goto loopA;         /* 7-5-6 */ \
-            } \
-            NAME##_swap(l, r); goto loopA;                /* 7-5-5 */ \
-        } \
-        KORB_QS_CMP(t, m, r); \
-        if (t < 0) goto loopA;                            /* 5-5-7 */ \
-        if (t > 0) { NAME##_swap(l, r); goto loopB; }     /* 5-5-3 */ \
-        for (;;) {                                        /* 5-5-5: find an element that differs */ \
-            if (++l == r) goto nxt; \
-            if (l == m) continue; \
-            KORB_QS_CMP(t, l, m); \
-            if (t > 0) { NAME##_swap(l, r); l = L; goto loopA; } \
-            if (t < 0) { NAME##_swap(L, l); l = L; goto loopB; } \
-        } \
-    loopA:                                                /* left <= median < right */ \
-        eq_l = true; eq_r = true; \
-        for (;;) { \
-            for (;;) { \
-                if (++l == r) { l--; if (l != m) NAME##_swap(m, l); l--; goto fin; } \
-                if (l == m) continue; \
-                KORB_QS_CMP(t, l, m); \
-                if (t > 0) { eq_r = false; break; } \
-                if (t < 0) eq_l = false; \
-            } \
-            for (;;) { \
-                if (l == --r) { l--; if (l != m) NAME##_swap(m, l); l--; goto fin; } \
-                if (r == m) { m = l; break; } \
-                KORB_QS_CMP(t, r, m); \
-                if (t < 0) { eq_l = false; break; } \
-                if (t == 0) break; \
-            } \
-            NAME##_swap(l, r); \
-        } \
-    loopB:                                                /* left < median <= right */ \
-        eq_l = true; eq_r = true; \
-        for (;;) { \
-            for (;;) { \
-                if (l == --r) { r++; if (r != m) NAME##_swap(r, m); r++; goto fin; } \
-                if (r == m) continue; \
-                KORB_QS_CMP(t, r, m); \
-                if (t < 0) { eq_l = false; break; } \
-                if (t > 0) eq_r = false; \
-            } \
-            for (;;) { \
-                if (++l == r) { r++; if (r != m) NAME##_swap(r, m); r++; goto fin; } \
-                if (l == m) { m = r; break; } \
-                KORB_QS_CMP(t, l, m); \
-                if (t > 0) { eq_r = false; break; } \
-                if (t == 0) break; \
-            } \
-            NAME##_swap(l, r); \
-        } \
-    fin: \
-        if (!eq_l && !eq_r) {                             /* the smaller side first */ \
-            if (l - L < R - r) { top->L = r; top->R = R; top++; R = l; } \
-            else               { top->L = L; top->R = l; top++; L = r; } \
-            continue; \
-        } \
-        if (!eq_l) { R = l; continue; } \
-        if (!eq_r) { L = r; continue; } \
-    nxt: \
-        if (top == stack) return true; \
-        top--; L = top->L; R = top->R; \
+        return true; \
     } \
+    const bool ok = NAME##_rec(st, base, buf, nel); \
+    free(buf); \
+    return ok; \
 }
 
 /* The default <=> by value: korb_cmp_full doesn't allocate for builtin-comparable types, so the elements are sorted
