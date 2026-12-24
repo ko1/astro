@@ -5054,6 +5054,14 @@ korb_def_in_method_scope_p(const struct korb_vm *const vm, const korb_value *con
  * from "\xc1" in an `# encoding: ASCII` file) makes the whole pattern binary (CRuby),
  * not an invalid UTF-8 string. */
 static bool korb_str_enc_valid(const struct korb_vm *vm, const KorbString *s, uint32_t enc);   /* fwd (builtins/string.c) */
+static uint32_t korb_enc_index_known(const struct korb_vm *vm, const char *name);   /* fwd (builtins/string.c) */
+/* The encoding an /e /s /u modifier names (UINT32_MAX: none, or not loaded) */
+static uint32_t korb_dregx_flag_enc(const struct korb_vm *const vm, const uint32_t flags)
+{
+    if (flags & 512u) return KORB_ENC_UTF8;
+    if (flags & (64u | 256u)) return korb_enc_index_known(vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
+    return UINT32_MAX;
+}
 /* One interpolation step of a dynamic regexp (rb_reg_preprocess_dregexp): each
  * piece is checked in its own encoding before it is appended, and a piece that
  * pins an encoding pins the result. */
@@ -5085,8 +5093,16 @@ korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uin
             return korb_raise(c, slots, KORB_E_REGEXP, 0, "encoding mismatch in dynamic regexp : %s and %s",
                               korb_enc_name_of(vm, afix), korb_enc_name_of(vm, pfix));
     }
+    const uint32_t ae = KORB_STR_ENC(KORB_REF_GET(aref));
     const korb_value r = UNWRAP(korb_str_interp_add(c, slots, aref, pref, owned));
     if (pfix != UINT32_MAX && korb_enc_ascii_compat_idx(vm, pfix)) KORB_STR_ENC_SET(r, pfix);
+    else if (UNLIKELY(flags & (64u | 256u | 512u)) && owned == 1 && KORB_STR_ENC(r) != ae && korb_enc_ascii_compat_idx(vm, ae) &&
+             korb_str_ascii_only_p(vm, r))
+        KORB_STR_ENC_SET(r, ae);   /* two 7-bit pieces: the first one's encoding stays (rb_str_buf_append), not the dstr's "US-ASCII takes the next" */
+    else if (UNLIKELY(flags & KORB_RE_DREGX_LEAD) && korb_str_ascii_only_p(vm, r)) {
+        const uint32_t le = korb_dregx_flag_enc(vm, flags);
+        if (le != UINT32_MAX) KORB_STR_ENC_SET(r, le);
+    }
     return RESULT_OK(r);
 }
 /* A /n pattern whose text is not 7-bit (\xHH >= 0x80, \p, a raw high byte) is fixed to BINARY (rb_reg_initialize's fixed_enc). */
@@ -5099,8 +5115,13 @@ static __attribute__((noinline, cold)) bool korb_re_n_pins(const struct korb_vm 
 static __attribute__((noinline, cold)) uint32_t korb_dregx_bin_flags(const struct korb_vm *const vm, const korb_value src, const uint32_t flags) {
     return !(flags & (64u | 128u | 256u | 512u)) && korb_re_n_pins(vm, src, flags) ? flags | KORB_RE_FIXENC : flags;
 }
-uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, const uint32_t flags) {
+uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags) {
     if (!KORB_STRING_P(src)) return flags;
+    if (UNLIKELY(flags & (64u | 256u | 512u))) {   /* the result's own encoding wins over the modifier's (rb_reg_initialize_str: enc = str_enc) */
+        const uint32_t fe = korb_dregx_flag_enc(vm, flags), se = KORB_STR_ENC(src);
+        if (fe != UINT32_MAX && se != fe && se != KORB_ENC_BINARY && korb_enc_ascii_compat_idx(vm, se))
+            flags = (flags & ~(64u | 256u | 512u)) | KORB_RE_FIXENC;
+    }
     if (KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
         KORB_STR_ENC_SET(src, KORB_ENC_BINARY);
     else if ((flags & 512u) && KORB_STR_ENC(src) != KORB_ENC_UTF8 && korb_str_ascii_only_p(vm, src))

@@ -5953,6 +5953,14 @@ build_dregx_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed_
     NODE *acc, *part;
     WITH_CHAIN(tc, kind_node_regexp_concat.slot_count, (acc  = build_dregx_n(tc, parts, n - 1, seed_enc, total, flags),
                                                       part = transduce(tc, parts[n - 1])));
+    if (n == 1 && (flags & (64u | 256u | 512u)) && (total == 1 || PM_NODE_TYPE_P(parts[0], PM_STRING_NODE))) {
+        /* `/#{"a"}/e`: CRuby folds a lone literal string into the pattern, in the string's own encoding (no leading modifier-encoded piece) */
+        const pm_node_t *const p0 = parts[0];
+        const bool lit_str = PM_NODE_TYPE_P(p0, PM_EMBEDDED_STATEMENTS_NODE) && ((const pm_embedded_statements_node_t *)p0)->statements != NULL &&
+                             ((const pm_embedded_statements_node_t *)p0)->statements->body.size == 1 &&
+                             PM_NODE_TYPE_P(((const pm_embedded_statements_node_t *)p0)->statements->body.nodes[0], PM_STRING_NODE);
+        if (!(total == 1 && lit_str)) flags |= KORB_RE_DREGX_LEAD;
+    }
     return ALLOC_node_regexp_concat(tc->na, n > 1 ? 1 : (total > 1 ? 2 : 0), flags, acc, part);
 }
 static NODE *
