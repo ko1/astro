@@ -3828,6 +3828,9 @@ static RESULT korb_m_class_const_get(CTX *c, korb_value *slots, korb_ref self, k
                                   (!KORB_CLASS_P(owner) || VAL2CLASS(owner)->is_module ||
                                    korb_class_le(owner, korb_builtin_class_obj(vm, KORB_C_OBJECT))))))
             idx = korb_const_index_owned(vm, cid, KORB_NIL);
+        /* a module's lookup also walks Object's ancestry (`class Object; include M; end` makes M's constants top-level) */
+        if (idx == UINT32_MAX && first && inherit && (leading_top || (KORB_CLASS_P(owner) && VAL2CLASS(owner)->is_module)))
+            idx = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), cid);
         if (idx == UINT32_MAX) {
             /* CRuby fires <namespace>.const_missing(:Name) at EVERY component, not
              * just a bare trailing one — that is how a pending autoload answers
@@ -3981,6 +3984,8 @@ korb_const_defined_in(CTX *c, korb_value owner, uint32_t id, bool inherit, korb_
         (!KORB_CLASS_P(owner) || VAL2CLASS(owner)->is_module ||
          korb_class_le(owner, korb_builtin_class_obj(vm, KORB_C_OBJECT))))
         idx = korb_const_index_owned(vm, id, KORB_NIL);
+    if (idx == UINT32_MAX && inherit && (!KORB_CLASS_P(owner) || VAL2CLASS(owner)->is_module))   /* a module included into Object */
+        idx = korb_const_in_ancestry(vm, korb_builtin_class_obj(vm, KORB_C_OBJECT), id);
     if (idx == UINT32_MAX) return false;
     if (val_out) *val_out = vm->const_vals[idx];
     return true;
