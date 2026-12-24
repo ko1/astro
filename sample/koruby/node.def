@@ -3388,6 +3388,7 @@ node_const_set(CTX *c, NODE *n, korb_value *slots, korb_id name_sym, korb_id own
                           : (owner_name == 0 && self_off != INT32_MIN && KORB_CLASS_P(slots[self_off])) ? korb_eval_body_ns(c, slots[self_off])   /* an unnamed body: self IS the cref */
                           : KORB_CLASS_P(c->eval_cref) ? c->eval_cref
                           : KORB_NIL;
+    if (UNLIKELY(c->eval_cref != KORB_NIL) && ownc == c->eval_cref && c->def_definee != KORB_NIL && !KORB_CLASS_P(c->def_definee)) return korb_eval_cref_nosingleton(c, slots);
     return korb_const_assign_at(c, slots, n, name_sym, ownc, val, KORB_FBASE_AT(slots, dc_off));
 }
 

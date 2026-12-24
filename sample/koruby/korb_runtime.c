@@ -13237,6 +13237,12 @@ korb_nesting_inner(CTX *c, const korb_value self, const korb_value *const ecell,
     }
     return KORB_CLASS_P(o) && (VAL2CLASS(o)->is_singleton || VAL2CLASS(o)->name_sym == 0) ? o : KORB_NIL;
 }
+/* `1.instance_eval "X = 1"`: an Integer / Symbol / Float has no singleton class to hold the constant (cold) */
+__attribute__((noinline, cold)) RESULT
+korb_eval_cref_nosingleton(CTX *const c, korb_value *const slots)
+{
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");
+}
 /* The innermost Module.nesting level of an instance_eval(String): the receiver's singleton class (a class's always; an
  * object's only if it has one already, CRuby does not make one for it), else its class. */
 RESULT korb_eval_nesting_head(CTX *c, korb_value *slots, const korb_value recv)
@@ -27580,7 +27586,7 @@ korb_eval_run(CTX *c, korb_value *slots, NODE *ast, korb_value *cur, const char 
     const char *const saved = c->vm->script_name;
     korb_cref_push(c);
     c->def_definee = cref;                              /* instance_eval/class_eval(String): `def` lands here */
-    c->eval_cref = KORB_CLASS_P(cref) ? cref : KORB_NIL;   /* … and so do constants */
+    c->eval_cref = KORB_CLASS_P(cref) ? cref : (cref != KORB_NIL && cref != KORB_UNDEF) ? korb_class_obj_of(c, cref) : KORB_NIL;   /* … and so do constants (a value with no singleton: its class, def_definee keeps the value) */
     c->vm->script_name = fname;
     /* require_relative / __dir__ inside the eval resolve against the name the
      * eval was given (its 2nd argument), like CRuby. */
@@ -27856,7 +27862,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
      * target (ERB does `mod.module_eval { eval(src, binding) }` and expects
      * `def` to land on mod), so it fills that in only when nothing else has. */
     if (cref != KORB_UNDEF) {
-        c->eval_cref = KORB_CLASS_P(cref) ? cref : KORB_NIL;
+        c->eval_cref = KORB_CLASS_P(cref) ? cref : (cref != KORB_NIL) ? korb_class_obj_of(c, cref) : KORB_NIL;   /* a no-singleton receiver (1.instance_eval): its class */
         if (!soft_definee || c->def_definee == KORB_NIL || korb_bind_in_method_body(VAL2BIND(*bind_slot)))
             c->def_definee = cref;
     }
