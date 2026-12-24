@@ -417,16 +417,6 @@ static bool korb_fiber_foreign(CTX *c, const KorbFiberRep *rep) {
  * raises xfer instead of returning it.  Returns the value the fiber next
  * yields (or its block's result when it finishes; RAISE if it died raising). */
 static RESULT korb_fiber_suspend(CTX *c, korb_value *slots, KorbFiberRep *const rep);   /* fwd */
-/* An exception that left a fiber without a cause is raised again in the resumer: CRuby gives it the resumer's `$!` */
-static __attribute__((noinline, cold)) void
-korb_fiber_raise_cause(CTX *const c, const korb_value xv)
-{
-    if (!KORB_EXC_P(xv) || VAL2EXC(xv)->cause != KORB_NIL) return;
-    const korb_value cv = korb_errinfo_top(c);
-    if (cv == KORB_NIL) return;
-    for (korb_value cc = cv; KORB_EXC_P(cc); cc = VAL2EXC(cc)->cause) if (cc == xv) return;   /* no circular cause */
-    ARO_STORE(c, VAL2EXC(xv), &VAL2EXC(xv)->cause, cv);
-}
 static RESULT
 korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_value xfer, int deliver_raise)
 {
@@ -520,8 +510,7 @@ korb_fiber_switch_in(CTX *c, korb_value *slots, KorbFiberRep *const rep, korb_va
     const bool xraised = rep->raised;
     rep->raised = 0;
     korb_fiber_release(c->vm, rep);
-    if (UNLIKELY(xraised)) { korb_fiber_raise_cause(c, xv); return RESULT_RAISE_(xv); }
-    return RESULT_OK(xv);
+    return xraised ? RESULT_RAISE_(xv) : RESULT_OK(xv);
 }
 
 /* The value several arguments travel as between resume and Fiber.yield:
