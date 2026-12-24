@@ -794,6 +794,7 @@ class Enumerator::Lazy
 
   def zip(*others, &b)
     return __enum_zip(*others, &b) if b      # with a block it is Enumerable#zip: eager, returns nil (CRuby)
+    dup                                      # CRuby's lazy_add_method dups first: a started external iteration refuses (TypeError)
     # Only something with no way to iterate falls back to the eager
     # Enumerable#zip; an Enumerable argument is pulled lazily, one value per
     # row, so an infinite source still works.
@@ -887,6 +888,7 @@ class Enumerator::Lazy
   # the block sees each pair and the value passes through unchanged
   def with_index(offset = 0, &b) = __lazy_with_index(:with_index, offset, &b)
   private def __lazy_with_index(name, offset, &b)
+    dup   # a started external iteration refuses to be extended (CRuby: TypeError "can't copy execution context")
     off = nil.equal?(offset) ? 0 : offset   # CRuby keeps the raw offset for the first pair and converts (NUM2LONG) only to count on
     src = self
     __lazy_gen(-> { src.size }, [name, offset]) do |y|
@@ -1118,7 +1120,7 @@ class Enumerator::ArithmeticSequence
   def peek_values = __ext_enum.peek_values
   def feed(value) = __ext_enum.feed(value)
   def rewind = (@__ext_enum = nil; self)   # not Enumerator#rewind: that rewinds its source = self
-  private def __ext_enum = (@__ext_enum ||= to_enum(:each))
+  private def __ext_enum = (raise(FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self)) if frozen?; @__ext_enum ||= to_enum(:each))   # external iteration changes state: a frozen one refuses (CRuby)
 
   # Rational / BigDecimal / other Numeric components (the C side does Integer and
   # Float): element k is begin + k * step, exact for exact types (CRuby's generic path)
@@ -1331,6 +1333,10 @@ end
 
 class Enumerator::Product
   undef_method :feed, :next, :next_values, :peek, :peek_values   # no external iteration (CRuby)
+  # Enumerator's own methods read the enumerator struct this class does not have: a block form raises, the blockless one iterates later (CRuby)
+  %i[with_index each_with_index with_object each_with_object].each do |m|
+    define_method(m) { |*args, &b| b ? raise(TypeError, "wrong argument type product (expected enumerator)") : to_enum(m, *args) }
+  end
 end
 
 class Enumerator::ArithmeticSequence; class << self; undef_method :new; end; end   # CRuby: no constructor
