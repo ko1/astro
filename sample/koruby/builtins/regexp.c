@@ -3082,7 +3082,9 @@ RESULT korb_re_str_split(CTX *c, korb_value *slots, korb_ref self, korb_value re
     korb_ref res = KORB_REF_AT(&slots[2]);
     const long len0 = (long)VAL2STR(slots[0])->len;
     /* CRuby's split by chars (`//`) runs no search, so only a non-empty pattern sets `$~` */
-    const bool set_bref = !KORB_STRING_P(VAL2RE(slots[1])->source) || VAL2STR(VAL2RE(slots[1])->source)->len != 0;   /* re moved: the Array above allocated */
+    /* and a source of a single " " is split as a plain string by CRuby (no search, `$~` untouched) */
+    const korb_value rsrc = VAL2RE(slots[1])->source;      /* re moved: the Array above allocated */
+    const bool set_bref = !KORB_STRING_P(rsrc) || (VAL2STR(rsrc)->len != 0 && !(VAL2STR(rsrc)->len == 1 && korb_str_ptr(VAL2STR(rsrc))[0] == ' '));
     if (len0 == 0) {                                          /* "".split(x) → [] (any limit) */
         if (set_bref) korb_re_set_lastmatch(c, KORB_NIL);
         return RESULT_OK(KORB_REF_GET(res));

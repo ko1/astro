@@ -271,12 +271,7 @@ static RESULT korb_m_hash_fetch_values(CTX *c, korb_value *slots, korb_ref self,
                 CHECK(korb_ary_push_val(c, slots + 2, dst, r.value));
                 continue;
             }
-            {   char *kb = NULL; size_t ksz = 0; FILE *km = open_memstream(&kb, &ksz);
-                if (km) { korb_fprint_inspect(c, km, KORB_SLICE_GET(a, j)); fclose(km); }
-                char msg[512]; snprintf(msg, sizeof msg, "key not found: %s", kb ? kb : "");
-                free(kb);
-                return korb_raise_key(c, slots + 1, KORB_REF_GET(self), KORB_SLICE_GET(a, j), msg);   /* KeyError w/ #receiver + #key */
-            }
+            return korb_hash_fetch_miss(c, slots + 1, self, KORB_SLICE_GET(a, j));   /* the message calls a user #inspect, as fetch */
         }
         CHECK(korb_ary_push_val(c, slots + 1, dst, korb_hash_pairs(h)[2 * idx + 1]));
     }

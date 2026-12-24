@@ -17504,7 +17504,8 @@ korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_v
     else korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     ARO_STORE(c, e, &e->msg, KORB_REF_GET(msg));
     const korb_value cause_v = korb_errinfo_top(c);                /* $! at raise time → #cause */
-    if (cause_v != KORB_NIL && cause_v != (korb_value)e) ARO_STORE(c, e, &e->cause, cause_v);
+    if (cause_v != KORB_NIL && cause_v != (korb_value)e && etype != KORB_E_SYSSTACK)   /* CRuby's stack overflow error never has a cause */
+        ARO_STORE(c, e, &e->cause, cause_v);
     if (UNLIKELY(c->vm->exc_initialize_redefined)) {
         korb_ref xref = SLOTS_PUSH(slots, (korb_value)e);
         const RESULT ir = korb_raise_run_initialize(c, slots, xref, KORB_REF_GET(msg), line);
@@ -27655,6 +27656,43 @@ korb_eval_recv_level(CTX *const c, const KorbBinding *const b, const korb_value 
     return ok ? id : KORB_NEST_OBJ;
 }
 
+/* Nested eval on one Binding: the running outer eval's own locals are synced to the Binding before the inner
+ * parse / seed, and read back after the inner write-back.  Cold: only when an eval frame of this Binding is running. */
+static struct korb_eval_act *
+korb_eval_act_find(CTX *const c, const korb_value bind)
+{
+    for (struct korb_eval_act *a = c->eval_act; a != NULL; a = a->prev)
+        if (*a->bind_slot == bind) return a;
+    return NULL;
+}
+static __attribute__((noinline)) RESULT
+korb_eval_act_flush(CTX *const c, korb_value *const slots, const struct korb_eval_act *const a, korb_value *const bind_slot)
+{
+    for (uint32_t i = 0; i < a->ncnt; i++) {
+        const int j = a->env_mode ? -1 : korb_bind_find_x(VAL2BIND(*bind_slot), a->nsyms[i], true);
+        if (j >= 0) korb_bind_env_set(c, VAL2BIND(*bind_slot), (uint32_t)j, a->fb[i]);
+        else CHECK(korb_bind_extra_set(c, slots, bind_slot, a->nsyms[i], a->fb[i]));
+    }
+    return RESULT_OK(KORB_NIL);
+}
+static __attribute__((noinline)) void
+korb_eval_act_reload(const struct korb_eval_act *const a, const korb_value bind)
+{
+    const KorbBinding *const b = VAL2BIND(bind);
+    for (uint32_t i = 0; i < a->ncnt; i++) {
+        const int j = a->env_mode ? -1 : korb_bind_find_x(b, a->nsyms[i], true);
+        korb_value xv;
+        if (j >= 0) a->fb[i] = korb_bind_env_get(b, (uint32_t)j);
+        else if (korb_bind_extra_get(b, a->nsyms[i], &xv)) a->fb[i] = xv;
+    }
+}
+static __attribute__((noinline)) void
+korb_eval_act_unlink(CTX *const c, const struct korb_eval_act *const act)
+{
+    for (struct korb_eval_act **pp = &c->eval_act; *pp != NULL; pp = &(*pp)->prev)
+        if (*pp == act) { *pp = act->prev; return; }
+}
+
 void
 korb_eval_nest_fill(CTX *const c, struct korb_eval_nest *const n)
 {
@@ -27695,6 +27733,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                 fname = korb_sym_name(c->vm, korb_intern(c->vm, buf, (uint32_t)n));
         }
     }
+    struct korb_eval_act *const outer_act = UNLIKELY(c->eval_act != NULL) ? korb_eval_act_find(c, *bind_slot) : NULL;
+    if (UNLIKELY(outer_act != NULL)) CHECK(korb_eval_act_flush(c, slots, outer_act, bind_slot));   /* may GC: before b0 is read */
     const KorbBinding *b0 = VAL2BIND(*bind_slot);
     /* The binding's levels are the eval's OUTER scopes: its code reaches caller
      * locals through the env chain (the eval frame's EP), so a closure made in the
@@ -27899,8 +27939,11 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         *cell = c->bref_saved[bk];
         if (bkl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[bkl];
     }
+    struct korb_eval_act act = { .prev = c->eval_act, .bind_slot = bind_slot, .fb = fb, .nsyms = nsyms, .ncnt = ncnt, .env_mode = outer_levels != 0 };
+    c->eval_act = &act;
     RESULT er = class_env != KORB_NIL && bhome == NULL ?
         korb_bref_run_closed_class(c, fb, class_env, entry, cur) : EVAL(c, entry, cur);
+    korb_eval_act_unlink(c, &act);
     /* a `return` in the string, bare or from a block of it (aimed at this eval frame): the binding's method's */
     if (UNLIKELY(er.state == KORB_RETURN && (c->return_target == NULL || c->return_target == fb))) {
         korb_value *const tgt = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
@@ -27934,7 +27977,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->vm->cur_load_file = saved_load;
     c->vm->cur_load_abs = saved_abs;
     c->vm->script_name = saved_name;
-    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    const uintptr_t er_state = er.state;           /* a raise / throw out of the string still leaves the locals it set in the binding */
     fb[L] = er.value;                               /* park result across writeback allocs */
     /* Re-read the binding from the rooted slot each step — the hash allocs
      * below trigger GC, which moves the binding (a cached korb_value goes stale). */
@@ -27945,6 +27988,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         CHECK(korb_bind_extra_set(c, fb + L + 1, bind_slot, nsyms[i], fb[i]));
     }
     #undef EVAL_BIND
+    if (UNLIKELY(outer_act != NULL)) korb_eval_act_reload(outer_act, *bind_slot);   /* the outer eval's frame sees what this one wrote */
+    if (UNLIKELY(er_state != KORB_NORMAL)) { er.value = fb[L]; er.state = er_state; return er; }
     return RESULT_OK(fb[L]);
 }
 
