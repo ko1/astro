@@ -3487,6 +3487,21 @@ korb_hash_find_ctx(CTX *c, korb_value *slots, korb_ref href, korb_value key, RES
     return korb_hash_find_ctx_h(c, slots, href, key, out_err, NULL);
 }
 
+/* aref / fetch / key? / values_at: the same, but an empty Hash answers a miss without hashing a user key (rb_hash_aref;
+ * delete and []= still hash it).  Only the cold branch (the key needs a send) pays the length test. */
+static inline __attribute__((always_inline)) int32_t
+korb_hash_find_ctx_ro(CTX *c, korb_value *slots, korb_ref href, korb_value key, RESULT *out_err)
+{
+    const KorbHash *const h = VAL2HASH(KORB_REF_GET(href));
+    if (LIKELY(!(h->head.flags & KORB_FL_CMP_BY_ID) && !korb_eq_needs_send(key) &&
+               !korb_key_hash_redef_p(c->vm, key))) {
+        *out_err = RESULT_OK(KORB_NIL);
+        return korb_hash_find_inl(h, key);
+    }
+    if (h->len == 0) { *out_err = RESULT_OK(KORB_NIL); return -1; }
+    return korb_hash_find_ctx_h(c, slots, href, key, out_err, NULL);
+}
+
 static void korb_hash_kindex_put(KorbHash *restrict h, const uint32_t pi) {
     uint32_t *const tab = (uint32_t *)korb_strbuf_data(h->kindex);
     const uint32_t mask = h->kidx_mask;

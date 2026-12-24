@@ -1411,6 +1411,10 @@ static bool korb_reflect_owner_mid_p(struct korb_vm *const vm, const korb_value 
             return korb_const_get_path(vm, korb_intern(vm, on, strlen(on))) == owner;
     return false;
 }
+/* koruby's own definition (C builtin, or prelude at boot): a user's redefinition has its own entry and is CRuby's own too */
+static inline bool korb_method_boot_p(const struct korb_method *const m) {
+    return m->kind == KORB_METHOD_BUILTIN || m->kind == KORB_METHOD_CFUNC || m->core;
+}
 /* Does `klass` carry any such methods (a listing asks per method only then)? */
 static bool korb_reflect_owner_class_p(CTX *c, const korb_value klass) {
     if (!KORB_CLASS_P(klass) || VAL2CLASS(klass)->name_sym == 0 || korb_reflect_raw_p()) return false;
@@ -1511,7 +1515,7 @@ static RESULT korb_m_meth_owner(CTX *c, korb_value *slots, korb_ref self, korb_s
         const korb_value fo = korb_file_new_owner(c->vm, o, korb_class_own_method(o, m->mid), m->mid);
         if (fo != KORB_NIL) return RESULT_OK(fo);
     }
-    const korb_value ro = korb_reflect_owner(c, o, m->mid);
+    const korb_value ro = (m->entry == NULL || korb_method_boot_p(m->entry)) ? korb_reflect_owner(c, o, m->mid) : KORB_NIL;   /* a user's redefinition owns itself */
     if (ro != KORB_NIL) return RESULT_OK(ro);
     if (m->from_super) return RESULT_OK(o);                         /* super_method states its (possibly virtual) owner itself */
     const korb_value uo = korb_reflect_own_owner(c->vm, m->unbound ? m->recv : korb_dispatch_class(c, m->recv), o, m->mid);
