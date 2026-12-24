@@ -5936,8 +5936,9 @@ build_dstr_enc_n(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t se
                                                  : ALLOC_node_str(tc->na, "", 0);
     NODE *acc, *part;
     uint32_t sc = kind_node_dstr_concat.slot_count;
+    /* a NULL part (kp_dstr_flatten): a spliced string's empty source-encoded head */
     WITH_CHAIN(tc, sc, (acc  = build_dstr_enc_n(tc, parts, n - 1, seed_enc, total, est),
-                        part = transduce(tc, parts[n - 1])));
+                        part = parts[n - 1] != NULL ? transduce(tc, parts[n - 1]) : build_dstr_enc_n(tc, parts, 0, seed_enc, 0, 0)));
     /* 1: acc is an inner concat's fresh String (append in place); 2 + est: the first step of a longer chain,
      * room for est bytes (a short result then stays one embedded String) */
     /* KORB_DSTR_SEEDED: a string that starts with an interpolation negotiates its first part with the
@@ -5968,7 +5969,7 @@ build_dstr_enc(struct kp_ctx *tc, struct pm_node **parts, size_t n, uint8_t seed
 {
     size_t est = 0;   /* the literal parts' bytes, and a guess for each interpolated one */
     for (size_t i = 0; i < n; i++)
-        est += PM_NODE_TYPE_P(parts[i], PM_STRING_NODE) ? pm_string_length(&((const pm_string_node_t *)parts[i])->unescaped) : 16;
+        est += parts[i] == NULL ? 0 : PM_NODE_TYPE_P(parts[i], PM_STRING_NODE) ? pm_string_length(&((const pm_string_node_t *)parts[i])->unescaped) : 16;
     return build_dstr_enc_n(tc, parts, n, seed_enc, n, est > 4096 ? 4096 : (uint32_t)est);
 }
 
@@ -5976,6 +5977,82 @@ static NODE *
 build_dstr(struct kp_ctx *tc, struct pm_node **parts, size_t n)
 {
     return build_dstr_enc(tc, parts, n, tc->src_enc);
+}
+
+/* `#{"..."}` whose string CRuby builds at run time (not folded into literal text) */
+static const pm_interpolated_string_node_t *
+kp_dstr_embedded_dstr(const pm_node_t *const p)
+{
+    if (!PM_NODE_TYPE_P(p, PM_EMBEDDED_STATEMENTS_NODE) || (p->flags & PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT)) return NULL;
+    const pm_statements_node_t *const st = ((const pm_embedded_statements_node_t *)p)->statements;
+    if (st == NULL || st->body.size != 1) return NULL;
+    const pm_node_t *const s = st->body.nodes[0];
+    if (!PM_NODE_TYPE_P(s, PM_INTERPOLATED_STRING_NODE) || (s->flags & PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) return NULL;
+    return (const pm_interpolated_string_node_t *)s;
+}
+static bool
+kp_dstr_literal_piece_p(const pm_node_t *const p)
+{
+    return p != NULL && (PM_NODE_TYPE_P(p, PM_STRING_NODE) ||
+                         (PM_NODE_TYPE_P(p, PM_EMBEDDED_STATEMENTS_NODE) && (p->flags & PM_EMBEDDED_STATEMENTS_NODE_FLAGS_LITERAL_CONTENT)));
+}
+/* The pieces of one concatstrings in CRuby: an adjacent literal's parts, and a last `#{"...#{}..."}` (the
+ * peephole joins its concatstrings), are spliced in, each with its empty source-encoded head (NULL) where
+ * prism_compile puts one; a US-ASCII result takes that head's encoding (rb_str_concat_literals). */
+/* How many `#{"..."}` levels nest at the end.  The peephole joins a concatstrings with the next one once,
+ * from the innermost out (pairs), so a level is spliced into its parent when an even number nest below it. */
+static uint32_t
+kp_dstr_chain(const pm_node_list_t *const ps)
+{
+    if (ps->size == 0) return 0;
+    const pm_node_t *const p = ps->nodes[ps->size - 1];
+    if (PM_NODE_TYPE_P(p, PM_INTERPOLATED_STRING_NODE)) return kp_dstr_chain(&((const pm_interpolated_string_node_t *)p)->parts);
+    const pm_interpolated_string_node_t *const in = kp_dstr_embedded_dstr(p);
+    return in != NULL ? 1 + kp_dstr_chain(&in->parts) : 0;
+}
+struct kp_dstr_flat { const pm_node_t **v; size_t n, cap; bool spliced; };
+static void
+kp_dstr_push(struct kp_dstr_flat *const f, const pm_node_t *const p)
+{
+    if (p == NULL && (f->n == 0 || f->v[f->n - 1] == NULL)) return;   /* the chain's own seed, or a head after a head */
+    if (f->n == f->cap) {
+        f->cap = f->cap ? f->cap * 2 : 16;
+        f->v = realloc(f->v, f->cap * sizeof *f->v);
+        if (f->v == NULL) abort();
+    }
+    f->v[f->n++] = p;
+}
+static void
+kp_dstr_flatten(const pm_node_list_t *const ps, const int leading, const bool last, struct kp_dstr_flat *const f)
+{
+    for (size_t i = 0; i < ps->size; i++) {
+        const pm_node_t *const p = ps->nodes[i];
+        if (PM_NODE_TYPE_P(p, PM_INTERPOLATED_STRING_NODE)) {
+            const pm_node_list_t *const sub = &((const pm_interpolated_string_node_t *)p)->parts;
+            f->spliced = true;
+            kp_dstr_flatten(sub, f->n == 0 || sub->size > 1, last && i + 1 == ps->size, f);
+            continue;
+        }
+        /* leading 2: compiled on its own, so its head comes even after a literal */
+        if (i == 0 && leading && !kp_dstr_literal_piece_p(p) && (leading == 2 || !(f->n > 0 && kp_dstr_literal_piece_p(f->v[f->n - 1]))))
+            kp_dstr_push(f, NULL);
+        const pm_interpolated_string_node_t *const in = last && i + 1 == ps->size ? kp_dstr_embedded_dstr(p) : NULL;
+        if (in != NULL && kp_dstr_chain(&in->parts) % 2 == 0) {
+            f->spliced = true;
+            kp_dstr_flatten(&in->parts, 2, true, f);
+            continue;
+        }
+        kp_dstr_push(f, p);
+    }
+}
+static NODE *
+build_dstr_flat(struct kp_ctx *tc, const pm_node_list_t *const parts)
+{
+    struct kp_dstr_flat f = { 0 };
+    kp_dstr_flatten(parts, 1, true, &f);
+    NODE *const r = f.spliced ? build_dstr(tc, (struct pm_node **)f.v, f.n) : build_dstr(tc, parts->nodes, parts->size);
+    free(f.v);
+    return r;
 }
 
 /* Bake the lexically-enclosing class/module names (outermost→innermost) into a
@@ -6968,11 +7045,13 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
         uint32_t len; uint8_t lenc;
         const char *const bytes = kp_lit_joined(tc, node, &len, &lenc);
         if (bytes != NULL) return kp_str_lit(tc, node, bytes, len, lenc, tc->fsl_mode);
-        return build_dstr(tc, in->parts.nodes, in->parts.size);
+        return build_dstr_flat(tc, &in->parts);
       }
       case PM_INTERPOLATED_SYMBOL_NODE: {     /* :"...#{ }..." → the dstr, interned (no #to_sym send) */
         const pm_interpolated_symbol_node_t *in = (const pm_interpolated_symbol_node_t *)node;
-        return ALLOC_node_dsym(tc->na, kp_line(tc, node), build_dstr(tc, in->parts.nodes, in->parts.size));
+        /* one part: CRuby puts no empty head first, and a last `#{"..."}` comes out the same */
+        return ALLOC_node_dsym(tc->na, kp_line(tc, node), in->parts.size > 1 ? build_dstr_flat(tc, &in->parts)
+                                                                            : build_dstr(tc, in->parts.nodes, in->parts.size));
       }
       case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: {   /* /...#{ }.../ → Regexp(dstr, flags) */
         kp_note_backref(tc);
