@@ -3445,7 +3445,9 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             else if (KORB_STRING_P(name)) {
                 /* before interning: CRuby's rb_check_id; a miss is a private call only for a name that already exists */
                 str_known = korb_sym_find(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len) != UINT32_MAX;
-                rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, KORB_STR_ENC(name));
+                const RESULT ir = korb_str_check_id(c, slots, name, line);   /* malformed bytes: EncodingError (rb_check_id) */
+                if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+                rmid = SYM2ID(ir.value);
             }
             else {                                          /* coerce a #to_str name (scratch above the args; args/self are GC-rooted below) */
                 const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);

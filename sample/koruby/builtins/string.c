@@ -621,6 +621,14 @@ RESULT korb_str_intern_sym(CTX *c, korb_value *slots, const korb_value sv, const
         return korb_raise_sym_enc_at(c, slots, sv, line);
     return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
 }
+/* A method name's Symbol (rb_check_id): malformed bytes raise in US-ASCII too, unlike String#to_sym */
+RESULT korb_str_check_id(CTX *c, korb_value *slots, const korb_value sv, const uint32_t line) {
+    const KorbString *const s = VAL2STR(sv);
+    const uint32_t enc = KORB_STR_ENC(sv);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc) && korb_enc_ascii_compat_idx(c->vm, enc)))
+        return korb_raise_sym_enc_at(c, slots, sv, line);
+    return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
+}
 static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     return korb_str_intern_sym(c, slots, KORB_REF_GET(self), 0);
