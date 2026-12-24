@@ -4487,6 +4487,11 @@ transduce_def_recv(struct kp_ctx *tc, const pm_def_node_t *dn, const pm_node_t *
                 }
                 /* default expr runs in method scope at the body cursor (chain 0) */
                 opt_defaults[j] = transduce(tc, op->value);
+                /* a repeated `_` optional: CRuby assigns the default to the one local `_`; its own positional slot stays nil */
+                if (opt_defaults[j] && !has_destructured && lvar_index(tc, (const pm_node_t *)op, op->name) != req_cnt + j) {
+                    NODE *const set = bake_lset(tc, lvar_index(tc, (const pm_node_t *)op, op->name), opt_defaults[j]);
+                    opt_defaults[j] = ALLOC_node_seq(tc->na, set, lit_nil(tc));
+                }
             }
         }
     }
