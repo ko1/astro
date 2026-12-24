@@ -2187,12 +2187,13 @@ static RESULT korb_m_sym_lt(CTX *c, korb_value *slots, korb_ref self, korb_slice
 static RESULT korb_m_sym_le(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 1); }
 static RESULT korb_m_sym_gt(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 2); }
 static RESULT korb_m_sym_ge(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 3); }
-static RESULT korb_m_sym_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots;
+static RESULT korb_m_sym_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* String#casecmp of the names (nil for incompatible encodings) */
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(o)) return RESULT_OK(KORB_NIL);
-    int r = strcasecmp(korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self))), korb_sym_name(c->vm, SYM2ID(o)));
-    return RESULT_OK(LONG2FIX(r < 0 ? -1 : (r > 0 ? 1 : 0)));
+    const uint32_t ia = SYM2ID(KORB_REF_GET(self)), ib = SYM2ID(o);
+    slots[0] = korb_fstr_get(c, slots + 1, korb_sym_name(c->vm, ia), c->vm->sym_lens[ia], c->vm->sym_encs[ia]);
+    slots[1] = korb_fstr_get(c, slots + 2, korb_sym_name(c->vm, ib), c->vm->sym_lens[ib], c->vm->sym_encs[ib]);
+    return korb_m_str_casecmp(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(slots + 1, 1));
 }
 static RESULT korb_m_sym_casecmp_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);

@@ -16187,7 +16187,7 @@ korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
      * String's tag, so `"foo".b.to_sym` and `:foo` are the same Symbol.  It keys
      * that off coderange 7BIT, which an ASCII-INcompatible encoding (UTF-16,
      * ISO-2022-JP, …) never reaches — those keep their own tag. */
-    const uint8_t want = (uint8_t)((ascii_only && korb_enc_ascii_compat_idx(vm, enc))
+    const uint8_t want = (uint8_t)((ascii_only && (korb_enc_ascii_compat_idx(vm, enc) || len == 0))   /* an empty one is 7BIT in any encoding */
                                    ? KORB_ENC_USASCII : enc);
     uint32_t mask = vm->sym_hash_cap - 1;
     for (uint32_t slot = h & mask; ; slot = (slot + 1) & mask) {   /* find-or-miss */
