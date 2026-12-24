@@ -262,6 +262,8 @@ INTERP ?= ./koruby
 # stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
 # would set the wrong vars and silently NOT stress (green but no GC audit).
 GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096
+# the CRuby that make test / rubyspec compare with: master, not the PATH's (harness.mk's default is `ruby`, an old 4.0)
+RUBY ?= $(HOME)/ruby/install/master/bin/ruby
 include $(RUBYHARNESS)/harness.mk
 # The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
 # files): show it once (proof that the env took effect), then run the corpus with it silenced.
