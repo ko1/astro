@@ -86,7 +86,7 @@ static RESULT korb_ary_assoc(CTX *c, korb_value *slots, korb_ref self, korb_valu
             RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (KORB_TRUTHY(r.value)) return RESULT_OK(slots[1]);
-        } else if (korb_value_eq(el, slots[0])) {
+        } else if (el == slots[0] || korb_value_eq(el, slots[0])) {   /* rb_equal: the same object is equal (a shared NaN) */
             return RESULT_OK(slots[1]);
         }
     }
@@ -680,7 +680,7 @@ static RESULT korb_m_hash_values_at(CTX *c, korb_value *slots, korb_ref self, ko
     uint32_t k = KORB_SLICE_LEN(a);
     korb_ref dst = SLOTS_PUSH(slots, UNWRAP(korb_ary_new(c, slots, k)));
     for (uint32_t j = 0; j < k; j++) {
-        RESULT ferr; int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, j), &ferr);   /* CTX-aware key */
+        RESULT ferr; int32_t idx = korb_hash_find_ctx_ro(c, slots, self, KORB_SLICE_GET(a, j), &ferr);   /* CTX-aware key */
         if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
         if (idx < 0) {   /* a miss takes the same default path as #[] — a default_proc runs (CRuby) */
             slots[1] = KORB_SLICE_GET(a, j);
@@ -701,7 +701,7 @@ static RESULT korb_hash_pick(CTX *c, korb_value *slots, korb_ref self, korb_slic
         ((AroObjectHeader *)(uintptr_t)KORB_REF_GET(dst))->flags |= KORB_FL_CMP_BY_ID;
     if (keep) {                                           /* slice: walk the requested keys (preserve their order) */
         for (uint32_t j = 0; j < KORB_SLICE_LEN(a); j++) {
-            RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots + 1, self, KORB_SLICE_GET(a, j), &ferr);   /* user hash / eql? */
+            RESULT ferr; const int32_t idx = korb_hash_find_ctx_ro(c, slots + 1, self, KORB_SLICE_GET(a, j), &ferr);   /* user hash / eql? */
             if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
             if (idx < 0) continue;
             const KorbHash *h = VAL2HASH(KORB_REF_GET(self));   /* re-read after possible eql? dispatch */

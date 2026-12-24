@@ -2594,7 +2594,7 @@ static RESULT korb_push_vis_methods(CTX *c, korb_value *slots, korb_ref result, 
         if (m->mid == UINT32_MAX || m->hidden) continue;
         if (m->mid == c->vm->mid_new && korb_file_new_owner(c->vm, KORB_REF_GET(klass_ref), m, m->mid) != KORB_NIL)
             continue;
-        if (UNLIKELY(core) && m->kind != KORB_METHOD_UNDEF &&
+        if (UNLIKELY(core) && m->kind != KORB_METHOD_UNDEF && korb_method_boot_p(m) &&
             korb_reflect_owner(c, KORB_REF_GET(klass_ref), m->mid) != KORB_NIL) continue;   /* listed by that ancestor */
         const korb_value sym = ID2SYM(m->mid);
         if (m->kind == KORB_METHOD_UNDEF && !m->zsuper_gone) { CHECK(korb_ary_push_val(c, slots, blocked, sym)); continue; }
@@ -3384,6 +3384,8 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
         for (uint32_t i = 0; i < k->method_cnt; i++)
             if (k->methods[i]->mid == mid) {
                 if (k->methods[i]->kind == KORB_METHOD_UNDEF) break;   /* an undef tombstone is "not defined" (CRuby) */
+                if (UNLIKELY(korb_reflect_owner_class_p(c, KORB_REF_GET(self))) && korb_method_boot_p(k->methods[i]) &&
+                    korb_reflect_owner(c, KORB_REF_GET(self), mid) != KORB_NIL) break;   /* koruby's own fast-path copy (Float#nonzero?): CRuby defines it in an ancestor, so not defined here */
                 k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break;
             }
         if (!found) {
@@ -3489,6 +3491,21 @@ static RESULT korb_m_class_undefined_imethods(CTX *c, korb_value *slots, korb_re
     }
     return RESULT_OK(KORB_REF_GET(res));
 }
+/* A public method CRuby defines on `cls` itself that koruby serves from an ancestor or a dispatch special case:
+ * the own-table (Float#eql?, Rational#hash, Numeric#<=>) and the universal sends (Kernel#send / #public_send, BasicObject#__send__). */
+static bool korb_reflect_own_public_p(struct korb_vm *const vm, const korb_value cls, const uint32_t mid) {
+    if (!KORB_CLASS_P(cls) || VAL2CLASS(cls)->name_sym == 0) return false;
+    if (korb_universal_send_p(vm, mid)) {
+        const korb_value own = korb_const_get(vm, korb_intern_lit(vm, mid == vm->mid___send__ ? "BasicObject" : "Kernel", mid == vm->mid___send__ ? 11 : 6));
+        return own == cls && !korb_method_undefed_p(vm, cls, mid);
+    }
+    const char *const kn = korb_sym_name(vm, VAL2CLASS(cls)->name_sym);
+    const char *const mn = korb_sym_name(vm, mid);
+    for (size_t i = 0; i < sizeof korb_reflect_own_tab / sizeof korb_reflect_own_tab[0]; i++)
+        if (strcmp(korb_reflect_own_tab[i].klass, kn) == 0 && strcmp(korb_reflect_own_tab[i].mid, mn) == 0)
+            return korb_const_get(vm, korb_intern(vm, kn, strlen(kn))) == cls;
+    return false;
+}
 /* Module#method_defined?(sym|str[, inherit]) — true if an instance method by
  * that name is defined on the class / its ancestors (koruby doesn't track
  * visibility, so any defined method counts; public_method_defined? aliases it). */
@@ -3510,11 +3527,14 @@ static RESULT korb_method_defined_vis(CTX *c, korb_value *slots, korb_ref self, 
             const struct korb_method *const om = k->methods[j];
             if (om->mid != mid) continue;
             if (om->kind == KORB_METHOD_UNDEF) return RESULT_OK(KORB_FALSE);
+            if (UNLIKELY(korb_reflect_owner_class_p(c, cls)) && korb_method_boot_p(om) &&
+                korb_reflect_owner(c, cls, mid) != KORB_NIL) return RESULT_OK(KORB_FALSE);   /* koruby's own fast-path copy: CRuby defines it in an ancestor */
             const bool ok = (want < 0) ? (any_vis || om->visibility != 1) : (om->visibility == want);
             return RESULT_OK(ok ? KORB_TRUE : KORB_FALSE);
         }
         if (cls == korb_builtin_class_obj(c->vm, KORB_C_CLASS) && mid == korb_intern_lit(c->vm, "new", 3))
             return RESULT_OK((want <= 0) ? KORB_TRUE : KORB_FALSE);   /* Class#new: public, no table entry */
+        if (want <= 0 && korb_reflect_own_public_p(c->vm, cls, mid)) return RESULT_OK(KORB_TRUE);   /* CRuby defines it on this class, koruby inherits it (the listing says so too) */
         return RESULT_OK(KORB_FALSE);
     }
     korb_value mdef = KORB_NIL;

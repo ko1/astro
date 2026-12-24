@@ -33,7 +33,7 @@ static RESULT korb_m_ary_count(CTX *c, korb_value *slots, korb_ref self, korb_sl
             RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (KORB_TRUTHY(r.value)) cnt++;
-        } else if (korb_value_eq(e, slots[0])) {
+        } else if (e == slots[0] || korb_value_eq(e, slots[0])) {   /* rb_equal: the same object is equal (a shared NaN) */
             cnt++;
         }
     }
