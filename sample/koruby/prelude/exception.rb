@@ -327,11 +327,6 @@ class Thread
 end
 
 module Kernel
-  # `alias :"#{x}" y`（名前が実行時に決まる alias、parse.c PM_ALIAS_METHOD_NODE）: class 本体では self が対象の module、main では Object
-  private def __alias_dyn(new_name, old_name)
-    (Module === self ? self : self.class).send(:alias_method, new_name, old_name)
-    nil
-  end
   # Module#const_source_location of a constant CRuby's extension library defines in C, else nil: line 0 (irb: "Defined
   # in binary file") at koruby's own Ruby file for it, or at the .so's path when koruby defines it in C
   def self.__ext_const_loc(owner, name, file)
