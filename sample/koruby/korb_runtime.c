@@ -17488,7 +17488,8 @@ korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_v
     else korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     ARO_STORE(c, e, &e->msg, KORB_REF_GET(msg));
     const korb_value cause_v = korb_errinfo_top(c);                /* $! at raise time → #cause */
-    if (cause_v != KORB_NIL && cause_v != (korb_value)e) ARO_STORE(c, e, &e->cause, cause_v);
+    if (cause_v != KORB_NIL && cause_v != (korb_value)e && etype != KORB_E_SYSSTACK)   /* CRuby's stack overflow error never has a cause */
+        ARO_STORE(c, e, &e->cause, cause_v);
     if (UNLIKELY(c->vm->exc_initialize_redefined)) {
         korb_ref xref = SLOTS_PUSH(slots, (korb_value)e);
         const RESULT ir = korb_raise_run_initialize(c, slots, xref, KORB_REF_GET(msg), line);
