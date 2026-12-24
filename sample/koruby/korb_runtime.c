@@ -8853,6 +8853,11 @@ static inline int32_t korb_mtab_slot(const KorbClass *const k, const uint32_t mi
     for (uint32_t i = 0; i < k->method_cnt; i++) if (k->methods[i]->mid == mid) return (int32_t)i;
     return -1;
 }
+/* the class's own table holds an undef of mid */
+static inline bool korb_own_undef_p(const KorbClass *const k, const uint32_t mid) {
+    const int32_t q = korb_mtab_slot(k, mid);
+    return q >= 0 && k->methods[q]->kind == KORB_METHOD_UNDEF;
+}
 
 static korb_value korb_refinement_target(struct korb_vm *vm, korb_value mod);   /* fwd */
 static struct korb_method *
@@ -9176,7 +9181,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         /* `alias`/`alias_method` inside a refine block resolves the source in the
          * REFINED class (the refinement module itself is empty). */
         const korb_value tgt = korb_refinement_target(c->vm, klass);
-        if (KORB_CLASS_P(tgt)) src = korb_class_find_method(tgt, oldm, NULL);
+        if (KORB_CLASS_P(tgt) && !korb_own_undef_p(VAL2CLASS(klass), oldm)) src = korb_class_find_method(tgt, oldm, NULL);
     }
     if (src == NULL && oldm == c->vm->mid_new &&
         (VAL2CLASS(klass)->is_singleton || klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5)))) {   /* a plain class's instances have no #new: NameError below */
@@ -11963,25 +11968,33 @@ korb_refined_exact(struct korb_vm *vm, const korb_value act, const korb_value ta
     if (!KORB_ARRAY_P(act) || !KORB_CLASS_P(target)) return NULL;
     bool passed = (after == KORB_NIL);
     const KorbArray *const a = VAL2ARY(act);
+    /* A refine block's entry is a scope of its own; a run of `using` entries up to a (nil,nil,nil) mark
+     * (korb_m_mod_using: a body's first `using`) is one.  Reaching the running
+     * method (or `after`) in a scope moves on to the next scope, not to an older `using` (CRuby's cref walk). */
+    bool skip_scope = false;
     for (int32_t i = (int32_t)a->len - 3; i >= 0; i -= 3) {
         const korb_value *const av = korb_ary_ptr(a);
         korb_value one[2] = { av[i], av[i + 1] };
         const korb_value *pairs = one;
         int32_t np = 1;
-        if (av[i] == KORB_NIL) {                         /* a refine block: its owner's whole table */
+        const bool block_scope = (av[i] == KORB_NIL);
+        if (skip_scope && !block_scope && i + 3 < (int32_t)a->len && korb_ary_ptr(a)[i + 3] != KORB_NIL) continue;
+        skip_scope = false;
+        if (block_scope) {                               /* a refine block: its owner's whole table */
             const korb_value ra = korb_mod_refinements_ary(vm, av[i + 2]);
             if (!KORB_ARRAY_P(ra)) continue;
             pairs = korb_ary_ptr(VAL2ARY(ra));
             np = (int32_t)VAL2ARY(ra)->len / 2;
         }
-        for (int32_t j = np - 1; j >= 0; j--) {
+        for (int32_t j = np - 1; j >= 0 && !skip_scope; j--) {
             const korb_value t = pairs[2 * j], refi = pairs[2 * j + 1];
             if (t != target || !KORB_CLASS_P(refi)) continue;
-            if (refi == after) { passed = true; continue; }
+            if (refi == after) { passed = true; skip_scope = true; continue; }
             if (!passed) continue;
             korb_value rdef = KORB_NIL;
             struct korb_method *const m = korb_class_find_method(refi, mid, &rdef);
-            if (m == NULL || m == skip || m->kind == KORB_METHOD_UNDEF) continue;
+            if (m == skip) { skip_scope = true; continue; }
+            if (m == NULL || m->kind == KORB_METHOD_UNDEF) continue;
             if (out_def) *out_def = rdef;
             return m;
         }
