@@ -5173,17 +5173,6 @@ korb_bref_entry_from(const CTX *const c, const korb_value *const g)
     }
     return k;
 }
-/* node_bref_block for a block whose home frame has returned: `$~` / `$_` start at nil and leave the caller's alone */
-RESULT
-korb_bref_block_isolated(CTX *c, const korb_value *const base, NODE *const body, korb_value *const slots)
-{
-    korb_value *const cell = korb_re_tilde_cell(c);
-    korb_bref_push(c, *cell, base, true);
-    *cell = KORB_NIL;
-    const RESULT r = EVAL(c, body, slots);
-    *korb_re_tilde_cell(c) = korb_bref_pop(c);
-    return r;
-}
 /* The block at `base` was written in a METHOD that has returned (a file's or a class body's top level that returned keeps
  * the shared cell, as before; a define_method body is a method of its own) */
 bool
@@ -5275,20 +5264,80 @@ korb_bref_active_class(const CTX *const c, const korb_value env)
     return NULL;
 }
 
-RESULT
-korb_bref_run_closed_class(CTX *const c, const korb_value *const base, const korb_value env, NODE *const body, korb_value *const slots)
+static void
+korb_bref_class_enter(CTX *const c, const korb_value *const base, const korb_value env)
 {
     korb_bref_enter(c, (const korb_value *)((uintptr_t)base | KORB_BREF_CLOSED_CLASS), true);
     const KorbEnv *const before = VAL2ENV(env);
     const korb_value *const saved = korb_items_data((KorbArrayItems *)(uintptr_t)before->vals) + before->n - 2;
     *korb_re_tilde_cell(c) = saved[0];
     *korb_lastline_cell(c) = saved[1];
-    const RESULT r = EVAL(c, body, slots);
+}
+static void
+korb_bref_class_leave(CTX *const c, const korb_value *const base)
+{
     KorbEnv *const after = VAL2ENV(korb_bref_closed_class(c, base));
     korb_env_store(c, after, after->n - 2, *korb_re_tilde_cell(c));
     korb_env_store(c, after, after->n - 1, *korb_lastline_cell(c));
     korb_bref_leave(c);
+}
+RESULT
+korb_bref_run_closed_class(CTX *const c, const korb_value *const base, const korb_value env, NODE *const body, korb_value *const slots)
+{
+    korb_bref_class_enter(c, base, env);
+    const RESULT r = EVAL(c, body, slots);
+    korb_bref_class_leave(c, base);
     return r;
+}
+
+/* node_bref_block around its body, which the node itself runs: a body handed to a C function here ran on the interpreter.
+ * The node calls enter when the home frame `hb` (korb_block_bref_home) is gone or its `$~` is parked.
+ * What enter did, for leave: 0 nothing, else a kind and, for HOME, the bref entries that hold the home's `$~` / `$_`. */
+enum { KORB_BREF_SC_ISOLATED = 1, KORB_BREF_SC_CLASS = 2, KORB_BREF_SC_HOME = 3 };
+uint64_t
+korb_bref_block_enter(CTX *const c, const korb_value *const base, const korb_value *hb, const uint32_t caller_home)
+{
+    if (hb == NULL && !caller_home) {
+        const korb_value class_env = korb_bref_closed_class(c, base);
+        if (class_env != KORB_NIL) {
+            hb = korb_bref_active_class(c, class_env);
+            if (hb == NULL) { korb_bref_class_enter(c, base, class_env); return KORB_BREF_SC_CLASS; }
+        }
+    }
+    uint32_t k;
+    if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
+        /* caller_home: the home was a C-like method (CRuby's ifunc), `$~` is its caller's, parked by the first entry above it */
+        hb = caller_home ? korb_bref_returned_home_loc(c, base) : korb_bref_isolated_outer(c, base);
+        if (hb == NULL) {   /* `$~` / `$_` start at nil and leave the caller's alone */
+            korb_value *const cell = korb_re_tilde_cell(c);
+            korb_bref_push(c, *cell, base, true);
+            *cell = KORB_NIL;
+            return KORB_BREF_SC_ISOLATED;
+        }
+        k = caller_home ? korb_bref_entry_from(c, hb) : korb_bref_home_index(c, hb);
+    } else k = korb_bref_home_index(c, hb);
+    if (LIKELY(k == UINT32_MAX)) return 0;
+    korb_value *const cell = korb_re_tilde_cell(c);
+    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
+    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
+    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
+    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
+    *cell = c->bref_saved[k];
+    if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
+    return (uint64_t)(uint32_t)(kl + 1u) << 32 | (uint64_t)k << 2 | KORB_BREF_SC_HOME;
+}
+void
+korb_bref_block_leave(CTX *const c, const korb_value *const base, const uint64_t scope)
+{
+    const uint32_t kind = (uint32_t)scope & 3u;
+    if (kind == KORB_BREF_SC_CLASS) { korb_bref_class_leave(c, base); return; }
+    korb_value *const cell = korb_re_tilde_cell(c);
+    if (kind == KORB_BREF_SC_HOME) {
+        const uint32_t k = (uint32_t)scope >> 2, kl1 = (uint32_t)(scope >> 32);
+        c->bref_saved[k] = *cell;
+        if (kl1 != 0) c->bref_ll[kl1 - 1u] = *korb_lastline_cell(c);
+    }
+    *cell = korb_bref_pop(c);
 }
 
 /* The same from an outer-scope link `h` (an EP cell's value). */
@@ -9198,6 +9247,7 @@ struct korb_bref_scan {
 };
 extern const struct NodeKind kind_node_bref_block;
 
+static bool korb_entry_walk_defaults(const struct node_entry_struct *e, bool (*fn)(NODE *, void *), void *arg, const bool *stop);   /* fwd */
 static bool
 korb_bref_scan_node(NODE *const n, void *const arg)
 {
@@ -9206,6 +9256,10 @@ korb_bref_scan_node(NODE *const n, void *const arg)
     struct korb_bref_scan *const scan = arg;
     if (scan->found) return false;
     const struct NodeKind *const kind = n->head.kind;
+    if (kind == &kind_node_entry) {   /* an inner block's parameter defaults are not in its body */
+        korb_entry_walk_defaults(&n->u.node_entry, korb_bref_scan_node, scan, &scan->found);
+        return !scan->found;
+    }
     if (kind == &kind_node_backref || kind == &kind_node_bref_block || kind == &kind_node_caseeq) {
         scan->found = true;
         return false;
@@ -9245,23 +9299,100 @@ korb_bref_scan_node(NODE *const n, void *const arg)
     return !scan->found && kind != &kind_node_def && kind != &kind_node_singleton_def;
 }
 
+static uint32_t korb_optent_slot(const struct korb_vm *vm, const struct Node *body);   /* fwd */
+static void korb_optent_grow(struct korb_vm *vm);   /* fwd */
+static bool
+korb_super_scan_node(NODE *const n, void *const arg)
+{
+    extern const struct NodeKind kind_node_super, kind_node_super_blk, kind_node_super_blkproc, kind_node_super_fwd, kind_node_super_fwd_lv,
+                                 kind_node_super_fwd_outer, kind_node_defined_super, kind_node_defined_super_outer, kind_node_def, kind_node_singleton_def;
+    static const struct NodeKind *const kinds[] = { &kind_node_super, &kind_node_super_blk, &kind_node_super_blkproc, &kind_node_super_fwd,
+                                                    &kind_node_super_fwd_lv, &kind_node_super_fwd_outer, &kind_node_defined_super, &kind_node_defined_super_outer };
+    bool *const found = arg;
+    const struct NodeKind *const kind = n->head.kind;
+    if (kind == &kind_node_entry) {   /* an inner block's parameter defaults are not in its body */
+        if (!*found) if (korb_entry_walk_defaults(&n->u.node_entry, korb_super_scan_node, found, found)) *found = true;
+        return !*found;
+    }
+    for (uint32_t i = 0; i < sizeof kinds / sizeof *kinds && !*found; i++) *found = kind == kinds[i];
+    return !*found && kind != &kind_node_def && kind != &kind_node_singleton_def;
+}
+/* walk the parameter defaults of a block (they are void * operands, korb_node_walk does not reach them).  true: the walk cannot tell (no param_info) */
+static bool
+korb_entry_walk_defaults(const struct node_entry_struct *const e, bool (*const fn)(NODE *, void *), void *const arg, const bool *const stop)
+{
+    const struct korb_param_info *const pi = e->param_info;
+    NODE *const *const opts = e->opt_defaults;
+    if (opts != NULL && pi == NULL) return true;
+    uint32_t nopt = 0;
+    for (uint32_t i = 0; opts != NULL && i < pi->n && !*stop; i++) if (pi->e[i].kind == 1) korb_node_walk(opts[nopt++], fn, arg);
+    const struct korb_kw_info *const kw = e->kw_info;
+    for (uint32_t i = 0; kw != NULL && i < kw->count && !*stop; i++) korb_node_walk(kw->entries[i].deflt, fn, arg);
+    return false;
+}
+/* `super` in the block: its body, the blocks inside (and their defaults), its parameters' defaults */
+static bool
+korb_entry_super_p(const struct node_entry_struct *const e)
+{
+    bool found = false;
+    korb_node_walk(e->body, korb_super_scan_node, &found);
+    if (korb_entry_walk_defaults(e, korb_super_scan_node, &found, &found)) return true;
+    return found;
+}
+/* One per block (its methods share it, so D goes on the shared body once), dying with the block's unit.  A block with `super` gets
+ * one per method: run after its body returned, `super` finds its method by this entry (korb_dm_entry_on_chain).
+ * bind = false: the parser's, which the file's load marks with D and binds.  NULL: the block itself will do. */
+NODE *
+korb_dm_bref_of(struct korb_vm *const vm, NODE *const entry, const bool bind)
+{
+    if (entry == NULL || entry == KORB_BLK_CPROC || entry->head.kind != &kind_node_entry) return NULL;
+    const struct node_entry_struct *const e = &entry->u.node_entry;
+    if (e->body->head.kind == &kind_node_bref_block) return NULL;
+    if (vm->optent_cap != 0) {
+        const struct korb_optent *const oe = &vm->optent_tab[korb_optent_slot(vm, entry)];
+        if (oe->body == entry && oe->dmb != NULL) return oe->dmb;
+    }
+    struct korb_bref_scan scan = { vm, korb_intern_lit(vm, "$~", 2), korb_intern_lit(vm, "$_", 2), false };
+    korb_node_walk(e->body, korb_bref_scan_node, &scan);
+    if (!scan.found) return NULL;
+    const bool shared = !korb_entry_super_p(e);
+    if (!shared && !bind) return NULL;
+
+    struct korb_node_unit *const unit = korb_node_unit_reopen(vm->node_arena, entry);
+    NODE *const scoped = ALLOC_node_bref_block(vm->node_arena, e->body, e->locals_cnt, 0);
+    NODE *const method = ALLOC_node_entry(vm->node_arena, scoped, e->params_cnt, e->locals_cnt,
+        e->destructure_n, e->destructure_spec, e->destr_len, e->cap_depth, e->cap_ns, e->cap_yield,
+        e->rest_slot, e->opt_defaults, e->req_cnt, e->kw_info, e->param_info, e->locals_info,
+        e->blk_param_slot, e->post_cnt, e->def_top_off, e->def_line, e->body_label,
+        e->blk_label, e->blk_top_level, e->symproc_mid);
+    korb_node_unit_restore(vm->node_arena, unit);
+    method->head.flags.has_def = entry->head.flags.has_def;
+    uint32_t file, line, start_col, end_line, end_col;
+    if (korb_get_srcloc(vm, entry, &file, &line)) korb_reg_srcloc(vm, method, file, line);
+    if (korb_get_srcrange(vm, entry, &start_col, &end_line, &end_col))
+        korb_reg_srcrange(vm, method, start_col, end_line, end_col);
+    code_repo_add("dm_bref", method, true);
+    if (!shared) return method;   /* on the interpreter: D is on the body by now, so its H need not be the store's */
+    if (bind) korb_synth_node_ready(vm, method);
+    if (UNLIKELY(vm->trace_swapped)) korb_trace_new_code(vm, method);   /* made while tracing */
+    korb_optent_grow(vm);
+    const uint32_t i = korb_optent_slot(vm, entry);
+    if (vm->optent_tab[i].body == NULL) vm->optent_n++;
+    vm->optent_tab[i].body = entry; vm->optent_tab[i].dmb = method;
+    return method;
+}
+
 static void
 korb_dm_scope_proc(CTX *const c, korb_value *const slots)
 {
-    NODE *const entry = VAL2PROC(slots[1])->iseq;
-    if (entry == NULL || entry == KORB_BLK_CPROC || entry->head.kind != &kind_node_entry) return;
-    const struct node_entry_struct *const e = &entry->u.node_entry;
-    if (e->body->head.kind == &kind_node_bref_block) return;
-    struct korb_vm *const vm = c->vm;
-    struct korb_bref_scan scan = { vm, korb_intern_lit(vm, "$~", 2), korb_intern_lit(vm, "$_", 2), false };
-    korb_node_walk(e->body, korb_bref_scan_node, &scan);
-    if (!scan.found) return;
+    NODE *const method = korb_dm_bref_of(c->vm, VAL2PROC(slots[1])->iseq, true);
+    if (method == NULL) return;
 
     /* The original Proc still uses its lexical frame. */
     KorbProc *const proc = korb_alloc(c, slots + 2, sizeof(KorbProc), KORB_OBJ_PROC);
     const KorbProc *const original = VAL2PROC(slots[1]);
     ARO_STORE(c, proc, &proc->klass, original->klass);
-    proc->iseq = original->iseq;
+    proc->iseq = method;
     ARO_STORE(c, proc, &proc->env, original->env);
     ARO_STORE(c, proc, &proc->self, original->self);
     ARO_STORE(c, proc, &proc->refine_set, original->refine_set);
@@ -9278,22 +9409,6 @@ korb_dm_scope_proc(CTX *const c, korb_value *const slots)
     proc->brk_base = original->brk_base;
     proc->brk_id = original->brk_id;   /* raw frame identity */
     slots[1] = (korb_value)proc;
-
-    struct korb_node_unit *const unit = korb_node_unit_reopen(vm->node_arena, entry);
-    NODE *const scoped = ALLOC_node_bref_block(vm->node_arena, e->body, e->locals_cnt, 0);
-    NODE *const method = ALLOC_node_entry(vm->node_arena, scoped, e->params_cnt, e->locals_cnt,
-        e->destructure_n, e->destructure_spec, e->destr_len, e->cap_depth, e->cap_ns, e->cap_yield,
-        e->rest_slot, e->opt_defaults, e->req_cnt, e->kw_info, e->param_info, e->locals_info,
-        e->blk_param_slot, e->post_cnt, e->def_top_off, e->def_line, e->body_label,
-        e->blk_label, e->blk_top_level, e->symproc_mid);
-    korb_node_unit_restore(vm->node_arena, unit);
-    method->head.flags.has_def = entry->head.flags.has_def;
-    VAL2PROC(slots[1])->iseq = method;
-    uint32_t file, line, start_col, end_line, end_col;
-    if (korb_get_srcloc(vm, entry, &file, &line)) korb_reg_srcloc(vm, method, file, line);
-    if (korb_get_srcrange(vm, entry, &start_col, &end_line, &end_col))
-        korb_reg_srcrange(vm, method, start_col, end_line, end_col);
-    code_repo_add("dm_bref", method, true);
 }
 
 static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -10171,7 +10286,7 @@ korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Node **e
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, body);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;
-    vm->optent_tab[i] = (struct korb_optent){ body, es, blk, kw, kwd, dm, res, es_n };
+    vm->optent_tab[i] = (struct korb_optent){ body, es, blk, kw, kwd, dm, res, es_n, NULL };
 }
 void
 korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk)
@@ -10198,6 +10313,13 @@ korb_optent_kwd_put(struct korb_vm *vm, const struct Node *body, struct Node *kw
     vm->optent_tab[i].body = body; vm->optent_tab[i].kwd = kwd;
 }
 static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
+/* a node_dm_entry whose block runs its body in a `$~` scope: TracePoint puts it on the interpreter.  (The others keep their SD: a
+ * traced define_method body called again from one site loses its events, as optional / keyword / block-call entries do.) */
+static bool
+korb_dm_over_bref_p(const struct Node *const dm)
+{
+    return dm->u.node_dm_entry.block->u.node_entry.body->head.kind == &kind_node_bref_block;
+}
 /* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
  * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
 NODE *
@@ -10219,6 +10341,7 @@ korb_dm_entry_of(struct korb_vm *vm, NODE *const iseq, const bool bind)
     korb_node_unit_restore(vm->node_arena, pu);
     code_repo_add("dm_entry", e, true);
     if (bind) korb_synth_node_ready(vm, e);
+    if (UNLIKELY(vm->trace_swapped) && korb_dm_over_bref_p(e)) korb_trace_new_code(vm, e);
     korb_optent_grow(vm);
     const uint32_t i = korb_optent_slot(vm, iseq);
     if (vm->optent_tab[i].body == NULL) vm->optent_n++;

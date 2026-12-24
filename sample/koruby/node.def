@@ -1478,8 +1478,8 @@ node_caseeq(CTX *c, NODE *n, korb_value *slots, korb_ref wv@eval, korb_value sub
     /* `when Klass` with the site's Module#=== cache and a heap value whose klass word it last answered for (KORB_KIND_MEMO;
      * a builtin's word is its class, a singleton's walks to the same answer for a class; sdi27: the rest is korb_caseeq_generic) */
     if (LIKELY((((ic->klass ^ w) | (uint64_t)(ic->smid ^ KORB_CASEEQ_MARK)) == 0)) &&
-        AROH_IS_GC_OBJECT(subj) && !(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS) &&
-        !KORB_OBJ_MAIN_P(subj)) {
+        AROH_IS_GC_OBJECT(subj) && LIKELY(!(((const AroObjectHeader *)(uintptr_t)subj)->flags & KORB_FL_HAS_KLASS)) &&
+        LIKELY(!KORB_OBJ_MAIN_P(subj))) {
         const korb_value k = korb_hdr_klass(subj);
         const uintptr_t d = (uintptr_t)ic->body ^ (uintptr_t)k;
         if (LIKELY(d <= 1)) return RESULT_OK(KORB_FALSE + ((korb_value)d << 4));
@@ -3905,9 +3905,9 @@ EVAL_node_send_inl_##K(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint64_
         const korb_flink_t link = slots[-(korb_sword_t)argv_cnt - 2]; \
         const bool framed = KORB_FLINK_FRAMED(link); \
         korb_value *const cbase = &slots[-(korb_sword_t)(ARGC)]; \
-        const korb_flink_t saved = framed ? korb_cframe_enter(c, cbase, m) : 0; \
+        const korb_flink_t saved = LIKELY(framed) ? korb_cframe_enter(c, cbase, m) : 0;   /* a site drops its link only past 4095 cells */ \
         const RESULT rr = m->rfn(c, slots, KORB_REF_AT(&cbase[-1]), KORB_SLICE_MAKE(cbase, (ARGC))); \
-        if (framed) korb_cframe_leave(c, saved); \
+        if (LIKELY(framed)) korb_cframe_leave(c, saved); \
         if (LIKELY(rr.state == KORB_NORMAL)) return rr; \
         return korb_call_ret_cold(c, rr, link, mid, (korb_value)((uintptr_t)m | KORB_FID_CFUNC)); \
     }
@@ -3983,9 +3983,11 @@ EVAL_node_send_inl_NIL_P(CTX *c, NODE *n, korb_value *slots, uint32_t mid, uint6
 KORB_SDI_DEF(CLASS, 0, { return RESULT_OK(kl); })
 KORB_SDI_DEF(INSTANCE_OF_P, 1, { if (KORB_CLASS_P(a0)) return KORB_SDI_BOOL(kl == a0); })
 KORB_SDI_DEF(EMPTY_P, 0, {
-    if (KORB_STRING_P(r)) return KORB_SDI_BOOL(VAL2STR(r)->len == 0);
-    if (KORB_ARRAY_P(r)) return KORB_SDI_BOOL(VAL2ARY(r)->len == 0);
-    if (KORB_HASH_P(r)) return KORB_SDI_BOOL(VAL2HASH(r)->len == 0);
+    if (LIKELY(AROH_IS_GC_OBJECT(r))) {
+        if (KORB_STRING_P(r)) return KORB_SDI_BOOL(VAL2STR(r)->len == 0);
+        if (KORB_ARRAY_P(r)) return KORB_SDI_BOOL(VAL2ARY(r)->len == 0);
+        if (LIKELY(KORB_HASH_P(r))) return KORB_SDI_BOOL(VAL2HASH(r)->len == 0);
+    }
 })
 KORB_SDI_DEFX(BYTESIZE, 0, KORB_SDI_KL_STR, 1, { return RESULT_OK(LONG2FIX((korb_sword_t)VAL2STR(r)->len)); })
 KORB_SDI_DEF(SIZE, 0, {
@@ -4053,10 +4055,10 @@ KORB_SDI_DEF(INCLUDE_P, 1, {
 KORB_SDI_DEFX(ENCODING, 0, KORB_SDI_KL_STR, 1, KORB_SDI_DIRECT(0))   /* liquid-compile: 70k per iteration */
 KORB_SDI_DEF(RESPOND_TO_P, 1, {
     const struct korb_vm *const vm = c->vm;
-    if (SYMBOL_P(a0) && !(UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL)) {
+    if (LIKELY(SYMBOL_P(a0)) && !(UNLIKELY(vm->refinements_active) && c->refinements != KORB_NIL)) {
         const uint32_t mid = SYM2ID(a0);
         const struct korb_rt_entry *const e = korb_rt_find(vm, korb_rt_set(c->vm, kl, mid, false), kl, mid, false);
-        if (e) return KORB_SDI_BOOL(e->ans);
+        if (LIKELY(e != NULL)) return KORB_SDI_BOOL(e->ans);
     }
     KORB_SDI_DIRECT(1)
 })
@@ -4761,39 +4763,11 @@ node_bref_block(CTX *c, NODE *n, korb_value *slots, NODE *body, uint32_t frame_s
 {
     (void)n;
     const korb_value *const base = slots - frame_size;
-    const korb_value *hb = korb_block_bref_home(c, base);
-    if (hb == NULL && !caller_home) {
-        const korb_value class_env = korb_bref_closed_class(c, base);
-        if (class_env != KORB_NIL) {
-            hb = korb_bref_active_class(c, class_env);
-            if (hb == NULL) return korb_bref_run_closed_class(c, base, class_env, body, slots);
-        }
-    }
-    uint32_t k;
-    if (UNLIKELY(hb == NULL || hb >= base) && korb_bref_home_method_returned(c->vm, base)) {   /* a proc outliving its method */
-        if (caller_home) {   /* the home was a C-like method (CRuby's ifunc): `$~` is its caller's, parked by the first entry above it */
-            hb = korb_bref_returned_home_loc(c, base);
-            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-            k = korb_bref_entry_from(c, hb);
-        } else {
-            hb = korb_bref_isolated_outer(c, base);
-            if (hb == NULL) return korb_bref_block_isolated(c, base, body, slots);
-            k = korb_bref_home_index(c, hb);
-        }
-    } else k = korb_bref_home_index(c, hb);
-    if (LIKELY(k == UINT32_MAX)) return EVAL_ARG(c, body);
-    korb_value *cell = korb_re_tilde_cell(c);
-    /* a C-like home's `$~` is its caller's, also reached by the caller's own blocks: the marker names the entry that is on the cell */
-    const uint32_t kl = caller_home ? UINT32_MAX : korb_bref_home_index_ll(c, hb);   /* the home's `$_`, where one was parked */
-    korb_bref_push(c, *cell, (const korb_value *)((uintptr_t)hb | 1u | (caller_home ? KORB_BREF_ALIAS : 0u)), kl != UINT32_MAX);   /* the yielding method's (rooted), marked with the home */
-    if (caller_home) c->bref_ll[c->bref_n - 1] = k;
-    *cell = c->bref_saved[k];
-    if (kl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[kl];
+    const korb_value *const hb = korb_block_bref_home(c, base);
+    if (LIKELY(hb != NULL && hb < base) && LIKELY(korb_bref_home_index(c, hb) == UINT32_MAX)) return EVAL_ARG(c, body);   /* the cell is the home's already */
+    const uint64_t scope = korb_bref_block_enter(c, base, hb, caller_home);
     const RESULT r = EVAL_ARG(c, body);
-    cell = korb_re_tilde_cell(c);                       /* re-read: the table may have grown */
-    c->bref_saved[k] = *cell;
-    if (kl != UINT32_MAX) c->bref_ll[kl] = *korb_lastline_cell(c);
-    *cell = korb_bref_pop(c);
+    if (UNLIKELY(scope != 0)) korb_bref_block_leave(c, base, scope);
     return r;
 }
 

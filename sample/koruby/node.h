@@ -592,7 +592,7 @@ RESULT korb_trace_bmethod(CTX *c, korb_value *sc, uint32_t ev, const struct korb
 #define KORB_TRE_SWAP (KORB_TRE_LINE | KORB_TRE_CALL | KORB_TRE_RETURN | KORB_TRE_B_CALL | KORB_TRE_B_RETURN | KORB_TRE_CLASS | KORB_TRE_END | KORB_TRE_ALLOC)
 struct korb_trace_rec *korb_trace_rec_new(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* parse.c bakes its offsets */
 RESULT korb_trace_dispatch(CTX *c, struct Node *n, korb_value *slots);
-void korb_trace_new_code(CTX *c, struct Node *root);   /* code parsed while tracing joins in */
+void korb_trace_new_code(struct korb_vm *vm, struct Node *root);   /* code parsed while tracing joins in */
 RESULT korb_trace_event(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val);   /* raise / rescue / thread / script events */
 RESULT korb_trace_event_at(CTX *c, korb_value *sc, uint32_t ev, korb_value *base, korb_value self, korb_value val, uint32_t line);   /* … at a known line */
 void korb_ub_mid_used_note(struct korb_vm *vm, uint32_t mid);   /* a def by this name uses its block */
@@ -960,9 +960,14 @@ void   korb_io_stdin_unread(struct korb_vm *vm, const char *p, size_t n);   /* D
 void   korb_io_flush_std(struct korb_vm *vm);     /* flush stdout/stderr (no stdio to do it at exit) */
 void   korb_io_flush_all(struct korb_vm *vm);     /* every open stream: the process is leaving */
 
+/* a Hash with one of the marks in `mask`.  The mark is tested first: hardly any object has one, so a heap value of any
+ * type falls through (type first, a site whose last argument is an object jumped twice) */
+static inline bool korb_hash_marked_p(const korb_value v, const uint16_t mask) {
+    return LIKELY(AROH_IS_GC_OBJECT(v)) && UNLIKELY((((const AroObjectHeader *)(uintptr_t)v)->flags & mask) != 0) && KORB_OBJ_TYPE(v) == KORB_OBJ_HASH;
+}
 /* a Hash the call site wrote as keyword arguments (KORB_FL_KWARGS) */
 static inline bool korb_kwargs_hash_p(korb_value v) {
-    return KORB_HASH_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_KWARGS) != 0;
+    return korb_hash_marked_p(v, KORB_FL_KWARGS);
 }
 
 bool korb_sdi_class_ok(CTX *c, korb_value kl, unsigned k);   /* korb_runtime.c: the AOT inline send's miss side */
@@ -976,8 +981,9 @@ static inline struct korb_rt_entry *korb_rt_set(struct korb_vm *const vm, const 
 }
 static inline const struct korb_rt_entry *korb_rt_find(const struct korb_vm *const vm, const struct korb_rt_entry *const restrict e,
                                                        const korb_value rk, const uint32_t mid, const bool priv) {
-    for (int w = 0; w < 2; w++)
-        if (e[w].serial == vm->method_serial && e[w].klass == rk && e[w].mid == mid && e[w].priv == priv) return &e[w];
+    /* way 0 holds the newer answer: its hit falls through */
+    if (LIKELY(e[0].serial == vm->method_serial) && LIKELY(e[0].klass == rk) && LIKELY(e[0].mid == mid) && LIKELY(e[0].priv == priv)) return &e[0];
+    if (e[1].serial == vm->method_serial && e[1].klass == rk && e[1].mid == mid && e[1].priv == priv) return &e[1];
     return NULL;
 }
 static inline void korb_rt_fill(const struct korb_vm *const vm, struct korb_rt_entry *const restrict e,
@@ -1011,7 +1017,7 @@ static inline void korb_kwargs_unmark_pos(CTX *c, korb_value *slots, korb_value 
 
 /* The persistent ruby2_keywords mark (Hash.ruby2_keywords_hash?). */
 static inline bool korb_r2k_hash_p(korb_value v) {
-    return KORB_HASH_P(v) && (((const AroObjectHeader *)(uintptr_t)v)->flags & KORB_FL_R2K) != 0;
+    return korb_hash_marked_p(v, KORB_FL_R2K);
 }
 static inline void korb_r2k_set(korb_value v) {
     ((AroObjectHeader *)(uintptr_t)v)->flags |= KORB_FL_R2K;
@@ -1745,6 +1751,7 @@ void   korb_synth_node_ready_core(const struct korb_vm *vm, NODE *n);   /* main.
 struct Node *korb_blk_entry_of(CTX *c, struct korb_method *m);   /* korb_runtime.c: m->blk_entry, built at the first fill */
 struct Node *korb_kw_entry_of(CTX *c, struct korb_method *m);    /* korb_runtime.c: m->kw_entry, the same */
 void   korb_optent_put(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n);   /* parse.c: the per-argc entries it built */
+NODE  *korb_dm_bref_of(struct korb_vm *vm, NODE *entry, bool bind);   /* a define_method block's entry with a `$~` of its own (parse.c: bind = false) */
 NODE  *korb_dm_entry_of(struct korb_vm *vm, NODE *iseq, bool bind);   /* EXPERIMENT DMSD: a block's define_method entry (parse.c: bind = false) */
 void   korb_optent_blk_put(struct korb_vm *vm, const struct Node *body, struct Node *blk);   /* parse.c: a yielding method's block-call entry */
 void   korb_optent_kw_put(struct korb_vm *vm, const struct Node *body, struct Node *kw);   /* parse.c: a keyword method's dense entry */
@@ -1856,7 +1863,8 @@ static inline korb_value korb_bref_pop(CTX *c) {
 }
 const korb_value *korb_bref_returned_home_loc(const CTX *c, const korb_value *base);   /* korb_runtime.c */
 uint32_t korb_bref_entry_from(const CTX *c, const korb_value *g);   /* korb_runtime.c */
-RESULT korb_bref_block_isolated(CTX *c, const korb_value *base, NODE *body, korb_value *slots);   /* korb_runtime.c */
+uint64_t korb_bref_block_enter(CTX *c, const korb_value *base, const korb_value *hb, uint32_t caller_home);   /* korb_runtime.c */
+void korb_bref_block_leave(CTX *c, const korb_value *base, uint64_t scope);
 korb_value korb_bref_closed_class(const CTX *c, const korb_value *base);
 const korb_value *korb_bref_active_class(const CTX *c, korb_value env);
 RESULT korb_bref_run_closed_class(CTX *c, const korb_value *base, korb_value env, NODE *body, korb_value *slots);
@@ -2168,7 +2176,7 @@ korb_super_sd_ok(const CTX *c, const struct korb_supcache *sc, korb_value dc, ko
     /* LIKELY on each test: the callers' one LIKELY over the chain left fwd_lv's hit 3 taken jumps (§20.31) */
     return LIKELY(sc->ecell[(uintptr_t)bi & 1u] == dc) && LIKELY((KORB_WORD(self) & 7u) == 0) && LIKELY(self != 0) &&
            LIKELY(sc->klass == korb_hdr_klass(self)) && LIKELY(sc->serial == c->vm->method_serial) && LIKELY(c->refinements == KORB_NIL) &&
-           (argc == 0 || !(KORB_HASH_P(args[argc - 1]) && (((const AroObjectHeader *)(uintptr_t)args[argc - 1])->flags & (KORB_FL_KWARGS | KORB_FL_R2K))));
+           LIKELY(argc == 0 || !korb_hash_marked_p(args[argc - 1], KORB_FL_KWARGS | KORB_FL_R2K));
 }
 /* ... and its call: the frame korb_super builds on the window it is handed (header w[0..3], args from w[4]) */
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
@@ -2195,8 +2203,9 @@ RESULT korb_blk_entry_ret_cold_call(CTX *c, RESULT r, korb_value *slots, const s
 static inline __attribute__((always_inline, no_stack_protector)) bool
 korb_invoke_blk_entry_ok(const CTX *c, const korb_value *slots, const struct korb_inlcache *ic, uint32_t argc)
 {
-    return c->def_definee == KORB_NIL && c->cvar_cref == KORB_NIL &&
-           slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit;
+    /* LIKELY on each test, as korb_super_sd_ok: the callers' one LIKELY left the hit out of line */
+    return LIKELY(c->def_definee == KORB_NIL) && LIKELY(c->cvar_cref == KORB_NIL) &&
+           LIKELY(slots - argc + ic->m->locals_cnt + KORB_FRAME_SLACK <= c->slots_limit);
 }
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
 korb_invoke_blk_entry_ic(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argc,
