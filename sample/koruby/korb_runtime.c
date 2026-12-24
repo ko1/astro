@@ -11967,7 +11967,8 @@ korb_refined_exact(struct korb_vm *vm, const korb_value act, const korb_value ta
     if (!KORB_ARRAY_P(act) || !KORB_CLASS_P(target)) return NULL;
     bool passed = (after == KORB_NIL);
     const KorbArray *const a = VAL2ARY(act);
-    /* A refine block's entry is a scope of its own; a run of `using` entries is one.  Reaching the running
+    /* A refine block's entry is a scope of its own; a run of `using` entries up to a (nil,nil,nil) mark
+     * (korb_m_mod_using: a body's first `using`) is one.  Reaching the running
      * method (or `after`) in a scope moves on to the next scope, not to an older `using` (CRuby's cref walk). */
     bool skip_scope = false;
     for (int32_t i = (int32_t)a->len - 3; i >= 0; i -= 3) {

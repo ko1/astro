@@ -4910,6 +4910,13 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
         if (!KORB_ARRAY_P(cur) || i >= VAL2ARY(cur)->len) break;
         CHECK(korb_ary_push_val(c, slots + 1, dst, korb_ary_ptr(VAL2ARY(cur))[i]));
     }
+    /* a body's first `using`: a (nil, body's module, nil) mark starts its cref (korb_refined_exact, import_methods) */
+    if ((KORB_CLASS_P(KORB_REF_GET(self)) || (KORB_ARRAY_P(c->refinements) && VAL2ARY(c->refinements)->len > 0)) &&
+        c->refine_n > 0 && c->refine_saved[c->refine_n - 1] == c->refinements) {
+        CHECK(korb_ary_push_val(c, slots + 1, dst, KORB_NIL));
+        CHECK(korb_ary_push_val(c, slots + 1, dst, KORB_CLASS_P(KORB_REF_GET(self)) ? KORB_REF_GET(self) : KORB_NIL));
+        CHECK(korb_ary_push_val(c, slots + 1, dst, KORB_NIL));
+    }
     CHECK(korb_refine_collect(c, slots + 1, dst, KORB_REF_GET(mref), 0));
     c->refinements = KORB_REF_GET(dst);
     vm->refinements_active = true;
@@ -5001,7 +5008,7 @@ static RESULT korb_used_column(CTX *c, korb_value *slots, uint32_t col)
         for (uint32_t h = 0; h < g && first; h++) if (tr[3 * h] == tr[3 * g]) first = false;
         if (!first || tr[3 * t] != tr[3 * g]) continue;
         const korb_value v = tr[3 * t + col];
-        if (v == KORB_NIL) continue;                 /* a late-bound refine-block entry */
+        if (v == KORB_NIL || (tr[3 * t] == KORB_NIL && tr[3 * t + 2] == KORB_NIL)) continue;   /* a late-bound refine-block entry, or a cref mark */
         bool seen = false;
         const KorbArray *const d = VAL2ARY(KORB_REF_GET(dst));
         for (uint32_t j = 0; j < d->len; j++) if (korb_ary_ptr(d)[j] == v) { seen = true; break; }
@@ -5067,7 +5074,7 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           const KorbClass *const mk = VAL2CLASS(m);
           if (mk->included != KORB_NIL || mk->prepended != KORB_NIL) {
               char nm[224]; korb_class_desc_into(c, m, nm, sizeof nm);
-              CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "%s has ancestors, but Refinement#import_methods doesn't import their methods", nm));
+              CHECK(korb_warn_caller_r(c, slots + 1, a.p + KORB_FLINK_OFF, "%s has ancestors, but Refinement#import_methods doesn't import their methods", nm));
           } }
         /* a non-Ruby method aborts here — the modules before this one stay imported */
         { const korb_value m = korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i];   /* re-read: the warn dispatched */
@@ -5087,15 +5094,29 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           const KorbClass *const mk = VAL2CLASS(m);
           const uint32_t mcnt = mk->method_cnt;
           for (uint32_t j = 0; j < mcnt; j++) {
-              /* the module's own `using`s stay, the owner's refinements over them */
+              /* the enclosing scopes' `using`s, then the owner's refinements over them */
               slots[1] = slots[0];
               { const korb_value os = VAL2CLASS(korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i])->methods[j]->refine_set;
                 if (KORB_ARRAY_P(os) && VAL2ARY(os)->len > 0 && KORB_ARRAY_P(slots[0])) {
                     slots[2] = os;
                     slots[1] = UNWRAP(korb_ary_new(c, slots + 3, 8));
                     korb_ref dsc = KORB_REF_AT(&slots[1]);
-                    for (uint32_t q = 0; KORB_ARRAY_P(slots[2]) && q < VAL2ARY(slots[2])->len; q++)
-                        CHECK(korb_ary_push_val(c, slots + 3, dsc, korb_ary_ptr(VAL2ARY(slots[2]))[q]));
+                    /* the defining body's own `using`s are dropped, the enclosing scopes' stay (CRuby: the cref without refinements) */
+                    uint32_t lim = VAL2ARY(slots[2])->len;   /* slots[2], not os: korb_ary_new may have moved it */
+                    for (uint32_t q = 0; q + 2 < VAL2ARY(slots[2])->len; q += 3) {
+                        const korb_value *const ov = korb_ary_ptr(VAL2ARY(slots[2]));
+                        if (ov[q] == KORB_NIL && ov[q + 2] == KORB_NIL && ov[q + 1] == korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i]) lim = q;
+                    }
+                    for (uint32_t q = 0; KORB_ARRAY_P(slots[2]) && q + 2 < lim && q + 2 < VAL2ARY(slots[2])->len; q += 3) {
+                        /* a class the owner refines takes only the owner's refinements (CRuby) */
+                        const korb_value t = korb_ary_ptr(VAL2ARY(slots[2]))[q];
+                        bool owned = false;
+                        for (uint32_t r = 0; t != KORB_NIL && r + 2 < VAL2ARY(slots[0])->len && !owned; r += 3)
+                            owned = korb_ary_ptr(VAL2ARY(slots[0]))[r] == t;
+                        if (owned) continue;
+                        for (uint32_t e = 0; e < 3; e++)
+                            CHECK(korb_ary_push_val(c, slots + 3, dsc, korb_ary_ptr(VAL2ARY(slots[2]))[q + e]));
+                    }
                     for (uint32_t q = 0; KORB_ARRAY_P(slots[0]) && q < VAL2ARY(slots[0])->len; q++)
                         CHECK(korb_ary_push_val(c, slots + 3, dsc, korb_ary_ptr(VAL2ARY(slots[0]))[q]));
                 } }
