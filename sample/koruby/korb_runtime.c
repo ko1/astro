@@ -25594,7 +25594,8 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
                 char cand[4096];
                 const int n = snprintf(cand, sizeof cand, "%s/%s", korb_str_ptr(VAL2STR(slots[2])), namebuf);
                 if (n < 0 || (size_t)n >= sizeof cand) continue;
-                if (realpath(cand, abspath)) found = true;
+                struct stat cst;   /* a directory of that name (`a/foo/`) is not the file: go on to the next entry (rb_f_load via rb_find_file) */
+                if (realpath(cand, abspath) && stat(abspath, &cst) == 0 && !S_ISDIR(cst.st_mode)) found = true;
             }
         }
         if (!found) snprintf(abspath, sizeof abspath, "%s", namebuf);
