@@ -23596,6 +23596,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const korb_value start = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
         korb_value def_cls = KORB_NIL;
         const struct korb_method *km = KORB_CLASS_P(start) ? korb_class_find_method(start, m->mid, &def_cls) : NULL;
+        const korb_value holder = def_cls;                        /* where the lookup found it: a visibility copy lives here */
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
         if (km == NULL && def_cls == KORB_NIL && !m->missing)
@@ -23630,6 +23631,10 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
                 v = slots[0]; m = (const KorbMethod *)(uintptr_t)v;   /* it ran Ruby: re-read the moved Method */
                 if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) fwrite(korb_str_ptr(VAL2STR(ir.value)), 1, VAL2STR(ir.value)->len, fp);
                 else fputs("Object", fp);
+            }
+            else if (m->unbound && km != NULL && km->vis_clone && KORB_CLASS_P(holder) && holder != d && !VAL2CLASS(holder)->is_singleton) {
+                korb_fprint_class_tostr(c, fp, holder);           /* `private :foo` in a subclass: K(B)#foo, as for a bound one */
+                fputc('(', fp); korb_fprint_class_tostr(c, fp, d); fputc(')', fp);
             }
             else if (KORB_CLASS_P(d)) korb_fprint_class_tostr(c, fp, d); else fputs("Object", fp);
         } else if (KORB_CLASS_P(def_cls) && VAL2CLASS(def_cls)->is_singleton) {
