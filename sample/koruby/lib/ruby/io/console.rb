@@ -185,8 +185,9 @@ end
 
 # io/console's IO::generic_readable (included in StringIO): one character or a
 # line, ignoring the tty options
-require "stringio"   # reopened below: StringIO is defined only once required (CRuby)
-class StringIO
+# included into the prelude's StringIO class itself (hidden until `require "stringio"`): this file must not make the
+# constant visible (CRuby's io/console does not load stringio, `defined?(StringIO)` stays nil)
+Kernel.instance_variable_get(:@__korb_stringio).include(Module.new do
   def getch(*) = getc
   # console.c io_getpass: prompt, gets, then a newline written to the same stream
   def getpass(prompt = nil)
@@ -199,7 +200,7 @@ class StringIO
     end
     str&.chomp
   end
-end
+end)
 
 # IO#console_mode's value: the termios bytes, edited through __termios_op
 module IO::Console; end
