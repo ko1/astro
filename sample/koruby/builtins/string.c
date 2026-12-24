@@ -5692,6 +5692,15 @@ static bool korb_line_midchar_skip(const struct korb_vm *vm, korb_value sv, uint
     *np = n;
     return true;
 }
+/* a separator found inside a character does not end the line: the search goes on after it */
+static inline uint32_t korb_line_span_mb(const struct korb_vm *vm, const korb_value sv, const uint32_t pos, const char *const sep, const uint32_t seplen,
+                                         const bool chomp, const bool universal, uint32_t *const adv) {
+    const KorbString *const s = VAL2STR(sv);
+    uint32_t q = pos, ll, yl = korb_str_line_span(s, q, sep, seplen, chomp, universal, &ll);
+    while (UNLIKELY(korb_line_midchar_skip(vm, sv, q, ll, sep, seplen, &q))) yl = korb_str_line_span(s, q, sep, seplen, chomp, universal, &ll);
+    *adv = q - pos + ll;
+    return q - pos + yl;
+}
 static bool korb_line_sep_nl_p(const KorbString *const sep) { return sep->len == 1 && korb_str_ptr(sep)[0] == '\n'; }
 static uint32_t korb_para_unit(const unsigned char *const d, const uint32_t k, const uint32_t w, const bool be) {
     uint32_t u = 0;
@@ -5802,8 +5811,7 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
     for (;;) {
         const KorbString *s = VAL2STR(KORB_REF_GET(snap)), *const sep = VAL2STR(slots[0]);
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(snap), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
+        uint32_t ll; const uint32_t yl = korb_line_span_mb(c->vm, KORB_REF_GET(snap), pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
         slots[3] = UNWRAP(korb_str_slice_new(c, slots + 3, snap, pos, yl));   /* root the line (chomped if requested) */
         RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -5841,8 +5849,7 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     for (;;) {
         const KorbString *s = SELF_STR, *const sep = VAL2STR(KORB_REF_GET(sepr));
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(self), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
+        uint32_t ll; const uint32_t yl = korb_line_span_mb(c->vm, KORB_REF_GET(self), pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
         CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, yl))));
         pos += ll;
     }
