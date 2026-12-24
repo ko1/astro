@@ -762,6 +762,10 @@ korb_site_observe(CTX *c, NODE *n, const struct korb_inlcache *ic, korb_value re
         cat = m->kind == KORB_METHOD_CFUNC ? 5 : m->kind == KORB_METHOD_ATTR_W ? 6 : 7;
     else cat = 8;
     /* the r side's bit 8 = a miss on a filled cache (another class), not the first call's */
+#ifdef KORB_W79_ATTRW
+    /* an entry hit: r bit 0 = an attr_writer's, bit 1 = another's (r's bits 0..6 are free: only bit 7 is the miss) */
+    if (cat == 2) { korb_ty_observe(c, n, cat, m != NULL && m->kind == KORB_METHOD_ATTR_W ? 1 : 2); return; }
+#endif
     korb_ty_observe(c, n, cat, cat == 8 && ic->klass != KORB_IC_NONE ? 8 : 9);
 }
 
