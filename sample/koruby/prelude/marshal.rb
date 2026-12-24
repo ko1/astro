@@ -59,6 +59,7 @@ module Marshal
     begin
       r = Object.const_get(n)
     rescue NameError
+      return n if k.equal?(ARGF.class)   # named by no constant (CRuby: "ARGF.class"); its "no _dump_data" error speaks
       raise ArgumentError, "undefined class/module #{n}"
     end
     raise TypeError, "#{n} can't be referred to" unless r.equal?(k)

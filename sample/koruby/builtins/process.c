@@ -585,9 +585,19 @@ static RESULT korb_redir_mode_check(CTX *c, korb_value *slots, const korb_value 
 static RESULT korb_redir_probe_open(CTX *c, korb_value *slots, const struct korb_spawn_plan *const p) {
     for (uint32_t i = 0; i < p->nredir; i++) {
         if (p->redir[i].path[0] == '\0') continue;
-        const int fd = open(p->redir[i].path, (p->redir[i].oflags & ~(O_TRUNC | O_EXCL)) | O_CLOEXEC, p->redir[i].perm);
-        if (fd < 0) { const int e = errno; return korb_raise_errno(c, slots, e, NULL, p->redir[i].path); }
-        close(fd);
+        const char *const path = p->redir[i].path;
+        const int acc = p->redir[i].oflags & O_ACCMODE;
+        struct stat sb;
+        if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode) && acc != O_RDONLY) return korb_raise_errno(c, slots, EISDIR, NULL, path);
+        if (access(path, F_OK) == 0) {            /* never open it here: a FIFO would block until the child's side */
+            if (access(path, acc == O_RDONLY ? R_OK : acc == O_WRONLY ? W_OK : (R_OK | W_OK)) != 0) { const int e = errno; return korb_raise_errno(c, slots, e, NULL, path); }
+        } else if (errno == ENOENT && (p->redir[i].oflags & O_CREAT)) {
+            const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, p->redir[i].perm);
+            if (fd < 0) { const int e = errno; return korb_raise_errno(c, slots, e, NULL, path); }
+            close(fd);
+        } else {
+            const int e = errno; return korb_raise_errno(c, slots, e, NULL, path);
+        }
     }
     return RESULT_OK(KORB_NIL);
 }
