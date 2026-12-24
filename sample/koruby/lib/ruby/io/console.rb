@@ -89,13 +89,16 @@ class IO
   def winsize = __tty_winsize
 
   def winsize=(size)
-    rows, cols = size
-    __tty_winsize(Integer(rows), Integer(cols))
+    a = Array(size)                                   # CRuby: rb_Array, then 2 or 4 elements (the pixel sizes are unused)
+    raise ArgumentError, "wrong number of arguments (given #{a.size}, expected 2 or 4)" unless (a.size == 2) || (a.size == 4)
+    rows = a[0].nil? ? 0 : __num2long(a[0], true)
+    cols = a[1].nil? ? 0 : __num2long(a[1], true)
+    __tty_winsize(rows, cols)
     size
   end
 
   # IO::ConsoleMode: a copy of the terminal state
-  def console_mode = IO::Console::Mode.__new(__tty_get)
+  def console_mode = IO::Console::Mode.__new(__tty_get(true))
   def console_mode=(mode)
     __tty_set(mode.__send__(:__state))
     mode
