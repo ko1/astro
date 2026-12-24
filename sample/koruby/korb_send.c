@@ -5384,7 +5384,7 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
     if (KORB_CLASS_P(rtarget)) {
         m = korb_refined_exact(c->vm, act, rtarget, mid, def_class, cur, &found_def);
         if (m != NULL) {
-            if (cur->mro_occ) m = korb_method_occ(c->vm, m, cur->occ_key);
+            if (cur->mro_occ) m = korb_method_occ(c->vm, m, cur->occ_key, cur->occ_k);
             if (out_def_class) *out_def_class = found_def;
             return m;
         }
@@ -5398,8 +5398,8 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
         const korb_value dk = korb_dispatch_class(c, self);
         KORB_MRO_OF(mro, n, dk);
         /* the occurrence this frame runs as: its copy's, else the first */
-        int di = (cur != NULL && cur->mro_occ) ? korb_occ_index(dk, mro, n, walk_from, cur->occ_key) : -1;
-        if (di < 0) di = korb_occ_index(dk, mro, n, walk_from, 0);
+        int di = (cur != NULL && cur->mro_occ) ? korb_occ_index(dk, mro, n, walk_from, cur->occ_key, cur->occ_k) : -1;
+        if (di < 0) di = korb_occ_index(dk, mro, n, walk_from, 0, 0);
         if (di < 0 && KORB_CLASS_P(rtarget)) {           /* the target is not self's ancestor any more */
             /* a refined module's method bound onto an object without it: the refinement's superclass is the module */
             m = korb_class_find_method(VAL2CLASS(rtarget)->is_module ? rtarget : korb_dispatch_class(c, self), mid, &found_def);

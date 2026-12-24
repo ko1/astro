@@ -1429,7 +1429,8 @@ struct korb_method {
                               * *rest keeps the persistent R2K mark, so re-splatting it is keywords.
                               * KORB_R2K_FWD: `def m(a, ...)` — the Hash never fills a positional parameter. */
 #define KORB_R2K_FWD 2u
-    uint8_t  mro_occ;        /* nonzero only on the copies korb_method_occ makes (occ_key says which occurrence of `owner`) */
+    uint8_t  mro_occ;        /* nonzero only on the copies korb_method_occ makes (occ_key says which occurrence of `owner`);
+                              * 2: a copy a late mix took off its chain (korb_occ_split_late) */
     uint8_t  core;           /* defined by the prelude: a redefinition gets a fresh entry (a frame may be running it) */
     uint8_t  c_like;         /* a prelude method that is C in CRuby: reflection shows it as one (no names, no location) */
     int8_t   c_arity;        /* with c_like: CRuby's arity (n, or -1 / -2) */
@@ -1445,6 +1446,7 @@ struct korb_method {
     struct Node *kw_entry;       /* 全キーワードを宣言順に渡す呼び出し用の node_simple_entry（キーワードのセルを位置引数として数える）。無ければ NULL */
     struct Node *kwd_entry;      /* キーワードを 1 つも渡さない呼び出し用の node_simple_entry（各キーワードに既定値を入れてから本体）。無ければ NULL */
     struct Node **rest_entries;  /* rest を持つメソッドの、位置引数 req_cnt + i 個の呼び出し用の入口（[i]、i < KORB_REST_ENTRIES）。充填で作る */
+    uint8_t occ_k;               /* with KORB_OCC_BEFORE in occ_key: which of the occurrences mixed in by serial s it runs as (0 = the first) */
     uint8_t entry_lazy;          /* bit 0: blk_entry、bit 1: kw_entry を最初にそれを使う充填で作ってよい（korb_blk_entry_of / korb_kw_entry_of） */
 #define KORB_ELAZY_REFSIMPLE 4u   /* EXPERIMENT REFIC: is_simple's shape, cleared because the method has a refine_set */
     /* struct Node *complex_entry;  — opt/rest/post/kw 用 (未実装、次段) */
@@ -1493,11 +1495,12 @@ struct korb_method {
     struct korb_method *occ_next;   /* the copy running as the next occurrence (korb_method_occ), or NULL */
     const char *def_file;    /* attr_*: where the call that made it was written (#source_location); NULL otherwise */
     uint32_t    def_line;
-    uint32_t    occ_key;     /* a copy's occurrence: the serial of its iclass in the chain runs, KORB_OCC_POS | position, or
-                              * KORB_OCC_BEFORE | s: the first one mixed in by serial s (an entry a later mix put a new one in front of) */
+    uint32_t    occ_key;     /* a copy's occurrence: KORB_OCC_POS | k (the k-th of owner in the receiver's MRO), or KORB_OCC_BEFORE | s:
+                              * the occ_k-th of those mixed in by serial s (one a frame was running when a later mix put another in front) */
 };
 #define KORB_OCC_POS    0x80000000u
 #define KORB_OCC_BEFORE 0x40000000u
+#define KORB_OCC_SPLIT  0x20000000u   /* with BEFORE: the entry itself the mix moved out (not a copy on an occ_next chain) */
 
 struct korb_bt_entry {       /* one unwind frame for the uncaught-exception report */
     uint32_t line;
@@ -3173,10 +3176,11 @@ void korb_weak_walk(CTX *c);
 #define AROH_WEAK_WALK(c) (korb_weak_walk(c), korb_cext_weak_walk(c))
 bool korb_ephemeron_walk(CTX *c);
 void korb_orphan_sweep(CTX *c);
-/* An entry out of its table that only a running frame can still name: a replaced Ruby `def` no Method pinned.
- * Not an occurrence copy (korb_method_occ): its original names it through occ_next. */
+/* An entry out of its table that only a running frame can still name: a replaced Ruby `def` no Method pinned, one a late mix
+ * moved out (KORB_OCC_SPLIT) or an occurrence copy that mix took off its chain (mro_occ 2).  Not a copy still on a chain
+ * (korb_method_occ): its original names it through occ_next. */
 #define KORB_ORPHAN_WEAK_P(m) (!(m)->pinned && !(m)->core && (m)->kind == KORB_METHOD_ISEQ && (m)->body != NULL && \
-                               (m)->mro_occ == 0 && (m)->occ_next == NULL && !AROH_IS_GC_OBJECT((m)->dm_proc))
+                               ((m)->mro_occ == 0 || (m)->mro_occ == 2 || ((m)->occ_key & KORB_OCC_SPLIT)) && (m)->occ_next == NULL && !AROH_IS_GC_OBJECT((m)->dm_proc))
 void korb_fiber_sweep(CTX *c);
 bool korb_fiber_ephemerons(CTX *c);
 /* created (0) or suspended (2), with stacks of its own: nothing but its Fiber object can switch into it */

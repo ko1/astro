@@ -508,12 +508,18 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
  * `mro_occ` is read from.  Only the Method object's own call path comes here; an ordinary send never does. */
 static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, struct korb_method *entry, const korb_value recv)
 {
+    if (entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
     const uint32_t pos = m->mro_pos;
-    if (LIKELY(pos < 2 && m->occ_ser == 0) || entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
+    const bool split = entry->mro_occ && (entry->occ_key & KORB_OCC_SPLIT);   /* a later mix moved it out of the table */
+    if (LIKELY(pos < 2 && m->occ_ser == 0 && !split)) return entry;
     const korb_value dk = korb_dispatch_class(c, recv);
     KORB_MRO_OF(mro, n, dk);
-    int at = m->occ_ser != 0 ? korb_occ_index(dk, mro, n, m->owner, m->occ_ser) : -1;   /* the iclass it was found at, wherever a later mix moved it */
-    if (at < 0 && pos >= 2 && pos <= (uint32_t)n && mro[pos - 1] == m->owner) at = (int)pos - 1;
+    int first = -1, cnt = 0;
+    for (int i = 0; i < n; i++) if (mro[i] == m->owner) { if (first < 0) first = i; cnt++; }
+    /* CRuby (convert_umethod_to_method_components): the iclass it was found at if the receiver has it, else the owner's first */
+    int at = (m->occ_ser != 0 && cnt > 1) ? korb_occ_index(dk, mro, n, m->owner, m->occ_ser, 0) : -1;
+    if (at < 0 && m->occ_ser == 0 && pos >= 2 && pos <= (uint32_t)n && mro[pos - 1] == m->owner) at = (int)pos - 1;
+    if (at < 0 && split) return first >= 0 ? korb_occ_at(c->vm, dk, mro, n, first, entry) : korb_method_occ(c->vm, entry, KORB_OCC_POS, 0);
     return at >= 0 ? korb_occ_at(c->vm, dk, mro, n, at, entry) : entry;
 }
 static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
@@ -1652,8 +1658,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     }
     int di = -1;
     const uint16_t pos = m->mro_pos;
-    if (m->occ_ser != 0) di = korb_occ_index(start, mro, n, cur_owner, m->occ_ser);   /* the iclass it came from, wherever a later mix moved it */
-    else if (km != NULL && km->mro_occ) di = korb_occ_index(start, mro, n, cur_owner, km->occ_key);   /* an entry a later mix moved from the front */
+    if (m->occ_ser != 0) di = korb_occ_index(start, mro, n, cur_owner, m->occ_ser, 0);   /* the iclass it came from, wherever a later mix moved it */
     if (di >= 0) { /* found by its iclass */ }
     else if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
     else if (pos != 0 && pos <= n && mro[pos - 1] == korb_refinement_target(c->vm, cur_owner)) di = pos - 2;   /* a refinement: walk on from its class */
