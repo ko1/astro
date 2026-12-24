@@ -77,6 +77,7 @@ RESULT
 korb_not_generic(CTX *c, korb_value *slots, korb_value v, uint64_t flink)
 {
     /* no immediate can find a `!` (nor a refined one, nor is it traced): v is a heap object, and only its class matters */
+    /* a refined `!` lives in a refinement module, which sets KORB_BANG_ALL (korb_bang_reaches_imm): the mark is not read then */
     if (LIKELY(c->bang_mask != KORB_BANG_ALL) && LIKELY(korb_obj_bang_default_p(c, v))) return RESULT_OK(KORB_FALSE);
     if (!c->vm->ops_trace_forced && c->refinements == KORB_NIL && !korb_find_bang_override(c, v)) return RESULT_OK(KORB_TRUTHY(v) ? KORB_FALSE : KORB_TRUE);
     slots[0] = v;

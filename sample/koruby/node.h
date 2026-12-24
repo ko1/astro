@@ -1275,7 +1275,7 @@ static inline bool
 korb_obj_bang_default_p(const CTX *const c, const korb_value v)
 {
     const korb_value k = korb_hdr_klass(v);
-    return k != KORB_NIL && VAL2CLASS(k)->bang_dflt_serial == (uint32_t)c->vm->method_serial + 1u;
+    return KORB_CLASS_P(k) && VAL2CLASS(k)->bang_dflt_serial == (uint32_t)c->vm->method_serial + 1u;
 }
 void korb_relocate_object_methods(CTX *c, korb_value *slots);
 RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_sing);
