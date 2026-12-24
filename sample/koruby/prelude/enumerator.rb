@@ -63,7 +63,7 @@ class Enumerator
 
   def +(other)
     ch = Enumerator::Chain.new(self, other)
-    (is_a?(Enumerator::Lazy) || other.is_a?(Enumerator::Lazy)) ? ch.lazy : ch   # a lazy chain stays lazy (CRuby's enum_plus / new_enum_chain)
+    (is_a?(Enumerator::Lazy) || Enumerator::Lazy === other) ? ch.lazy : ch   # a lazy chain stays lazy (CRuby's enum_plus / new_enum_chain); === because other may be a BasicObject
   end
 
   # Enumerator::Chain — the concatenation of several enumerables.
