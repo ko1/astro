@@ -5114,7 +5114,7 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
              * iclass), and self must be of the class `super` lands in (CRuby [Bug #22562]) */
             const korb_value *home = frame_base ? korb_block_home_base(c->vm, frame_base) : NULL;
             if (home == NULL) home = korb_dm_body_base_of(c, frame_base);   /* instance_eval inside a define_method body */
-            if (home != NULL && korb_obj_kind_of_p(c, home[-1], def_class)) m = korb_super_find(c, mid, entry_cell, home[-1], &found_def);
+            if (home != NULL) m = korb_super_find(c, mid, entry_cell, home[-1], &found_def);
             if (m != NULL && KORB_CLASS_P(m->owner)) {
                 const korb_value rt = UNLIKELY(c->vm->refinements_active) ? korb_refinement_target(c->vm, m->owner) : KORB_NIL;
                 expected = KORB_CLASS_P(rt) ? rt : m->owner;
