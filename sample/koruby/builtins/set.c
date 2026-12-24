@@ -1567,6 +1567,9 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         selfv = slots[0]; k = VAL2CLASS(selfv);          /* the conversion ran Ruby: re-read the (moved) class */
     }
     bool undefd = false;
+    if (UNLIKELY(c->vm->boot_done) && (selfv == korb_builtin_class_obj(c->vm, KORB_C_INTEGER) || selfv == korb_builtin_class_obj(c->vm, KORB_C_FLOAT) ||
+                                       selfv == korb_builtin_class_obj(c->vm, KORB_C_RATIONAL)))
+        korb_check_basic_op_redef(c, selfv, mid);   /* a visibility change makes a new method entry: `private :+` takes the operator off the fast path (CRuby) */
     for (uint32_t j = 0; j < k->method_cnt; j++)
         if (k->methods[j]->mid == mid) {
             if (UNLIKELY(k->methods[j]->kind == KORB_METHOD_UNDEF && !k->methods[j]->zsuper_gone && !k->is_module)) { undefd = true; break; }   /* `undef_method :m; public :m`: NameError */
