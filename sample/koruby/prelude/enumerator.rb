@@ -63,7 +63,7 @@ class Enumerator
 
   def +(other)
     ch = Enumerator::Chain.new(self, other)
-    is_a?(Enumerator::Lazy) ? ch.lazy : ch   # a lazy chain stays lazy (CRuby's enum_plus)
+    (is_a?(Enumerator::Lazy) || other.is_a?(Enumerator::Lazy)) ? ch.lazy : ch   # a lazy chain stays lazy (CRuby's enum_plus / new_enum_chain)
   end
 
   # Enumerator::Chain — the concatenation of several enumerables.
@@ -92,7 +92,7 @@ class Enumerator
       return to_enum(:each) { size } unless block
       raise ArgumentError, "uninitialized chain" unless @__enums
       @__enums.each_with_index do |e, i|
-        @__pos = i
+        @__pos = i unless frozen?        # a frozen chain still iterates (CRuby); it just cannot remember the position for #rewind
         e.each(&block)                   # the caller's block itself: a lambda stays a lambda (CRuby)
       end
       self
@@ -214,7 +214,7 @@ class Enumerator
 
   # Enumerator.product(*enums) — an enumerator over the Cartesian product.
   def self.product(*enums, **kw, &block)
-    raise ArgumentError, "unknown keywords: #{kw.keys.map { |k| k.inspect }.join(', ')}" unless kw.empty?
+    raise ArgumentError, "unknown keyword#{kw.size > 1 ? 's' : ''}: #{kw.keys.map { |k| k.inspect }.join(', ')}" unless kw.empty?
     e = Product.new(*enums)
     return e unless block
     e.each { |c| block.call(c) }
