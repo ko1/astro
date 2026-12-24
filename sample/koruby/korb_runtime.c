@@ -24478,14 +24478,18 @@ static bool korb_feature_real_loaded_p(CTX *c, const char *const path, const cha
     const korb_value lf = korb_const_get(c->vm, korb_intern_lit(c->vm, "$LOADED_FEATURES", 16));
     if (!KORB_ARRAY_P(lf)) return false;
     const size_t blen = strlen(base);
+    const char *const rbase = strrchr(realkey, '/');            /* a symlink's target may be named otherwise */
+    const size_t rblen = rbase ? strlen(rbase) : 0;
     const KorbArray *const a = VAL2ARY(lf);
     for (uint32_t i = 0; i < a->len; i++) {
         const korb_value e = korb_ary_ptr(a)[i];
-        if (!KORB_STRING_P(e) || VAL2STR(e)->len < blen || VAL2STR(e)->len >= 4096) continue;
+        if (!KORB_STRING_P(e) || VAL2STR(e)->len >= 4096) continue;
         char buf[4096], real[4096];
         const uint32_t n = VAL2STR(e)->len;
         memcpy(buf, korb_str_ptr(VAL2STR(e)), n); buf[n] = '\0';
-        if (memcmp(buf + n - blen, base, blen) != 0) continue;   /* different file name */
+        const bool by_path = n >= blen && memcmp(buf + n - blen, base, blen) == 0;
+        const bool by_real = rbase != NULL && n >= rblen && memcmp(buf + n - rblen, rbase, rblen) == 0;
+        if (!by_path && !by_real) continue;   /* different file name */
         if (strcmp(buf, path) == 0) continue;                    /* the plain check already answered */
         if (realpath(buf, real) != NULL && strcmp(real, realkey) == 0) return true;
     }

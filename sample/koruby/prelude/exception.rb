@@ -97,7 +97,10 @@ class Exception
         return detailed_message(highlight: highlight, **opts) if redispatch && method(:detailed_message).owner != Exception
       end
     end
-    m = message.to_s; cls = self.class; cn = cls.name
+    m = message
+    m = m.to_str if !m.is_a?(String) && m.respond_to?(:to_str)
+    m = '' unless m.is_a?(String)   # a message that is not a String (nil, Symbol, Integer) decorates as empty: just the class (CRuby)
+    cls = self.class; cn = cls.name
     if m.empty?
       text = cls.equal?(RuntimeError) ? 'unhandled exception' : (cn || cls.to_s)
       return highlight ? "\e[1;4m#{text}\e[m" : text
