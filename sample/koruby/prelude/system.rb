@@ -103,13 +103,12 @@ class Thread
   # blocking な配送点 (blop 待ち・join・Mutex) でだけ配られ、Thread.pass のような
   # 非 blocking な点では配られない。
   def self.handle_interrupt(hash, &blk)
-    raise ArgumentError, "block is needed" unless blk
+    raise ArgumentError, "block is needed." unless blk
     unless hash.is_a?(Hash)                  # rb_to_hash_type: anything else is a TypeError
       raise TypeError, "no implicit conversion of #{Kernel.__cname(hash)} into Hash" unless hash.respond_to?(:to_hash)
       hash = hash.to_hash
     end
-    hash.each do |k, v|
-      raise TypeError, "class or module required for rescue clause" unless k.is_a?(Module)
+    hash.each_value do |v|                   # any key is accepted (CRuby)
       raise ArgumentError, "unknown mask signature" unless [:immediate, :on_blocking, :never].include?(v)
     end
     th = current

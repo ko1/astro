@@ -474,7 +474,7 @@ static bool korb_re_mb_decode(const struct korb_vm *const vm, const uint32_t enc
         return true;
     }
     struct korb_tc tc;
-    const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && tc.kind == KTC_MB;
+    const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && (tc.kind == KTC_MB || tc.kind == KTC_DB);
     const size_t cap = (size_t)n * 4 + 1;
     char *const u8 = malloc(cap);
     uint32_t *const back = want_back ? malloc(cap * sizeof(uint32_t)) : NULL;
@@ -530,7 +530,7 @@ static bool korb_re_mb_hex_escapes(const struct korb_vm *const vm, const uint32_
         return true;
     }
     struct korb_tc tc;
-    const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && tc.kind == KTC_MB;
+    const bool have_tc = korb_tc_find(korb_enc_name_of(vm, enc), &tc) && (tc.kind == KTC_MB || tc.kind == KTC_DB);
     const char *const src = pw->u8;
     const uint32_t n = pw->len;
     char *const out = malloc((size_t)n + 1);

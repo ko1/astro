@@ -2686,6 +2686,12 @@ static RESULT korb_m_ary_map_bang(CTX *c, korb_value *slots, korb_ref self, korb
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
         KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* the block may have frozen it (rb_ary_store); raw r.value: no collection here */
         KorbArray *a2 = VAL2ARY(KORB_REF_GET(self));
+        if (UNLIKELY(i >= a2->len)) {   /* the block shrank it: rb_ary_store grows it back (nil-padded) */
+            slots[0] = r.value;
+            while (VAL2ARY(KORB_REF_GET(self))->len < i) CHECK(korb_ary_push_val(c, slots + 1, self, KORB_NIL));
+            CHECK(korb_ary_push_val(c, slots + 1, self, slots[0]));
+            continue;
+        }
         ARO_STORE(c, korb_ary_owner(a2), &korb_ary_ptr(a2)[i], r.value);
     }
     return RESULT_OK(KORB_REF_GET(self));

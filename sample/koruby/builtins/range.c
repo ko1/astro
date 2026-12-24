@@ -985,7 +985,8 @@ static RESULT korb_m_range_each(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_FLOAT_P(SELF_RANGE->rend))) {   /* Float end: kept off the Fixnum..Fixnum path */
         if (KORB_INTEGER_P(SELF_RANGE->rbegin) && korb_float_val(SELF_RANGE->rend) == -INFINITY)
             return RESULT_OK(KORB_REF_GET(self));   /* nothing lies below an Integer begin and -Infinity */
-        if (KORB_BIGNUM_P(SELF_RANGE->rbegin) && isfinite(korb_float_val(SELF_RANGE->rend))) {
+        if (KORB_INTEGER_P(SELF_RANGE->rbegin) && isfinite(korb_float_val(SELF_RANGE->rend)) &&
+            (KORB_BIGNUM_P(SELF_RANGE->rbegin) || fabs(korb_float_val(SELF_RANGE->rend)) >= 9.2e18)) {   /* 9.2e18: past korb_range_int_bounds */
             /* (2**70..2.0**71).each: iterate the equivalent Integer range (end floored; an integral end stays exclusive when asked) */
             const double ed = korb_float_val(SELF_RANGE->rend);
             const bool ex = SELF_RANGE->exclude_end && floor(ed) == ed;
@@ -1327,6 +1328,16 @@ static RESULT korb_range_by(CTX *c, korb_value *slots, korb_ref self, NODE *bloc
 }
 /* min_by(n) / max_by(n): the elements as an Array, then Array's n-extreme (the Enumerable form) */
 static RESULT korb_range_by_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself, const bool want_max) {
+    {   /* an endless Integer range never ends by itself: each element reaches the block (until it breaks / raises), as Enumerable#min_by(n) iterates */
+        const KorbRange *const rg = VAL2RANGE(KORB_REF_GET(self));
+        if (UNLIKELY(rg->rend == KORB_NIL) && FIXNUM_P(rg->rbegin)) {
+            for (korb_sword_t i = FIX2LONG(VAL2RANGE(KORB_REF_GET(self))->rbegin); ; i++) {
+                slots[0] = LONG2FIX(i);   /* 2^62 steps away from a Fixnum overflow */
+                const RESULT r = korb_block_yield(c, slots + 1, block, def_env, &slots[0], 1, cself);
+                if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+            }
+        }
+    }
     slots[0] = UNWRAP(korb_range_iter_to_a(c, slots, self, KORB_SLICE_MAKE(NULL, 0)));
     return (want_max ? korb_m_ary_max_by : korb_m_ary_min_by)(c, slots + 1, KORB_REF_AT(&slots[0]), a, block, def_env, cself);
 }
@@ -1442,7 +1453,8 @@ static inline bool korb_range_endless_p(const KorbRange *r) {
     return (r->rend == KORB_NIL && r->rbegin != KORB_NIL) ||
            ((FIXNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rbegin)) && (KORB_BIGNUM_P(r->rbegin) || KORB_BIGNUM_P(r->rend)) &&
             (FIXNUM_P(r->rend) || KORB_BIGNUM_P(r->rend))) ||
-           (FIXNUM_P(r->rbegin) && KORB_FLOAT_P(r->rend) && korb_float_val(r->rend) == INFINITY) ||   /* (1..Float::INFINITY) */
+           (KORB_FLOAT_P(r->rend) && (KORB_BIGNUM_P(r->rbegin) || (FIXNUM_P(r->rbegin) &&   /* (1..Float::INFINITY), (1..1e30) */
+                                      korb_float_val(r->rend) - (double)FIX2LONG(r->rbegin) > (1 << 20)))) ||
            (FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend) && FIX2LONG(r->rend) - FIX2LONG(r->rbegin) > (1 << 20));   /* (1..2**40): too long to build */
 }
 static RESULT

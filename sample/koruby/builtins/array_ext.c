@@ -115,6 +115,24 @@ static void korb_pack_rat_trunc(korb_value r, korb_mp_t out) {
     korb_mp_tdiv_qr(out, rem, n, d);
     korb_mp_clear(n); korb_mp_clear(d); korb_mp_clear(rem);
 }
+/* CRuby's VALUE_to_float: NaN is the positive quiet NaN; anything beyond FLT_MAX is an Infinity (not rounded down to FLT_MAX) */
+static inline float korb_pack_f32(const double d) {
+    if (UNLIKELY(isnan(d))) return __builtin_nanf("");
+    if (d < -FLT_MAX) return -__builtin_inff();
+    if (d <= FLT_MAX) return (float)d;
+    return __builtin_inff();
+}
+/* rb_to_float of a Numeric subclass: its #to_f must give a Float */
+static RESULT korb_pack_numeric_to_f(CTX *c, korb_value *sc, korb_value e, double *out) {
+    const char *const on = korb_coerce_name(c, e);
+    sc[0] = e;
+    const RESULT r = korb_check_funcall(c, sc + 1, &e, korb_intern_lit(c->vm, "to_f", 4));   /* the result replaces e */
+    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+    if (r.value == KORB_FALSE) return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Float", on);   /* no #to_f */
+    if (!KORB_FLOAT_P(e)) return korb_raise(c, sc, KORB_E_TYPE, 0, "can't convert %s into Float (%s#to_f gives %s)", on, on, korb_coerce_name(c, e));
+    *out = korb_float_val(e);
+    return RESULT_OK(KORB_NIL);
+}
 static RESULT korb_pack_int_val(CTX *c, korb_value *sc, korb_value e, int64_t *out) {
     if (UNLIKELY(KORB_COMPLEX_P(e))) { if (VAL2CPX(e)->im != LONG2FIX(0)) return korb_raise_complex_conv(c, sc, e, "Integer"); e = VAL2CPX(e)->re; }   /* Numeric#to_int: an exact-0 imaginary is its real part */
     if (FIXNUM_P(e)) { *out = FIX2LONG(e); return RESULT_OK(KORB_NIL); }
@@ -426,11 +444,17 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                 korb_value e = korb_ary_ptr(ary)[ai++];
                 double dv;
                 if (!korb_num_to_d(e, &dv)) {   /* nil/true/false/String → TypeError */
-                    snprintf(errbuf, sizeof errbuf, "can't convert %s into Float", korb_coerce_name(c, e));
-                    errtype = KORB_E_TYPE; errmsg = errbuf; break;
+                    if ((KORB_OBJECT_P(e) && korb_obj_is_numeric(c, e)) || KORB_COMPLEX_P(e)) {   /* a Numeric subclass / Complex: rb_to_float calls #to_f */
+                        const RESULT fr = korb_pack_numeric_to_f(c, slots + 2, e, &dv);
+                        if (UNLIKELY(fr.state != KORB_NORMAL)) { free(ob); return fr; }
+                        ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }
+                    } else {
+                        snprintf(errbuf, sizeof errbuf, "can't convert %s into Float", korb_coerce_name(c, e));
+                        errtype = KORB_E_TYPE; errmsg = errbuf; break;
+                    }
                 }
                 unsigned char tmp[8];
-                if (sz == 4) { float f = (float)dv; memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
+                if (sz == 4) { float f = korb_pack_f32(dv); memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
                 for (int b = 0; b < sz; b++) PK_PUT(tmp[big ? (sz - 1 - b) : b]);
             }
         } else if (d == 'U') {                            /* UTF-8: codepoints → bytes (extended, up to 6) */
@@ -452,10 +476,21 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     errmsg = korb_mp_fits_slong_p(VAL2BIG(e)->z) ? "pack(U): value out of range" : "bignum too big to convert into 'long'";
                     break;
                 }
-                int64_t cpv;
-                RESULT ir = korb_pack_int_val(c, slots + 2, e, &cpv);   /* #to_int coercion / TypeError */
+                int64_t cpv = 0; bool wide = false;
+                RESULT ir;
+                if (LIKELY(FIXNUM_P(e) || KORB_FLOAT_P(e))) ir = korb_pack_int_val(c, slots + 2, e, &cpv);   /* #to_int coercion / TypeError */
+                else {   /* an object's #to_int may give a Bignum: RangeError, not its low bits */
+                    korb_mp_t z;
+                    ir = korb_pack_mpz_val(c, slots + 2, e, z);
+                    if (LIKELY(ir.state == KORB_NORMAL)) {
+                        if (korb_mp_fits_slong_p(z)) { const uint64_t lo = (uint64_t)korb_mp_get_ui(z); cpv = (korb_mp_sgn(z) < 0) ? -(int64_t)lo : (int64_t)lo; }
+                        else wide = true;
+                        korb_mp_clear(z);
+                    }
+                }
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
                 ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
+                if (UNLIKELY(wide)) { errtype = KORB_E_RANGE; errmsg = "bignum too big to convert into 'long'"; break; }
                 if (cpv < 0 || cpv > 0x7FFFFFFF) { errtype = KORB_E_RANGE; errmsg = "pack(U): value out of range"; break; }
                 const uint32_t cp = (uint32_t)cpv;
                 if (cp < 0x80) PK_PUT(cp);
@@ -520,6 +555,18 @@ static RESULT korb_m_ary_pack(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     continue;
                 }
                 int64_t iv;
+                if (UNLIKELY(!FIXNUM_P(e) && !KORB_FLOAT_P(e))) {   /* an object's #to_int may give a Bignum: full precision */
+                    korb_mp_t z;
+                    const RESULT zr = korb_pack_mpz_val(c, slots + 2, e, z);
+                    if (UNLIKELY(zr.state != KORB_NORMAL)) { free(ob); return zr; }
+                    ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { korb_mp_clear(z); free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }
+                    if (korb_mp_sgn(z) < 0) { korb_mp_clear(z); errtype = KORB_E_ARGUMENT; errmsg = "can't compress negative numbers"; break; }
+                    size_t n = 0;
+                    uint8_t *const g = korb_mp_groups7(z, 1, &n);
+                    while (n) { n--; PK_PUT((uint8_t)(g[n] | (n ? 0x80 : 0))); }
+                    free(g); korb_mp_clear(z);
+                    continue;
+                }
                 RESULT ir = korb_pack_int_val(c, slots + 2, e, &iv);   /* #to_int; nil/true/false → TypeError */
                 if (UNLIKELY(ir.state != KORB_NORMAL)) { free(ob); return ir; }
                 ary = SELF_ARY; t = VAL2STR(slots[0]); if (UNLIKELY(t->len != tlen0)) { free(ob); return korb_raise(c, slots, KORB_E_RUNTIME, 0, "format string modified"); }   /* re-read: the #to_int dispatch may have moved BOTH */
@@ -1326,7 +1373,7 @@ static RESULT korb_m_ary_pack_buf(CTX *c, korb_value *slots, korb_ref self, korb
         const double dv = korb_float_val(korb_ary_ptr(ary)[0]);
         const int sz = (d == 'E' || d == 'G') ? 8 : 4;
         unsigned char tmp[8], out[8];
-        if (sz == 4) { const float f = (float)dv; memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
+        if (sz == 4) { const float f = korb_pack_f32(dv); memcpy(tmp, &f, 4); } else memcpy(tmp, &dv, 8);
         for (int k = 0; k < sz; k++) out[k] = tmp[(d == 'G' || d == 'g') ? sz - 1 - k : k];
         CHECK(korb_str_cat(c, slots, KORB_REF_AT(&a.p[1]), (const char *)out, (uint32_t)sz));
         return RESULT_OK(KORB_SLICE_GET(a, 1));

@@ -1938,7 +1938,7 @@ class String
       return __encode_econv(src, from_name, to_name, opts).force_encoding(tenc || to_name)
     end
     # a stateful side with fallback: too: the loop below restarts mid-string (source) / inserts without the shift back (target)
-    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name) || (!opts[:fallback].nil? && (from_name.match?(/\AISO-2022-JP/i) || to_name.match?(/\AISO-2022-JP/i))))
+    if !same && (__encode_econv?(from_name) || __encode_econv?(to_name) || (!opts[:fallback].nil? && [from_name, to_name].any? { _1.match?(/\AISO-2022-JP|\A(?:SJIS|UTF8)-(?:DoCoMo|KDDI|SoftBank)\z/i) }))
       return __encode_econv(dup.force_encoding(from_name), from_name, to_name, opts)
     end
     if same && senc && !senc.ascii_compatible? && !xml && opts[:invalid] != :replace && __encode_decorated?(opts) &&
@@ -1970,19 +1970,19 @@ class String
       src = src.force_encoding(senc) if senc
       return src.scrub(*[opts[:replace]].compact).force_encoding(to_name)
     end
-    unless __transcodable?(to_name) && __transcodable?(from_name)
+    unless __transcodable?(to_name) && __transcodable?(from_name) || (__transcodable?(to_name = tenc.name) && __transcodable?(from_name = senc.name))   # an alias (CP866)
       # 7-bit content needs no converter at all (CRuby allows it)
       return src.force_encoding(to_name) if src.ascii_only? && tenc.ascii_compatible?
       raise Encoding::ConverterNotFoundError, "code converter not found (#{__encode_nf_description(senc.name, tenc.name, opts)})"
     end
 
     # The replacement is inserted verbatim, so it has to be in the TARGET
-    # encoding already.  CRuby's default is U+FFFD where representable, "?" not.
+    # encoding already.  CRuby's default is U+FFFD for UTF-8 / 16 / 32, "?" for any other (get_replacement_character).
     repl = opts[:replace]
     repl = repl.to_str if !repl.nil? && !repl.is_a?(String)
     if repl.nil?
-      repl = __transcode("\uFFFD", "UTF-8", to_name, 0, "")
-      repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
+      # only invalid: / undef: :replace insert it (xml: alone writes charrefs), so the common path builds none
+      repl = (flags & 3) == 0 ? nil : __transcode(tenc.name.match?(/\A(?:UTF-(?:8|16|32)|CESU-8)/) ? "\uFFFD" : "?", "UTF-8", to_name, 0, "")
     elsif repl.encoding.name.casecmp(to_name) != 0
       conv = __transcode(repl, repl.encoding.name, to_name, 0, "")
       # CRuby opens no converter for 7-bit content; else a replacement it cannot convert (rb_econv_set_replacement) is a ConverterNotFoundError
@@ -2074,6 +2074,8 @@ class String
     flags = opts[:invalid] == :replace ? Encoding::Converter::INVALID_REPLACE : 0
     flags |= Encoding::Converter::UNDEF_REPLACE if opts[:undef] == :replace
     ec = Encoding::Converter.allocate
+    from_name = Encoding.__find_or_nil(from_name)&.name || from_name   # the table has no aliases
+    to_name = Encoding.__find_or_nil(to_name)&.name || to_name
     return if Encoding::Converter.__open(from_name, to_name, flags, ec).nil?
     res = ec.__convert([src.b, 0, src.bytesize], ["".b, nil], 0)
     e = res == :finished ? nil : ec.__exception

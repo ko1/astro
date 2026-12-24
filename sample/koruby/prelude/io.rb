@@ -109,9 +109,8 @@ class IO
     flags |= 1 if o[:invalid] == :replace
     flags |= 2 if o[:undef] == :replace
     repl = o[:replace]
-    if repl.nil?                                   # CRuby: U+FFFD where the target has it, else "?"
-      repl = __transcode("\uFFFD", "UTF-8", to_name, 0, "")
-      repl = __transcode("?", "UTF-8", to_name, 0, "") unless repl.is_a?(String)
+    if repl.nil?                                   # get_replacement_character: U+FFFD for UTF-8 / 16 / 32, else "?"
+      repl = flags == 0 ? "".b : __transcode(to_name.match?(/\A(?:UTF-(?:8|16|32)|CESU-8)/) ? "\uFFFD" : "?", "UTF-8", to_name, 0, "")
     else
       repl = repl.to_str unless repl.is_a?(String)
       if repl.encoding.name.casecmp(to_name) != 0
