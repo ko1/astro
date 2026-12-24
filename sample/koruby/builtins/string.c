@@ -1845,11 +1845,12 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
         korb_sword_t cp = FIX2LONG(o);
         const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
         if (enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY) {   /* append ONE byte, no UTF-8 encoding */
-            /* a US-ASCII string that takes a high byte becomes BINARY (CRuby) */
+            /* a US-ASCII string that takes a high byte becomes BINARY, if it was ASCII only (CRuby's rb_str_buf_cat_byte) */
             if (enc == KORB_ENC_USASCII && cp >= 128 && cp <= 255) {
                 const char b = (char)(uint8_t)cp;
+                const bool promote = korb_str_ascii_only_p(c->vm, KORB_REF_GET(self));
                 const RESULT r = korb_str_cat(c, slots, self, &b, 1);
-                if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(KORB_REF_GET(self), KORB_ENC_BINARY);
+                if (LIKELY(r.state == KORB_NORMAL) && promote) KORB_STR_ENC_SET(KORB_REF_GET(self), KORB_ENC_BINARY);
                 return r;
             }
             const korb_sword_t hi = (enc == KORB_ENC_BINARY) ? 255 : 127;
