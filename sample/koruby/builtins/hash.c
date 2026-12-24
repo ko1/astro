@@ -364,6 +364,15 @@ korb_hash_call_default_proc(CTX *c, korb_value *slots, const korb_value proc, co
 }
 RESULT korb_hash_default_proc_call(CTX *c, korb_value *slots, korb_value proc, korb_value hash, korb_value key)
 { return korb_hash_call_default_proc(c, slots, proc, hash, key); }
+/* A Ruby-defined #default on this Hash (miss path only): Hash itself redefined (the flag), a subclass or a singleton */
+static bool
+korb_hash_default_overridden(CTX *c, const korb_value hash)
+{
+    if (LIKELY(!c->vm->hash_aref_redefined && !(((const AroObjectHeader *)(uintptr_t)hash)->flags & KORB_FL_HAS_KLASS))) return false;
+    const korb_value cls = korb_dispatch_class(c, hash);
+    const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, korb_intern_lit(c->vm, "default", 7), NULL) : NULL;
+    return dm != NULL && dm->kind == KORB_METHOD_ISEQ;
+}
 static RESULT korb_m_hash_default(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
     if (KORB_SLICE_LEN(a) >= 1 && SELF_HASH->default_proc != KORB_NIL)   /* default(key) + proc → proc.(self, key) */
@@ -392,8 +401,14 @@ static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     const KorbHash *h = SELF_HASH;                        /* re-read after possible eql? dispatch */
     if (idx >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * idx + 1]);
-    if (h->default_proc != KORB_NIL)                      /* Hash.new { |h,k| } → default_proc.(self, key) */
+    if (h->default_proc != KORB_NIL) {                    /* Hash.new { |h,k| } → default_proc.(self, key) */
+        if (UNLIKELY(korb_hash_default_overridden(c, KORB_REF_GET(self)))) {   /* unless a Ruby #default is in the way */
+            slots[0] = KORB_REF_GET(self);
+            slots[1] = KORB_SLICE_GET(a, 0);
+            return korb_send(c, slots + 2, korb_intern_lit(c->vm, "default", 7), 0, 1);
+        }
         return korb_hash_call_default_proc(c, slots, h->default_proc, KORB_REF_GET(self), KORB_SLICE_GET(a, 0));
+    }
     {   /* a miss goes through #default(key), which a subclass may override */
         const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
         const korb_value cls = korb_dispatch_class(c, KORB_REF_GET(self));
@@ -411,7 +426,8 @@ static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_sl
 static RESULT korb_hash_miss_default(CTX *c, korb_value *slots, korb_ref self, korb_value key) {
     const KorbHash *const h = SELF_HASH;
     slots[0] = key;
-    if (h->default_proc != KORB_NIL) return korb_hash_call_default_proc(c, slots + 1, h->default_proc, KORB_REF_GET(self), slots[0]);
+    if (h->default_proc != KORB_NIL && !korb_hash_default_overridden(c, KORB_REF_GET(self)))
+        return korb_hash_call_default_proc(c, slots + 1, h->default_proc, KORB_REF_GET(self), slots[0]);
     const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
     const korb_value cls = korb_dispatch_class(c, KORB_REF_GET(self));
     const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, dmid, NULL) : NULL;
