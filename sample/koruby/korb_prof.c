@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #define KORB_PROF_FMT    2u   /* 2: the shapes' ivar names (shapes_off) */
-#define KORB_PROF_SCHEMA 5u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions, 4: node_and / node_or count their lhs, 5: KORB_SH_MISS) */
+#define KORB_PROF_SCHEMA 6u   /* what is counted / seen: bump when a slot's meaning changes (2: ivar sites' shapes, 3: send sites' C functions, 4: node_and / node_or count their lhs, 5: KORB_SH_MISS, 6: enum korb_cinl gained MATH_SQRT before HASH_FETCH and KORB_SH_ATTR_W) */
 #define KORB_PROF_RULE   1u   /* decide / plan */
 
 static const char korb_prof_magic[8] = {'K', 'O', 'R', 'B', 'P', 'R', 'O', 'F'};
