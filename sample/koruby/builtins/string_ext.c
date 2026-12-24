@@ -1576,7 +1576,6 @@ static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s)[i]));
 }
 static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_STR_MODIFY(c, slots, self);
     korb_value iv = KORB_SLICE_GET(a, 0), bv = KORB_SLICE_GET(a, 1);
     korb_sword_t i, b;                                          /* index/value coerce via #to_int (Float truncates) */
     slots[0] = KORB_REF_GET(self);                         /* root self across the coercion dispatches */
@@ -1597,6 +1596,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
         if (cr.value == KORB_FALSE || !korb_to_index(bv, &b)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
     }
     self = KORB_REF_AT(&slots[0]);                         /* re-root after possible GC */
+    KORB_STR_MODIFY(c, slots + 1, self);                   /* after the conversions, which may freeze self (CRuby) */
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t idx = i; if (idx < 0) idx += s->len;
     if (UNLIKELY(idx < 0 || (uintptr_t)idx >= (uintptr_t)s->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)i);
