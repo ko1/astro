@@ -1,3 +1,4 @@
+# spec-revision: 3732ab9a9f (the 4 io/buffer rows were aligned to 97ba7325bc by team 95)
 core/argf/argf_spec.rb	2	0	0	2
 core/argf/argv_spec.rb	2	0	0	2
 core/argf/binmode_spec.rb	2	0	0	2

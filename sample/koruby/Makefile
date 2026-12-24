@@ -289,9 +289,19 @@ test bench: koruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_h
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
 # `make rubyspec-update` re-records the baseline (refused while there is a regression).
 .PHONY: rubyspec rubyspec-update
-rubyspec: koruby root ruby_prism/.done
+# The spec is a copy of the same revision as the CRuby it is compared with (mk_cruby_src.sh makes it, with a REVISION file);
+# SPECDIR= overrides (the gate passes its own).  Not ~/ruby/src/master: that checkout moves.
+SPECCOPIES ?= $(HOME)/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby
+SPECREV     = $(shell $(RUBY) -e 'print RUBY_REVISION[0, 10]')
+SPECDIR    ?= $(SPECCOPIES)/$(SPECREV)/cruby-src/spec/ruby
+MSPEC_LIB  ?= $(abspath $(SPECDIR)/../mspec/lib)
+export SPECDIR MSPEC_LIB
+spec-dir-check:
+	@test -d "$(SPECDIR)" || { echo "rubyspec: no spec copy for CRuby $(SPECREV) at $(SPECDIR)"; \
+	  echo "  make one: bash ~/ruby/src/trials/2026-12-24-koruby-todo-team96/src/mk_cruby_src.sh $(SPECREV)   (or SPECDIR=<spec/ruby>)"; exit 1; }
+rubyspec: koruby root ruby_prism/.done spec-dir-check
 	@$(RUBY) tools/spec_sweep/gate.rb
-rubyspec-update: koruby root ruby_prism/.done
+rubyspec-update: koruby root ruby_prism/.done spec-dir-check
 	@$(RUBY) tools/spec_sweep/gate.rb --update
 
 # Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
