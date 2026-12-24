@@ -65,7 +65,7 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 - 写しの revision: 写しの `cruby-src/REVISION`（`mk_cruby_src.sh` が書く。足したのは 97ba7325bc の分だけ）、無ければ `git rev-parse HEAD`。`gate.rb` が `baseline.tsv` の先頭の `# spec-revision: <rev>` と見比べ、違えば警告する（止めない）。
 - 全体テスト（gate）は作業の木を読まない。比べる相手の CRuby と同じ revision のソースを `git archive` で書き出し（`mk_cruby_src.sh`）、その写しを `SPECDIR` に渡す。写しは revision ごとに `~/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby/<revision>/cruby-src` に置く（spec・ext・bootstraptest・tool と REVISION）。
 - spec を rubyharness の submodule にしていないのは、spec が「その版の CRuby の動き」を書いたものだからである。比べる相手の CRuby と版がずれると、CRuby の側の変更が koruby の失敗に見える。CRuby の木の `spec/ruby` は ruby/spec と同期されているので、CRuby の revision を 1 つ決めれば spec も決まる。
-- 基準の表 `baseline.tsv` の 1 行目は `# spec-revision: 3732ab9a9f (the 4 io/buffer rows were aligned to 97ba7325bc by team 95)`（コメント行。`gate.rb` の読み込みは `#` の行を飛ばす）。`--update` は今の spec の revision を書き直す。
+- 基準の表 `baseline.tsv` の 1 行目は `# spec-revision: 97ba7325bc (...)`（2026-12-24 team 97: team 96 の全体テストの base・new が spec 97ba7325bc で 3,765 行とも前の baseline と同じだったので、行は変えず版の行だけ直した。前は `3732ab9a9f`）（コメント行。`gate.rb` の読み込みは `#` の行を飛ばす）。`--update` は今の spec の revision を書き直す。
 
 ### 今ある食い違い（2026-12-24）
 
@@ -176,7 +176,9 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
   - 道具（2026-12-24 に足した、team 96 の `src/`）: `btest_run.sh`（1 ファイルずつ `runner.rb` を CRuby で動かし、`--ruby=` に koruby / CRuby を渡す。CRuby の写しは書き換えず、`$OUT/w/bootstraptest` に patch した runner.rb とテスト file の symlink を作って流す）、`btest_skip.txt`（外すテストの一覧、下）、`btest_sum.rb`（ファイルごとの通った数 / 全部。テスト行も rc 行も無いファイルは FAIL）。写しは `cruby/<rev>/cruby-src` に `bootstraptest/` と `tool/` を足した（`mk_cruby_src.sh`）。
   - 外すもの（user の決定 2026-12-24）: `test_ractor`・`test_ractor_nt_switch` はファイルごと（247 テスト）、そのほかは、テストの本文に `RubyVM` の文字が出る 14 テスト（test_constant_cache 2、test_eval 1、test_gc 1、test_insns 1、test_yjit 7、test_yjit_rust_port 2）。行番号で外す（runner の `add_assertion` に 1 か所足した patch。runner に選ぶ仕組みは無い）。`RubyVM` の文字を含まず YJIT の API を使うテストがあるかは、残った失敗の本文を見ただけで、網羅は確かめていない。
   - 手元の数（2026-12-24、koruby は w96-b の 12219981b、CRuby 97ba7325bc、J=2、通った / 全部）: 外す前は koruby 2,042 / 2,162・CRuby 2,162 / 2,162（記録の 2,043 / 2,163 は test_fiber の数え方が 1 違う）、外した後は koruby 1,862 / 1,901・CRuby 1,901 / 1,901。外した後の koruby の落ちは 39 件（test_class 4・test_eval 5・test_flow 8・test_load 1・test_method 2・test_proc 2・test_thread 4・test_yjit 12・test_yjit_rust_port 1）。
-  - 全体テスト（gate）の BACK の段に入れた（sp3 では未走行。手元で base の木に 1 本ずつ流して progress の行が出ることだけ確かめた）。base と new で落ちた番号を比べ、new だけの落ちを FAIL に出す。
+  - 全体テスト（gate）の BACK の段に入れた。base と new で落ちた番号を比べ、new だけの落ちを FAIL に出す。
+  - 2026-12-24 team 97 で足した確かめ: ファイルごとの runner の rc（`btest.<tree>.rc.txt`、rc が 2 以上のファイルは末尾 40 行を `btest.<tree>.killed.txt` に）と、ファイルごとのテストの数が koruby と CRuby で同じこと（違えば FAIL）。team 96 の `btest ko rc=143` は test_load の 2 番で target の koruby が SIGTERM で終わり、runner がその rc で抜けたもの（runner の出力 `#2 test_load.rb:17: SIGTERM`）。テストの数は 33 ファイルとも CRuby と同じで、途中で切れた数ではない。test_load 2 を直した後は rc が 2 以上のファイルは 0。
+  - gate の数（sp3、team 97）: base 02729a7c0 は 1,871 / 1,901、new c89226bc2 は 1,880 / 1,901（new だけの落ち 0）。
 - **`t/cov/cruby/test_*.rb`（38 本）は別物。** koruby のカバレッジのテストから生成した test-unit の形のファイルで、CRuby の `test/ruby` へ上げるためのもの。CRuby 由来ではない。
 - **2026-12-24 の流し直し**（sp3、koruby dcf029598、CRuby 8c579c076a、`~/ruby/src/trials/2026-12-24-koruby-cruby-tests`）:
   - btest（初回）: 全部通ったファイルは koruby 24 / 35（CRuby 35 / 35）、テストは koruby 2,043 / 2,163。runner は koruby を相手に最後まで動き、35 ファイルで約 5 分（うち test_ractor が 196 秒）。落ちた 120 件のうち約 60 は Ractor の隔離の検査が無いこと、約 14 は `RubyVM::YJIT` があるのに `simulate_oom!` などが無いこと。残りは `class` の本体の `break` / `next`（8）、定数の探索（約 5）、`remove_const(:TrueClass)` の後の `true.inspect`（3）、動的な Symbol の alias（2）、SEGV 1 件（test_class 48、`Symbol.dup` の `allocate`）など。

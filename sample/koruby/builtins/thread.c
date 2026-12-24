@@ -983,6 +983,10 @@ korb_thread_run(CTX *const c)
     }
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_THREAD_BEGIN)) (void)korb_trace_event(c, base + 1 + n, KORB_TRE_THREAD_BEGIN, NULL, t->thval, KORB_NIL);
     RESULT r = korb_send(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
+    if (UNLIKELY(r.state == KORB_BREAK)) {    /* a break with no loop left (from a class body in the block): CRuby's LocalJumpError */
+        c->break_blk = NULL;
+        r = korb_raise_break_lje_pub(c, base + 1 + n, r.value, 0);
+    }
     base[0] = r.value;                        /* rooted while the scheduler closes */
     if (UNLIKELY(c->vm->trace_mask & KORB_TRE_THREAD_END)) (void)korb_trace_event(c, base + 1, KORB_TRE_THREAD_END, NULL, t->thval, KORB_NIL);
     const RESULT er = korb_fiber_thread_end(c, base + 1);

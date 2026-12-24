@@ -1279,6 +1279,9 @@ static inline bool korb_key_hash_redef_bits(const unsigned f, const korb_value v
 #define KORB_RE_DERIVED    (KORB_RE_U8FIX | KORB_RE_U8CHK)
 /* A literal's node only: the source file's encoding (Shift_JIS, ISO-8859-*...) rides in bits 24.. */
 #define KORB_RE_SRCENC     0x100000u
+/* A dynamic regexp's first concat step only (an /e /s /u pattern whose first piece is a literal or that has a single piece):
+ * a 7-bit result starts in the modifier's encoding, as CRuby's leading literal does. */
+#define KORB_RE_DREGX_LEAD 0x200000u
 #define KORB_RE_SRCENC_IDX(f) ((f) >> 24)
 #define KORB_RE_SRCENC_MASK (KORB_RE_SRCENC | 0xFF000000u)
 #define VAL2RE(v)          ((KorbRegexp *)(uintptr_t)KORB_SC(v))

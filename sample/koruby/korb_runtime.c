@@ -1316,6 +1316,14 @@ static RESULT korb_m_cpx_to_polar(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(KORB_REF_GET(arr));
 }
 static int korb_cmp_full(CTX *c, korb_value a, korb_value b);   /* fwd (defined below) */
+/* Symbol#<=> by name bytes (rb_str_cmp): the names may hold NUL, so not strcmp.  -1 / 0 / 1 */
+static int korb_sym_name_cmp(const struct korb_vm *const vm, const uint32_t x, const uint32_t y)
+{
+    if (UNLIKELY(x >= vm->sym_cnt || y >= vm->sym_cnt)) { const int r = strcmp(korb_sym_name(vm, x), korb_sym_name(vm, y)); return (r > 0) - (r < 0); }
+    const uint32_t lx = vm->sym_lens[x], ly = vm->sym_lens[y];
+    const int r = memcmp(vm->sym_names[x], vm->sym_names[y], lx < ly ? lx : ly);
+    return r != 0 ? (r > 0) - (r < 0) : (lx > ly) - (lx < ly);
+}
 static inline uint32_t korb_enc_cr_rank(const uint32_t e);   /* fwd (string.c) */
 static RESULT korb_cpx_part_eq(CTX *c, korb_value *slots, korb_value p, korb_value q);
 /* CRuby's f_real_p converts a VALUE to C bool, where only false is zero. */
@@ -5054,6 +5062,14 @@ korb_def_in_method_scope_p(const struct korb_vm *const vm, const korb_value *con
  * from "\xc1" in an `# encoding: ASCII` file) makes the whole pattern binary (CRuby),
  * not an invalid UTF-8 string. */
 static bool korb_str_enc_valid(const struct korb_vm *vm, const KorbString *s, uint32_t enc);   /* fwd (builtins/string.c) */
+static uint32_t korb_enc_index_known(const struct korb_vm *vm, const char *name);   /* fwd (builtins/string.c) */
+/* The encoding an /e /s /u modifier names (UINT32_MAX: none, or not loaded) */
+static uint32_t korb_dregx_flag_enc(const struct korb_vm *const vm, const uint32_t flags)
+{
+    if (flags & 512u) return KORB_ENC_UTF8;
+    if (flags & (64u | 256u)) return korb_enc_index_known(vm, (flags & 64u) ? "EUC-JP" : "Windows-31J");
+    return UINT32_MAX;
+}
 /* One interpolation step of a dynamic regexp (rb_reg_preprocess_dregexp): each
  * piece is checked in its own encoding before it is appended, and a piece that
  * pins an encoding pins the result. */
@@ -5085,8 +5101,16 @@ korb_dregx_interp(CTX *c, korb_value *slots, korb_ref aref, korb_value part, uin
             return korb_raise(c, slots, KORB_E_REGEXP, 0, "encoding mismatch in dynamic regexp : %s and %s",
                               korb_enc_name_of(vm, afix), korb_enc_name_of(vm, pfix));
     }
+    const uint32_t ae = KORB_STR_ENC(KORB_REF_GET(aref));
     const korb_value r = UNWRAP(korb_str_interp_add(c, slots, aref, pref, owned));
     if (pfix != UINT32_MAX && korb_enc_ascii_compat_idx(vm, pfix)) KORB_STR_ENC_SET(r, pfix);
+    else if (UNLIKELY(flags & (64u | 256u | 512u)) && owned == 1 && KORB_STR_ENC(r) != ae && korb_enc_ascii_compat_idx(vm, ae) &&
+             korb_str_ascii_only_p(vm, r))
+        KORB_STR_ENC_SET(r, ae);   /* two 7-bit pieces: the first one's encoding stays (rb_str_buf_append), not the dstr's "US-ASCII takes the next" */
+    else if (UNLIKELY(flags & KORB_RE_DREGX_LEAD) && korb_str_ascii_only_p(vm, r)) {
+        const uint32_t le = korb_dregx_flag_enc(vm, flags);
+        if (le != UINT32_MAX) KORB_STR_ENC_SET(r, le);
+    }
     return RESULT_OK(r);
 }
 /* A /n pattern whose text is not 7-bit (\xHH >= 0x80, \p, a raw high byte) is fixed to BINARY (rb_reg_initialize's fixed_enc). */
@@ -5099,8 +5123,13 @@ static __attribute__((noinline, cold)) bool korb_re_n_pins(const struct korb_vm 
 static __attribute__((noinline, cold)) uint32_t korb_dregx_bin_flags(const struct korb_vm *const vm, const korb_value src, const uint32_t flags) {
     return !(flags & (64u | 128u | 256u | 512u)) && korb_re_n_pins(vm, src, flags) ? flags | KORB_RE_FIXENC : flags;
 }
-uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, const uint32_t flags) {
+uint32_t korb_dregx_src_enc(struct korb_vm *vm, korb_value src, uint32_t flags) {
     if (!KORB_STRING_P(src)) return flags;
+    if (UNLIKELY(flags & (64u | 256u | 512u))) {   /* the result's own encoding wins over the modifier's (rb_reg_initialize_str: enc = str_enc) */
+        const uint32_t fe = korb_dregx_flag_enc(vm, flags), se = KORB_STR_ENC(src);
+        if (fe != UINT32_MAX && se != fe && se != KORB_ENC_BINARY && korb_enc_ascii_compat_idx(vm, se))
+            flags = (flags & ~(64u | 256u | 512u)) | KORB_RE_FIXENC;
+    }
     if (KORB_STR_ENC(src) == KORB_ENC_UTF8 && !korb_str_enc_valid(vm, VAL2STR(src), KORB_ENC_UTF8))
         KORB_STR_ENC_SET(src, KORB_ENC_BINARY);
     else if ((flags & 512u) && KORB_STR_ENC(src) != KORB_ENC_UTF8 && korb_str_ascii_only_p(vm, src))
@@ -14739,10 +14768,7 @@ korb_cmp_values(korb_value a, korb_value b)
 static int
 korb_cmp_full(CTX *c, korb_value a, korb_value b)
 {
-    if (SYMBOL_P(a) && SYMBOL_P(b)) {
-        int r = strcmp(korb_sym_name(c->vm, SYM2ID(a)), korb_sym_name(c->vm, SYM2ID(b)));
-        return (r > 0) - (r < 0);
-    }
+    if (SYMBOL_P(a) && SYMBOL_P(b)) return korb_sym_name_cmp(c->vm, SYM2ID(a), SYM2ID(b));
     if (KORB_ARRAY_P(a) && KORB_ARRAY_P(b)) {         /* Array#<=>: element-wise, shorter < longer */
         KorbArray *const x = VAL2ARY(a);
         const KorbArray *const y = VAL2ARY(b);
@@ -15523,7 +15549,7 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
     if (SYMBOL_P(l) && SYMBOL_P(r)) {
-        int cmp = strcmp(korb_sym_name(c->vm, SYM2ID(l)), korb_sym_name(c->vm, SYM2ID(r)));
+        const int cmp = korb_sym_name_cmp(c->vm, SYM2ID(l), SYM2ID(r));
         bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
@@ -19230,11 +19256,10 @@ korb_class_body_yield(CTX *const c, korb_value *const slots, NODE *const entry)
     base[-1] = slots[0];
     if (locals != 0) korb_block_nil_locals(base, locals);
     korb_bref_enter(c, base, true);
-    RESULT r;
-    do { r = (*entry->head.dispatcher)(c, entry, top); }
-    while (UNLIKELY(r.state == KORB_REDO));
-    if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
-    else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, entry, base, false);
+    RESULT r = (*entry->head.dispatcher)(c, entry, top);
+    /* break / next / redo pass through to the enclosing loop or block (CRuby): unclaimed */
+    if (UNLIKELY(r.state != KORB_NORMAL) && r.state != KORB_BREAK && r.state != KORB_NEXT && r.state != KORB_REDO)
+        r = korb_block_leave_cold(c, r, entry, base, false);
 
     /* The interrupt poll can reuse the frame slots. Close and save svars first. */
     if (korb_frame_escaped(base)) {
@@ -25573,7 +25598,8 @@ korb_bi_load(CTX *c, korb_value *slots, korb_slice args)
                 char cand[4096];
                 const int n = snprintf(cand, sizeof cand, "%s/%s", korb_str_ptr(VAL2STR(slots[2])), namebuf);
                 if (n < 0 || (size_t)n >= sizeof cand) continue;
-                if (realpath(cand, abspath)) found = true;
+                struct stat cst;   /* a directory of that name (`a/foo/`) is not the file: go on to the next entry (rb_f_load via rb_find_file) */
+                if (realpath(cand, abspath) && stat(abspath, &cst) == 0 && !S_ISDIR(cst.st_mode)) found = true;
             }
         }
         if (!found) snprintf(abspath, sizeof abspath, "%s", namebuf);
