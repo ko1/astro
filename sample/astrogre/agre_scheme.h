@@ -43,7 +43,7 @@ agre_sch_by_name(const char *const name)
         { "euc-jp-ms", AGRE_SCH_EUC_JP }, { "CP51932", AGRE_SCH_EUC_JP }, { "EUC-JIS-2004", AGRE_SCH_EUC_JP },
         { "EUC-JISX0213", AGRE_SCH_EUC_JP },
         { "EUC-KR", AGRE_SCH_EUC_KR }, { "eucKR", AGRE_SCH_EUC_KR },
-        { "GB2312", AGRE_SCH_EUC_KR }, { "EUC-CN", AGRE_SCH_EUC_KR }, { "eucCN", AGRE_SCH_EUC_KR },   /* gb2312.c replicates EUC-KR */
+        { "GB2312", AGRE_SCH_EUC_KR }, { "GB12345", AGRE_SCH_EUC_KR }, { "EUC-CN", AGRE_SCH_EUC_KR }, { "eucCN", AGRE_SCH_EUC_KR },   /* gb2312.c replicates EUC-KR */
         { "EUC-TW", AGRE_SCH_EUC_TW }, { "eucTW", AGRE_SCH_EUC_TW },
         { "Big5", AGRE_SCH_BIG5 }, { "CP950", AGRE_SCH_BIG5 }, { "CP951", AGRE_SCH_BIG5 },
         { "Big5-HKSCS", AGRE_SCH_BIG5_HKSCS }, { "Big5-UAO", AGRE_SCH_BIG5_UAO },

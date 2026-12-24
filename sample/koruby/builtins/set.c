@@ -695,9 +695,9 @@ static void korb_fput_name_u8(const struct korb_vm *const vm, FILE *const ms, co
     if (!hi || vm->sym_encs[id] < KORB_ENC_OTHER_MIN || !korb_tc_find(korb_enc_name_of(vm, vm->sym_encs[id]), &from) ||
         from.kind == KTC_ISO2022JP || !korb_tc_find("UTF-8", &to)) { fwrite(p, 1, len, ms); return; }
     for (uint32_t i = 0; i < len; ) {
-        uint32_t cp; unsigned char ob[8];
+        uint32_t cp; unsigned char ob[16];
         const uint32_t used = korb_tc_decode(&from, p + i, len - i, &cp);
-        const uint32_t wrote = used ? korb_tc_encode(&to, cp, ob) : 0;
+        const uint32_t wrote = used ? korb_tc_encode_from(&from, &to, cp, ob) : 0;
         if (wrote == 0) { fwrite(p + i, 1, len - i, ms); return; }
         fwrite(ob, 1, wrote, ms);
         i += used;
@@ -719,9 +719,9 @@ static bool korb_name_in_enc(const struct korb_vm *const vm, const uint32_t id, 
     const uint32_t len = vm->sym_lens[id];
     uint32_t o = 0;
     for (uint32_t i = 0; i < len; ) {
-        uint32_t cp; unsigned char ob[8];
+        uint32_t cp; unsigned char ob[16];
         const uint32_t used = korb_tc_decode(&tf, p + i, len - i, &cp);
-        const uint32_t wrote = used ? korb_tc_encode(&tt, cp, ob) : 0;
+        const uint32_t wrote = used ? korb_tc_encode_from(&tf, &tt, cp, ob) : 0;
         if (wrote == 0 || o + wrote > cap) return false;
         memcpy(out + o, ob, wrote); o += wrote; i += used;
     }
@@ -4496,6 +4496,7 @@ static RESULT korb_m_exc_backtrace_locations(CTX *c, korb_value *slots, korb_ref
     const korb_value bt = VAL2EXC(v)->backtrace;
     if (!KORB_ARRAY_P(bt)) return RESULT_OK(VAL2EXC(v)->bt_user ? KORB_FALSE : KORB_NIL);
     const KorbArray *const ary = VAL2ARY(bt);
+    if (ary->len == 0 && VAL2EXC(v)->bt_user) return RESULT_OK(KORB_FALSE);   /* set_backtrace([]): no positions either */
     for (uint32_t i = 0; i < ary->len; i++)
         if (KORB_STRING_P(korb_ary_ptr(ary)[i]))
             return RESULT_OK(VAL2EXC(v)->bt_user ? KORB_FALSE : KORB_NIL);
@@ -4535,8 +4536,9 @@ static RESULT korb_m_exc_set_backtrace(CTX *c, korb_value *slots, korb_ref self,
         CHECK(korb_exc_ivar_set(c, slots + 2, self, ID2SYM(korb_intern_lit(c->vm, "@__bt_orig", 10)), slots[1]));
     }
     KorbException *const e = VAL2EXC(KORB_REF_GET(self));
+    const bool had_bt = KORB_ARRAY_P(e->backtrace);
     ARO_STORE(c, e, &e->backtrace, slots[0]);
-    e->bt_user = 1;
+    e->bt_user = (slots[0] == KORB_NIL && !had_bt) ? 0 : 1;   /* set_backtrace(nil) before a raise: the raise captures its own; after one, its positions stay */
     return RESULT_OK(slots[0]);
 }
 /* The message as STORED (nil when never set) — Marshal dumps that, not the

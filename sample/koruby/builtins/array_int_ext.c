@@ -618,6 +618,17 @@ static RESULT korb_m_ary_fill(CTX *c, korb_value *slots, korb_ref self, korb_sli
     return RESULT_OK(KORB_REF_GET(self));
 }
 
+/* Hash#dig's miss without a default_proc: a Ruby-level #default (a subclass's or a singleton's) answers (rb_hash_default_value) */
+static __attribute__((noinline, cold)) RESULT korb_hash_dig_default(CTX *c, korb_value *slots, const korb_value hv, const korb_value key) {
+    const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
+    const korb_value cls = korb_dispatch_class(c, hv);
+    const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, dmid, NULL) : NULL;
+    if (dm != NULL && dm->kind == KORB_METHOD_ISEQ) {
+        slots[0] = hv; slots[1] = key;
+        return korb_send_impl(c, slots + 2, dmid, 0, 1, NULL, NULL, NULL);
+    }
+    return RESULT_OK(VAL2HASH(hv)->default_val);
+}
 /* Hash dig / values_at / slice / except */
 static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
@@ -642,18 +653,11 @@ static RESULT korb_m_hash_dig(CTX *c, korb_value *slots, korb_ref self, korb_sli
                     if (UNLIKELY(r.state != KORB_NORMAL)) return r;
                     cur = r.value;
                 }
-                else if (UNLIKELY(c->vm->hash_aref_redefined)) {      /* a Ruby-level #default override answers (rb_hash_default_value) */
-                    const uint32_t dmid = korb_intern_lit(c->vm, "default", 7);
-                    const korb_value cls = korb_dispatch_class(c, cur);
-                    const struct korb_method *const dm = KORB_CLASS_P(cls) ? korb_find_method_c(c->vm, cls, dmid, NULL) : NULL;
-                    if (dm != NULL && dm->kind == KORB_METHOD_ISEQ) {
-                        slots[0] = cur; slots[1] = key;
-                        const RESULT r = korb_send_impl(c, slots + 2, dmid, 0, 1, NULL, NULL, NULL);
-                        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-                        cur = r.value;
-                    } else cur = hc->default_val;
+                else {   /* a miss: #default(key) when a subclass / singleton overrides it, else the stored default */
+                    const RESULT r = korb_hash_dig_default(c, slots, cur, key);
+                    if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+                    cur = r.value;
                 }
-                else cur = hc->default_val;
             }
         }
         else if (KORB_ARRAY_P(cur)) {

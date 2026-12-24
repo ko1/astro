@@ -2156,9 +2156,9 @@ static void korb_path_os_copy(struct korb_vm *const vm, const char *const p, uin
         size_t o = 0;
         bool ok = true;
         for (uint32_t i = 0; i < n && ok; ) {
-            uint32_t cp; unsigned char ob[8];
+            uint32_t cp; unsigned char ob[16];
             const uint32_t used = korb_tc_decode(&tf, (const unsigned char *)p + i, n - i, &cp);
-            const uint32_t wrote = used ? korb_tc_encode(&tt, cp, ob) : 0;
+            const uint32_t wrote = used ? korb_tc_encode_from(&tf, &tt, cp, ob) : 0;
             if (wrote == 0 || o + wrote >= cap) ok = false;
             else { memcpy(out + o, ob, wrote); o += wrote; i += used; }
         }

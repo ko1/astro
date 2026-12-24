@@ -828,7 +828,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         slots[1] = v;                                      /* root the source across the alloc */
         KorbException *ne = korb_alloc(c, slots + 2, sizeof(KorbException), KORB_OBJ_EXCEPTION);
         const KorbException *se = VAL2EXC(slots[1]);        /* re-read: alloc may have GC-moved the source */
-        ne->etype = se->etype; ne->line = se->line;
+        ne->etype = se->etype; ne->line = se->line; ne->bt_user = se->bt_user;   /* a set backtrace has no positions, on the copy too */
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->msg,       se->msg);
         korb_exc_class_set(c, ne, se->exc_class);
         ARO_STORE(c, ne, (korb_value *)(uintptr_t)&ne->cause,     se->cause);
@@ -1031,7 +1031,6 @@ korb_words_swap_halves(korb_value *const d, const uint32_t k)
 }
 static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 0, 1);
-    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));
     korb_sword_t cnt = 1;
     if (KORB_SLICE_LEN(a) >= 1) {
         korb_value cv = KORB_SLICE_GET(a, 0);
@@ -1040,9 +1039,9 @@ static RESULT korb_m_ary_rotate_bang(CTX *c, korb_value *slots, korb_ref self, k
             RESULT cr = korb_coerce_to_int(c, slots + 1, &cv);
             if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
             if (!korb_to_index(cv, &cnt)) return korb_raise_no_int(c, slots + 1, cv);
-            KORB_CHECK_FROZEN(c, slots + 1, KORB_REF_GET(self));   /* #to_int ran Ruby (rb_ary_modify) */
         }
     }
+    KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));       /* NUM2LONG(arg) comes before rb_ary_modify */
     KorbArray *ary = VAL2ARY(KORB_REF_GET(self));
     uint32_t n = ary->len;
     if (n > 1) {

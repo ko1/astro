@@ -8169,7 +8169,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_GLOBAL_VARIABLE_READ_NODE: {
         const uint32_t gn = (kp_gvar_alias_seed(tc), kp_gvar_resolve)(kp_intern_cid(tc, ((const pm_global_variable_read_node_t *)node)->name));
         if (gn == korb_intern(tc->c->vm, "$!", 2)) return ALLOC_node_errinfo(tc->na);   /* $! = current exception */
-        if (gn == korb_intern(tc->c->vm, "$@", 2)) return ALLOC_node_errinfo_bt(tc->na, 0);   /* $@ = $!.backtrace */
+        if (gn == korb_intern(tc->c->vm, "$@", 2)) return ALLOC_node_errinfo_bt(tc->na);   /* $@ = $!.backtrace */
         if (gn == korb_intern(tc->c->vm, "$~", 2)) kp_note_backref(tc);           /* reading it starts the frame at nil */
         if (gn == korb_intern(tc->c->vm, "$_", 2)) kp_note_lastline(tc);
         if (gn == korb_intern(tc->c->vm, "$&", 2)) { kp_note_backref(tc); return ALLOC_node_backref(tc->na, 0); }  /* alias 経由 ($MATCH 等) */

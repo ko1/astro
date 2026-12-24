@@ -14925,6 +14925,7 @@ korb_pat_deconstruct(CTX *c, korb_value *cur, korb_ref subjref, bool *ok, const 
  * EVAL).  Subject re-read from subjref after any GC point. */
 /* `pat === subject` for a pattern: korb_case_eq (no send) while pat's #=== is the builtin one and no refinement is
  * active, else a real #=== (a user's `def self.===`, a refined one).  `cur` needs 4 free cells. */
+static RESULT korb_pat_num_eq_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out);
 static __attribute__((noinline)) RESULT
 korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
 {
@@ -14941,6 +14942,27 @@ korb_pat_caseeq_slow(CTX *c, korb_value *cur, const korb_value pat, korb_ref sub
     if (UNLIKELY(er.state != KORB_NORMAL)) return er;
     *out = KORB_TRUTHY(er.value);
     return RESULT_OK(KORB_NIL);
+}
+/* Integer#=== / Float#=== of a user object is `subject == pat` (num_equal), so its #== answers */
+static __attribute__((noinline, cold)) RESULT
+korb_pat_num_eq_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
+{
+    cur[0] = KORB_REF_GET(subjref); cur[1] = pat;
+    const RESULT er = korb_send(c, cur + 2, c->vm->mid_eq, line, 1);
+    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    *out = KORB_TRUTHY(er.value);
+    return RESULT_OK(KORB_NIL);
+}
+/* A value pattern missed on a user object: an Integer / Float literal still asks the object's #== (num_equal) */
+static __attribute__((noinline, cold)) RESULT
+korb_pat_miss_obj(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line)
+{
+    if ((FIXNUM_P(pat) || KORB_FLOAT_P(pat) || KORB_BIGNUM_P(pat))) {
+        bool hit = false;
+        CHECK(korb_pat_num_eq_obj(c, cur, pat, subjref, line, &hit));
+        if (hit) return RESULT_OK(KORB_TRUE);
+    }
+    return RESULT_OK(KORB_FALSE);
 }
 static inline RESULT
 korb_pat_caseeq(CTX *c, korb_value *cur, const korb_value pat, korb_ref subjref, const uint32_t line, bool *const out)
@@ -14972,6 +14994,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
         CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
         if (hit) return RESULT_OK(KORB_TRUE);
         korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
+        if (UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref)))) return korb_pat_miss_obj(c, cur + 4, cur[3], subjref, p->line);
         return RESULT_OK(KORB_FALSE);
       }
       case 7: {                                          /* pin `^var`: EVAL in the match frame (base) so the
@@ -14985,6 +15008,7 @@ korb_pat_match_1(CTX *c, korb_value *base, korb_value *cur, korb_ref subjref, co
         CHECK(korb_pat_caseeq(c, cur + 4, pv.value, subjref, p->line, &hit));
         if (hit) return RESULT_OK(KORB_TRUE);
         korb_pat_note_eqq(c, cur[3], KORB_REF_GET(subjref));
+        if (UNLIKELY(KORB_OBJECT_P(KORB_REF_GET(subjref)))) return korb_pat_miss_obj(c, cur + 4, cur[3], subjref, p->line);
         return RESULT_OK(KORB_FALSE);
       }
       case 2: {                                          /* array pattern [e0..en) — Array, else #deconstruct'd to one */
@@ -22665,24 +22689,19 @@ korb_enc_inspect_char(const struct korb_vm *const vm, const uint32_t enc, const 
                       const unsigned char *const p, const uint32_t len, uint32_t *const cp)
 {
     if (KORB_ENC_SB(vm, enc)) { *cp = p[0]; return 1; }   /* byte == character == codepoint */
+    const korb_mb_t tr = unicode ? 0 : korb_mb_by_name(korb_enc_name_of(vm, enc));
+    if (tr != 0) {                                    /* the byte structure decides, mapped to Unicode or not (CRuby \x{81C6}) */
+        const int32_t sl = korb_mb_len(tr, p, 0, len);
+        if (sl <= 0) return 0;
+        uint32_t v = 0; for (int32_t i = 0; i < sl; i++) v = (v << 8) | p[i];
+        *cp = v; return (uint32_t)sl;
+    }
     struct korb_tc tc;
     if (!korb_tc_find(korb_enc_name_of(vm, enc), &tc) || tc.kind == KTC_ISO2022JP) {
-        const korb_mb_t tr = unicode ? 0 : korb_mb_by_name(korb_enc_name_of(vm, enc));
-        if (tr != 0) {                             /* no converter (GB18030 …), but the byte structure is known */
-            const int32_t sl = korb_mb_len(tr, p, 0, len);
-            if (sl <= 0) return 0;
-            uint32_t v = 0; for (int32_t i = 0; i < sl; i++) v = (v << 8) | p[i];
-            *cp = v; return (uint32_t)sl;
-        }
         *cp = p[0]; return 1;                         /* no table / a dummy: byte at a time */
     }
     uint32_t u = 0;
-    uint32_t n = korb_tc_decode(&tc, p, len, &u);
-    if (n == 0 && !unicode) {                         /* well-formed but unmapped: still one character (CRuby \x{81C6}) */
-        const korb_mb_t tr = korb_mb_by_name(korb_enc_name_of(vm, enc));
-        const int32_t sl = tr != 0 ? korb_mb_len(tr, p, 0, len) : 0;
-        if (sl > 0) n = (uint32_t)sl;
-    }
+    const uint32_t n = korb_tc_decode(&tc, p, len, &u);
     if (n == 0) return 0;
     if (unicode) { *cp = u; }
     else { uint32_t v = 0; for (uint32_t i = 0; i < n; i++) v = (v << 8) | p[i]; *cp = v; }
