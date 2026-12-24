@@ -374,6 +374,8 @@ require_relative "csv/writer"
 #
 # :include: ../doc/csv/options/parsing/field_size_limit.rdoc
 #
+# :include: ../doc/csv/options/parsing/max_field_size.rdoc
+#
 # :include: ../doc/csv/options/parsing/converters.rdoc
 #
 # :include: ../doc/csv/options/parsing/unconverted_fields.rdoc
@@ -745,7 +747,7 @@ require_relative "csv/writer"
 #
 # The built-in header \converters are in \Hash CSV::HeaderConverters.
 # The keys there are the names of the \converters:
-#   CSV::HeaderConverters.keys # => [:downcase, :symbol]
+#   CSV::HeaderConverters.keys # => [:downcase, :symbol, :symbol_raw]
 #
 # Converter +:downcase+ converts each header by downcasing it:
 #   string = "Name,Count\nFoo,0\n,Bar,1\nBaz,2"
@@ -763,6 +765,11 @@ require_relative "csv/writer"
 # - Replaces embedded spaces with underscores.
 # - Removes non-word characters.
 # - Makes the string into a \Symbol.
+#
+# Converter +:symbol_raw+ converts each header into a \Symbol without other changes:
+#   string = "Name,Count\nFoo,0\n,Bar,1\nBaz,2"
+#   tbl = CSV.parse(string, headers: true, header_converters: :symbol_raw)
+#   tbl.headers # => [:Name, :Count]
 #
 # ===== Custom Header \Converters
 #
@@ -859,11 +866,19 @@ class CSV
   end
 
   # The error thrown when the parser encounters invalid encoding in CSV.
+  #
+  # This is also raised when the input IO can't convert data to its
+  # internal encoding.
+  #
+  # The line that has the invalid byte sequence or the data that can't
+  # be converted is skipped. You can continue to read the next line
+  # after the error.
   class InvalidEncodingError < MalformedCSVError
     attr_reader :encoding
-    def initialize(encoding, line_number)
+    def initialize(encoding, line_number, message: nil)
       @encoding = encoding
-      super("Invalid byte sequence in #{encoding}", line_number)
+      message ||= "Invalid byte sequence in #{encoding}"
+      super(message, line_number)
     end
   end
 
@@ -1025,8 +1040,7 @@ class CSV
     #   CSV.instance(s0) {|csv| :foo } # => :foo
     def instance(data = $stdout, **options)
       # create a _signature_ for this method call, data object and options
-      sig = [data.object_id] +
-            options.values_at(*DEFAULT_OPTIONS.keys)
+      sig = [self, data.object_id, options]
 
       # fetch or create the instance for this signature
       @@instances ||= Hash.new
@@ -1165,7 +1179,7 @@ class CSV
     #   File.read('t.csv') # => "Name,Value\nFOO,0\nBAR,-1\nBAZ,-2\n"
     #
     # When neither +in_string_or_io+ nor +out_string_or_io+ given,
-    # parses from {ARGF}[rdoc-ref:ARGF]
+    # parses from {ARGF}[https://docs.ruby-lang.org/en/master/ARGF.html]
     # and generates to STDOUT.
     #
     # Without headers:
@@ -1377,7 +1391,7 @@ class CSV
     # * Arguments <tt>**options</tt> must be keyword options.
     #   See {Options for Parsing}[#class-CSV-label-Options+for+Parsing].
     # * This method optionally accepts an additional <tt>:encoding</tt> option
-    #   that you can use to specify the Encoding of the data read from +path+ or +io+.
+    #   that you can use to specify the Encoding of the data read from +path_or_io+.
     #   You must provide this unless your data is in the encoding
     #   given by <tt>Encoding::default_external</tt>.
     #   Parsing will use this to determine how to parse the data.
@@ -1386,9 +1400,9 @@ class CSV
     #     encoding: 'UTF-32BE:UTF-8'
     #   would read +UTF-32BE+ data from the file
     #   but transcode it to +UTF-8+ before parsing.
-    def foreach(path, mode="r", **options, &block)
-      return to_enum(__method__, path, mode, **options) unless block_given?
-      open(path, mode, **options) do |csv|
+    def foreach(path_or_io, mode="r", **options, &block)
+      return to_enum(__method__, path_or_io, mode, **options) unless block_given?
+      open(path_or_io, mode, **options) do |csv|
         csv.each(&block)
       end
     end
@@ -1582,7 +1596,7 @@ class CSV
     # * Arguments <tt>**options</tt> must be keyword options.
     #   See {Options for Generating}[#class-CSV-label-Options+for+Generating].
     # * This method optionally accepts an additional <tt>:encoding</tt> option
-    #   that you can use to specify the Encoding of the data read from +path+ or +io+.
+    #   that you can use to specify the Encoding of the data read from +path_or_io+.
     #   You must provide this unless your data is in the encoding
     #   given by <tt>Encoding::default_external</tt>.
     #   Parsing will use this to determine how to parse the data.
@@ -1644,11 +1658,11 @@ class CSV
     # Raises an exception if the argument is not a \String object or \IO object:
     #   # Raises TypeError (no implicit conversion of Symbol into String)
     #   CSV.open(:foo)
-    def open(filename_or_io, mode="r", **options)
+    def open(path_or_io, mode="r", **options)
       # wrap a File opened with the remaining +args+ with no newline
       # decorator
       file_opts = {}
-      may_enable_bom_detection_automatically(filename_or_io,
+      may_enable_bom_detection_automatically(path_or_io,
                                              mode,
                                              options,
                                              file_opts)
@@ -1661,11 +1675,11 @@ class CSV
       options.delete(:replace)
       options.delete_if {|k, _| /newline\z/.match?(k)}
 
-      if filename_or_io.is_a?(StringIO)
-        f = create_stringio(filename_or_io.string, mode, **file_opts)
+      if path_or_io.is_a?(StringIO)
+        f = create_stringio(path_or_io.string, mode, **file_opts)
       else
         begin
-          f = File.open(filename_or_io, mode, **file_opts)
+          f = File.open(path_or_io, mode, **file_opts)
         rescue ArgumentError => e
           raise unless /needs binmode/.match?(e.message) and mode == "r"
           mode = "rb"
@@ -1901,10 +1915,10 @@ class CSV
 
     #
     # :call-seq:
-    #   read(source, **options) -> array_of_arrays
-    #   read(source, headers: true, **options) -> csv_table
+    #   read(path_or_io, **options) -> array_of_arrays
+    #   read(path_or_io, headers: true, **options) -> csv_table
     #
-    # Opens the given +source+ with the given +options+ (see CSV.open),
+    # Opens the given +path_or_io+ with the given +options+ (see CSV.open),
     # reads the source (see CSV#read), and returns the result,
     # which will be either an \Array of Arrays or a CSV::Table.
     #
@@ -1919,22 +1933,22 @@ class CSV
     #   path = 't.csv'
     #   File.write(path, string)
     #   CSV.read(path, headers: true) # => #<CSV::Table mode:col_or_row row_count:4>
-    def read(path, **options)
-      open(path, **options) { |csv| csv.read }
+    def read(path_or_io, **options)
+      open(path_or_io, **options) { |csv| csv.read }
     end
 
     # :call-seq:
-    #   CSV.readlines(source, **options)
+    #   CSV.readlines(path_or_io, **options)
     #
     # Alias for CSV.read.
-    def readlines(path, **options)
-      read(path, **options)
+    def readlines(path_or_io, **options)
+      read(path_or_io, **options)
     end
 
     # :call-seq:
-    #   CSV.table(source, **options)
+    #   CSV.table(path_or_io, **options)
     #
-    # Calls CSV.read with +source+, +options+, and certain default options:
+    # Calls CSV.read with +path_or_io+, +options+, and certain default options:
     # - +headers+: +true+
     # - +converters+: +:numeric+
     # - +header_converters+: +:symbol+
@@ -1946,25 +1960,25 @@ class CSV
     #   path = 't.csv'
     #   File.write(path, string)
     #   CSV.table(path) # => #<CSV::Table mode:col_or_row row_count:4>
-    def table(path, **options)
+    def table(path_or_io, **options)
       default_options = {
         headers:           true,
         converters:        :numeric,
         header_converters: :symbol,
       }
       options = default_options.merge(options)
-      read(path, **options)
+      read(path_or_io, **options)
     end
 
     ON_WINDOWS = /mingw|mswin/.match?(RUBY_PLATFORM)
     private_constant :ON_WINDOWS
 
     private
-    def may_enable_bom_detection_automatically(filename_or_io,
+    def may_enable_bom_detection_automatically(path_or_io,
                                                mode,
                                                options,
                                                file_opts)
-      if filename_or_io.is_a?(StringIO)
+      if path_or_io.is_a?(StringIO)
         # Support to StringIO was dropped for Ruby 2.6 and earlier without BOM support:
         # https://github.com/ruby/stringio/pull/47
         return if RUBY_VERSION < "2.7"
@@ -2110,8 +2124,6 @@ class CSV
       strip: strip,
     }
     @parser = nil
-    @parser_enumerator = nil
-    @eof_error = nil
 
     @writer_options = {
       encoding: @encoding,
@@ -2244,6 +2256,8 @@ class CSV
     else
       parsed_headers = parser.headers
       return parsed_headers if parsed_headers
+      # Headers aren't used after an invalid header row.
+      return nil unless parser.use_headers?
       raw_headers = @parser_options[:headers]
       raw_headers = nil if raw_headers == false
       raw_headers
@@ -2327,7 +2341,7 @@ class CSV
   attr_reader :encoding
 
   # :call-seq:
-  #   csv.line_no -> integer
+  #   csv.lineno -> integer
   #
   # Returns the count of the rows parsed or generated.
   #
@@ -2364,7 +2378,7 @@ class CSV
   end
 
   # :call-seq:
-  #   csv.line -> array
+  #   csv.line -> string or nil
   #
   # Returns the line most recently read:
   #   string = "foo,0\nbar,1\nbaz,2\n"
@@ -2430,24 +2444,13 @@ class CSV
   end
 
   def eof?
-    return false if @eof_error
-    begin
-      parser_enumerator.peek
-      false
-    rescue MalformedCSVError => error
-      @eof_error = error
-      false
-    rescue StopIteration
-      true
-    end
+    parser.eof?
   end
   alias_method :eof, :eof?
 
   # Rewinds the underlying IO object and resets CSV's lineno() counter.
   def rewind
     @parser = nil
-    @parser_enumerator = nil
-    @eof_error = nil
     @writer.rewind if @writer
     @io.rewind
   end
@@ -2569,12 +2572,11 @@ class CSV
   #
   # ---
   #
-  # Raises a parse-time exception if +converter_name+ is not the name of a built-in
+  # Raises an exception if +converter_name+ is not the name of a built-in
   # field converter:
   #   csv = CSV.open(path)
-  #   csv.convert(:nosuch) => [nil]
-  #   # Raises NoMethodError (undefined method `arity' for nil:NilClass)
-  #   csv.read
+  #   # Raises ArgumentError (unknown converter name: :nosuch (not in CSV::Converters))
+  #   csv.convert(:nosuch)
   def convert(name = nil, &converter)
     parser_fields_converter.add_converter(name, &converter)
   end
@@ -2635,12 +2637,11 @@ class CSV
   #   table.headers # => ["name", "value"]
   # ---
   #
-  # Raises a parse-time exception if +converter_name+ is not the name of a built-in
-  # field converter:
+  # Raises an exception if +converter_name+ is not the name of a built-in
+  # header converter:
   #   csv = CSV.open(path, headers: true)
+  #   # Raises ArgumentError (unknown converter name: :nosuch (not in CSV::HeaderConverters))
   #   csv.header_convert(:nosuch)
-  #   # Raises NoMethodError (undefined method `arity' for nil:NilClass)
-  #   csv.read
   def header_convert(name = nil, &converter)
     header_fields_converter.add_converter(name, &converter)
   end
@@ -2687,13 +2688,7 @@ class CSV
   #     p row
   #   end
   def each(&block)
-    return to_enum(__method__) unless block_given?
-    begin
-      while true
-        yield(parser_enumerator.next)
-      end
-    rescue StopIteration
-    end
+    parser.parse(&block)
   end
 
   # :call-seq:
@@ -2800,16 +2795,49 @@ class CSV
   #   csv.close
   #   # Raises IOError (not opened for reading)
   #   csv.shift
+  #
+  # Raises CSV::InvalidEncodingError if a line has an invalid byte
+  # sequence or the source IO can't convert a line to its internal
+  # encoding. The line is skipped. So you can continue to read the next
+  # line. CSV#line returns an empty string after the error because the
+  # skipped line isn't kept:
+  #   string = "foo,0\n\xFF,1\nbaz,2\n"
+  #   csv = CSV.new(string)
+  #   csv.shift # => ["foo", "0"]
+  #   # Raises CSV::InvalidEncodingError (Invalid byte sequence in UTF-8 in line 2.)
+  #   csv.shift
+  #   csv.line # => ""
+  #   csv.shift # => ["baz", "2"]
+  #
+  # The parser skips only the invalid line even if the line is in a
+  # quoted field that spans lines. In that case, the row that has the
+  # field is also skipped and the rest of the field is parsed as the
+  # next row. It may raise CSV::MalformedCSVError or return a wrong row:
+  #   string = "foo,\"0\n\xFF\n1\"\nbaz,2\n"
+  #   csv = CSV.new(string)
+  #   # Raises CSV::InvalidEncodingError (Invalid byte sequence in UTF-8 in line 1.)
+  #   csv.shift
+  #   # Raises CSV::MalformedCSVError (Illegal quoting in line 2.)
+  #   csv.shift
+  #   csv.shift # => ["baz", "2"]
+  #
+  # If the header row is invalid with <tt>headers: true</tt>, the
+  # following rows are returned as \Array objects like
+  # <tt>headers: false</tt>. CSV#header_row? is still +true+ right after
+  # the error. So you can detect that the header row is invalid:
+  #   string = "Na\"me,Value\nfoo,0\nbar,1\n"
+  #   csv = CSV.new(string, headers: true)
+  #   # Raises CSV::MalformedCSVError (Illegal quoting in line 1.)
+  #   csv.shift
+  #   csv.header_row? # => true
+  #   csv.shift # => ["foo", "0"]
+  #   csv.header_row? # => false
+  #   csv.shift # => ["bar", "1"]
   def shift
-    if @eof_error
-      eof_error, @eof_error = @eof_error, nil
-      raise eof_error
+    parser.parse do |row|
+      return row
     end
-    begin
-      parser_enumerator.next
-    rescue StopIteration
-      nil
-    end
+    nil
   end
   alias_method :gets,     :shift
   alias_method :readline, :shift
@@ -2969,10 +2997,6 @@ class CSV
   def parser_options
     @parser_options.merge(header_fields_converter: header_fields_converter,
                           fields_converter: parser_fields_converter)
-  end
-
-  def parser_enumerator
-    @parser_enumerator ||= parser.parse
   end
 
   def writer

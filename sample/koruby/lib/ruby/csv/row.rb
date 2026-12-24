@@ -175,7 +175,7 @@ class CSV
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
     #   row.field(0) # => "foo"
-    #   row.field(1) # => "bar"
+    #   row.field(1) # => "0"
     #
     # Counts backward from the last column if +index+ is negative:
     #   row.field(-1) # => "0"
@@ -203,7 +203,7 @@ class CSV
     def field(header_or_index, minimum_index = 0)
       # locate the pair
       finder = (header_or_index.is_a?(Integer) || header_or_index.is_a?(Range)) ? :[] : :assoc
-      pair   = @row[minimum_index..-1].public_send(finder, header_or_index)
+      pair   = (@row[minimum_index..-1] || []).public_send(finder, header_or_index)
 
       # return the field if we have a pair
       if pair.nil?
@@ -310,7 +310,7 @@ class CSV
     #
     # Extends the row with <tt>nil:nil</tt> if positive +index+ is not in the row:
     #   row[4] = 5
-    #   row # => #<CSV::Row "Name":"bad" "Value":4 nil:nil nil:nil nil:5>
+    #   row # => #<CSV::Row "Name":"Bam" "Value":4 nil:nil nil:nil nil:5>
     #
     # Raises IndexError if negative +index+ is too small (too far from zero).
     #
@@ -416,15 +416,15 @@ class CSV
     #
     # :call-seq:
     #   delete(index) -> [header, value] or nil
-    #   delete(header) -> [header, value] or empty_array
-    #   delete(header, offset) -> [header, value] or empty_array
+    #   delete(header) -> [header, value] or nil
+    #   delete(header, offset) -> [header, value] or nil
     #
     # Removes a specified field from +self+; returns the 2-element \Array
-    # <tt>[header, value]</tt> if the field exists.
+    # <tt>[header, value]</tt> if the field exists, or returns +nil+ if
+    # the field does not exist.
     #
     # If an \Integer argument +index+ is given,
-    # removes and returns the field at offset +index+,
-    # or returns +nil+ if the field does not exist:
+    # removes and returns the field at offset +index+:
     #   source = "Name,Name,Name\nFoo,Bar,Baz\n"
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
@@ -432,13 +432,12 @@ class CSV
     #   row.delete(50) # => nil
     #
     # Otherwise, if the single argument +header+ is given,
-    # removes and returns the first-found field with the given header,
-    # of returns a new empty \Array if the field does not exist:
+    # removes and returns the first-found field with the given header:
     #   source = "Name,Name,Name\nFoo,Bar,Baz\n"
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
     #   row.delete('Name') # => ["Name", "Foo"]
-    #   row.delete('NAME') # => []
+    #   row.delete('NAME') # => nil
     #
     # If argument +header+ and \Integer argument +offset+ are given,
     # removes and returns the first-found field with the given header
@@ -447,14 +446,17 @@ class CSV
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
     #   row.delete('Name', 1) # => ["Name", "Bar"]
-    #   row.delete('NAME', 1) # => []
+    #   row.delete('NAME', 1) # => nil
     def delete(header_or_index, minimum_index = 0)
-      if header_or_index.is_a? Integer                 # by index
+      if header_or_index.is_a? Integer  # by index
         @row.delete_at(header_or_index)
-      elsif i = index(header_or_index, minimum_index)  # by header
-        @row.delete_at(i)
-      else
-        [ ]
+      else                              # by header
+        i = index(header_or_index, minimum_index)
+        if i
+          @row.delete_at(i)
+        else
+          nil
+        end
       end
     end
 
@@ -467,9 +469,9 @@ class CSV
     #   source = "Name,Name,Name\nFoo,Bar,Baz\n"
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
-    #   row.delete_if {|header, value| value.start_with?('B') } # => true
+    #   row.delete_if {|header, value| value.start_with?('B') } # => #<CSV::Row "Name":"Foo">
     #   row # => #<CSV::Row "Name":"Foo">
-    #   row.delete_if {|header, value| header.start_with?('B') } # => false
+    #   row.delete_if {|header, value| header.start_with?('B') } # => #<CSV::Row "Name":"Foo">
     #
     # If no block is given, returns a new Enumerator:
     #   row.delete_if # => #<Enumerator: #<CSV::Row "Name":"Foo">:delete_if>
@@ -572,7 +574,7 @@ class CSV
     #   row.index('Name', 3) # => nil
     def index(header, minimum_index = 0)
       # find the pair
-      index = headers[minimum_index..-1].index(header)
+      index = (headers[minimum_index..-1] || []).index(header)
       # return the index at the right offset, if we found one
       index.nil? ? nil : index + minimum_index
     end
@@ -637,6 +639,7 @@ class CSV
 
     # :call-seq:
     #   row.to_h -> hash
+    #   row.to_h {|key, value| ... } -> hash
     #
     # Returns the new \Hash formed by adding each header-value pair in +self+
     # as a key-value pair in the \Hash.
@@ -650,11 +653,34 @@ class CSV
     #   table = CSV.parse(source, headers: true)
     #   row = table[0]
     #   row.to_h # => {"Name"=>"Foo"}
+    #
+    # If a block is given, will call it with (key, value) arguments and use result as a hash entry:
+    #   source = "Name,Value\nfoo,1\nbar,2\nbaz,3\n"
+    #   table = CSV.parse(source, headers: true)
+    #   row = table[0]
+    #   row.to_h { |key, value| [key, "#{key}-#{value}"] } # => {"Name"=>"Name-foo", "Value"=>"Value-1"}
     def to_h
       hash = {}
-      each do |key, _value|
-        hash[key] = self[key] unless hash.key?(key)
+
+      if block_given?
+        each do |key, _value|
+          result = yield(key, self[key])
+          result_array = Array.try_convert(result)
+          raise TypeError, "wrong element type #{result.class} (expected array)" if result_array.nil?
+          raise ArgumentError, "wrong array length (expected 2, was #{result_array.size})" unless result_array.size == 2
+
+          key, value = result_array
+          next if hash.key?(key)
+
+          key.freeze if key.is_a?(String) && !key.frozen?
+          hash[key] = value
+        end
+      else
+        each do |key, _value|
+          hash[key] = self[key] unless hash.key?(key)
+        end
       end
+
       hash
     end
     alias_method :to_hash, :to_h
@@ -664,6 +690,10 @@ class CSV
     #
     # Returns the new \Hash suitable for pattern matching containing only the
     # keys specified as an argument.
+    # Hash pattern keys are symbols. The +:symbol+ header converter downcases
+    # headers and replaces spaces with underscores: <tt>"First Name"</tt>
+    # becomes +:first_name+. To keep the original case, use
+    # <tt>header_converters: ->(header) {header.to_sym}</tt> instead.
     def deconstruct_keys(keys)
       if keys.nil?
         to_h
@@ -702,8 +732,8 @@ class CSV
     # Finds and returns the object in nested object that is specified
     # by +index_or_header+ and +specifiers+.
     #
-    # The nested objects may be instances of various classes.
-    # See {Dig Methods}[rdoc-ref:dig_methods.rdoc].
+    # The nested objects may be instances of various classes that respond to +dig+.
+    # See {Dig Methods}[https://docs.ruby-lang.org/en/master/language/dig_methods_rdoc.html].
     #
     # Examples:
     #   source = "Name,Value\nfoo,0\nbar,1\nbaz,2\n"
