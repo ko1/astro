@@ -19230,11 +19230,10 @@ korb_class_body_yield(CTX *const c, korb_value *const slots, NODE *const entry)
     base[-1] = slots[0];
     if (locals != 0) korb_block_nil_locals(base, locals);
     korb_bref_enter(c, base, true);
-    RESULT r;
-    do { r = (*entry->head.dispatcher)(c, entry, top); }
-    while (UNLIKELY(r.state == KORB_REDO));
-    if (r.state == KORB_NEXT) r.state = KORB_NORMAL;
-    else if (UNLIKELY(r.state != KORB_NORMAL)) r = korb_block_leave_cold(c, r, entry, base, false);
+    RESULT r = (*entry->head.dispatcher)(c, entry, top);
+    /* break / next / redo pass through to the enclosing loop or block (CRuby): unclaimed */
+    if (UNLIKELY(r.state != KORB_NORMAL) && r.state != KORB_BREAK && r.state != KORB_NEXT && r.state != KORB_REDO)
+        r = korb_block_leave_cold(c, r, entry, base, false);
 
     /* The interrupt poll can reuse the frame slots. Close and save svars first. */
     if (korb_frame_escaped(base)) {

@@ -182,8 +182,10 @@ korb_fiber_run(CTX *const c)
     }
     RESULT r = korb_send(c, base + 1 + n, korb_intern_lit(c->vm, "call", 4), 0, n);
     rep->fstate = 3;                                  /* done */
-    if (r.state == KORB_BREAK)                        /* `break` の逃げ場がない (#reason :break) */
+    if (r.state == KORB_BREAK) {                      /* `break` の逃げ場がない (#reason :break) */
+        c->break_blk = NULL;                          /* a stale claim would steal a later break */
         r = korb_raise_break_lje_pub(c, c->slots, r.value, 0);
+    }
     else if (r.state == KORB_RETURN)                  /* `return` の逃げ場がない */
         r = korb_raise(c, c->slots, KORB_E_LOCALJUMP, 0, "unexpected return");
     if (r.state == KORB_RAISE && r.value == KORB_UNDEF) r = RESULT_OK(KORB_NIL);   /* #kill sentinel */
