@@ -955,17 +955,7 @@ korb_thread_report(CTX *c, korb_value *base, struct korb_thread *t)
     if (ts.state == KORB_NORMAL && KORB_STRING_P(ts.value))
         fprintf(ms, "%.*s terminated with exception (report_on_exception is true):\n",
                 (int)VAL2STR(ts.value)->len, korb_str_ptr(VAL2STR(ts.value)));
-    /* the message is #detailed_message (a user override, did_you_mean), as for the main program's report */
-    char *dm = NULL;
-    base[0] = t->exc;
-    const RESULT mr = KORB_EXC_P(t->exc) ? korb_send(c, base + 1, korb_intern_lit(c->vm, "__korb_thread_report_message", 28), 0, 0) : RESULT_OK(KORB_NIL);
-    if (mr.state == KORB_NORMAL && KORB_STRING_P(mr.value)) {
-        const KorbString *const dms = VAL2STR(mr.value);
-        dm = malloc((size_t)dms->len + 1);
-        if (dm) { memcpy(dm, korb_str_ptr(dms), dms->len); dm[dms->len] = '\0'; }
-    }
-    korb_report_uncaught_fp(c, ms, t->exc, false, dm);   /* no '<main>' closer: a thread's bottom is its block */
-    free(dm);
+    korb_report_uncaught_fp(c, ms, t->exc, false, NULL);   /* no '<main>' closer: a thread's bottom is its block */
     fclose(ms);
     bool def;
     const korb_value out = korb_out_target(c, "$stderr", 7, &def);
