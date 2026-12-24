@@ -8852,6 +8852,11 @@ static inline int32_t korb_mtab_slot(const KorbClass *const k, const uint32_t mi
     for (uint32_t i = 0; i < k->method_cnt; i++) if (k->methods[i]->mid == mid) return (int32_t)i;
     return -1;
 }
+/* the class's own table holds an undef of mid */
+static inline bool korb_own_undef_p(const KorbClass *const k, const uint32_t mid) {
+    const int32_t q = korb_mtab_slot(k, mid);
+    return q >= 0 && k->methods[q]->kind == KORB_METHOD_UNDEF;
+}
 
 static korb_value korb_refinement_target(struct korb_vm *vm, korb_value mod);   /* fwd */
 static struct korb_method *
@@ -9175,7 +9180,7 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         /* `alias`/`alias_method` inside a refine block resolves the source in the
          * REFINED class (the refinement module itself is empty). */
         const korb_value tgt = korb_refinement_target(c->vm, klass);
-        if (KORB_CLASS_P(tgt)) src = korb_class_find_method(tgt, oldm, NULL);
+        if (KORB_CLASS_P(tgt) && !korb_own_undef_p(VAL2CLASS(klass), oldm)) src = korb_class_find_method(tgt, oldm, NULL);
     }
     if (src == NULL && oldm == c->vm->mid_new &&
         (VAL2CLASS(klass)->is_singleton || klass == korb_const_get(c->vm, korb_intern_lit(c->vm, "Class", 5)))) {   /* a plain class's instances have no #new: NameError below */

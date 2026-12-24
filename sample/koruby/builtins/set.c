@@ -3394,7 +3394,14 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
                 k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break;
             }
         if (!found) {
-            char cnm[1024]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
+            char cnm[1024];
+            const korb_value rt = korb_refinement_target(c->vm, KORB_REF_GET(self));
+            if (KORB_CLASS_P(rt)) {                       /* "#<refinement:A@R>" */
+                char tn[400], on[400];
+                korb_desc_inspect(c, rt, tn, sizeof tn);
+                korb_desc_inspect(c, korb_class_ivar_get(KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__refine_owner", 15))), on, sizeof on);
+                snprintf(cnm, sizeof cnm, "#<refinement:%s@%s>", tn, on);
+            } else korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_msg_name(c->vm, mid), cnm);
         }
         korb_caches_flush(c->vm);
@@ -3442,7 +3449,8 @@ korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, con
         korb_value mdef = KORB_NIL;                         /* NameError only when the method exists nowhere (self/ancestors/global/Object/intrinsic) */
         const korb_value rtgt = k->is_module ? korb_class_ivar_get(cls, ID2SYM(korb_intern_lit(c->vm, "@__refine_target", 16))) : KORB_NIL;
         if (UNLIKELY(korb_class_find_method(cls, mid, &mdef) == NULL) &&
-            !(KORB_CLASS_P(rtgt) && korb_class_find_method(rtgt, mid, NULL) != NULL)) {   /* a refinement undefs the refined class's */
+            !(KORB_CLASS_P(rtgt) && korb_class_find_method(rtgt, mid, NULL) != NULL &&
+              !korb_own_undef_p(k, mid))) {   /* a refinement undefs the refined class's, once */
             const korb_value objc = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
             const bool on_object = KORB_CLASS_P(objc) && korb_class_find_method(objc, mid, NULL) != NULL;
             const char *const nm = korb_sym_name(c->vm, mid);
