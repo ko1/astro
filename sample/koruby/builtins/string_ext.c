@@ -2163,14 +2163,13 @@ static RESULT korb_m_sym_cmp(CTX *c, korb_value *slots, korb_ref self, korb_slic
     (void)slots;
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(o)) return RESULT_OK(KORB_NIL);
-    int r = strcmp(korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self))), korb_sym_name(c->vm, SYM2ID(o)));
-    return RESULT_OK(LONG2FIX(r < 0 ? -1 : (r > 0 ? 1 : 0)));
+    return RESULT_OK(LONG2FIX(korb_sym_name_cmp(c->vm, SYM2ID(KORB_REF_GET(self)), SYM2ID(o))));
 }
 /* relational op on Symbols by name. op: 0='<' 1='<=' 2='>' 3='>=' */
 static RESULT korb_m_sym_rel(CTX *c, korb_value *slots, korb_ref self, korb_slice a, int op) {
     korb_value o = KORB_SLICE_GET(a, 0);
     if (UNLIKELY(!SYMBOL_P(o))) return korb_raise_cmperr(c, slots, 0, KORB_REF_GET(self), o, false);
-    int r = strcmp(korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self))), korb_sym_name(c->vm, SYM2ID(o)));
+    const int r = korb_sym_name_cmp(c->vm, SYM2ID(KORB_REF_GET(self)), SYM2ID(o));
     bool t = op == 0 ? r < 0 : op == 1 ? r <= 0 : op == 2 ? r > 0 : r >= 0;
     return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
 }
@@ -2220,11 +2219,11 @@ static RESULT korb_m_sym_clamp(CTX *c, korb_value *slots, korb_ref self, korb_sl
     else return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2)", (unsigned)KORB_SLICE_LEN(a));
     if (UNLIKELY((lo != KORB_NIL && !SYMBOL_P(lo)) || (hi != KORB_NIL && !SYMBOL_P(hi))))
         return korb_m_cmpbl_clamp(c, slots, self, a);        /* non-Symbol bounds: Comparable's comparison error */
-    const char *s = korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self)));
-    if (UNLIKELY(lo != KORB_NIL && hi != KORB_NIL && strcmp(korb_sym_name(c->vm, SYM2ID(lo)), korb_sym_name(c->vm, SYM2ID(hi))) > 0))
+    const uint32_t sid = SYM2ID(KORB_REF_GET(self));
+    if (UNLIKELY(lo != KORB_NIL && hi != KORB_NIL && korb_sym_name_cmp(c->vm, SYM2ID(lo), SYM2ID(hi)) > 0))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "min argument must be less than or equal to max argument");
-    if (lo != KORB_NIL && SYMBOL_P(lo) && strcmp(s, korb_sym_name(c->vm, SYM2ID(lo))) < 0) return RESULT_OK(lo);
-    if (hi != KORB_NIL && SYMBOL_P(hi) && strcmp(s, korb_sym_name(c->vm, SYM2ID(hi))) > 0) return RESULT_OK(hi);
+    if (lo != KORB_NIL && SYMBOL_P(lo) && korb_sym_name_cmp(c->vm, sid, SYM2ID(lo)) < 0) return RESULT_OK(lo);
+    if (hi != KORB_NIL && SYMBOL_P(hi) && korb_sym_name_cmp(c->vm, sid, SYM2ID(hi)) > 0) return RESULT_OK(hi);
     return RESULT_OK(KORB_REF_GET(self));
 }
 static RESULT korb_m_sym_upcase(CTX *c, korb_value *slots, korb_ref self, korb_slice a)     { return korb_sym_case(c, slots, self, a, 0); }

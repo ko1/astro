@@ -1316,6 +1316,14 @@ static RESULT korb_m_cpx_to_polar(CTX *c, korb_value *slots, korb_ref self, korb
     return RESULT_OK(KORB_REF_GET(arr));
 }
 static int korb_cmp_full(CTX *c, korb_value a, korb_value b);   /* fwd (defined below) */
+/* Symbol#<=> by name bytes (rb_str_cmp): the names may hold NUL, so not strcmp.  -1 / 0 / 1 */
+static int korb_sym_name_cmp(const struct korb_vm *const vm, const uint32_t x, const uint32_t y)
+{
+    if (UNLIKELY(x >= vm->sym_cnt || y >= vm->sym_cnt)) { const int r = strcmp(korb_sym_name(vm, x), korb_sym_name(vm, y)); return (r > 0) - (r < 0); }
+    const uint32_t lx = vm->sym_lens[x], ly = vm->sym_lens[y];
+    const int r = memcmp(vm->sym_names[x], vm->sym_names[y], lx < ly ? lx : ly);
+    return r != 0 ? (r > 0) - (r < 0) : (lx > ly) - (lx < ly);
+}
 static inline uint32_t korb_enc_cr_rank(const uint32_t e);   /* fwd (string.c) */
 static RESULT korb_cpx_part_eq(CTX *c, korb_value *slots, korb_value p, korb_value q);
 /* CRuby's f_real_p converts a VALUE to C bool, where only false is zero. */
@@ -14760,10 +14768,7 @@ korb_cmp_values(korb_value a, korb_value b)
 static int
 korb_cmp_full(CTX *c, korb_value a, korb_value b)
 {
-    if (SYMBOL_P(a) && SYMBOL_P(b)) {
-        int r = strcmp(korb_sym_name(c->vm, SYM2ID(a)), korb_sym_name(c->vm, SYM2ID(b)));
-        return (r > 0) - (r < 0);
-    }
+    if (SYMBOL_P(a) && SYMBOL_P(b)) return korb_sym_name_cmp(c->vm, SYM2ID(a), SYM2ID(b));
     if (KORB_ARRAY_P(a) && KORB_ARRAY_P(b)) {         /* Array#<=>: element-wise, shorter < longer */
         KorbArray *const x = VAL2ARY(a);
         const KorbArray *const y = VAL2ARY(b);
@@ -15544,7 +15549,7 @@ korb_cmp_slow(CTX *c, korb_value *slots, korb_value l, korb_value r, int op, uin
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
     if (SYMBOL_P(l) && SYMBOL_P(r)) {
-        int cmp = strcmp(korb_sym_name(c->vm, SYM2ID(l)), korb_sym_name(c->vm, SYM2ID(r)));
+        const int cmp = korb_sym_name_cmp(c->vm, SYM2ID(l), SYM2ID(r));
         bool t = (op == 0) ? cmp < 0 : (op == 1) ? cmp <= 0 : (op == 2) ? cmp > 0 : cmp >= 0;
         return RESULT_OK(t ? KORB_TRUE : KORB_FALSE);
     }
