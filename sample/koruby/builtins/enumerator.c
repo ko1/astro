@@ -576,11 +576,13 @@ static RESULT korb_lazy_ext_check(CTX *c, korb_value *slots, const korb_ref self
     return RESULT_OK(KORB_UNDEF);
 }
 static RESULT korb_lazy_chain(CTX *c, korb_value *slots, korb_ref self, const char *op, korb_value blk_proc) {
-    const KorbEnumerator *e = SELF_ENUM;
     if (SELF_ENUM->lazy) {
-        const RESULT xr = korb_lazy_ext_check(c, slots, self);
+        slots[0] = blk_proc;   /* rooted across the check's alive? send (moving GC) */
+        const RESULT xr = korb_lazy_ext_check(c, slots + 1, self);
         if (UNLIKELY(xr.state != KORB_NORMAL)) return xr;
+        blk_proc = slots[0];
     }
+    const KorbEnumerator *e = SELF_ENUM;
     slots[0] = e->source; slots[1] = blk_proc;
     const uint32_t oldn = (SELF_ENUM->ops == KORB_NIL) ? 0 : VAL2ARY(SELF_ENUM->ops)->len;   /* raw generator → nil ops */
     slots[2] = UNWRAP(korb_ary_new(c, slots + 3, oldn + 1));   /* clone ops */
