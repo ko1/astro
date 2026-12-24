@@ -138,6 +138,23 @@ class Exception
   end
   private :__korb_report_message
 
+  # a Thread's report: #detailed_message without error_highlight's spot (it parses the source with Prism, whose
+  # serialize.rb requires stringio: `defined?(StringIO)` would turn "constant" after a thread died; CRuby's does not)
+  def __korb_thread_report_message
+    ps = method(:detailed_message).parameters
+    kw = (ps.any? { |pt| pt[0] == :keyrest || (pt[0] == :key && pt[1] == :error_highlight) }) ? { error_highlight: false } : {}
+    dm = begin
+      detailed_message(highlight: Exception.to_tty?, **kw)
+    rescue Exception
+      nil
+    end
+    dm = dm.to_str if !dm.nil? && !dm.is_a?(String) && dm.respond_to?(:to_str)
+    dm.is_a?(String) ? dm : (self.class.name || self.class.to_s)
+  rescue Exception
+    nil
+  end
+  private :__korb_thread_report_message
+
   def full_message(highlight: nil, order: nil, **opts)
     unless highlight.nil? || highlight == true || highlight == false
       raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"
