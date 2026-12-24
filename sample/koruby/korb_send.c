@@ -5111,11 +5111,17 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
     korb_value expected = KORB_NIL;                     /* `obj.instance_eval { super }`: the class self must be of */
     if (UNLIKELY(in_block) && KORB_CLASS_P(def_class) && !VAL2CLASS(def_class)->is_singleton && !korb_obj_kind_of_p(c, self, def_class)) {
         if (!VAL2CLASS(def_class)->is_module) expected = def_class;
-        else {                                            /* a module's method: the class it was called through (CRuby's iclass) */
+        else {
+            /* a module's method and self lacks the module: search from the class it was called through (CRuby's
+             * iclass), and self must be of the class `super` lands in (CRuby [Bug #22562]) */
             const korb_value *home = frame_base ? korb_block_home_base(c->vm, frame_base) : NULL;
             if (home == NULL) home = korb_dm_body_base_of(c, frame_base);   /* instance_eval inside a define_method body */
-            if (home != NULL) expected = korb_class_obj_of(c, home[-1]);
-            if (KORB_CLASS_P(expected) && korb_obj_kind_of_p(c, self, expected)) expected = KORB_NIL;   /* a refinement's: self is the refined class's */
+            if (home != NULL) m = korb_super_find(c, mid, entry_cell, home[-1], &found_def);
+            if (m != NULL && KORB_CLASS_P(m->owner)) {
+                const korb_value rt = UNLIKELY(c->vm->refinements_active) ? korb_refinement_target(c->vm, m->owner) : KORB_NIL;
+                expected = KORB_CLASS_P(rt) ? rt : m->owner;
+                if (VAL2CLASS(expected)->is_module || korb_obj_kind_of_p(c, self, expected)) expected = KORB_NIL;
+            }
         }
     }
     if (UNLIKELY(KORB_CLASS_P(expected))) {
