@@ -1395,14 +1395,24 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..5)", KORB_SLICE_LEN(a));
     if (UNLIKELY(KORB_SLICE_LEN(a) == 4))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 4, expected 2, 3, or 5)");
-    {   /* StringValue(str): #to_str once, before anything is measured (it can run Ruby); the String replaces the argument (rooted by the caller) */
-        const uint32_t ri = KORB_RANGE_P(KORB_SLICE_GET(a, 0)) ? 1 : (KORB_SLICE_LEN(a) >= 3 ? 2 : 0);
-        if (UNLIKELY(ri != 0 && !KORB_STRING_P(KORB_SLICE_GET(a, ri)))) {
-            slots[0] = KORB_SLICE_GET(a, ri);
-            const RESULT cr = korb_coerce_to_str(c, slots + 1, &slots[0]);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_TRUE) KORB_SLICE_SET(a, ri, slots[0]);
-        }
+    /* the index form's NUM2LEN, StringValue(str), then the sub-span's NUM2LEN, in CRuby's order: each can run Ruby
+     * (which may change self), so nothing is measured before; the converted values replace the arguments (rooted by the caller) */
+    const uint32_t na = KORB_SLICE_LEN(a);
+    const bool ixform = na == 5 || (na == 3 && (FIXNUM_P(KORB_SLICE_GET(a, 0)) || KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))));
+    const uint32_t ri = ixform ? 2 : (KORB_RANGE_P(KORB_SLICE_GET(a, 0)) ? 1 : 0);
+    for (uint32_t k = 0; k < na; k++) {
+        const korb_value v = KORB_SLICE_GET(a, k);
+        RESULT cr;
+        if (k == ri && ri != 0) {
+            if (KORB_STRING_P(v)) continue;
+            slots[0] = v;
+            cr = korb_coerce_to_str(c, slots + 1, &slots[0]);
+        } else if (ixform && k != ri && !FIXNUM_P(v) && !KORB_BIGNUM_P(v)) {
+            slots[0] = v;
+            cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
+        } else continue;
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_TRUE) KORB_SLICE_SET(a, k, slots[0]);
     }
     KORB_STR_MODIFY(c, slots, self);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
