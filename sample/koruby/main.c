@@ -3193,7 +3193,10 @@ main(int argc, char *argv[])
         toplevel_cursor[0] = KORB_NIL;                    /* the main exception, rooted across at_exit */
         if (r.state == KORB_RAISE) {
             exit_status = korb_system_exit_status(c, r.value);
-            if (exit_status < 0) {                        /* a real error: the handlers see it as $! */
+            if (exit_status >= 0) {                       /* exit: the handlers see the SystemExit as $! (CRuby) */
+                korb_errinfo_push(c, r.value);
+                toplevel_cursor[0] = r.value;
+            } else {                                      /* a real error: the handlers see it as $! */
                 korb_errinfo_push(c, r.value);
                 toplevel_cursor[0] = r.value;
                 /* nothing rescued it, so nothing snapshotted its positions: at_exit's $! and the

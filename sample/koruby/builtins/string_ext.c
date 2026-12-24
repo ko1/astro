@@ -1395,14 +1395,24 @@ static RESULT korb_m_str_bytesplice(CTX *c, korb_value *slots, korb_ref self, ko
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 2..5)", KORB_SLICE_LEN(a));
     if (UNLIKELY(KORB_SLICE_LEN(a) == 4))
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 4, expected 2, 3, or 5)");
-    {   /* StringValue(str): #to_str once, before anything is measured (it can run Ruby); the String replaces the argument (rooted by the caller) */
-        const uint32_t ri = KORB_RANGE_P(KORB_SLICE_GET(a, 0)) ? 1 : (KORB_SLICE_LEN(a) >= 3 ? 2 : 0);
-        if (UNLIKELY(ri != 0 && !KORB_STRING_P(KORB_SLICE_GET(a, ri)))) {
-            slots[0] = KORB_SLICE_GET(a, ri);
-            const RESULT cr = korb_coerce_to_str(c, slots + 1, &slots[0]);
-            if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
-            if (cr.value == KORB_TRUE) KORB_SLICE_SET(a, ri, slots[0]);
-        }
+    /* the index form's NUM2LEN, StringValue(str), then the sub-span's NUM2LEN, in CRuby's order: each can run Ruby
+     * (which may change self), so nothing is measured before; the converted values replace the arguments (rooted by the caller) */
+    const uint32_t na = KORB_SLICE_LEN(a);
+    const bool ixform = na == 5 || (na == 3 && (FIXNUM_P(KORB_SLICE_GET(a, 0)) || KORB_BIGNUM_P(KORB_SLICE_GET(a, 0))));
+    const uint32_t ri = ixform ? 2 : (KORB_RANGE_P(KORB_SLICE_GET(a, 0)) ? 1 : 0);
+    for (uint32_t k = 0; k < na; k++) {
+        const korb_value v = KORB_SLICE_GET(a, k);
+        RESULT cr;
+        if (k == ri && ri != 0) {
+            if (KORB_STRING_P(v)) continue;
+            slots[0] = v;
+            cr = korb_coerce_to_str(c, slots + 1, &slots[0]);
+        } else if (ixform && k != ri && !FIXNUM_P(v) && !KORB_BIGNUM_P(v)) {
+            slots[0] = v;
+            cr = korb_coerce_to_int(c, slots + 1, &slots[0]);
+        } else continue;
+        if (UNLIKELY(cr.state != KORB_NORMAL)) return cr;
+        if (cr.value == KORB_TRUE) KORB_SLICE_SET(a, k, slots[0]);
     }
     KORB_STR_MODIFY(c, slots, self);
     const KorbString *s = VAL2STR(KORB_REF_GET(self));
@@ -1566,7 +1576,6 @@ static RESULT korb_m_str_getbyte(CTX *c, korb_value *slots, korb_ref self, korb_
     return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s)[i]));
 }
 static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_STR_MODIFY(c, slots, self);
     korb_value iv = KORB_SLICE_GET(a, 0), bv = KORB_SLICE_GET(a, 1);
     korb_sword_t i, b;                                          /* index/value coerce via #to_int (Float truncates) */
     slots[0] = KORB_REF_GET(self);                         /* root self across the coercion dispatches */
@@ -1587,6 +1596,7 @@ static RESULT korb_m_str_setbyte(CTX *c, korb_value *slots, korb_ref self, korb_
         if (cr.value == KORB_FALSE || !korb_to_index(bv, &b)) return korb_raise_no_int(c, slots, KORB_SLICE_GET(a, 1));
     }
     self = KORB_REF_AT(&slots[0]);                         /* re-root after possible GC */
+    KORB_STR_MODIFY(c, slots + 1, self);                   /* after the conversions, which may freeze self (CRuby) */
     KorbString *s = VAL2STR(KORB_REF_GET(self));
     korb_sword_t idx = i; if (idx < 0) idx += s->len;
     if (UNLIKELY(idx < 0 || (uintptr_t)idx >= (uintptr_t)s->len)) return korb_raise(c, slots, KORB_E_INDEX, 0, "index %ld out of string", (long)i);
@@ -2177,12 +2187,13 @@ static RESULT korb_m_sym_lt(CTX *c, korb_value *slots, korb_ref self, korb_slice
 static RESULT korb_m_sym_le(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 1); }
 static RESULT korb_m_sym_gt(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 2); }
 static RESULT korb_m_sym_ge(CTX *c, korb_value *slots, korb_ref self, korb_slice a) { return korb_m_sym_rel(c, slots, self, a, 3); }
-static RESULT korb_m_sym_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)slots;
+static RESULT korb_m_sym_casecmp(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* String#casecmp of the names (nil for incompatible encodings) */
     korb_value o = KORB_SLICE_GET(a, 0);
     if (!SYMBOL_P(o)) return RESULT_OK(KORB_NIL);
-    int r = strcasecmp(korb_sym_name(c->vm, SYM2ID(KORB_REF_GET(self))), korb_sym_name(c->vm, SYM2ID(o)));
-    return RESULT_OK(LONG2FIX(r < 0 ? -1 : (r > 0 ? 1 : 0)));
+    const uint32_t ia = SYM2ID(KORB_REF_GET(self)), ib = SYM2ID(o);
+    slots[0] = korb_fstr_get(c, slots + 1, korb_sym_name(c->vm, ia), c->vm->sym_lens[ia], c->vm->sym_encs[ia]);
+    slots[1] = korb_fstr_get(c, slots + 2, korb_sym_name(c->vm, ib), c->vm->sym_lens[ib], c->vm->sym_encs[ib]);
+    return korb_m_str_casecmp(c, slots + 2, KORB_REF_AT(&slots[0]), KORB_SLICE_MAKE(slots + 1, 1));
 }
 static RESULT korb_m_sym_casecmp_p(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     korb_value o = KORB_SLICE_GET(a, 0);

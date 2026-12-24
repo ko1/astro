@@ -621,6 +621,14 @@ RESULT korb_str_intern_sym(CTX *c, korb_value *slots, const korb_value sv, const
         return korb_raise_sym_enc_at(c, slots, sv, line);
     return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
 }
+/* A method name's Symbol (rb_check_id): malformed bytes raise in US-ASCII too, unlike String#to_sym */
+RESULT korb_str_check_id(CTX *c, korb_value *slots, const korb_value sv, const uint32_t line) {
+    const KorbString *const s = VAL2STR(sv);
+    const uint32_t enc = KORB_STR_ENC(sv);
+    if (UNLIKELY(!korb_str_enc_valid(c->vm, s, enc) && korb_enc_ascii_compat_idx(c->vm, enc)))
+        return korb_raise_sym_enc_at(c, slots, sv, line);
+    return RESULT_OK(ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, enc)));
+}
 static RESULT korb_m_str_to_sym(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)a;
     return korb_str_intern_sym(c, slots, KORB_REF_GET(self), 0);
@@ -1845,11 +1853,12 @@ static RESULT korb_str_append_one(CTX *c, korb_value *slots, korb_ref self, korb
         korb_sword_t cp = FIX2LONG(o);
         const uint32_t enc = KORB_STR_ENC(KORB_REF_GET(self));
         if (enc == KORB_ENC_USASCII || enc == KORB_ENC_BINARY) {   /* append ONE byte, no UTF-8 encoding */
-            /* a US-ASCII string that takes a high byte becomes BINARY (CRuby) */
+            /* a US-ASCII string that takes a high byte becomes BINARY, if it was ASCII only (CRuby's rb_str_buf_cat_byte) */
             if (enc == KORB_ENC_USASCII && cp >= 128 && cp <= 255) {
                 const char b = (char)(uint8_t)cp;
+                const bool promote = korb_str_ascii_only_p(c->vm, KORB_REF_GET(self));
                 const RESULT r = korb_str_cat(c, slots, self, &b, 1);
-                if (LIKELY(r.state == KORB_NORMAL)) KORB_STR_ENC_SET(KORB_REF_GET(self), KORB_ENC_BINARY);
+                if (LIKELY(r.state == KORB_NORMAL) && promote) KORB_STR_ENC_SET(KORB_REF_GET(self), KORB_ENC_BINARY);
                 return r;
             }
             const korb_sword_t hi = (enc == KORB_ENC_BINARY) ? 255 : 127;
@@ -5692,6 +5701,15 @@ static bool korb_line_midchar_skip(const struct korb_vm *vm, korb_value sv, uint
     *np = n;
     return true;
 }
+/* a separator found inside a character does not end the line: the search goes on after it */
+static inline uint32_t korb_line_span_mb(const struct korb_vm *vm, const korb_value sv, const uint32_t pos, const char *const sep, const uint32_t seplen,
+                                         const bool chomp, const bool universal, uint32_t *const adv) {
+    const KorbString *const s = VAL2STR(sv);
+    uint32_t q = pos, ll, yl = korb_str_line_span(s, q, sep, seplen, chomp, universal, &ll);
+    while (UNLIKELY(korb_line_midchar_skip(vm, sv, q, ll, sep, seplen, &q))) yl = korb_str_line_span(s, q, sep, seplen, chomp, universal, &ll);
+    *adv = q - pos + ll;
+    return q - pos + yl;
+}
 static bool korb_line_sep_nl_p(const KorbString *const sep) { return sep->len == 1 && korb_str_ptr(sep)[0] == '\n'; }
 static uint32_t korb_para_unit(const unsigned char *const d, const uint32_t k, const uint32_t w, const bool be) {
     uint32_t u = 0;
@@ -5802,8 +5820,7 @@ static RESULT korb_m_str_each_line(CTX *c, korb_value *slots, korb_ref self, kor
     for (;;) {
         const KorbString *s = VAL2STR(KORB_REF_GET(snap)), *const sep = VAL2STR(slots[0]);
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(snap), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
+        uint32_t ll; const uint32_t yl = korb_line_span_mb(c->vm, KORB_REF_GET(snap), pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
         slots[3] = UNWRAP(korb_str_slice_new(c, slots + 3, snap, pos, yl));   /* root the line (chomped if requested) */
         RESULT r = korb_block_yield(c, slots + 4, block, def_env, &slots[3], 1, captured_self);
         if (UNLIKELY(r.state != KORB_NORMAL)) return r;
@@ -5841,8 +5858,7 @@ static RESULT korb_m_str_lines(CTX *c, korb_value *slots, korb_ref self, korb_sl
     for (;;) {
         const KorbString *s = SELF_STR, *const sep = VAL2STR(KORB_REF_GET(sepr));
         if (pos >= s->len) break;
-        uint32_t ll; uint32_t yl = korb_str_line_span(s, pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
-        if (UNLIKELY(korb_line_midchar_skip(c->vm, KORB_REF_GET(self), pos, ll, korb_str_ptr(sep), sep->len, &pos))) continue;
+        uint32_t ll; const uint32_t yl = korb_line_span_mb(c->vm, KORB_REF_GET(self), pos, korb_str_ptr(sep), sep->len, chomp, universal, &ll);
         CHECK(korb_ary_push_val(c, slots + 1, dst, UNWRAP(korb_str_slice_new(c, slots + 1, self, pos, yl))));
         pos += ll;
     }

@@ -464,7 +464,7 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
         uint32_t n; const char *s = korb_str_cstr_len(v, &n);
         if (n >= sizeof r->path) return false;
         memcpy(r->path, s, n); r->path[n] = '\0';
-        r->oflags = (from == 0) ? O_RDONLY : (O_WRONLY | O_CREAT | O_TRUNC);
+        r->oflags = (from == 1 || from == 2) ? (O_WRONLY | O_CREAT | O_TRUNC) : O_RDONLY;   /* CRuby: other fds read */
         p->nredir++;
         return true;
     }
@@ -496,7 +496,7 @@ static bool korb_redir_value(CTX *c, struct korb_spawn_plan *p, int from, korb_v
             uint32_t n; const char *s = korb_str_cstr_len(first, &n);
             if (n >= sizeof r->path) return false;
             memcpy(r->path, s, n); r->path[n] = '\0';
-            r->oflags = (from == 0) ? O_RDONLY : (O_WRONLY | O_CREAT | O_TRUNC);
+            r->oflags = O_RDONLY;                              /* [path] without a mode reads, whatever the fd */
             if (ar->len >= 2 && KORB_STRING_P(korb_ary_ptr(ar)[1])) {
                 uint32_t ml; const char *m = korb_str_cstr_len(korb_ary_ptr(ar)[1], &ml);
                 if (ml > 0 && m[0] == 'a') r->oflags = O_WRONLY | O_CREAT | O_APPEND;
@@ -566,7 +566,40 @@ static RESULT korb_redir_key_fail(CTX *c, korb_value *slots, const korb_value k)
         if (rep != NULL && !korb_io_open_p(rep)) return korb_raise(c, slots, KORB_E_IOERROR, 0, "closed stream");
     }
     if (SYMBOL_P(k)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option symbol: %s", korb_sym_name(c->vm, SYM2ID(k)));
-    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option: %s", korb_coerce_name(c, k));
+    return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong exec option: %s",
+                      k == KORB_NIL ? "NilClass" : k == KORB_TRUE ? "TrueClass" : k == KORB_FALSE ? "FalseClass" : korb_coerce_name(c, k));
+}
+
+/* [path, "mode"] redirect value: a mode CRuby's rb_io_modestr_fmode rejects raises here, before anything is forked */
+static RESULT korb_redir_mode_check(CTX *c, korb_value *slots, const korb_value v) {
+    if (!KORB_ARRAY_P(v) || VAL2ARY(v)->len < 2 || !KORB_STRING_P(korb_ary_ptr(VAL2ARY(v))[0]) || !KORB_STRING_P(korb_ary_ptr(VAL2ARY(v))[1])) return RESULT_OK(KORB_NIL);
+    uint32_t ml; const char *const m = korb_str_cstr_len(korb_ary_ptr(VAL2ARY(v))[1], &ml);
+    bool ok = ml > 0 && (m[0] == 'r' || m[0] == 'w' || m[0] == 'a');
+    for (uint32_t i = 1; ok && i < ml && m[i] != ':'; i++)
+        ok = m[i] == '+' || m[i] == 'b' || m[i] == 't' || (m[i] == 'x' && m[0] == 'w');
+    if (UNLIKELY(!ok)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid access mode %.*s", (int)ml, m);
+    return RESULT_OK(KORB_NIL);
+}
+
+/* CRuby opens a redirect's file in the parent: a missing file / directory is the caller's Errno, not a silent failure of the child. */
+static RESULT korb_redir_probe_open(CTX *c, korb_value *slots, const struct korb_spawn_plan *const p) {
+    for (uint32_t i = 0; i < p->nredir; i++) {
+        if (p->redir[i].path[0] == '\0') continue;
+        const char *const path = p->redir[i].path;
+        const int acc = p->redir[i].oflags & O_ACCMODE;
+        struct stat sb;
+        if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode) && acc != O_RDONLY) return korb_raise_errno(c, slots, EISDIR, NULL, path);
+        if (access(path, F_OK) == 0) {            /* never open it here: a FIFO would block until the child's side */
+            if (access(path, acc == O_RDONLY ? R_OK : acc == O_WRONLY ? W_OK : (R_OK | W_OK)) != 0) { const int e = errno; return korb_raise_errno(c, slots, e, NULL, path); }
+        } else if (errno == ENOENT && (p->redir[i].oflags & O_CREAT)) {
+            const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, p->redir[i].perm);
+            if (fd < 0) { const int e = errno; return korb_raise_errno(c, slots, e, NULL, path); }
+            close(fd);
+        } else {
+            const int e = errno; return korb_raise_errno(c, slots, e, NULL, path);
+        }
+    }
+    return RESULT_OK(KORB_NIL);
 }
 
 /* Convert one command argument to a String with #to_str, in place at s[0].
@@ -641,7 +674,7 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
         if (UNLIKELY(hr.state != KORB_NORMAL)) return hr;
         if (KORB_HASH_P(hr.value)) KORB_REF_SET(KORB_SLICE_REF(a, 0), hr.value);
     }
-    if (hi > 0 && KORB_HASH_P(KORB_SLICE_GET(a, 0))) {          /* leading env Hash */
+    if (hi > 0 && KORB_HASH_P(KORB_SLICE_GET(a, 0)) && !(hi == 1 && korb_kwargs_hash_p(KORB_SLICE_GET(a, 0)))) {   /* leading env Hash (a lone keywords Hash is the options) */
         slots[0] = KORB_SLICE_GET(a, 0);                        /* park: #to_str below dispatches */
         const uint32_t n = VAL2HASH(slots[0])->len;
         for (uint32_t i = 0; i < n; i++) {
@@ -734,13 +767,13 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
             if (SYMBOL_P(k)) {   /* IO.popen's encoding options are handled by the IO layer, not exec */
                 const char *const kn = korb_sym_name(c->vm, SYM2ID(k));
                 if (popen && strcmp(kn, "perm") == 0) continue;
-                if (strcmp(kn, "encoding") == 0 || strcmp(kn, "external_encoding") == 0 ||
+                if (popen && (strcmp(kn, "encoding") == 0 || strcmp(kn, "external_encoding") == 0 ||
                     strcmp(kn, "internal_encoding") == 0 || strcmp(kn, "textmode") == 0 ||
                     strcmp(kn, "binmode") == 0 || strcmp(kn, "autoclose") == 0 ||
                     strcmp(kn, "mode") == 0 || strcmp(kn, "invalid") == 0 ||
                     strcmp(kn, "undef") == 0 || strcmp(kn, "replace") == 0 ||
                     strcmp(kn, "newline") == 0 || strcmp(kn, "universal_newline") == 0 ||
-                    strcmp(kn, "cr_newline") == 0 || strcmp(kn, "crlf_newline") == 0) continue;
+                    strcmp(kn, "cr_newline") == 0 || strcmp(kn, "crlf_newline") == 0)) continue;   /* spawn / system / exec reject them */
             }
             if (SYMBOL_P(k) && strncmp(korb_sym_name(c->vm, SYM2ID(k)), "rlimit_", 7) == 0) {   /* rlimit_core: n / [cur, max] */
                 static const struct { const char *n; int r; } rl[] = {
@@ -855,10 +888,12 @@ static RESULT korb_spawn_plan_build_x(CTX *c, korb_value *slots, korb_slice a, s
                 if (korb_io_open_p(kr)) from = kr->fd;
             }
             if (UNLIKELY(from < 0)) return korb_redir_key_fail(c, slots, k);   /* CRuby refuses to guess */
+            CHECK(korb_redir_mode_check(c, slots, v));
             if (UNLIKELY(!korb_redir_value(c, p, from, v)))
                 return korb_redir_fail(c, slots, v);
         }
         hi--;
+        CHECK(korb_redir_probe_open(c, slots, p));
     }
     if (UNLIKELY(hi <= lo)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
 

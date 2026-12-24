@@ -6463,7 +6463,7 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keywords: %s", kn);
             }
         }
-    } else if (UNLIKELY(argc > mlen)) {
+    } else if (UNLIKELY(argc > mlen || (argc > 0 && VAL2CLASS(klass0)->struct_kwinit == 1))) {
         if (VAL2CLASS(klass0)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", argc);
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "struct size differs");
@@ -14719,6 +14719,12 @@ korb_nomethod_recv_desc(CTX *c, korb_value *scratch, korb_value v, char *buf, si
  * interned mid; TypeError otherwise.  Uses slots[0..] as scratch (roots nothing
  * of the caller's — call with a scratch window). */
 static RESULT korb_arg_to_mid(CTX *c, korb_value *slots, korb_value v, uint32_t *mid_out) {
+    if (KORB_STRING_P(v) && UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(v), KORB_STR_ENC(v)))) {   /* rb_check_id: String#to_sym's EncodingError */
+        const RESULT sr = korb_str_check_id(c, slots, v, 0);
+        if (UNLIKELY(sr.state != KORB_NORMAL)) return sr;
+        *mid_out = SYM2ID(sr.value);
+        return RESULT_OK(KORB_NIL);
+    }
     const uint32_t mid = korb_bind_argsym(c, v);
     if (LIKELY(mid != UINT32_MAX)) { *mid_out = mid; return RESULT_OK(KORB_NIL); }
     const uint32_t to_str = korb_intern_lit(c->vm, "to_str", 6);
@@ -16186,7 +16192,7 @@ korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
      * String's tag, so `"foo".b.to_sym` and `:foo` are the same Symbol.  It keys
      * that off coderange 7BIT, which an ASCII-INcompatible encoding (UTF-16,
      * ISO-2022-JP, …) never reaches — those keep their own tag. */
-    const uint8_t want = (uint8_t)((ascii_only && korb_enc_ascii_compat_idx(vm, enc))
+    const uint8_t want = (uint8_t)((ascii_only && (korb_enc_ascii_compat_idx(vm, enc) || len == 0))   /* an empty one is 7BIT in any encoding */
                                    ? KORB_ENC_USASCII : enc);
     uint32_t mask = vm->sym_hash_cap - 1;
     for (uint32_t slot = h & mask; ; slot = (slot + 1) & mask) {   /* find-or-miss */
