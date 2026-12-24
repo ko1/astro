@@ -3487,6 +3487,21 @@ korb_hash_find_ctx(CTX *c, korb_value *slots, korb_ref href, korb_value key, RES
     return korb_hash_find_ctx_h(c, slots, href, key, out_err, NULL);
 }
 
+/* aref / fetch / key? / values_at: the same, but an empty Hash answers a miss without hashing a user key (rb_hash_aref;
+ * delete and []= still hash it).  Only the cold branch (the key needs a send) pays the length test. */
+static inline __attribute__((always_inline)) int32_t
+korb_hash_find_ctx_ro(CTX *c, korb_value *slots, korb_ref href, korb_value key, RESULT *out_err)
+{
+    const KorbHash *const h = VAL2HASH(KORB_REF_GET(href));
+    if (LIKELY(!(h->head.flags & KORB_FL_CMP_BY_ID) && !korb_eq_needs_send(key) &&
+               !korb_key_hash_redef_p(c->vm, key))) {
+        *out_err = RESULT_OK(KORB_NIL);
+        return korb_hash_find_inl(h, key);
+    }
+    if (h->len == 0) { *out_err = RESULT_OK(KORB_NIL); return -1; }
+    return korb_hash_find_ctx_h(c, slots, href, key, out_err, NULL);
+}
+
 static void korb_hash_kindex_put(KorbHash *restrict h, const uint32_t pi) {
     uint32_t *const tab = (uint32_t *)korb_strbuf_data(h->kindex);
     const uint32_t mask = h->kidx_mask;
@@ -5544,6 +5559,20 @@ korb_cvar_owner_top(korb_value cref, korb_value sym, int32_t *idx_out, korb_valu
 }
 
 static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
+static const char *korb_desc_class(CTX *c, korb_value *scratch, korb_value cls, const char *pre, char *buf, size_t sz);   /* fwd */
+void korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz);
+static const char *korb_class_display_name(CTX *c, korb_value *scratch, korb_value cls, char *buf, size_t sz);   /* fwd */
+/* The class name of a NameError message: a user `def self.name` shows through (CRuby calls #name).  Cold (error paths only).
+ * Clobbers scratch[0..]; the caller re-reads the class (the #name call may move it). */
+static const char *
+korb_cvar_msg_class_name(CTX *const c, korb_value *const scratch, const korb_value cls, char *const out, const size_t outsz)
+{
+    scratch[0] = cls;
+    const char *const r = (KORB_CLASS_P(cls) && !VAL2CLASS(cls)->is_singleton) ? korb_desc_class(c, scratch, cls, "", out, outsz) : NULL;   /* long names go to the VM's desc_big, uncut */
+    if (r != NULL) return r;
+    korb_cvar_class_name(c, scratch[0], out, outsz);
+    return out;
+}
 /* Class/module name for a cvar error message; anonymous ones render like #to_s. */
 void
 korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz)
@@ -5665,8 +5694,8 @@ korb_cvar_get_c(CTX *c, korb_value *slots, korb_value self, korb_value entry_cel
     if (owner != KORB_NIL) CHECK(korb_cvar_check_overtaken(c, slots, front, owner, sym_id));
     if (owner == KORB_NIL) {
         if (soft) return RESULT_OK(KORB_NIL);
-        char cn[192]; korb_cvar_class_name(c, cref, cn, sizeof cn);
-        slots[0] = cref;                                  /* root across raise + ivar_set */
+        char cnb[192]; const char *const cn = korb_cvar_msg_class_name(c, slots, cref, cnb, sizeof cnb);
+        /* slots[0] = the class (re-read after #name), rooted across raise + ivar_set */
         RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, line, "uninitialized class variable %s in %s",
                           korb_sym_name(c->vm, sym_id), cn);
         if (LIKELY(KORB_EXC_P(ne.value))) {               /* NameError#name → :@@x, #receiver → the resolving class */
@@ -9178,10 +9207,14 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         return RESULT_OK(KORB_NIL);
     }
     if (UNLIKELY(src == NULL)) {
-        char kn[192];
-        if (VAL2CLASS(klass)->name_sym) korb_class_qname_into(c, klass, kn, sizeof kn); else korb_desc_inspect(c, klass, kn, sizeof kn);
+        char kn[1024];
+        const bool is_mod = VAL2CLASS(klass)->is_module;
+        if (korb_class_display_name(c, slots, klass, kn, sizeof kn) == NULL) {   /* a user `def self.name` shows through (CRuby calls #name) */
+            const korb_value kl = slots[0];                                      /* #name may have moved it */
+            if (VAL2CLASS(kl)->name_sym) korb_class_qname_into(c, kl, kn, sizeof kn); else korb_desc_inspect(c, kl, kn, sizeof kn);
+        }
         return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_msg_name(c->vm, oldm), VAL2CLASS(klass)->is_module ? "module" : "class", kn);
+                          korb_sym_msg_name(c->vm, oldm), is_mod ? "module" : "class", kn);
     }
     if (UNLIKELY(VAL2CLASS(klass)->prepended != KORB_NIL) && KORB_CLASS_P(src->owner)) {
         slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */
@@ -23596,6 +23629,7 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
         const korb_value start = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
         korb_value def_cls = KORB_NIL;
         const struct korb_method *km = KORB_CLASS_P(start) ? korb_class_find_method(start, m->mid, &def_cls) : NULL;
+        const korb_value holder = def_cls;                        /* where the lookup found it: a visibility copy lives here */
         if (m->entry != NULL) km = m->entry;                      /* the pinned definition (a super_method's, not the override) */
         if (m->owner != KORB_NIL) def_cls = m->owner;             /* fixed owner (bound-from-unbound / super_method) */
         if (km == NULL && def_cls == KORB_NIL && !m->missing)
@@ -23630,6 +23664,10 @@ korb_fprint_to_s_s(CTX *c, korb_value *slots, FILE *fp, korb_value v)
                 v = slots[0]; m = (const KorbMethod *)(uintptr_t)v;   /* it ran Ruby: re-read the moved Method */
                 if (ir.state == KORB_NORMAL && KORB_STRING_P(ir.value)) fwrite(korb_str_ptr(VAL2STR(ir.value)), 1, VAL2STR(ir.value)->len, fp);
                 else fputs("Object", fp);
+            }
+            else if (m->unbound && km != NULL && km->vis_clone && KORB_CLASS_P(holder) && holder != d && !VAL2CLASS(holder)->is_singleton) {
+                korb_fprint_class_tostr(c, fp, holder);           /* `private :foo` in a subclass: K(B)#foo, as for a bound one */
+                fputc('(', fp); korb_fprint_class_tostr(c, fp, d); fputc(')', fp);
             }
             else if (KORB_CLASS_P(d)) korb_fprint_class_tostr(c, fp, d); else fputs("Object", fp);
         } else if (KORB_CLASS_P(def_cls) && VAL2CLASS(def_cls)->is_singleton) {
@@ -24478,14 +24516,18 @@ static bool korb_feature_real_loaded_p(CTX *c, const char *const path, const cha
     const korb_value lf = korb_const_get(c->vm, korb_intern_lit(c->vm, "$LOADED_FEATURES", 16));
     if (!KORB_ARRAY_P(lf)) return false;
     const size_t blen = strlen(base);
+    const char *const rbase = strrchr(realkey, '/');            /* a symlink's target may be named otherwise */
+    const size_t rblen = rbase ? strlen(rbase) : 0;
     const KorbArray *const a = VAL2ARY(lf);
     for (uint32_t i = 0; i < a->len; i++) {
         const korb_value e = korb_ary_ptr(a)[i];
-        if (!KORB_STRING_P(e) || VAL2STR(e)->len < blen || VAL2STR(e)->len >= 4096) continue;
+        if (!KORB_STRING_P(e) || VAL2STR(e)->len >= 4096) continue;
         char buf[4096], real[4096];
         const uint32_t n = VAL2STR(e)->len;
         memcpy(buf, korb_str_ptr(VAL2STR(e)), n); buf[n] = '\0';
-        if (memcmp(buf + n - blen, base, blen) != 0) continue;   /* different file name */
+        const bool by_path = n >= blen && memcmp(buf + n - blen, base, blen) == 0;
+        const bool by_real = rbase != NULL && n >= rblen && memcmp(buf + n - rblen, rbase, rblen) == 0;
+        if (!by_path && !by_real) continue;   /* different file name */
         if (strcmp(buf, path) == 0) continue;                    /* the plain check already answered */
         if (realpath(buf, real) != NULL && strcmp(real, realkey) == 0) return true;
     }

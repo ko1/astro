@@ -388,7 +388,7 @@ static RESULT korb_m_hash_cmp_by_id_q(CTX *c, korb_value *slots, korb_ref self, 
 }
 static RESULT korb_m_hash_aref(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CINL_HASH_AREF(KORB_CINL_FN)
-    RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
+    RESULT ferr; const int32_t idx = korb_hash_find_ctx_ro(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     const KorbHash *h = SELF_HASH;                        /* re-read after possible eql? dispatch */
     if (idx >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * idx + 1]);
@@ -465,7 +465,7 @@ static RESULT korb_m_hash_assoc(CTX *c, korb_value *slots, korb_ref self, korb_s
 
 static RESULT korb_m_hash_key_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     KORB_CINL_HASH_KEY_Q(KORB_CINL_FN)
-    RESULT ferr; const int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
+    RESULT ferr; const int32_t idx = korb_hash_find_ctx_ro(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     return RESULT_OK(idx >= 0 ? KORB_TRUE : KORB_FALSE);
 }
@@ -601,7 +601,7 @@ static RESULT korb_m_hash_fetch(CTX *c, korb_value *slots, korb_ref self, korb_s
     if (UNLIKELY(KORB_SLICE_LEN(a) < 1 || KORB_SLICE_LEN(a) > 2)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1..2)", (unsigned)KORB_SLICE_LEN(a));
     KORB_CINL_HASH_FETCH(KORB_CINL_FNV)
     if (UNLIKELY(KORB_SLICE_LEN(a) == 2 && block != NULL)) CHECK(korb_warn_caller_r(c, slots, a.p + KORB_FLINK_OFF, "block supersedes default value argument"));
-    RESULT ferr; int32_t idx = korb_hash_find_ctx(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
+    RESULT ferr; int32_t idx = korb_hash_find_ctx_ro(c, slots, self, KORB_SLICE_GET(a, 0), &ferr);
     if (UNLIKELY(ferr.state != KORB_NORMAL)) return ferr;
     const KorbHash *h = SELF_HASH;                        /* re-read after possible eql? dispatch */
     if (idx >= 0) return RESULT_OK(korb_hash_pairs(h)[2 * idx + 1]);
@@ -843,7 +843,7 @@ static RESULT korb_m_hash_key(CTX *c, korb_value *slots, korb_ref self, korb_sli
             RESULT r = korb_send_impl(c, slots + 4, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (KORB_TRUTHY(r.value)) return RESULT_OK(slots[1]);
-        } else if (korb_value_eq(v, slots[0])) {
+        } else if (v == slots[0] || korb_value_eq(v, slots[0])) {   /* rb_equal: the same object is equal (a shared NaN) */
             return RESULT_OK(k);
         }
     }
@@ -863,7 +863,7 @@ static RESULT korb_m_hash_rassoc(CTX *c, korb_value *slots, korb_ref self, korb_
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             hit = KORB_TRUTHY(r.value);
         } else {
-            hit = korb_value_eq(slots[2], slots[0]);
+            hit = (slots[2] == slots[0] || korb_value_eq(slots[2], slots[0]));   /* rb_equal: identity first */
         }
         if (hit) {
             CHECK(korb_hash_make_pair(c, slots + 4, &slots[1], &slots[2], &slots[3]));

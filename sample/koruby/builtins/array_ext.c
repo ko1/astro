@@ -1544,7 +1544,7 @@ static RESULT korb_m_ary_delete(CTX *c, korb_value *slots, korb_ref self, korb_s
             eq = KORB_TRUTHY(r.value);
             e = korb_ary_ptr(VAL2ARY(KORB_REF_GET(self)))[i];   /* re-read after the (GC-capable) dispatch */
         } else {
-            eq = korb_value_eq(e, slots[0]);
+            eq = (e == slots[0] || korb_value_eq(e, slots[0]));   /* rb_equal: the same object is equal (a shared NaN) */
         }
         if (eq) { slots[2] = e; found = true; }
         else CHECK(korb_ary_push_val(c, slots + 3, KORB_REF_AT(&slots[1]), e));
@@ -1618,7 +1618,7 @@ static RESULT korb_m_ary_rindex(CTX *c, korb_value *slots, korb_ref self, korb_s
             RESULT r = korb_send_impl(c, slots + 3, c->vm->mid_eq, 0, 1, NULL, NULL, NULL);
             if (UNLIKELY(r.state != KORB_NORMAL)) return r;
             if (KORB_TRUTHY(r.value)) return RESULT_OK(LONG2FIX(i));
-        } else if (korb_value_eq(e, slots[0])) {
+        } else if (e == slots[0] || korb_value_eq(e, slots[0])) {   /* rb_equal: the same object is equal (a shared NaN) */
             return RESULT_OK(LONG2FIX(i));
         }
     }

@@ -453,14 +453,12 @@ class Monitor
 
     def signal
       @monitor.mon_check_owner
-      @cond.signal
-      self
+      @cond.signal   # CRuby: returns Thread::ConditionVariable
     end
 
     def broadcast
       @monitor.mon_check_owner
       @cond.broadcast
-      self
     end
 
     def __wait(mutex, timeout)   # :nodoc: Monitor#wait_for_cond からのみ
@@ -3125,6 +3123,7 @@ class Regexp
     return true unless src.encoding.ascii_compatible?
     return true if __utf8_escape?(src)    # \u{8768} pins the pattern to UTF-8
     return true unless src.ascii_only?
+    return false if src.encoding == Encoding::US_ASCII   # a US-ASCII pattern's \xA4 escapes stay unpinned: each target encoding reads them (CRuby)
     src.gsub("\\\\", "").scan(/\\x([0-9a-fA-F]{1,2})/).any? { |h| h[0].to_i(16) > 0x7f }   # `\\\\x` is not an escape
   end
 

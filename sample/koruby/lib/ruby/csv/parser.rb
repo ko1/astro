@@ -26,13 +26,24 @@ class CSV
         # We can't use input != ARGF in Ractor. Because ARGF isn't a
         # shareable object.
         input.object_id != ARGF_OBJECT_ID and
-          input.respond_to?(:eof) and
+          input.respond_to?(:eof?) and
           input.eof?
       end
     end
 
     # Raised when encoding is invalid.
+    #
+    # InputsScanner also puts this in its inputs as a marker for a
+    # skipped invalid line.
     class InvalidEncoding < StandardError
+      # The EncodingError raised by IO#gets with an encoding
+      # conversion. This is nil for an invalid byte sequence in the
+      # read data.
+      attr_reader :encoding_error
+      def initialize(encoding_error=nil)
+        @encoding_error = encoding_error
+        super()
+      end
     end
 
     # Raised when unexpected case is happen.
@@ -59,6 +70,10 @@ class CSV
 
       def each_line(row_separator)
         position = pos
+        # StringScanner#rest copies the rest of the string. It's slow
+        # for a large string when this is called for each row by
+        # CSV#shift. String#byteslice shares the rest with the string.
+        rest = string.byteslice(position, string.bytesize - position)
         rest.each_line(row_separator) do |line|
           position += line.bytesize
           self.pos = position
@@ -104,6 +119,7 @@ class CSV
         @chunk_size = chunk_size
         @last_scanner = @inputs.empty?
         @keeps = []
+        @need_chunk = false
         read_chunk
       end
 
@@ -117,7 +133,6 @@ class CSV
         # trace(__method__, :start, input)
         while true
           input.each_line(row_separator) do |line|
-            @scanner.pos += line.bytesize
             if buffer
               if n_row_separator_chars == 2 and
                 buffer.end_with?(row_separator[0]) and
@@ -136,16 +151,16 @@ class CSV
                 buffer = nil
               end
             end
+            position += line.bytesize + offset
+            @scanner.pos = position
+            offset = 0
             if line.end_with?(row_separator)
-              position += line.bytesize + offset
-              @scanner.pos = position
-              offset = 0
               yield(line)
             else
               buffer = line
             end
           end
-          break unless read_chunk
+          break unless read_needed_chunk
           input = @scanner.rest
           position = @scanner.pos
           offset = -buffer.bytesize if buffer
@@ -159,7 +174,11 @@ class CSV
         # trace(__method__, pattern, :done, :last, value) if @last_scanner
         return value if @last_scanner
 
-        read_chunk if value and @scanner.eos?
+        if value
+          read_chunk if @scanner.eos?
+        elsif @need_chunk and @scanner.eos? and read_needed_chunk
+          value = scan(pattern)
+        end
         # trace(__method__, pattern, :done, value)
         value
       end
@@ -170,8 +189,14 @@ class CSV
         # trace(__method__, pattern, :done, :last, value) if @last_scanner
         return value if @last_scanner
 
-        # trace(__method__, pattern, :done, :nil) if value.nil?
-        return nil if value.nil?
+        if value.nil?
+          # trace(__method__, pattern, :done, :nil)
+          if @need_chunk and @scanner.eos? and read_needed_chunk
+            return scan_all(pattern)
+          else
+            return nil
+          end
+        end
         while @scanner.eos? and read_chunk and (sub_value = @scanner.scan(pattern))
           # trace(__method__, pattern, :sub, sub_value)
           value << sub_value
@@ -181,7 +206,7 @@ class CSV
       end
 
       def eos?
-        @scanner.eos?
+        @last_scanner and @scanner.eos?
       end
 
       def keep_start
@@ -214,8 +239,7 @@ class CSV
           # trace(__method__, :rescan, start, buffer)
           string = @scanner.string
           if scanner == @scanner
-            keep = string.byteslice(start,
-                                    string.bytesize - @scanner.pos - start)
+            keep = string.byteslice(start..-1)
           else
             keep = string
           end
@@ -233,21 +257,12 @@ class CSV
           end
           # trace(__method__, :repos, start, buffer)
           @scanner.pos = start
-          last_scanner, last_start, last_buffer = @keeps.last
-          # Drop the last buffer when the last buffer is the same data
-          # in the last keep. If we keep it, we have duplicated data
-          # by the next keep_back.
-          if last_scanner == @scanner and
-            last_buffer and
-            last_buffer == last_scanner.string.byteslice(last_start, start)
-            @keeps.last[2] = nil
-          end
         end
         read_chunk if @scanner.eos?
       end
 
       def keep_drop
-        _, _, buffer = @keeps.pop
+        scanner, start, buffer = @keeps.pop
         # trace(__method__, :done, :empty) unless buffer
         return unless buffer
 
@@ -260,6 +275,10 @@ class CSV
         else
           last_keep[2] = buffer
         end
+        # The rest of the dropped keep is in the current scanner. The
+        # last keep must continue from it.
+        last_keep[0] = scanner
+        last_keep[1] = start
         # trace(__method__, :done)
       end
 
@@ -300,47 +319,178 @@ class CSV
             keep[2] = keep_data.dup
           end
         end
+        # The buffer has the data until the current position. The
+        # rest of the keep starts from here.
+        keep[0] = @scanner
+        keep[1] = @scanner.pos
 
         # trace(__method__, :done)
       end
 
+      # Reads the next chunk because the current chunk is consumed.
+      #
+      # This doesn't report an invalid line because the parser may
+      # not need more data. For example, the parser may need to emit
+      # the current row.
       def read_chunk
         return false if @last_scanner
 
         adjust_last_keep
 
         input = @inputs.first
-        case input
-        when StringIO
-          string = input.read
-          raise InvalidEncoding unless string.valid_encoding?
-          # trace(__method__, :stringio, string)
-          @scanner = StringScanner.new(string)
+        if input.is_a?(InvalidEncoding)
+          use_empty_chunk
+          return true
+        end
+        if input.is_a?(EncodingError)
+          # IO#gets raised this while the parser read samples.
           @inputs.shift
-          @last_scanner = @inputs.empty?
-          true
-        else
+          skip_invalid_line("", input)
+          return true
+        end
+
+        @need_chunk = false
+        if input.is_a?(StringIO)
+          string = input.read
+          if string.valid_encoding?
+            # trace(__method__, :stringio, string)
+            @scanner = StringScanner.new(string)
+            @inputs.shift
+            @last_scanner = @inputs.empty?
+            return true
+          end
+          # Read line by line to find the invalid line.
+          input = @inputs[0] = UnoptimizedStringIO.new(string)
+        end
+
+        begin
           chunk = input.gets(@row_separator, @chunk_size)
-          if chunk
-            raise InvalidEncoding unless chunk.valid_encoding?
+        rescue Encoding::InvalidByteSequenceError,
+               Encoding::UndefinedConversionError => error
+          # trace(__method__, :encoding_error, error)
+          # IO#gets with an encoding conversion drops the data before
+          # the invalid data.
+          skip_invalid_line("", error)
+          return true
+        end
+        if chunk
+          if chunk.valid_encoding?
             # trace(__method__, :chunk, chunk)
             @scanner = StringScanner.new(chunk)
             if Parser.eof?(input)
               @inputs.shift
               @last_scanner = @inputs.empty?
             end
-            true
           else
-            # trace(__method__, :no_chunk)
-            @scanner = StringScanner.new("".encode(@encoding))
-            @inputs.shift
-            @last_scanner = @inputs.empty?
-            if @last_scanner
-              false
+            # trace(__method__, :invalid_chunk, chunk)
+            n_bytes = row_separator_rest_bytesize(@scanner&.string, chunk)
+            if n_bytes.zero?
+              skip_invalid_line(chunk)
             else
-              read_chunk
+              # The chunk starts with the rest of the row separator
+              # split by the previous chunk. Use it to finish the
+              # previous line.
+              remaining_chunk = chunk.byteslice(n_bytes..-1)
+              @inputs.unshift(StringIO.new(remaining_chunk))
+              @last_scanner = false
+              @scanner = StringScanner.new(chunk.byteslice(0, n_bytes))
             end
           end
+          true
+        else
+          # trace(__method__, :no_chunk)
+          @scanner = StringScanner.new("".encode(@encoding))
+          @inputs.shift
+          @last_scanner = @inputs.empty?
+          if @last_scanner
+            false
+          else
+            read_chunk
+          end
+        end
+      end
+
+      # Reads the next chunk because the parser needs more data.
+      #
+      # This reports an invalid line.
+      def read_needed_chunk
+        if @inputs.first.is_a?(InvalidEncoding)
+          invalid_encoding = @inputs.shift
+          @last_scanner = @inputs.empty?
+          @keeps.clear
+          # Read the next chunk before the error. The parser restarts
+          # with it when the application continues.
+          read_chunk
+          raise invalid_encoding
+        end
+        read_chunk
+      end
+
+      # Uses an empty chunk until the parser needs more data.
+      def use_empty_chunk
+        @scanner = StringScanner.new("".encode(@encoding))
+        @need_chunk = true
+      end
+
+      # Skips the invalid line that has the given chunk. The invalid
+      # line is reported when the parser needs more data.
+      def skip_invalid_line(chunk, encoding_error=nil)
+        skip_line(chunk)
+        @inputs.unshift(InvalidEncoding.new(encoding_error))
+        use_empty_chunk
+      end
+
+      # Returns the number of bytes at the start of the given chunk
+      # that finish the row separator split by the previous chunk.
+      def row_separator_rest_bytesize(previous_chunk, chunk)
+        return 0 if previous_chunk.nil?
+        # Use characters not bytes to split and compare the row
+        # separator. Bytes may split a character in an ASCII
+        # incompatible encoding. Bytes may also match a trail byte of
+        # a multibyte character such as "\x83|" in Shift_JIS.
+        1.upto(@row_separator.size - 1) do |i|
+          next unless previous_chunk.end_with?(@row_separator[0, i])
+          rest = @row_separator[i..-1]
+          return rest.bytesize if chunk.start_with?(rest)
+        end
+        0
+      end
+
+      # Skips the rest of the line that has the given chunk.
+      def skip_line(chunk)
+        until chunk.b.end_with?(@row_separator.b)
+          input = @inputs.first
+          return if input.nil?
+          if input.is_a?(EncodingError)
+            # IO#gets raised this while the parser read samples. The
+            # line has another invalid data after the dropped data.
+            @inputs.shift
+            chunk = ""
+            next
+          end
+          begin
+            next_chunk = input.gets(@row_separator, @chunk_size)
+          rescue Encoding::InvalidByteSequenceError,
+                 Encoding::UndefinedConversionError
+            # IO#gets with an encoding conversion drops the data before
+            # the invalid data.
+            chunk = ""
+            next
+          end
+          if next_chunk.nil?
+            @inputs.shift
+            next
+          end
+          @inputs.shift if Parser.eof?(input)
+          n_bytes = row_separator_rest_bytesize(chunk, next_chunk)
+          unless n_bytes.zero?
+            remaining_chunk = next_chunk.byteslice(n_bytes..-1)
+            unless remaining_chunk.empty?
+              @inputs.unshift(StringIO.new(remaining_chunk))
+            end
+            return
+          end
+          chunk = next_chunk
         end
       end
     end
@@ -412,25 +562,31 @@ class CSV
     def parse(&block)
       return to_enum(__method__) unless block_given?
 
+      if @invalid_header_row
+        # The following rows are processed without headers. If the
+        # next row is used as the header row, the header row is wrong
+        # and the next row is lost.
+        @use_headers = false
+        @invalid_header_row = false
+      end
+
       if @return_headers and @headers and @raw_headers
         headers = Row.new(@headers, @raw_headers, true)
         if @unconverted_fields
           headers = add_unconverted_fields(headers, [])
         end
+        @raw_headers = nil
         yield headers
       end
 
       begin
         @scanner ||= build_scanner
         __send__(@parse_method, &block)
-      rescue InvalidEncoding
-        if @scanner
-          ignore_broken_line
-          lineno = @lineno
-        else
-          lineno = @lineno + 1
-        end
-        raise InvalidEncodingError.new(@encoding, lineno)
+      rescue InvalidEncoding => error
+        # The scanner already skipped the invalid line.
+        @lineno += 1
+        @last_line = String.new(encoding: @encoding)
+        raise build_invalid_encoding_error(error.encoding_error)
       rescue UnexpectedError => error
         if @scanner
           ignore_broken_line
@@ -442,6 +598,14 @@ class CSV
         message += "Please report this to https://github.com/ruby/csv/issues"
         raise MalformedCSVError.new(message, lineno)
       end
+    rescue MalformedCSVError
+      @invalid_header_row = true if header_row?
+      raise
+    end
+
+    def eof?
+      return false if @scanner.nil?
+      @scanner.eos?
     end
 
     def use_headers?
@@ -541,6 +705,7 @@ class CSV
       @strip = @options[:strip]
       @escaped_strip = nil
       @strip_value = nil
+      @lstrip_value = nil
       @rstrip_value = nil
       if @strip.is_a?(String)
         case @strip.length
@@ -553,6 +718,9 @@ class CSV
         end
         @strip = @strip.encode(@encoding)
         @escaped_strip = Regexp.escape(@strip)
+        @lstrip_value = Regexp.new("\\A".encode(@encoding) +
+                                   @escaped_strip +
+                                   "+".encode(@encoding))
         if @quote_character
           @strip_value = Regexp.new(@escaped_strip +
                                     "+".encode(@encoding))
@@ -585,8 +753,14 @@ class CSV
         message += column_separator.inspect
         raise ArgumentError, message
       end
+      row_separator = @options[:row_separator]
       @row_separator =
-        resolve_row_separator(@options[:row_separator]).encode(@encoding)
+        resolve_row_separator(row_separator).encode(@encoding)
+      if @row_separator.empty?
+        message = ":row_sep must be 1 or more characters: "
+        message += row_separator.inspect
+        raise ArgumentError, message
+      end
 
       @escaped_column_separator = Regexp.escape(@column_separator)
       @escaped_first_column_separator = Regexp.escape(@column_separator[0])
@@ -595,8 +769,6 @@ class CSV
         @column_ends = @column_separator.each_char.collect do |char|
           Regexp.new(Regexp.escape(char))
         end
-        @first_column_separators = Regexp.new(@escaped_first_column_separator +
-                                              "+".encode(@encoding))
       else
         if STRING_SCANNER_SCAN_ACCEPT_STRING
           @column_end = @column_separator
@@ -604,7 +776,6 @@ class CSV
           @column_end = Regexp.new(@escaped_column_separator)
         end
         @column_ends = nil
-        @first_column_separators = nil
       end
 
       escaped_row_separator = Regexp.escape(@row_separator)
@@ -616,6 +787,12 @@ class CSV
       else
         @row_ends = nil
       end
+      escaped_row_separator_head = Regexp.escape(@row_separator[0])
+      @row_separator_head = Regexp.new(escaped_row_separator_head)
+      @not_row_separator_head =
+        Regexp.new("[^".encode(@encoding) +
+                   escaped_row_separator_head +
+                   "]+".encode(@encoding))
 
       @cr = "\r".encode(@encoding)
       @lf = "\n".encode(@encoding)
@@ -658,11 +835,12 @@ class CSV
                                    "]+".encode(@encoding))
       end
       if @escaped_strip
-        @split_column_separator = Regexp.new(@escaped_strip +
-                                             "*".encode(@encoding) +
+        strip_pattern = "[".encode(@encoding) +
+                        @escaped_strip +
+                        "]*".encode(@encoding)
+        @split_column_separator = Regexp.new(strip_pattern +
                                              @escaped_column_separator +
-                                             @escaped_strip +
-                                             "*".encode(@encoding))
+                                             strip_pattern)
       else
         if @column_separator == " ".encode(@encoding)
           @split_column_separator = Regexp.new(@escaped_column_separator)
@@ -675,7 +853,7 @@ class CSV
     def prepare_unquoted
       return if @quote_character.nil?
 
-      no_unquoted_values = "\r\n".encode(@encoding)
+      no_unquoted_values = Regexp.escape(@row_separator).encode(@encoding)
       no_unquoted_values << @escaped_first_column_separator
       unless @liberal_parsing
         no_unquoted_values << @escaped_quote_character
@@ -683,6 +861,33 @@ class CSV
       @unquoted_value = Regexp.new("[^".encode(@encoding) +
                                    no_unquoted_values +
                                    "]+".encode(@encoding))
+
+      # @unquoted_value stops at these characters but they may still be
+      # a part of an unquoted value when they aren't a complete separator:
+      # "a:b" with col_sep: "::" and "a|b" with row_sep: "|\n".
+      # CR and LF are never allowed in an unquoted value.
+      separator_characters = []
+      if @column_separator.size > 1
+        separator_characters << @column_separator[0]
+      end
+      if @row_separator.size > 1
+        separator_characters.concat(@row_separator.chars)
+      end
+      separator_characters.delete(@cr)
+      separator_characters.delete(@lf)
+      separator_characters.delete(@quote_character)
+      separator_characters.uniq!
+      if separator_characters.empty?
+        @unquoted_separator_character = nil
+      else
+        escaped_separator_characters = separator_characters.collect do |character|
+          Regexp.escape(character).encode(@encoding)
+        end
+        @unquoted_separator_character =
+          Regexp.new("[".encode(@encoding) +
+                     escaped_separator_characters.join +
+                     "]".encode(@encoding))
+      end
     end
 
     def resolve_row_separator(separator)
@@ -691,7 +896,9 @@ class CSV
         lf = "\n".encode(@encoding)
         if @input.is_a?(StringIO)
           pos = @input.pos
-          separator = detect_row_separator(@input.read, cr, lf)
+          sample = @input.read
+          separator = detect_unquoted_row_separator(sample, cr, lf) ||
+                      detect_row_separator(sample, cr, lf)
           @input.seek(pos)
         elsif @input.respond_to?(:gets)
           if @input.is_a?(File)
@@ -705,16 +912,17 @@ class CSV
               # if we run out of data, it's probably a single line
               # (ensure will set default value)
               #
-              break unless sample = @input.gets(nil, chunk_size)
+              sample = read_sample(chunk_size, cr, lf)
+              break if sample.nil?
 
-              # extend sample if we're unsure of the line ending
-              if sample.end_with?(cr)
-                sample << (@input.gets(nil, 1) || "")
-              end
-
+              first_sample = @samples.none?(String)
               @samples << sample
-
-              separator = detect_row_separator(sample, cr, lf)
+              if first_sample
+                separator = detect_unquoted_row_separator(sample, cr, lf) ||
+                            detect_row_separator(sample, cr, lf)
+              else
+                separator = detect_row_separator(sample, cr, lf)
+              end
             end
           rescue IOError
             # do nothing:  ensure will set default
@@ -723,6 +931,145 @@ class CSV
         separator = InputRecordSeparator.value if separator == :auto
       end
       separator.to_s.encode(@encoding)
+    end
+
+    # Reads a sample to detect the row separator. Returns nil at the
+    # end of the input.
+    def read_sample(chunk_size, cr, lf)
+      if @input.is_a?(File)
+        begin
+          pos = @input.pos
+        rescue SystemCallError
+          # A File may not be seekable. For example, it's a FIFO.
+          pos = nil
+        end
+      end
+      if pos
+        begin
+          sample = @input.gets(nil, chunk_size)
+          # extend sample if we're unsure of the line ending
+          if sample&.end_with?(cr)
+            sample << (@input.gets(nil, 1) || "")
+          end
+          return sample
+        rescue Encoding::InvalidByteSequenceError,
+               Encoding::UndefinedConversionError
+          # Read again line by line to keep the lines before the error.
+          @input.seek(pos)
+        end
+      end
+      read_sample_line_by_line(chunk_size, cr, lf)
+    end
+
+    # Reads a sample like read_sample line by line because IO#gets with
+    # an encoding conversion drops the data read before an invalid
+    # data. The EncodingError is put to @samples instead of the lost
+    # line. The scanner skips the rest of the line and reports it.
+    def read_sample_line_by_line(chunk_size, cr, lf)
+      if @input.respond_to?(:internal_encoding) and @input.internal_encoding
+        # The line separator for IO#gets is unknown until the first
+        # line ending is found. IO#gets with LF drops all lines before
+        # an invalid data in a CR-only input.
+        separator = nil
+      else
+        # IO#gets doesn't raise an encoding conversion error.
+        separator = lf
+      end
+      in_quote = false
+      after_cr = false
+      sample = nil
+      loop do
+        if sample
+          # extend sample if we're unsure of the line ending
+          break if sample.bytesize >= chunk_size and not sample.end_with?(cr)
+          limit = [chunk_size - sample.bytesize, 1].max
+        else
+          limit = chunk_size
+        end
+        begin
+          if separator
+            line = @input.gets(separator, limit)
+          else
+            # Read one character not to read beyond the first line ending.
+            line = @input.gets(nil, 1)
+          end
+        rescue Encoding::InvalidByteSequenceError,
+               Encoding::UndefinedConversionError => error
+          @samples << sample if sample
+          @samples << error
+          sample = nil
+          # The scanner skips the rest of the line.
+          in_quote = false
+          after_cr = false
+          next
+        end
+        break if line.nil?
+        if separator.nil?
+          # Find the first line ending that isn't in a quoted field.
+          if after_cr
+            if line == lf
+              separator = lf
+            else
+              separator = cr
+            end
+          elsif line == @quote_character
+            in_quote = !in_quote
+          elsif not in_quote
+            if line == lf
+              separator = lf
+            elsif line == cr
+              after_cr = true
+            end
+          end
+        end
+        if sample
+          sample << line
+        else
+          sample = line
+        end
+      end
+      sample
+    end
+
+    # Detects the row separator like detect_row_separator but ignores
+    # CR and LF in quoted fields. Returns nil if detect_row_separator
+    # should be used instead: there is no quote before the first LF or
+    # a quoted field isn't closed (e.g. a line skipped by skip_lines).
+    def detect_unquoted_row_separator(sample, cr, lf)
+      return nil if @quote_character.nil?
+      lf_index = sample.index(lf)
+      return nil if lf_index and !sample[0, lf_index].include?(@quote_character)
+      offset = 0
+      while (quote_index = sample.index(@quote_character, offset))
+        separator = detect_row_separator(sample[offset...quote_index], cr, lf)
+        return separator unless separator == :auto
+        if quote_at_field_start?(sample, quote_index)
+          offset = find_quoted_field_end(sample, quote_index + 1)
+          return nil if offset.nil?
+        else
+          # A quote character in an unquoted field with liberal_parsing.
+          offset = quote_index + 1
+        end
+      end
+      detect_row_separator(sample[offset..-1], cr, lf)
+    end
+
+    def quote_at_field_start?(sample, quote_index)
+      return true if quote_index.zero?
+      separator_size = @column_separator.size
+      return false if quote_index < separator_size
+      sample[quote_index - separator_size, separator_size] == @column_separator
+    end
+
+    # Returns the index after the closing quote.
+    def find_quoted_field_end(sample, offset)
+      loop do
+        quote_index = sample.index(@quote_character, offset)
+        return nil if quote_index.nil?
+        # "" is an escaped quote.
+        return quote_index + 1 if sample[quote_index + 1] != @quote_character
+        offset = quote_index + 2
+      end
     end
 
     def detect_row_separator(sample, cr, lf)
@@ -828,8 +1175,8 @@ class CSV
         sample = @input.read
         @input.seek(pos)
       else
-        return false if @samples.empty?
-        sample = @samples.first
+        sample = @samples.find {|s| s.is_a?(String)}
+        return false if sample.nil?
       end
       sample[0, 128].index(@quote_character)
     end
@@ -858,7 +1205,11 @@ class CSV
       SCANNER_TEST_CHUNK_SIZE_VALUE = ENV[SCANNER_TEST_CHUNK_SIZE_NAME]
       def build_scanner
         inputs = @samples.collect do |sample|
-          UnoptimizedStringIO.new(sample)
+          if sample.is_a?(String)
+            UnoptimizedStringIO.new(sample)
+          else
+            sample
+          end
         end
         if @input.is_a?(StringIO)
           inputs << UnoptimizedStringIO.new(@input.read)
@@ -882,26 +1233,26 @@ class CSV
         string = nil
         if @samples.empty? and @input.is_a?(StringIO)
           string = @input.read
-        elsif @samples.size == 1 and Parser.eof?(@input)
+        elsif @samples.size == 1 and
+              @samples[0].is_a?(String) and
+              Parser.eof?(@input)
           string = @samples[0]
         end
         if string
-          unless string.valid_encoding?
-            index = string.lines(@row_separator).index do |line|
-              !line.valid_encoding?
-            end
-            if index
-              raise InvalidEncodingError.new(@encoding, @lineno + index + 1)
-            end
-          end
-          Scanner.new(string)
+          return Scanner.new(string) if string.valid_encoding?
+          # InputsScanner finds the invalid line.
+          inputs = [StringIO.new(string)]
         else
           inputs = @samples.collect do |sample|
-            StringIO.new(sample)
+            if sample.is_a?(String)
+              StringIO.new(sample)
+            else
+              sample
+            end
           end
           inputs << @input
-          InputsScanner.new(inputs, @encoding, @row_separator)
         end
+        InputsScanner.new(inputs, @encoding, @row_separator)
       end
     end
 
@@ -910,8 +1261,7 @@ class CSV
 
       until @scanner.eos?
         @scanner.keep_start
-        line = @scanner.scan_all(@not_line_end) || "".encode(@encoding)
-        line << @row_separator if parse_row_end
+        line = scan_line
         if skip_line?(line)
           @lineno += 1
           @scanner.keep_drop
@@ -920,6 +1270,25 @@ class CSV
           return
         end
       end
+    end
+
+    # Scans a line terminated by the row separator. The row separator
+    # may contain "\r" or "\n" and a line may contain "\r" or "\n"
+    # that isn't the row separator.
+    def scan_line
+      line = "".encode(@encoding)
+      while true
+        value = @scanner.scan_all(@not_row_separator_head)
+        line << value if value
+        if parse_row_end
+          line << @row_separator
+          break
+        end
+        head = @scanner.scan(@row_separator_head)
+        break if head.nil?
+        line << head
+      end
+      line
     end
 
     def skip_line?(line)
@@ -937,7 +1306,6 @@ class CSV
     def validate_field_size(field)
       return unless @max_field_size
       return if field.size <= @max_field_size
-      ignore_broken_line
       message = "Field size exceeded: #{field.size} > #{@max_field_size}"
       raise MalformedCSVError.new(message, @lineno)
     end
@@ -954,11 +1322,6 @@ class CSV
         else
           line = strip_value(line)
           row = line.split(@split_column_separator, -1)
-          if @max_field_size
-            row.each do |column|
-              validate_field_size(column)
-            end
-          end
           n_columns = row.size
           i = 0
           while i < n_columns
@@ -973,63 +1336,68 @@ class CSV
 
     def parse_quotable_loose(&block)
       @scanner.keep_start
-      @scanner.each_line(@row_separator) do |line|
-        if @skip_lines and skip_line?(line)
-          @scanner.keep_drop
-          @scanner.keep_start
-          next
-        end
-        original_line = line
-        line = line.delete_suffix(@row_separator)
-
-        if line.empty?
-          if @skip_blanks
+      kept = true
+      begin
+        @scanner.each_line(@row_separator) do |line|
+          if @skip_lines and skip_line?(line)
             @scanner.keep_drop
             @scanner.keep_start
             next
           end
-          row = []
-          quoted_fields = FieldsConverter::NO_QUOTED_FIELDS
-        elsif line.include?(@cr) or line.include?(@lf)
-          @scanner.keep_back
-          @parse_method = :parse_quotable_robust
-          return parse_quotable_robust(&block)
-        else
-          row = line.split(@split_column_separator, -1)
-          quoted_fields = []
-          n_columns = row.size
-          i = 0
-          while i < n_columns
-            column = row[i]
-            if column.empty?
-              quoted_fields << false
-              row[i] = nil
-            else
-              n_quotes = column.count(@quote_character)
-              if n_quotes.zero?
-                quoted_fields << false
-                # no quote
-              elsif n_quotes == 2 and
-                   column.start_with?(@quote_character) and
-                   column.end_with?(@quote_character)
-                quoted_fields << true
-                row[i] = column[1..-2]
-              else
-                @scanner.keep_back
-                @parse_method = :parse_quotable_robust
-                return parse_quotable_robust(&block)
-              end
-              validate_field_size(row[i])
+          original_line = line
+          line = line.delete_suffix(@row_separator)
+
+          if line.empty?
+            if @skip_blanks
+              @scanner.keep_drop
+              @scanner.keep_start
+              next
             end
-            i += 1
+            row = []
+            quoted_fields = FieldsConverter::NO_QUOTED_FIELDS
+          elsif line.include?(@cr) or line.include?(@lf)
+            kept = false
+            @scanner.keep_back
+            @parse_method = :parse_quotable_robust
+            return parse_quotable_robust(&block)
+          else
+            row = line.split(@split_column_separator, -1)
+            quoted_fields = []
+            n_columns = row.size
+            i = 0
+            while i < n_columns
+              column = row[i]
+              if column.empty?
+                quoted_fields << false
+                row[i] = nil
+              else
+                n_quotes = column.count(@quote_character)
+                if n_quotes.zero?
+                  quoted_fields << false
+                  # no quote
+                elsif n_quotes == 2 and
+                     column.start_with?(@quote_character) and
+                     column.end_with?(@quote_character)
+                  quoted_fields << true
+                  row[i] = column[1..-2]
+                else
+                  kept = false
+                  @scanner.keep_back
+                  @parse_method = :parse_quotable_robust
+                  return parse_quotable_robust(&block)
+                end
+              end
+              i += 1
+            end
           end
+          @scanner.keep_drop
+          @scanner.keep_start
+          @last_line = original_line
+          emit_row(row, quoted_fields, &block)
         end
-        @scanner.keep_drop
-        @scanner.keep_start
-        @last_line = original_line
-        emit_row(row, quoted_fields, &block)
+      ensure
+        @scanner.keep_drop if kept
       end
-      @scanner.keep_drop
     end
 
     def parse_quotable_robust(&block)
@@ -1044,7 +1412,6 @@ class CSV
         value = parse_column_value
         if value
           @scanner.scan_all(@strip_value) if @strip_value
-          validate_field_size(value)
         end
         if parse_column_end
           row << value
@@ -1134,30 +1501,42 @@ class CSV
 
     def parse_unquoted_column_value
       value = @scanner.scan_all(@unquoted_value)
+      if @unquoted_separator_character
+        while true
+          break if at_separator?(@column_end, @column_ends)
+          break if at_separator?(@row_end, @row_ends)
+          separator_character = @scanner.scan(@unquoted_separator_character)
+          break if separator_character.nil?
+          if value
+            value << separator_character
+          else
+            value = separator_character
+          end
+          sub_value = @scanner.scan_all(@unquoted_value)
+          value << sub_value if sub_value
+        end
+      end
       return nil unless value
 
       @unquoted_column_value = true
-      if @first_column_separators
-        while true
-          @scanner.keep_start
-          is_column_end = @column_ends.all? do |column_end|
-            @scanner.scan(column_end)
-          end
-          @scanner.keep_back
-          break if is_column_end
-          sub_separator = @scanner.scan_all(@first_column_separators)
-          break if sub_separator.nil?
-          value << sub_separator
-          sub_value = @scanner.scan_all(@unquoted_value)
-          break if sub_value.nil?
-          value << sub_value
-        end
-      end
       value.gsub!(@backslash_quote_character, @quote_character) if @backslash_quote
       if @rstrip_value
         value.gsub!(@rstrip_value, "")
       end
       value
+    end
+
+    def at_separator?(separator, separator_characters)
+      @scanner.keep_start
+      if separator_characters
+        found = separator_characters.all? do |separator_character|
+          @scanner.scan(separator_character)
+        end
+      else
+        found = @scanner.scan(separator)
+      end
+      @scanner.keep_back
+      found
     end
 
     def parse_quoted_column_value
@@ -1235,9 +1614,7 @@ class CSV
 
       case @strip
       when String
-        while value.delete_prefix!(@strip)
-          # do nothing
-        end
+        value.sub!(@lstrip_value, "")
         while value.delete_suffix!(@strip)
           # do nothing
         end
@@ -1245,6 +1622,20 @@ class CSV
         value.strip!
       end
       value
+    end
+
+    def build_invalid_encoding_error(encoding_error)
+      case encoding_error
+      when Encoding::InvalidByteSequenceError
+        InvalidEncodingError.new(encoding_error.source_encoding, @lineno)
+      when Encoding::UndefinedConversionError
+        message = "Undefined conversion of #{encoding_error.message}"
+        InvalidEncodingError.new(encoding_error.destination_encoding,
+                                 @lineno,
+                                 message: message)
+      else
+        InvalidEncodingError.new(@encoding, @lineno)
+      end
     end
 
     def ignore_broken_line
@@ -1265,10 +1656,22 @@ class CSV
     def emit_row(row, quoted_fields=FieldsConverter::NO_QUOTED_FIELDS, &block)
       @lineno += 1
 
+      if @max_field_size
+        row.each do |field|
+          validate_field_size(field) if field
+        end
+      end
+
       raw_row = row
       if @use_headers
         if @headers.nil?
-          @headers = adjust_headers(row, quoted_fields)
+          begin
+            @headers = adjust_headers(row, quoted_fields)
+          rescue
+            # A header converter may reject the header row.
+            @invalid_header_row = true
+            raise
+          end
           return unless @return_headers
           row = Row.new(@headers, row, true)
         else

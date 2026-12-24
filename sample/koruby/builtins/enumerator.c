@@ -558,7 +558,30 @@ static inline void korb_lazy_stage_orphan(const korb_value pr, const korb_value 
     if (def_env != KORB_BLK_FWD && KORB_PROC_P(pr)) VAL2PROC(pr)->brk_orphan = 1;
 }
 /* Return a new lazy enum = self with one more op appended (op_sym, blk_proc). */
+/* A Lazy mid external iteration (next / peek) cannot be extended: CRuby dups it and a started Fiber / cursor refuses.  KORB_UNDEF = fine. */
+static RESULT korb_lazy_ext_check(CTX *c, korb_value *slots, const korb_ref self) {
+    const korb_value stop = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__stop_exc", 11)));
+    const korb_value fib = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__ext_fiber", 12)));
+    bool started = false;
+    if (fib != KORB_NIL && fib != KORB_UNDEF) {
+        slots[0] = fib;
+        const RESULT ar = korb_send(c, slots + 1, korb_intern_lit(c->vm, "alive?", 6), 0, 0);
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        started = KORB_TRUTHY(ar.value);
+    } else if (stop == KORB_NIL || stop == KORB_UNDEF) {
+        const korb_value pk = korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__c_peeked", 11)));
+        started = SELF_ENUM->cursor > 0 || KORB_TRUTHY(pk);
+    }
+    if (started) return korb_raise(c, slots, KORB_E_TYPE, 0, "can't copy execution context");
+    return RESULT_OK(KORB_UNDEF);
+}
 static RESULT korb_lazy_chain(CTX *c, korb_value *slots, korb_ref self, const char *op, korb_value blk_proc) {
+    if (SELF_ENUM->lazy) {
+        slots[0] = blk_proc;   /* rooted across the check's alive? send (moving GC) */
+        const RESULT xr = korb_lazy_ext_check(c, slots + 1, self);
+        if (UNLIKELY(xr.state != KORB_NORMAL)) return xr;
+        blk_proc = slots[0];
+    }
     const KorbEnumerator *e = SELF_ENUM;
     slots[0] = e->source; slots[1] = blk_proc;
     const uint32_t oldn = (SELF_ENUM->ops == KORB_NIL) ? 0 : VAL2ARY(SELF_ENUM->ops)->len;   /* raw generator → nil ops */
@@ -1777,6 +1800,8 @@ static RESULT korb_m_enum_with_index(CTX *c, korb_value *slots, korb_ref self, k
         }
     }
     if (SELF_ENUM->lazy) {          /* lazy (source or generator): chain "with_index" [offset, block] */
+        const RESULT xr = korb_lazy_ext_check(c, slots, self);
+        if (UNLIKELY(xr.state != KORB_NORMAL)) return xr;
         slots[0] = LONG2FIX(off);
         slots[1] = KORB_NIL;
         if (block != NULL) { slots[1] = UNWRAP(korb_block_to_proc(c, slots + 1, block, def_env, cself)); korb_lazy_stage_orphan(slots[1], def_env); }
@@ -1934,6 +1959,17 @@ static RESULT korb_enum_stop(CTX *c, korb_value *slots, korb_ref self) {
     slots[0] = (SELF_ENUM->op == 6) ? SELF_ENUM->source
              : SELF_ENUM->live ? korb_ivar_get(c, KORB_REF_GET(self), ID2SYM(korb_intern_lit(c->vm, "@__src_recv", 11))) : KORB_NIL;   /* the builtin's return */
     slots[2] = korb_ivar_get(c, KORB_REF_GET(self), stop_sym);   /* the first StopIteration, once there was one */
+    /* the block's value is nil for every element (next feeds nothing): map / flat_map keep n nils, select nothing, reject all */
+    if (slots[0] == KORB_NIL && !SELF_ENUM->live && !SELF_ENUM->lazy && SELF_ENUM->mode == 0 && KORB_ARRAY_P(SELF_ENUM->values) &&
+        (SELF_ENUM->op == 5 || SELF_ENUM->op == 1 || SELF_ENUM->op == 3 || SELF_ENUM->op == 2)) {
+        const uint8_t eop = SELF_ENUM->op;
+        const uint32_t n = VAL2ARY(SELF_ENUM->values)->len;
+        slots[3] = SELF_ENUM->values;
+        const RESULT ar = (eop == 2) ? korb_send(c, slots + 4, korb_intern_lit(c->vm, "dup", 3), 0, 0) : korb_ary_new(c, slots + 3, n);
+        if (UNLIKELY(ar.state != KORB_NORMAL)) return ar;
+        slots[0] = ar.value;
+        for (uint32_t i = 0; (eop == 5 || eop == 3) && i < n; i++) { slots[3] = slots[0]; CHECK(korb_ary_push_val(c, slots + 4, KORB_REF_AT(&slots[3]), KORB_NIL)); }
+    }
     RESULT r = korb_raise(c, slots + 3, KORB_E_STOP_ITERATION, 0, "iteration reached an end");
     if (UNLIKELY(!KORB_EXC_P(r.value))) return r;
     slots[1] = r.value;
