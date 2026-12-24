@@ -103,7 +103,10 @@ module Enumerable
   end
   # chain(*others) → an Enumerator over self's elements followed by each other's.
   # (koruby's Enumerator is eager, so this materializes; fine for finite sources.)
-  def chain(*others) = Enumerator::Chain.new(self, *others)
+  def chain(*others)
+    ch = Enumerator::Chain.new(self, *others)
+    (is_a?(Enumerator::Lazy) || others.any?(Enumerator::Lazy)) ? ch.lazy : ch   # CRuby's new_enum_chain: any lazy member makes the chain lazy
+  end
   def flat_map(&blk); return __to_enum_sized(__callee__) unless blk; r = []; each { |*a| v = blk.call(*a); if v.is_a?(Array); r.concat(v); elsif v.respond_to?(:to_ary); ary = v.to_ary; if ary.is_a?(Array); r.concat(ary); elsif ary.nil?; r << v; else; raise TypeError, "can't convert #{Kernel.__cname(v)} into Array (#{Kernel.__cname(v)}#to_ary gives #{Kernel.__cname(ary)})"; end; else; r << v; end }; r; end
   def find(ifnone = (no_arg = true; nil), &blk); return (no_arg ? __to_enum_sized(__callee__) : __to_enum_sized(__callee__, ifnone)) unless blk; res = nil; found = false; if blk.__send__(:__fb?) then __fb_each(blk, pair: true) { |e, v| if v; res = e; found = true; break; end } else each { |*a| e = a.size <= 1 ? a[0] : a; if blk.call(e); res = e; found = true; break; end } end; found ? res : (ifnone ? ifnone.call : nil); end
   alias detect find

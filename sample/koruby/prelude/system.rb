@@ -453,14 +453,12 @@ class Monitor
 
     def signal
       @monitor.mon_check_owner
-      @cond.signal
-      self
+      @cond.signal   # CRuby: returns Thread::ConditionVariable
     end
 
     def broadcast
       @monitor.mon_check_owner
       @cond.broadcast
-      self
     end
 
     def __wait(mutex, timeout)   # :nodoc: Monitor#wait_for_cond からのみ

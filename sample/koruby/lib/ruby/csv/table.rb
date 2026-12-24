@@ -133,7 +133,7 @@ class CSV
   #   # Set rows, then get them.
   #   table[1] = CSV::Row.new(['Name', 'Value'], ['bat', 4])
   #   table[2] = CSV::Row.new(['Name', 'Value'], ['bad', 5])
-  #   table[1..2] # => [["Name", #<CSV::Row "Name":"bat" "Value":4>], ["Value", #<CSV::Row "Name":"bad" "Value":5>]]
+  #   table[1..2] # => [#<CSV::Row "Name":"bat" "Value":4>, #<CSV::Row "Name":"bad" "Value":5>]
   #
   # Specify a column by its \String header:
   #   # Get a column.
@@ -435,14 +435,14 @@ class CSV
     #   source = "Name,Value\nfoo,0\nbar,1\nbaz,2\n"
     #   table = CSV.parse(source, headers: true)
     #   table.by_row! # => #<CSV::Table mode:row row_count:4>
-    #   rows = table[1..2] # => #<CSV::Row "Name":"bar" "Value":"1">
+    #   rows = table[1..2]
     #   rows # => [#<CSV::Row "Name":"bar" "Value":"1">, #<CSV::Row "Name":"baz" "Value":"2">]
     #   table.by_col_or_row! # => #<CSV::Table mode:col_or_row row_count:4>
-    #   rows = table[1..2] # => #<CSV::Row "Name":"bar" "Value":"1">
+    #   rows = table[1..2]
     #   rows # => [#<CSV::Row "Name":"bar" "Value":"1">, #<CSV::Row "Name":"baz" "Value":"2">]
     #
     # If there are too few rows, returns all from <tt>range.start</tt> to the end:
-    #   rows = table[1..50] # => #<CSV::Row "Name":"bar" "Value":"1">
+    #   rows = table[1..50]
     #   rows # => [#<CSV::Row "Name":"bar" "Value":"1">, #<CSV::Row "Name":"baz" "Value":"2">]
     #
     # Special case: if <tt>range.start == table.size</tt>, returns an empty \Array:
@@ -795,23 +795,31 @@ class CSV
     #   table.delete(*indexes) -> deleted_values
     #   table.delete(*headers) -> deleted_values
     #
-    # If the access mode is <tt>:row</tt> or <tt>:col_or_row</tt>,
-    # and each argument is either an \Integer or a \Range,
-    # returns deleted rows.
-    # Otherwise, returns deleted columns data.
+    # Deletes rows or columns specified by the arguments;
+    # returns the deleted values.
     #
-    # In either case, the returned values are in the order
-    # specified by the arguments.  Arguments may be repeated.
+    # Each argument is handled as below:
+    # - If the access mode is <tt>:row</tt>,
+    #   or the access mode is <tt>:col_or_row</tt>
+    #   and the argument is an \Integer,
+    #   deletes the row at the index;
+    #   the deleted value is a \CSV::Row object.
+    # - Otherwise, deletes the column for the header or the index;
+    #   the deleted value is an \Array of the fields in the column.
+    #
+    # Returns the deleted value if one argument is given.
+    # Otherwise, returns an \Array of the deleted values
+    # in the order specified by the arguments.  Arguments may be repeated.
     #
     # ---
     #
-    # Returns rows as an \Array of \CSV::Row objects.
+    # Deletes rows.
     #
     # One index:
     #   source = "Name,Value\nfoo,0\nbar,1\nbaz,2\n"
     #   table = CSV.parse(source, headers: true)
     #   deleted_values = table.delete(0)
-    #   deleted_values # => [#<CSV::Row "Name":"foo" "Value":"0">]
+    #   deleted_values # => #<CSV::Row "Name":"foo" "Value":"0">
     #
     # Two indexes:
     #   table = CSV.parse(source, headers: true)
@@ -820,7 +828,7 @@ class CSV
     #
     # ---
     #
-    # Returns columns data as column Arrays.
+    # Deletes columns.
     #
     # One header:
     #   table = CSV.parse(source, headers: true)
@@ -831,6 +839,13 @@ class CSV
     #   table = CSV.parse(source, headers: true)
     #   deleted_values = table.delete('Value', 'Name')
     #   deleted_values # => [["0", "1", "2"], ["foo", "bar", "baz"]]
+    #
+    # ---
+    #
+    # Deletes a row and a column in the <tt>:col_or_row</tt> access mode:
+    #   table = CSV.parse(source, headers: true)
+    #   deleted_values = table.delete(0, 'Name')
+    #   deleted_values # => [#<CSV::Row "Name":"foo" "Value":"0">, ["bar", "baz"]]
     def delete(*indexes_or_headers)
       if indexes_or_headers.empty?
         raise ArgumentError, "wrong number of arguments (given 0, expected 1+)"
@@ -845,7 +860,10 @@ class CSV
           else
             @headers.delete(index_or_header)
           end
-          @table.map { |row| row.delete(index_or_header).last }
+          @table.map do |row|
+            _header, value = row.delete(index_or_header)
+            value
+          end
         end
       end
       if indexes_or_headers.size == 1
@@ -1001,16 +1019,69 @@ class CSV
     #
     # Limit rows if option +limit+ is given like +2+:
     #   table.to_csv(limit: 2) # => "Name,Value\nfoo,0\nbar,1\n"
+    #
+    # Uses the headers of the table unless option +headers+ is given
+    # as an \Array or a \String
+    # (see {Option +headers+}[../CSV.html#class-CSV-label-Option+headers]):
+    #   table.to_csv(headers: ["NAME", "VALUE"]) # => "NAME,VALUE\nfoo,0\nbar,1\nbaz,2\n"
+    #
+    # Field names can be used in option +force_quotes+
+    # (see {Option +force_quotes+}[../CSV.html#class-CSV-label-Option+force_quotes]):
+    #   table.to_csv(force_quotes: ["Name"]) # => "\"Name\",Value\n\"foo\",0\n\"bar\",1\n\"baz\",2\n"
     def to_csv(write_headers: true, limit: nil, **options)
-      array = write_headers ? [headers.to_csv(**options)] : []
+      headers = options[:headers]
+      case headers
+      when Array, String
+        # Use the given headers.
+      else
+        # Use our headers. headers: true is for parsing.
+        headers = self.headers
+      end
+      rows = []
       limit ||= @table.size
       limit = @table.size + 1 + limit if limit < 0
       limit = 0 if limit < 0
       @table.first(limit).each do |row|
-        array.push(row.fields.to_csv(**options)) unless row.header_row?
+        rows << row.fields unless row.header_row?
       end
 
-      array.join("")
+      encoding = options[:encoding]
+      unless encoding
+        if write_headers
+          first_fields = headers.is_a?(String) ? [headers] : headers
+        else
+          first_fields = rows.first || []
+        end
+        first_string = first_fields.find {|field| field.is_a?(String)}
+        if first_string and !first_string.encoding.ascii_compatible?
+          # Separators must be in the encoding for an ASCII
+          # incompatible encoding such as UTF-16LE.
+          encoding = first_string.encoding
+        else
+          # StringIO#write for a US-ASCII StringIO uses the encoding
+          # of the first non ASCII line and raises an error for a
+          # non ASCII line in another encoding.
+          encoding = Encoding::US_ASCII
+        end
+      end
+      output = StringIO.new
+      # StringIO#write with stringio bundled in Ruby 2.5/2.6 uses the
+      # current encoding of the output String without
+      # StringIO#set_encoding.
+      output.set_encoding(encoding)
+      options = options.merge(headers: headers, write_headers: write_headers)
+      generator = CSV.new(output, **options)
+      rows.each do |fields|
+        generator << fields
+      end
+      csv = output.string
+      if !options[:encoding] and
+          csv.encoding == Encoding::US_ASCII and
+          !csv.ascii_only?
+        # StringIO#write keeps US-ASCII for ASCII-8BIT lines.
+        csv.force_encoding(Encoding::ASCII_8BIT)
+      end
+      csv
     end
     alias_method :to_s, :to_csv
 
@@ -1046,7 +1117,8 @@ class CSV
     #   table.inspect # => "#<CSV::Table mode:col_or_row row_count:4>\nName,Value\nfoo,0\nbar,1\nbaz,2\n"
     #
     def inspect
-      inspected = +"#<#{self.class} mode:#{@mode} row_count:#{to_a.size}>"
+      row_count = 1 + @table.count {|row| not row.header_row?}
+      inspected = +"#<#{self.class} mode:#{@mode} row_count:#{row_count}>"
       summary = to_csv(limit: 5)
       inspected << "\n" << summary if summary.encoding.ascii_compatible?
       inspected

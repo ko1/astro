@@ -2402,10 +2402,10 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
                 for (uint32_t j = 0; j < argc; j++) slots[5 + j] = slots[-(korb_sword_t)argc + (korb_sword_t)j];
                 return korb_dispatch_method(c, slots + argc + 5, mm, vm->mid_method_missing, line, argc + 1, mm_def, block, def_env, captured_self, true);
             }
-            char mnm[192];
-            if (VAL2CLASS(self)->name_sym == 0 && !VAL2CLASS(self)->is_singleton) snprintf(mnm, sizeof mnm, "#<Module:0x%016zx>", korb_inspect_addr(c, self));   /* anonymous */
-            else korb_class_qname_into(c, self, mnm, sizeof mnm);
-            return korb_raise(c, slots, KORB_E_NOMETHOD, line, "undefined method 'new' for module %s", mnm);
+            char mnb[192];
+            slots[0] = self;                                  /* the description may run #name */
+            const char *const mdesc = korb_nomethod_recv_desc(c, slots + 1, slots[0], mnb, sizeof mnb);   /* "module X" (a long path is not cut) */
+            return korb_raise(c, slots + 1, KORB_E_NOMETHOD, line, "undefined method 'new' for %s", mdesc);
         }
         if (self == korb_builtin_class_obj(vm, KORB_C_FIBER)) {
             const RESULT fr = korb_fiber_new(c, slots, block, def_env, captured_self);
