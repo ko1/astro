@@ -3231,9 +3231,10 @@ static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, ko
     if (owner == KORB_NIL) {
         char cnb[192];
         const char *cn = cnb;
-        if (KORB_CLASS_P(cls)) cn = korb_cvar_msg_class_name(c, slots, KORB_REF_GET(msg_self), cnb, sizeof cnb);
-        else                   snprintf(cnb, sizeof cnb, "%s", korb_type_name(cls));
-        slots[0] = KORB_CLASS_P(cls) ? KORB_REF_GET(self) : cls;   /* root the class across raise + ivar_set (#name may have moved it) */
+        const bool cls_p = KORB_CLASS_P(cls);             /* tested before #name: cls may be stale after it */
+        if (cls_p) cn = korb_cvar_msg_class_name(c, slots, KORB_REF_GET(msg_self), cnb, sizeof cnb);
+        else       snprintf(cnb, sizeof cnb, "%s", korb_type_name(cls));
+        slots[0] = cls_p ? KORB_REF_GET(self) : cls;      /* root the class across raise + ivar_set (#name may have moved it) */
         RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "uninitialized class variable %s in %s",
                           korb_sym_name(c->vm, id), cn);
         if (LIKELY(KORB_EXC_P(ne.value))) {               /* NameError#name → :@@x, #receiver → the class */
