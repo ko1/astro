@@ -11962,25 +11962,32 @@ korb_refined_exact(struct korb_vm *vm, const korb_value act, const korb_value ta
     if (!KORB_ARRAY_P(act) || !KORB_CLASS_P(target)) return NULL;
     bool passed = (after == KORB_NIL);
     const KorbArray *const a = VAL2ARY(act);
+    /* A refine block's entry is a scope of its own; a run of `using` entries is one.  Reaching the running
+     * method (or `after`) in a scope moves on to the next scope, not to an older `using` (CRuby's cref walk). */
+    bool skip_scope = false;
     for (int32_t i = (int32_t)a->len - 3; i >= 0; i -= 3) {
         const korb_value *const av = korb_ary_ptr(a);
         korb_value one[2] = { av[i], av[i + 1] };
         const korb_value *pairs = one;
         int32_t np = 1;
-        if (av[i] == KORB_NIL) {                         /* a refine block: its owner's whole table */
+        const bool block_scope = (av[i] == KORB_NIL);
+        if (skip_scope && !block_scope && i + 3 < (int32_t)a->len && korb_ary_ptr(a)[i + 3] != KORB_NIL) continue;
+        skip_scope = false;
+        if (block_scope) {                               /* a refine block: its owner's whole table */
             const korb_value ra = korb_mod_refinements_ary(vm, av[i + 2]);
             if (!KORB_ARRAY_P(ra)) continue;
             pairs = korb_ary_ptr(VAL2ARY(ra));
             np = (int32_t)VAL2ARY(ra)->len / 2;
         }
-        for (int32_t j = np - 1; j >= 0; j--) {
+        for (int32_t j = np - 1; j >= 0 && !skip_scope; j--) {
             const korb_value t = pairs[2 * j], refi = pairs[2 * j + 1];
             if (t != target || !KORB_CLASS_P(refi)) continue;
-            if (refi == after) { passed = true; continue; }
+            if (refi == after) { passed = true; skip_scope = true; continue; }
             if (!passed) continue;
             korb_value rdef = KORB_NIL;
             struct korb_method *const m = korb_class_find_method(refi, mid, &rdef);
-            if (m == NULL || m == skip || m->kind == KORB_METHOD_UNDEF) continue;
+            if (m == skip) { skip_scope = true; continue; }
+            if (m == NULL || m->kind == KORB_METHOD_UNDEF) continue;
             if (out_def) *out_def = rdef;
             return m;
         }
