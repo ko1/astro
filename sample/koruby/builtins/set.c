@@ -3881,6 +3881,13 @@ static RESULT korb_autoload_unregister(CTX *c, korb_value *slots, korb_value mod
 }
 
 /* Module#remove_const(sym|str) → the removed value (flat table tombstone). */
+/* Is row i the cached constant of a builtin class (korb_builtin_class_obj)? */
+static __attribute__((noinline, cold)) bool
+korb_const_builtin_row_p(const struct korb_vm *const vm, const uint32_t i)
+{
+    for (int k = 0; k < KORB_NCLASS; k++) if (vm->class_obj_idx[k] == i) return true;
+    return false;
+}
 static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t id;
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id);   /* Symbol / String / #to_str */
@@ -3909,9 +3916,11 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
             }
             if (UNLIKELY(vm->privconst_cnt != 0)) korb_const_set_private(c, KORB_REF_GET(self), id, false);   /* a name set again is public */
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
-            korb_const_free_push(vm, i); vm->const_owners[i] = KORB_NIL;   /* reused by the next new constant */
+            const bool keep = korb_const_builtin_row_p(vm, i);   /* a builtin class keeps its row (CRuby's rb_cTrueClass): hidden, off the free list */
+            if (!keep) korb_const_free_push(vm, i);   /* reused by the next new constant */
+            vm->const_owners[i] = KORB_NIL;
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */
-            vm->const_vals[i] = KORB_NIL;
+            if (!keep) vm->const_vals[i] = KORB_NIL;
             korb_caches_flush(vm);
             vm->const_serial++;               /* invalidate const caches */
             CHECK(korb_autoload_unregister(c, slots + 1, KORB_REF_GET(self), id));   /* slots[0] parks the result */
