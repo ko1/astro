@@ -6651,7 +6651,7 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             WITH_CHAIN(tc, KP_SEND2_SC, (selfn = bake_self(tc),
                                          nn = (nm != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(nm)) : transduce(tc, al->new_name),
                                          on = (om != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(om)) : transduce(tc, al->old_name)));
-            return kp_send2(tc, korb_intern(tc->c->vm, "alias_method", 12), line, selfn, nn, on);
+            return kp_send2(tc, korb_intern(tc->c->vm, "__alias_dyn", 11), line, selfn, nn, on);   /* main has no alias_method */
         }
         /* `alias my_eval eval`: remember the new name so its call sites get the
          * hidden caller-binding argument too (the lowering is by name). */
