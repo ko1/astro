@@ -53,7 +53,16 @@ module Marshal
   # class2path: a name that is not a constant path (nil, or "#<Module:0x…>::N" under an anonymous module) is anonymous
   def self._class_name(k)
     n = MODULE_NAME.bind_call(k)
-    n.nil? || n.start_with?("#") ? nil : n
+    return nil if (n.nil? || n.start_with?("#"))
+    # CRuby's class2path: the path must lead back to this very class (a constant re-bound to another class: "X can't be referred to")
+    r = nil
+    begin
+      r = Object.const_get(n)
+    rescue NameError
+      raise ArgumentError, "undefined class/module #{n}"
+    end
+    raise TypeError, "#{n} can't be referred to" unless r.equal?(k)
+    n
   end
   def self._anon_label(k) = MODULE_NAME.bind_call(k) || k.inspect   # the message names the temporary path (#<Module:0x…>::N)
 

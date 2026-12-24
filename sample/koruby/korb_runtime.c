@@ -6463,7 +6463,7 @@ static RESULT korb_m_struct_initialize(CTX *c, korb_value *slots, korb_ref self,
                 return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "unknown keywords: %s", kn);
             }
         }
-    } else if (UNLIKELY(argc > mlen)) {
+    } else if (UNLIKELY(argc > mlen || (argc > 0 && VAL2CLASS(klass0)->struct_kwinit == 1))) {
         if (VAL2CLASS(klass0)->struct_kwinit == 1)   /* keyword_init: true takes no positionals */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 0)", argc);
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "struct size differs");
