@@ -977,6 +977,7 @@ typedef struct KorbClass {
     uint32_t hash_user_serial;
     uint8_t  eq_dflt;                /* korb_obj_eq_default_p's answers (bit 0: #==, bit 1: #== and #!=), valid while eq_dflt_serial == method_serial + 1 */
     uint32_t eq_dflt_serial;
+    uint32_t bang_dflt_serial;       /* == method_serial + 1: an instance's `!` is BasicObject's (korb_obj_bang_default_p) */
     uint8_t  ivar_hint;              /* the most ivars an instance has grown to (0: none yet): korb_obj_new sizes the next ones' values array (CRuby's max_iv_count) */
     uint8_t  bi_base;                /* korb_builtin_base_class's answer + 1 (0 = not asked since boot): the superclass chain is fixed */
     uint64_t name_epoch;             /* Module#name's frozen String below is valid while this == the vm's naming_epoch + 1 */
@@ -2321,8 +2322,6 @@ struct CTX_struct {
     bool value_eq_redefined;    /* `==` on another builtin (String, Complex, …): node_opt_eq's korb_value_eq shortcut */
     bool eqq_redefined;         /* `===` on a builtin that case/when and `in` compare without a send (Symbol, String, nil, …) */
     bool eqq_defined_any;       /* some `===` defined after boot (`def self.===`): a pattern looks its #=== up (korb_pat_caseeq) */
-    bool bang_imm_redefined;    /* that `!` can also reach nil / true / false / Integer / Float / Symbol (a module, or Object / BasicObject / Numeric ...): Delegator's alone cannot */
-    bool bang_redefined;        /* `!` in any class: node_opt_not (BasicObject proxies such as Delegator) */
     uint8_t sched_busy;         /* VM-wide: runq_head || blop_npending — a method entry / block return / loop must yield now and then */
     uint32_t interrupt_flag;    /* CRuby's ec->interrupt_flag: the timer thread (korb_timer_start) sets it while others wait;
                                  * method entries, block returns and loop back edges poll it (korb_interrupts) */
@@ -2332,6 +2331,10 @@ struct CTX_struct {
 #define KORB_INT_GUARD 16u      /* the soft guard is still open: every poll point tries to close it (korb_interrupts) */
 #define KORB_INT_TRAP  4u       /* a trapped signal is pending (the timer saw the signalfd ready): deliver it */
     uint8_t cstack_guard_off;   /* soft guards open (after a hit, until korb_cstack_guard_rearm): the count in cstack_guard_open */
+    korb_word_t bang_mask;      /* node_opt_not sends when `v & bang_mask` is 0 (and v is not nil): which values can find a `!` other than BasicObject's */
+#define KORB_BANG_NONE (~(korb_word_t)0)
+#define KORB_BANG_HEAP ((korb_word_t)7)   /* heap objects only (Delegator's) */
+#define KORB_BANG_ALL  ((korb_word_t)0)   /* immediates and nil too (a module's, Object's, Numeric's ...), or C calls are traced */
     char *cstack_guard_open[8]; /* those pages: one is closed only by a poll on its own stack (Threads / Fibers switch stacks) */
     uint32_t cstack_pg;         /* the page size the soft guard is cut in (0: no guard, node_simple_entry compares rsp) */
     struct ASTroGC *astro_gc;

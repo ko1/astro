@@ -1575,6 +1575,7 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         if (k->methods[j]->mid == mid) {
             if (UNLIKELY(k->methods[j]->kind == KORB_METHOD_UNDEF && !k->methods[j]->zsuper_gone && !k->is_module)) { undefd = true; break; }   /* `undef_method :m; public :m`: NameError */
             k->methods[j]->visibility = vis;
+            if (UNLIKELY(mid == korb_intern_lit(c->vm, "!", 1))) korb_check_basic_op_redef(c, selfv, mid);
             return RESULT_OK(KORB_NIL);
         }
     /* inherited/included method: CRuby adds a visibility-override entry on this
@@ -1620,6 +1621,7 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
     struct korb_method *dst = korb_class_method_slot(c->vm, k, mid);   /* libc alloc, no GC */
     const struct korb_method tmp = *src;                        /* snapshot (slot array may have grown) */
     *dst = tmp; dst->mid = mid; dst->visibility = vis;          /* keep tmp.owner for super */
+    if (UNLIKELY(mid == korb_intern_lit(c->vm, "!", 1))) korb_check_basic_op_redef(c, selfv, mid);   /* `private :!`: node_opt_not must send it now */
     dst->vis_clone = 1; dst->pinned = 0; c->vm->vis_clone_cnt++;
     slots[0] = selfv;                                           /* the hook is Ruby code: root the class */
     {   /* korb_vis_clones_resync's list */

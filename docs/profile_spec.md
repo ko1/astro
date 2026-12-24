@@ -124,8 +124,19 @@ node_send(..., struct korb_inlcache *ic@ref, ...)
 - 値を求める関数（`korb_kind_of`、`korb_ic_calltype`）は body が呼ぶ普通の関数。ASTro には登録しない。
 - 初期値（走らせていないときに使う値）は `@kind_profile(名前 = 値)` で書ける。省略は 0 = `default` の道。
 - **koruby の今の実装（2026-12-08）とのずれ**:
-  - 算術・比較・`[]` の 11 ノード（`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
-  - 呼び出しの種類（node_call / node_send の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
+  - 算術・比較・`[]` の 12 ノード（node_opt_neq は node_opt_eq と同じ種類と腕。`@kind_profile(ty)`）: interp が kind を読むのは `KORB_INTERP_KIND=1`（K1、既定）のとき。0（K0）では interp は読まない。K0 の集める走行は「外れたときだけ」でなく毎回観測する（読まない interp は既定の近道 = Integer で外れないので、外れたときだけにすると Integer と Float が混ざる場所が Float だけに見える）。
+  - 呼び出しの種類（node_call / node_send / node_send_blk の `@kind_profile(sh, korb_sitehint_t)`）: interp は sh を読まないので、集める走行は K0・K1 とも毎回観測している（`korb_site_observe`、`vm->site_observe`）。「外れたときだけ」にするには interp が sh を読む形が要る（未着手）。
+  - 呼び出しの種類の値（`KORB_SH_*`、node_call / node_send / node_send_blk。P の schema 5 から）。集める走行は当たり方を 8 つに分けて見て、P には次の 1 つにして書く。1 回目の呼び出し（空のキャッシュ）の外れは数えない。
+
+    | 値 | 見たもの | 焼くときの使い道 |
+    |---|---|---|
+    | 1 ATTR_R | attr_reader の入口への当たりだけ | node_send / node_call: ivar をその場で読む |
+    | 2 ENTRY | Ruby のメソッドの入口への当たりだけ | node_send で inline send の名前のときだけ: 名前の組み込みを試さない |
+    | 3 CFUNC | C のメソッドへの当たりだけ | node_send: クラスの検査とその場の呼び出し。node_call / node_send_blk は腕が無いので MISS として使う |
+    | 4 MISS | 入口（1・2）への当たりが 1 回も無い（即値の Ruby のメソッド、C のメソッドとの混ざり、埋まったキャッシュの外れだけ、など） | 入口の検査は同じものを同じ順に残し、外れ側（共通の関数の呼び出し）を素通りに並べる。並びだけで、結果は変わらない |
+    | 混ざった | 入口への当たりとほかの当たり、または 1 と 2 | 使わない（0 と同じ） |
+
+    MISS は inline send・inline の反復（`sd_inl`）の地点と `@pg_variant` に替わった地点には付けない（その SD は種類を読まないので、共有が減るだけ）。別々に採った P を合わせるとき、CFUNC と MISS は「混ざった」になる。
   - 初期値の `= 値` の書き方は入れていない（全部 0）。
 
 ### 3.3 腕の向き（koruby の試作 PGARM、2026-12-22）

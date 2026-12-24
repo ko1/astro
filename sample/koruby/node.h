@@ -1271,6 +1271,13 @@ RESULT korb_str_intern_sym(CTX *c, korb_value *slots, korb_value sv, uint32_t li
 RESULT korb_str_check_id(CTX *c, korb_value *slots, korb_value sv, uint32_t line);     /* builtins/string.c */
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);
 bool korb_find_bang_override(CTX *c, korb_value v);
+/* `!v` of a heap object is known to be BasicObject's: korb_find_bang_override answered so for its class (or singleton) and no method changed since. */
+static inline bool
+korb_obj_bang_default_p(const CTX *const c, const korb_value v)
+{
+    const korb_value k = korb_hdr_klass(v);
+    return KORB_CLASS_P(k) && VAL2CLASS(k)->bang_dflt_serial == (uint32_t)c->vm->method_serial + 1u;
+}
 void korb_relocate_object_methods(CTX *c, korb_value *slots);
 RESULT korb_singleton_copy(CTX *c, korb_value *slots, korb_value dst, korb_value src_sing);
 RESULT korb_class_dup(CTX *c, korb_value *slots, korb_value src);
@@ -2258,8 +2265,9 @@ korb_ty_seen(const struct Node *n)
 typedef uint32_t korb_sitehint_t;
 extern const struct NodeKind kind_node_send;   /* node_alloc.c */
 extern const struct NodeKind kind_node_call;   /* node_alloc.c */
+extern const struct NodeKind kind_node_send_blk;   /* node_alloc.c */
 extern const struct NodeKind kind_node_new_entry;   /* node_alloc.c (EXPERIMENT NEWFAST) */
-enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3 };
+enum { KORB_SH_NONE = 0, KORB_SH_ATTR_R = 1, KORB_SH_ENTRY = 2, KORB_SH_CFUNC = 3, KORB_SH_MISS = 4 };   /* MISS: never an entry hit; the shared function is laid in line */
 static inline korb_sitehint_t korb_sitehint_of(const struct Node *n) { return n->head.flags.pg_hint; }   /* D, as korb_tyhint_of */
 /* EXPERIMENT PGARM: an if / and / or's hot arm, from the counts of its @count_profile children in P (D; korb_prof_arm).
  * 0 = unknown (the interp, an SD without P, a tie): the body keeps its order.  Only the layout changes, never the result. */
