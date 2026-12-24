@@ -229,9 +229,26 @@ static RESULT korb_m_range_count(CTX *c, korb_value *slots, korb_ref self, korb_
  * string), falling back to dispatching #<=> for anything else (custom
  * Comparable, Bignum, ...).  *out = -1/0/1, or 2 when incomparable. */
 static RESULT korb_range_cmp(CTX *c, korb_value *slots, korb_value a, korb_value b, int *out) {
-    const int fast = korb_cmp_values(a, b);
+    const int fast = UNLIKELY(c->vm->cmp_redefined) ? 2 : korb_cmp_values(a, b);   /* an Integer#<=> etc. reopened: CRuby sends it */
     if (fast != 2) { *out = fast; return RESULT_OK(KORB_NIL); }
     return korb_comparable_cmp(c, slots, a, b, out);   /* dispatch a.<=>(b) */
+}
+/* Range#min / #max over two Fixnums once <=> is reopened (vm->cmp_redefined): CRuby's range_min / range_max compare
+ * begin with end by a sent <=>.  *done: answered in *res; else the caller goes on as usual. */
+static __attribute__((noinline, cold)) RESULT korb_range_fixnum_cmp_redef(CTX *c, korb_value *slots, korb_ref self, const bool is_max, bool *done, korb_value *res) {
+    int cmp;
+    *done = false;
+    slots[0] = KORB_REF_GET(self);
+    CHECK(korb_comparable_cmp(c, slots + 1, VAL2RANGE(slots[0])->rbegin, VAL2RANGE(slots[0])->rend, &cmp));
+    const KorbRange *const r = VAL2RANGE(slots[0]);
+    if (cmp == 2) return RESULT_OK(KORB_NIL);
+    *done = true;
+    if (cmp > 0 || (!is_max && cmp == 0 && r->exclude_end)) { *res = KORB_NIL; return RESULT_OK(KORB_NIL); }
+    if (!is_max) { *res = r->rbegin; return RESULT_OK(KORB_NIL); }
+    if (!r->exclude_end) { *res = r->rend; return RESULT_OK(KORB_NIL); }
+    if (cmp == 0) { *res = KORB_NIL; return RESULT_OK(KORB_NIL); }
+    *res = LONG2FIX(FIX2LONG(r->rend) - 1);
+    return RESULT_OK(KORB_NIL);
 }
 /* Does the range [beg,end] (excl for right-open) cover the single value x?
  * nil begin/end = unbounded on that side.  slots[0..] are scratch.  beg/end/x
@@ -534,6 +551,12 @@ static RESULT korb_m_range_min(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (UNLIKELY(r->rbegin == KORB_NIL)) return korb_raise(c, slots, KORB_E_RANGE, 0, "cannot get the minimum of beginless range");
     if (KORB_SLICE_LEN(a) != 0) return korb_m_range_first(c, slots, self, a);
     korb_sword_t lo, hi;
+    if (UNLIKELY(c->vm->cmp_redefined) && FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend)) {
+        bool done; korb_value res;
+        CHECK(korb_range_fixnum_cmp_redef(c, slots, self, false, &done, &res));
+        if (done) return RESULT_OK(res);
+        r = SELF_RANGE;
+    }
     if (korb_range_int_bounds(r, &lo, &hi)) return RESULT_OK(hi > lo ? LONG2FIX(lo) : KORB_NIL);
     if (r->rend != KORB_NIL) {                            /* non-int: begin, unless begin > end → empty → nil */
         int cmp; const RESULT cr = korb_range_cmp(c, slots, r->rbegin, r->rend, &cmp);   /* r_less: a nil <=> counts as greater */
@@ -596,6 +619,12 @@ static RESULT korb_m_range_max(CTX *c, korb_value *slots, korb_ref self, korb_sl
     }
     r = SELF_RANGE;                                       /* after korb_count_alloc_check (it allocates to raise) */
     korb_sword_t lo, hi;
+    if (UNLIKELY(c->vm->cmp_redefined) && KORB_SLICE_LEN(a) == 0 && FIXNUM_P(r->rbegin) && FIXNUM_P(r->rend)) {
+        bool done; korb_value res;
+        CHECK(korb_range_fixnum_cmp_redef(c, slots, self, true, &done, &res));
+        if (done) return RESULT_OK(res);
+        r = SELF_RANGE;
+    }
     if (!korb_range_int_bounds(r, &lo, &hi)) {            /* non-fixnum bounds */
         /* Bignum-bounded Integer range (e.g. 0...2**64): max is end / end-1 with
          * no materialization (korb_range_int_bounds only recognises Fixnum). */
