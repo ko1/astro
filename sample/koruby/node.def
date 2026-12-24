@@ -3812,6 +3812,17 @@ node_m_ARY_LAST(CTX *c, NODE *n, korb_value *slots)
 }
 
 NODE_DEF
+node_m_MATH_SQRT(CTX *c, NODE *n, korb_value *slots)
+{
+    (void)c; (void)n;
+#ifdef KORB_W79_SQRT
+    KORB_CINL_MATH_SQRT(KORB_CINL_NODE)
+#else
+    (void)slots; return RESULT_OK(KORB_UNDEF);   /* not a body without -DKORB_W79_SQRT (no site becomes it) */
+#endif
+}
+
+NODE_DEF
 node_m_MOD_CASE_EQ(CTX *c, NODE *n, korb_value *slots)
 {
     (void)c; (void)n;
