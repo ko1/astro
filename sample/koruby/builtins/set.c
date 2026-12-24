@@ -2024,7 +2024,6 @@ static bool korb_struct_nomembers_p(const korb_value cls) {
     }
     return false;
 }
-static bool korb_class_no_new_p(const korb_value cls);   /* fwd (korb_send.c) */
 static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     KorbClass *const k = VAL2CLASS(cls);
     if (LIKELY(k->alloc_plain != 0)) return k->alloc_plain == 1;
@@ -2065,7 +2064,7 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", korb_sym_name(c->vm, cn));
         {   /* a subclass of an immediate-valued class, or Method / UnboundMethod, has no allocator either */
             static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_PROC, KORB_C_THREAD };
-            bool noalloc = korb_class_no_new_p(cv);   /* Method / UnboundMethod and their copies (korb_class_dup keeps no_new) */
+            bool noalloc = false;   /* not korb_class_no_new_p: Rational / Complex have no new but do allocate (bind_call) */
             const enum korb_class bb = korb_builtin_base_class(c->vm, cv);   /* also Symbol.dup (dup_base): the copy has no allocator either */
             for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = bb == imm[i] || korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
             for (int i = 0; i < 3 && !noalloc; i++) {
