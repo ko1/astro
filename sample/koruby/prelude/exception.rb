@@ -753,7 +753,7 @@ class Binding
   class << self; undef_method :new; end   # made only by #binding (CRuby)
   IMPLICIT_PARAM_NAMES__ = [:it, :_1, :_2, :_3, :_4, :_5, :_6, :_7, :_8, :_9].freeze
 
-  def self.allocate = raise(TypeError, singleton_class? ? "can't create instance of singleton class" : "allocator undefined for Binding")
+  def self.allocate = raise(TypeError, singleton_class? ? "can't create instance of singleton class" : "allocator undefined for #{name || inspect}")
 
   alias_method :__lvars_all, :local_variables
   # `it` is the implicit parameter only where the table marks it so; `it = 1` makes a plain local (CRuby)

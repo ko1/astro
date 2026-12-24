@@ -9937,6 +9937,16 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
         const korb_value tmc = korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4));
         if (!s->is_module && (s->alloc_plain == 5 || (KORB_CLASS_P(tmc) && korb_class_le(slots[0], tmc)))) d->alloc_plain = 5;
     }
+    if (!s->is_module && d->alloc_plain == 0) {       /* a copy of Method / UnboundMethod / Encoding (or of a copy) has no allocator: 6 (Class#allocate) */
+        static const char *const nm[] = { "Method", "UnboundMethod", "Encoding" };
+        bool noalloc = s->alloc_plain == 6;
+        for (int i = 0; i < 3 && !noalloc; i++) {
+            const korb_value mc = korb_const_get(c->vm, korb_intern_lit(c->vm, nm[i], strlen(nm[i])));
+            noalloc = KORB_CLASS_P(mc) && korb_class_le(slots[0], mc);
+        }
+        if (noalloc) d->alloc_plain = 6;
+        else if (s->alloc_plain == 7 || (s->members == KORB_NIL && korb_class_le(slots[0], korb_const_get(c->vm, c->vm->name_struct)))) d->alloc_plain = 7;   /* Struct.dup stays a factory: .new makes a class */
+    }
     d->cur_visibility = 0;                            /* a fresh body starts public */
     ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->members,   s->members);      /* Struct members never change after definition */
     /* no enclosing: the copy is anonymous until a constant names it, under that constant's owner

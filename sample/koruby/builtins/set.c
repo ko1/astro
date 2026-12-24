@@ -2016,13 +2016,15 @@ static RESULT korb_m_class_superclass(CTX *c, korb_value *slots, korb_ref self, 
 /* An Object-based user class's allocate is a generic object — none of the checks below
  * apply, and they re-ran for every ActiveRecord row (Struct/Data/Module lookups and
  * ancestry walks: ~1k cycles a row).  Answered once per class: none of it can change. */
+static bool korb_class_no_new_p(const korb_value cls);   /* fwd (korb_send.c) */
 static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     KorbClass *const k = VAL2CLASS(cls);
     if (LIKELY(k->alloc_plain != 0)) return k->alloc_plain == 1;
     struct korb_vm *const vm = c->vm;
     const korb_value st = korb_const_get(vm, vm->name_struct), dt = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
     const korb_value encc = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));   /* no allocator: Class#allocate raises below */
-    const bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
+    bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
+    for (korb_value sk = k->superclass; !noalloc && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) noalloc = VAL2CLASS(sk)->alloc_plain >= 6;   /* under a Method.dup (korb_class_dup) */
     const korb_value tmc = korb_const_get(vm, korb_intern_lit(vm, "Time", 4));
     bool is_time = KORB_CLASS_P(tmc) && korb_class_le(cls, tmc);   /* Time stays an ordinary object; only dup / clone tell (korb_obj_copy_impl) */
     for (korb_value sk = k->superclass; !is_time && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) is_time = VAL2CLASS(sk)->alloc_plain == 5;   /* under a Time.dup (korb_class_dup marks it) */
@@ -2054,13 +2056,15 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             KORB_IS_BC(KORB_C_THREAD))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", korb_sym_name(c->vm, cn));
         {   /* a subclass of an immediate-valued class, or Method / UnboundMethod, has no allocator either */
-            static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL };
-            bool noalloc = false;
-            for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
+            static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_PROC, KORB_C_THREAD };
+            bool noalloc = korb_class_no_new_p(cv);   /* Method / UnboundMethod and their copies (korb_class_dup keeps no_new) */
+            const enum korb_class bb = korb_builtin_base_class(c->vm, cv);   /* also Symbol.dup (dup_base): the copy has no allocator either */
+            for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = bb == imm[i] || korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
             for (int i = 0; i < 3 && !noalloc; i++) {
                 const korb_value mc = i == 2 ? korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8)) : i ? korb_const_get(c->vm, korb_intern_lit(c->vm, "UnboundMethod", 13)) : korb_const_get(c->vm, korb_intern_lit(c->vm, "Method", 6));
                 noalloc = KORB_CLASS_P(mc) && korb_class_le(cv, mc);
             }
+            for (korb_value sk = cv; !noalloc && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) noalloc = VAL2CLASS(sk)->alloc_plain >= 6;   /* under a Method.dup (6) or a Struct.dup (7) */
             if (noalloc) {
                 char cnm[192];
                 if (cn) korb_class_qname_into(c, cv, cnm, sizeof cnm); else korb_desc_inspect(c, cv, cnm, sizeof cnm);
