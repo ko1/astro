@@ -509,12 +509,12 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
 static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, struct korb_method *entry, const korb_value recv)
 {
     const uint32_t pos = m->mro_pos;
-    if (LIKELY(pos < 2) || entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
-    KORB_MRO_OF(mro, n, korb_dispatch_class(c, recv));
-    if (pos > (uint32_t)n || mro[pos - 1] != m->owner) return entry;
-    uint32_t occ = 0;
-    for (uint32_t i = 0; i + 1 < pos; i++) occ += mro[i] == m->owner;
-    return occ != 0 ? korb_method_occ(c->vm, entry, occ) : entry;
+    if (LIKELY(pos < 2 && m->occ_ser == 0) || entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
+    const korb_value dk = korb_dispatch_class(c, recv);
+    KORB_MRO_OF(mro, n, dk);
+    int at = m->occ_ser != 0 ? korb_occ_index(dk, mro, n, m->owner, m->occ_ser) : -1;   /* the iclass it was found at, wherever a later mix moved it */
+    if (at < 0 && pos >= 2 && pos <= (uint32_t)n && mro[pos - 1] == m->owner) at = (int)pos - 1;
+    return at >= 0 ? korb_occ_at(c->vm, dk, mro, n, at, entry) : entry;
 }
 static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
@@ -1652,7 +1652,10 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     }
     int di = -1;
     const uint16_t pos = m->mro_pos;
-    if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
+    if (m->occ_ser != 0) di = korb_occ_index(start, mro, n, cur_owner, m->occ_ser);   /* the iclass it came from, wherever a later mix moved it */
+    else if (km != NULL && km->mro_occ) di = korb_occ_index(start, mro, n, cur_owner, km->occ_key);   /* an entry a later mix moved from the front */
+    if (di >= 0) { /* found by its iclass */ }
+    else if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
     else if (pos != 0 && pos <= n && mro[pos - 1] == korb_refinement_target(c->vm, cur_owner)) di = pos - 2;   /* a refinement: walk on from its class */
     else for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
     if (di >= 0 && !m->from_super) {   /* koruby's Integer#clamp is CRuby's Comparable#clamp: super starts above that module */
@@ -1704,6 +1707,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         {   const int vj = korb_reflect_virt_between(c->vm, mro, di, i, mid);   /* CRuby has a class between that koruby lacks */
             if (vj >= 0) return korb_super_virtual_make(c, slots, mro[vj], start, mro[i], recv, unbound, mid, vj + 1);
         }
+        const uint32_t oser = korb_mro_ser_at(start, mro, n, i);   /* before the alloc moves what mro names */
         slots[0] = mro[i];                                          /* root super-owner across the alloc */
         slots[1] = start;                                           /* the class whose MRO the chain walks */
         /* Keep the ORIGINAL class as the unbound recv: it is what the next
@@ -1715,6 +1719,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);   /* #owner is where the super definition lives */
         VAL2METH(r.value)->from_super = 1;
         VAL2METH(r.value)->mro_pos = (uint16_t)(i + 1);
+        VAL2METH(r.value)->occ_ser = oser;
         /* Pin to the definition mro[i] OWNS.  Resolving by name from that class
          * instead would walk its own prepends and hand back the very method we
          * are stepping off — `m = m.super_method` then never terminates
@@ -1962,6 +1967,7 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
         if (src->owner != KORB_NIL) ARO_STORE(c, um, (korb_value *)(uintptr_t)&um->owner, src->owner);
         um->from_super = src->from_super;
         um->mro_pos = src->mro_pos;
+        if (src->occ_ser != 0) um->occ_ser = src->occ_ser;
         um->missing = src->missing;                   /* a method_missing-backed one stays that */
     }
     return r;
@@ -2022,6 +2028,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (pinned != NULL) VAL2METH(r.value)->entry = pinned;         /* the bind must not re-resolve a redefined name */
     VAL2METH(r.value)->from_super = 1;                             /* #inspect: the defining module, not recv's class */
     VAL2METH(r.value)->mro_pos = VAL2METH(KORB_REF_GET(self))->mro_pos;   /* the occurrence it came from (checked against the receiver's MRO when called) */
+    if (VAL2METH(KORB_REF_GET(self))->occ_ser != 0) VAL2METH(r.value)->occ_ser = VAL2METH(KORB_REF_GET(self))->occ_ser;
     if (VAL2METH(KORB_REF_GET(self))->default_new) {   /* rebinding Class#new runs the ALLOCATOR on the target, not its
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);

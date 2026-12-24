@@ -535,6 +535,7 @@ typedef struct KorbMethod {
     uint8_t  from_super;             /* made by #super_method or #bind: #inspect names the class it was found in */
     uint16_t mro_pos;                /* #super_method: 1 + where in the walked class's MRO the owner was met (a module
                                       * prepended twice is there twice; 0 = search by owner) */
+    uint32_t occ_ser;                /* the serial of the owner's occurrence (iclass) it was found at, 0 = unknown: a later mix moves mro_pos */
 } KorbMethod;
 
 /* Closure env (one captured scope activation), materialized when a Proc escapes
@@ -1428,8 +1429,7 @@ struct korb_method {
                               * *rest keeps the persistent R2K mark, so re-splatting it is keywords.
                               * KORB_R2K_FWD: `def m(a, ...)` — the Hash never fills a positional parameter. */
 #define KORB_R2K_FWD 2u
-    uint8_t  mro_occ;        /* which occurrence of `owner` in the receiver's MRO this entry runs as
-                              * (0 = first).  Nonzero only on the copies korb_method_occ makes. */
+    uint8_t  mro_occ;        /* nonzero only on the copies korb_method_occ makes (occ_key says which occurrence of `owner`) */
     uint8_t  core;           /* defined by the prelude: a redefinition gets a fresh entry (a frame may be running it) */
     uint8_t  c_like;         /* a prelude method that is C in CRuby: reflection shows it as one (no names, no location) */
     int8_t   c_arity;        /* with c_like: CRuby's arity (n, or -1 / -2) */
@@ -1493,7 +1493,11 @@ struct korb_method {
     struct korb_method *occ_next;   /* the copy running as the next occurrence (korb_method_occ), or NULL */
     const char *def_file;    /* attr_*: where the call that made it was written (#source_location); NULL otherwise */
     uint32_t    def_line;
+    uint32_t    occ_key;     /* a copy's occurrence: the serial of its iclass in the chain runs, KORB_OCC_POS | position, or
+                              * KORB_OCC_BEFORE | s: the first one mixed in by serial s (an entry a later mix put a new one in front of) */
 };
+#define KORB_OCC_POS    0x80000000u
+#define KORB_OCC_BEFORE 0x40000000u
 
 struct korb_bt_entry {       /* one unwind frame for the uncaught-exception report */
     uint32_t line;

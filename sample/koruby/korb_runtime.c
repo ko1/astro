@@ -7197,6 +7197,7 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
     }
     struct korb_method *const km =
         KORB_CLASS_P(from) ? korb_class_find_method(from, m->mid, &def) : NULL;
+    m->occ_ser = 0;
     if (km == NULL) {
         m->entry = NULL;
         /* `new` on a class has no table entry (korb_send_impl special-cases it):
@@ -7212,7 +7213,7 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
 RESULT korb_method_new(CTX *c, korb_value *slots, korb_value recv, uint32_t mid) {
     korb_ref rref = SLOTS_PUSH(slots, recv);            /* root recv across alloc */
     KorbMethod *m = korb_alloc(c, slots, sizeof(KorbMethod), KORB_OBJ_METHOD);
-    m->mid = mid; m->unbound = 0; m->missing = 0; m->default_new = 0; m->from_super = 0; m->mro_pos = 0; m->entry = NULL;
+    m->mid = mid; m->unbound = 0; m->missing = 0; m->default_new = 0; m->from_super = 0; m->mro_pos = 0; m->occ_ser = 0; m->entry = NULL;
     ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->recv, KORB_REF_GET(rref));
     korb_meth_pin(c, (korb_value)m);
     return RESULT_OK((korb_value)m);
@@ -12788,9 +12789,55 @@ korb_chain_copy(CTX *c, korb_value *slots, const korb_value *srcp, const korb_va
     }
     return RESULT_OK(KORB_NIL);
 }
+/* After a mix that put a module X in front of an occurrence it already had in some class's MRO (a prepend over an include, a
+ * module that X comes in through): the frames, procs and Methods running X's methods as its first occurrence must go on meaning
+ * that one.  They name the entries, so the entries leave the tables as copies keyed "the first mixed in by serial s0"
+ * (KORB_OCC_BEFORE) and the tables get fresh entries, the first occurrence from now on.  The rows of the chain index added by
+ * this mix are the ones past s0 at its end. */
+static bool korb_mro_sers(korb_value klass, const korb_value *mro, int n, uint32_t *restrict out);   /* fwd */
+static void
+korb_occ_split_late(CTX *c, const uint32_t s0)
+{
+    struct korb_vm *const vm = c->vm;
+    const korb_incl *const t = &vm->incl;
+    bool flushed = false;
+    for (uint32_t r = t->cnt; r-- > 0 && t->ser[r] > s0;) {
+        const korb_value x = t->mod[r], k = t->klass[r];
+        if (!KORB_CLASS_P(x) || !KORB_CLASS_P(k) || VAL2CLASS(k)->is_module) continue;
+        KORB_MRO_OF(mro, n, k);
+        uint32_t *const sers = malloc(sizeof(uint32_t) * (size_t)(n ? n : 1));
+        if (sers == NULL) abort();
+        bool late = false;
+        if (korb_mro_sers(k, mro, n, sers)) {
+            int at = -1;
+            for (int i = 0; i < n && at < 0; i++) if (mro[i] == x && sers[i] == t->ser[r]) at = i;
+            for (int i = at + 1; at >= 0 && i < n && !late; i++) late = mro[i] == x && sers[i] <= s0;
+        }
+        free(sers);
+        if (!late) continue;
+        KorbClass *const xk = VAL2CLASS(x);
+        for (uint32_t j = 0; j < xk->method_cnt; j++) {
+            struct korb_method *const old = xk->methods[j];
+            if (old == NULL || old->mro_occ || old->occ_key == (KORB_OCC_BEFORE | s0)) continue;
+            struct korb_method *const nm = calloc(1, sizeof *nm);
+            if (nm == NULL) { fprintf(stderr, "koruby: oom (method entry)\n"); abort(); }
+            KORB_SIDE_ROOTED();   /* the old entry goes on vm->orphans */
+            *nm = *old;
+            korb_bt_note_method(vm, nm);
+            old->occ_next = NULL;
+            old->mro_occ = 1;
+            old->occ_key = KORB_OCC_BEFORE | s0;
+            korb_vm_orphan_method(vm, old);
+            xk->methods[j] = nm;
+            flushed = true;
+        }
+    }
+    if (flushed) korb_caches_flush(vm);
+}
 static RESULT
 korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_value mod, bool prepend)
 {
+    const uint32_t s0 = c->vm->incl_serial;
     slots[0] = mod;                                           /* rooted across the apply and the chain note */
     /* a plain object's singleton without methods owns no clone, and no other class's chain passes through it */
     const KorbClass *const tk = VAL2CLASS(KORB_REF_GET(cref));
@@ -12799,6 +12846,7 @@ korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_
     if (r.state == KORB_NORMAL) {
         CHECK(korb_chain_note(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));   /* before anything builds an MRO from the new list */
         if (VAL2CLASS(KORB_REF_GET(cref))->is_module) CHECK(korb_chain_propagate(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));
+        if (c->vm->incl_serial != s0) korb_occ_split_late(c, s0);
     }
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && resync && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
     return r;
@@ -13281,36 +13329,92 @@ korb_linearize_mro_d(korb_value klass, korb_value *buf, int max, int depth)
     return n;
 }
 
-/* The copy of `m` that runs as occurrence `occ` (>= 1) of its owner in an MRO
- * where that module appears more than once (`prepend M` into a class that
- * already has M through an include).  CRuby tells the two apart by iclass; the
- * copy's mro_occ is what lets its own `super` resume after the right one.
- * Copies are cached on m (occ_next chain), refreshed from m on every use, and
- * GC-rooted as orphans. */
+/* The copy of `m` that runs as another occurrence of its owner in an MRO where that module appears more than once (`prepend M`
+ * into a class that already has M through an include).  CRuby tells the two apart by iclass; the copy's occ_key (the serial of
+ * that iclass's entry in the chain runs, see korb_occ_at) is what lets its own `super` resume after the right one.  Copies are
+ * cached on m (occ_next chain), refreshed from m on every use, and GC-rooted as orphans. */
 static struct korb_method *
-korb_method_occ(struct korb_vm *vm, struct korb_method *m, const uint32_t occ)
+korb_method_occ(struct korb_vm *vm, struct korb_method *m, const uint32_t key)
 {
-    if (occ > 255) return m;
+    if (m->mro_occ) return m;   /* already a copy */
     struct korb_method **pp = &m->occ_next;
-    struct korb_method *cl = m;
-    for (uint32_t k = 1; k <= occ; k++) {
-        if (*pp == NULL) {
-            struct korb_method *const nc = calloc(1, sizeof *nc);
-            if (nc == NULL) abort();
-            *pp = nc;
-            korb_vm_orphan_method(vm, nc);
-        }
-        cl = *pp;
-        pp = &cl->occ_next;
+    while (*pp != NULL && (*pp)->occ_key != key) pp = &(*pp)->occ_next;
+    if (*pp == NULL) {
+        struct korb_method *const nc = calloc(1, sizeof *nc);
+        if (nc == NULL) abort();
+        *pp = nc;
+        korb_vm_orphan_method(vm, nc);
+        korb_bt_note_method(vm, nc);   /* a frame running it is a method frame (backtrace label, __method__) */
     }
+    struct korb_method *const cl = *pp;
     struct korb_method *const next = cl->occ_next;
     KORB_SIDE_ROOTED();   /* an occurrence copy lives on vm->orphans */
     *cl = *m;
     cl->occ_next = next;
-    cl->mro_occ = (uint8_t)occ;
+    cl->mro_occ = 1;
+    cl->occ_key = key;
     return cl;
 }
-
+/* The serial of each entry of klass's MRO (its iclass identity, parallel to mro): false when the chain runs do not spell mro */
+static bool
+korb_mro_sers(const korb_value klass, const korb_value *const mro, const int n, uint32_t *restrict out)
+{
+    int j = 0;
+    for (korb_value k = klass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
+        uint32_t m, o; korb_value cell[2];
+        const korb_value *const e = korb_chain_of(k, &m, &o, cell);
+        for (uint32_t i = 0; i < m; i++) {
+            if (KORB_CHAIN_IS_MARK(e[2 * i])) continue;
+            if (j >= n || e[2 * i] != mro[j]) return false;
+            out[j++] = e[2 * i + 1] != 0 ? (uint32_t)FIX2LONG(e[2 * i + 1]) : 0;
+        }
+    }
+    return j == n;
+}
+static uint32_t korb_mro_ser_at(korb_value klass, const korb_value *mro, int n, int i);   /* fwd */
+/* What runs for m (owned by mro[idx]) at that place of klass's MRO: m itself at the owner's first occurrence, else the copy for it */
+static struct korb_method *
+korb_occ_at(struct korb_vm *vm, const korb_value klass, const korb_value *const mro, const int n, const int idx, struct korb_method *m)
+{
+    if (m == NULL || idx < 0 || idx >= n || m->mro_occ) return m;
+    uint32_t occ = 0;
+    for (int i = 0; i < idx; i++) occ += mro[i] == mro[idx];
+    if (occ == 0) return m;
+    const uint32_t ser = korb_mro_ser_at(klass, mro, n, idx);
+    return korb_method_occ(vm, m, ser != 0 && ser < KORB_OCC_BEFORE ? ser : KORB_OCC_POS | occ);
+}
+/* Where in klass's MRO the occurrence of owner that key names sits (0: the first), -1 if it is not there */
+static int
+korb_occ_index(const korb_value klass, const korb_value *const mro, const int n, const korb_value owner, const uint32_t key)
+{
+    if (key == 0 || (key & KORB_OCC_POS)) {
+        const int want = key == 0 ? 0 : (int)(key & ~KORB_OCC_POS);
+        for (int i = 0, seen = 0; i < n; i++) if (mro[i] == owner && seen++ == want) return i;
+        return -1;
+    }
+    uint32_t *const sers = malloc(sizeof(uint32_t) * (size_t)(n ? n : 1));
+    if (sers == NULL) abort();
+    int r = -1;
+    if (korb_mro_sers(klass, mro, n, sers)) {
+        for (int i = 0; i < n && r < 0; i++)
+            if (mro[i] == owner && ((key & KORB_OCC_BEFORE) ? sers[i] <= (key & ~KORB_OCC_BEFORE) : sers[i] == key)) r = i;
+    } else if (key & KORB_OCC_BEFORE) {
+        for (int i = 0; i < n && r < 0; i++) if (mro[i] == owner) r = i;
+    }
+    free(sers);
+    return r;
+}
+/* the serial of mro[i] (klass's MRO, as korb_mro_sers), 0 = unknown */
+static uint32_t
+korb_mro_ser_at(const korb_value klass, const korb_value *const mro, const int n, const int i)
+{
+    if (i < 0 || i >= n || !KORB_CLASS_P(mro[i]) || !VAL2CLASS(mro[i])->is_module) return 0;
+    uint32_t *const sers = malloc(sizeof(uint32_t) * (size_t)n);
+    if (sers == NULL) abort();
+    const uint32_t r = korb_mro_sers(klass, mro, n, sers) ? sers[i] : 0;
+    free(sers);
+    return r;
+}
 static korb_value korb_bt_outer_handle(const korb_value h, const korb_value *const base);   /* fwd (backtrace lexical walk) */
 /* `super` — invoke `mid` starting from after def_class in self's MRO, keeping
  * self.  `entry_cell` is the frame's fs-2 cell: the running method's entry
