@@ -596,6 +596,16 @@ typedef struct KorbProc {
 /* Fiber: a stackful coroutine.  The moving GC object is a thin handle; all
  * mutable state + GC roots live in a libc-malloc'd (stable) KorbFiberRep, so
  * the VM's C-side fiber pointers never dangle when the handle moves. */
+/* A running Binding#eval / eval(str, b) frame: a nested eval on the same Binding syncs the frame's own locals
+ * (they live in the frame, not the Binding, while the string runs).  Linked through the C stack, per fiber. */
+struct korb_eval_act {
+    struct korb_eval_act *prev;
+    const korb_value *bind_slot;     /* rooted slot holding the Binding */
+    korb_value *fb;                  /* the eval frame's locals */
+    const uint32_t *nsyms;           /* their names */
+    uint32_t ncnt;
+    bool env_mode;                   /* the Binding has an env: every own local lives in `extra` */
+};
 /* A switched-out green thread's / fiber's own scope save stacks (CTX refine_saved /
  * cref_saved / bref_saved, and the `$!` stack).  Each returns from its scopes in its own order, so they
  * cannot share one stack: a switch exchanges them with CTX. */
@@ -610,6 +620,7 @@ struct korb_scope_stacks {
      * inside class_eval must not leave its definee to the resumer */
     korb_value def_definee, cvar_cref, eval_cref, eval_outer_cref, kwargs_park, exec_blk;
     const struct korb_method *dm_entry;   /* the running define_method'd method (`super` in its body) */
+    struct korb_eval_act *eval_act;
 };
 
 /* The flip-flop states of a thread / fiber whose start block's home method env is the one a flip-flop belongs
@@ -948,7 +959,7 @@ typedef struct KorbClass {
     uint8_t  new_kind;               /* .new dispatch cache: 0=unknown, 1=plain user class, 2=special (Fiber/Struct/builtin/module), 3=String/Array/Hash family */
     uint8_t  marshal_plain;          /* the Ruby dumper wrote an instance as a plain 'o' record (not Struct/Data/Set/C data):
                                       * __marshal_fast_dump may then write this class's instances itself */
-    uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special, 3=no allocator (Encoding: Kernel#dup / clone raise) */
+    uint8_t  alloc_plain;            /* Class#allocate: 0=unknown, 1=a generic object (Object-based user class), 2=special, 3=no allocator (Encoding: Kernel#dup / clone raise), 6=a Method / UnboundMethod / Encoding copy, 7=a Struct copy (korb_class_dup) */
     uint8_t  ivar_isolated;          /* a shareable non-class object standing as a module here (ENV): no ivar may be set */
     uint8_t  exc_builtin;            /* a builtin exception class (the table in korb_runtime.c), etype or not: a user #initialize on it is sent by korb_raise */
     uint8_t  is_main;                /* the singleton of a `main` (top-level self) */
@@ -2337,6 +2348,7 @@ struct CTX_struct {
     const struct korb_method *clike_traced;   /* the prelude stand-in for a C method whose :c_call just fired (korb_clike_traced) */
     bool raise_defer;             /* Kernel#raise's :raise fires after its c_return (korb_builtin_call_traced) */
     bool new_traced;                       /* korb_new_traced fired :new's c_call: the Class#new branch it re-enters runs */
+    struct korb_eval_act *eval_act;    /* innermost running eval-with-Binding frame (nested evals on one Binding) */
     uint32_t eval_mid;                 /* eval(str, binding): the method the binding was taken in, so an
                                         * eval'd `::Kernel.__method__` (explicit receiver — the bare form is
                                         * baked at parse time) answers it.  0 outside such an eval. */
@@ -2520,12 +2532,14 @@ static inline void korb_scope_stacks_swap(CTX *const c, struct korb_scope_stacks
     s->errinfo = c->errinfo;           s->errinfo_n = c->errinfo_n; s->errinfo_cap = c->errinfo_cap;
     s->def_definee = c->def_definee; s->cvar_cref = c->cvar_cref; s->eval_cref = c->eval_cref;
     s->eval_outer_cref = c->eval_outer_cref; s->kwargs_park = c->kwargs_park; s->dm_entry = c->dm_entry; s->exec_blk = c->exec_blk;
+    s->eval_act = c->eval_act;
     c->refine_saved = t.refine_saved; c->refine_n = t.refine_n; c->refine_cap = t.refine_cap;
     c->cref_saved = t.cref_saved;     c->cref_n = t.cref_n;     c->cref_cap = t.cref_cap;
     c->bref_saved = t.bref_saved;     c->bref_n = t.bref_n;     c->bref_cap = t.bref_cap; c->bref_base = t.bref_base; c->bref_ll = t.bref_ll;
     c->errinfo = t.errinfo;           c->errinfo_n = t.errinfo_n; c->errinfo_cap = t.errinfo_cap;
     c->def_definee = t.def_definee; c->cvar_cref = t.cvar_cref; c->eval_cref = t.eval_cref;
     c->eval_outer_cref = t.eval_outer_cref; c->kwargs_park = t.kwargs_park; c->dm_entry = t.dm_entry; c->exec_blk = t.exec_blk;
+    c->eval_act = t.eval_act;
 }
 /* A new thread / fiber starts in its creator's cref (its block was written there). */
 static inline void korb_scope_stacks_init(const CTX *const c, struct korb_scope_stacks *const s) {

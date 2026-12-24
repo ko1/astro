@@ -1115,6 +1115,8 @@ korb_value korb_cvar_cref(korb_value self, korb_value entry_cell);
 korb_value korb_cvar_self_class_pub(CTX *c, korb_value self);   /* @@var fallback scope for a rebound self */
 korb_value korb_eval_miss_ns(const CTX *c);   /* the class a NameError names for a constant missed in an eval(String) */
 korb_value korb_eval_body_ns(const CTX *c, korb_value self);   /* instance_eval(String) on a module: its singleton, not self */
+RESULT korb_eval_cref_nosingleton(CTX *c, korb_value *slots);   /* cold: `1.instance_eval "X = 1"` raises TypeError (no singleton) */
+RESULT korb_alias_run(CTX *c, korb_value *slots, korb_id newname, korb_id oldname, int32_t self_off, int32_t stage_off, korb_line line);   /* the body of `alias` (node_alias / node_alias_dyn) */
 korb_value korb_const_cref(const struct korb_vm *vm, korb_value self, korb_value entry_cell);
 korb_value korb_def_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* `def`'s: a class_exec'd block's self */
 korb_value korb_const_cref_at(const struct korb_vm *vm, korb_value self, const korb_value *id_cell);   /* a block: its home method's cref */   /* like korb_cvar_cref, but keeps a `class << obj` singleton */

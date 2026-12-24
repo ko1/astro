@@ -10052,6 +10052,16 @@ korb_class_dup(CTX *c, korb_value *slots, korb_value src)
         const korb_value tmc = korb_const_get(c->vm, korb_intern_lit(c->vm, "Time", 4));
         if (!s->is_module && (s->alloc_plain == 5 || (KORB_CLASS_P(tmc) && korb_class_le(slots[0], tmc)))) d->alloc_plain = 5;
     }
+    if (!s->is_module && d->alloc_plain == 0) {       /* a copy of Method / UnboundMethod / Encoding (or of a copy) has no allocator: 6 (Class#allocate) */
+        static const char *const nm[] = { "Method", "UnboundMethod", "Encoding" };
+        bool noalloc = s->alloc_plain == 6;
+        for (int i = 0; i < 3 && !noalloc; i++) {
+            const korb_value mc = korb_const_get(c->vm, korb_intern_lit(c->vm, nm[i], strlen(nm[i])));
+            noalloc = KORB_CLASS_P(mc) && korb_class_le(slots[0], mc);
+        }
+        if (noalloc) d->alloc_plain = 6;
+        else if (s->alloc_plain == 7 || (s->members == KORB_NIL && korb_class_le(slots[0], korb_const_get(c->vm, c->vm->name_struct)))) d->alloc_plain = 7;   /* Struct.dup stays a factory: .new makes a class */
+    }
     d->cur_visibility = 0;                            /* a fresh body starts public */
     ARO_STORE(c, d, (korb_value *)(uintptr_t)&d->members,   s->members);      /* Struct members never change after definition */
     /* no enclosing: the copy is anonymous until a constant names it, under that constant's owner
@@ -13349,6 +13359,12 @@ korb_nesting_inner(CTX *c, const korb_value self, const korb_value *const ecell,
         if (up > mode_deep >> 2 && KORB_CLASS_P(self) && VAL2CLASS(self)->is_singleton && korb_sklass_attached(c->vm, o) == self) o = self;
     }
     return KORB_CLASS_P(o) && (VAL2CLASS(o)->is_singleton || VAL2CLASS(o)->name_sym == 0) ? o : KORB_NIL;
+}
+/* `1.instance_eval "X = 1"`: an Integer / Symbol / Float has no singleton class to hold the constant (cold) */
+__attribute__((noinline, cold)) RESULT
+korb_eval_cref_nosingleton(CTX *const c, korb_value *const slots)
+{
+    return korb_raise(c, slots, KORB_E_TYPE, 0, "can't define singleton");
 }
 /* The innermost Module.nesting level of an instance_eval(String): the receiver's singleton class (a class's always; an
  * object's only if it has one already, CRuby does not make one for it), else its class. */
@@ -17611,7 +17627,8 @@ korb_vraise(CTX *c, korb_value *slots, unsigned int etype, uint32_t line, korb_v
     else korb_klass_word_sync(c, (korb_value)(uintptr_t)e);
     ARO_STORE(c, e, &e->msg, KORB_REF_GET(msg));
     const korb_value cause_v = korb_errinfo_top(c);                /* $! at raise time → #cause */
-    if (cause_v != KORB_NIL && cause_v != (korb_value)e) ARO_STORE(c, e, &e->cause, cause_v);
+    if (cause_v != KORB_NIL && cause_v != (korb_value)e && etype != KORB_E_SYSSTACK)   /* CRuby's stack overflow error never has a cause */
+        ARO_STORE(c, e, &e->cause, cause_v);
     if (UNLIKELY(c->vm->exc_initialize_redefined)) {
         korb_ref xref = SLOTS_PUSH(slots, (korb_value)e);
         const RESULT ir = korb_raise_run_initialize(c, slots, xref, KORB_REF_GET(msg), line);
@@ -27693,7 +27710,7 @@ korb_eval_run(CTX *c, korb_value *slots, NODE *ast, korb_value *cur, const char 
     const char *const saved = c->vm->script_name;
     korb_cref_push(c);
     c->def_definee = cref;                              /* instance_eval/class_eval(String): `def` lands here */
-    c->eval_cref = KORB_CLASS_P(cref) ? cref : KORB_NIL;   /* … and so do constants */
+    c->eval_cref = KORB_CLASS_P(cref) ? cref : (cref != KORB_NIL && cref != KORB_UNDEF) ? korb_class_obj_of(c, cref) : KORB_NIL;   /* … and so do constants (a value with no singleton: its class, def_definee keeps the value) */
     c->vm->script_name = fname;
     /* require_relative / __dir__ inside the eval resolve against the name the
      * eval was given (its 2nd argument), like CRuby. */
@@ -27762,6 +27779,43 @@ korb_eval_recv_level(CTX *const c, const KorbBinding *const b, const korb_value 
     return ok ? id : KORB_NEST_OBJ;
 }
 
+/* Nested eval on one Binding: the running outer eval's own locals are synced to the Binding before the inner
+ * parse / seed, and read back after the inner write-back.  Cold: only when an eval frame of this Binding is running. */
+static struct korb_eval_act *
+korb_eval_act_find(CTX *const c, const korb_value bind)
+{
+    for (struct korb_eval_act *a = c->eval_act; a != NULL; a = a->prev)
+        if (*a->bind_slot == bind) return a;
+    return NULL;
+}
+static __attribute__((noinline)) RESULT
+korb_eval_act_flush(CTX *const c, korb_value *const slots, const struct korb_eval_act *const a, korb_value *const bind_slot)
+{
+    for (uint32_t i = 0; i < a->ncnt; i++) {
+        const int j = a->env_mode ? -1 : korb_bind_find_x(VAL2BIND(*bind_slot), a->nsyms[i], true);
+        if (j >= 0) korb_bind_env_set(c, VAL2BIND(*bind_slot), (uint32_t)j, a->fb[i]);
+        else CHECK(korb_bind_extra_set(c, slots, bind_slot, a->nsyms[i], a->fb[i]));
+    }
+    return RESULT_OK(KORB_NIL);
+}
+static __attribute__((noinline)) void
+korb_eval_act_reload(const struct korb_eval_act *const a, const korb_value bind)
+{
+    const KorbBinding *const b = VAL2BIND(bind);
+    for (uint32_t i = 0; i < a->ncnt; i++) {
+        const int j = a->env_mode ? -1 : korb_bind_find_x(b, a->nsyms[i], true);
+        korb_value xv;
+        if (j >= 0) a->fb[i] = korb_bind_env_get(b, (uint32_t)j);
+        else if (korb_bind_extra_get(b, a->nsyms[i], &xv)) a->fb[i] = xv;
+    }
+}
+static __attribute__((noinline)) void
+korb_eval_act_unlink(CTX *const c, const struct korb_eval_act *const act)
+{
+    for (struct korb_eval_act **pp = &c->eval_act; *pp != NULL; pp = &(*pp)->prev)
+        if (*pp == act) { *pp = act->prev; return; }
+}
+
 void
 korb_eval_nest_fill(CTX *const c, struct korb_eval_nest *const n)
 {
@@ -27802,6 +27856,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
                 fname = korb_sym_name(c->vm, korb_intern(c->vm, buf, (uint32_t)n));
         }
     }
+    struct korb_eval_act *const outer_act = UNLIKELY(c->eval_act != NULL) ? korb_eval_act_find(c, *bind_slot) : NULL;
+    if (UNLIKELY(outer_act != NULL)) CHECK(korb_eval_act_flush(c, slots, outer_act, bind_slot));   /* may GC: before b0 is read */
     const KorbBinding *b0 = VAL2BIND(*bind_slot);
     /* The binding's levels are the eval's OUTER scopes: its code reaches caller
      * locals through the env chain (the eval frame's EP), so a closure made in the
@@ -27969,7 +28025,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
      * target (ERB does `mod.module_eval { eval(src, binding) }` and expects
      * `def` to land on mod), so it fills that in only when nothing else has. */
     if (cref != KORB_UNDEF) {
-        c->eval_cref = KORB_CLASS_P(cref) ? cref : KORB_NIL;
+        c->eval_cref = KORB_CLASS_P(cref) ? cref : (cref != KORB_NIL) ? korb_class_obj_of(c, cref) : KORB_NIL;   /* a no-singleton receiver (1.instance_eval): its class */
         if (!soft_definee || c->def_definee == KORB_NIL || korb_bind_in_method_body(VAL2BIND(*bind_slot)))
             c->def_definee = cref;
     }
@@ -28006,8 +28062,11 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         *cell = c->bref_saved[bk];
         if (bkl != UINT32_MAX) *korb_lastline_cell(c) = c->bref_ll[bkl];
     }
+    struct korb_eval_act act = { .prev = c->eval_act, .bind_slot = bind_slot, .fb = fb, .nsyms = nsyms, .ncnt = ncnt, .env_mode = outer_levels != 0 };
+    c->eval_act = &act;
     RESULT er = class_env != KORB_NIL && bhome == NULL ?
         korb_bref_run_closed_class(c, fb, class_env, entry, cur) : EVAL(c, entry, cur);
+    korb_eval_act_unlink(c, &act);
     /* a `return` in the string, bare or from a block of it (aimed at this eval frame): the binding's method's */
     if (UNLIKELY(er.state == KORB_RETURN && (c->return_target == NULL || c->return_target == fb))) {
         korb_value *const tgt = korb_eval_return_target(c->vm, VAL2BIND(*bind_slot));
@@ -28041,7 +28100,7 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
     c->vm->cur_load_file = saved_load;
     c->vm->cur_load_abs = saved_abs;
     c->vm->script_name = saved_name;
-    if (UNLIKELY(er.state != KORB_NORMAL)) return er;
+    const uintptr_t er_state = er.state;           /* a raise / throw out of the string still leaves the locals it set in the binding */
     fb[L] = er.value;                               /* park result across writeback allocs */
     /* Re-read the binding from the rooted slot each step — the hash allocs
      * below trigger GC, which moves the binding (a cached korb_value goes stale). */
@@ -28052,6 +28111,8 @@ korb_eval_binding_core(CTX *c, korb_value *slots, korb_value *src_slot, korb_val
         CHECK(korb_bind_extra_set(c, fb + L + 1, bind_slot, nsyms[i], fb[i]));
     }
     #undef EVAL_BIND
+    if (UNLIKELY(outer_act != NULL)) korb_eval_act_reload(outer_act, *bind_slot);   /* the outer eval's frame sees what this one wrote */
+    if (UNLIKELY(er_state != KORB_NORMAL)) { er.value = fb[L]; er.state = er_state; return er; }
     return RESULT_OK(fb[L]);
 }
 

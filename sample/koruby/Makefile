@@ -262,6 +262,8 @@ INTERP ?= ./koruby
 # stress env BEFORE the include (harness uses ?=) — otherwise `make test STRESS=1`
 # would set the wrong vars and silently NOT stress (green but no GC audit).
 GC_STRESS_ENV := BARUBY_GC_STRESS=1 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096
+# the CRuby that make test / rubyspec compare with: master, not the PATH's (harness.mk's default is `ruby`, an old 4.0)
+RUBY ?= $(HOME)/ruby/install/master/bin/ruby
 include $(RUBYHARNESS)/harness.mk
 # The stress banner (stderr) lands in the output of every test that runs a child koruby (248 false FAILs in 26
 # files): show it once (proof that the env took effect), then run the corpus with it silenced.
@@ -286,11 +288,20 @@ test bench: koruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_h
 # rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
 # `make rubyspec-update` re-records the baseline (refused while there is a regression).
-.PHONY: rubyspec rubyspec-update
-rubyspec: koruby root ruby_prism/.done
-	@$(RUBY) tools/spec_sweep/gate.rb
-rubyspec-update: koruby root ruby_prism/.done
-	@$(RUBY) tools/spec_sweep/gate.rb --update
+.PHONY: rubyspec rubyspec-update spec-dir-check
+# The spec is a copy of the same revision as the CRuby it is compared with (mk_cruby_src.sh makes it, with a REVISION file);
+# SPECDIR= overrides (the gate passes its own).  Not ~/ruby/src/master: that checkout moves.
+SPECCOPIES ?= $(HOME)/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby
+SPECREV     = $(shell $(RUBY) -e 'print RUBY_REVISION[0, 10]')
+SPECDIR    ?= $(SPECCOPIES)/$(SPECREV)/cruby-src/spec/ruby
+MSPEC_LIB  ?= $(abspath $(SPECDIR)/../mspec/lib)
+spec-dir-check:
+	@test -d "$(SPECDIR)" || { echo "rubyspec: no spec copy for CRuby $(SPECREV) at $(SPECDIR)"; \
+	  echo "  make one: bash ~/ruby/src/trials/2026-12-24-koruby-todo-team96/src/mk_cruby_src.sh $(SPECREV)   (or SPECDIR=<spec/ruby>)"; exit 1; }
+rubyspec: koruby root ruby_prism/.done spec-dir-check
+	@SPECDIR="$(SPECDIR)" MSPEC_LIB="$(MSPEC_LIB)" $(RUBY) tools/spec_sweep/gate.rb
+rubyspec-update: koruby root ruby_prism/.done spec-dir-check
+	@SPECDIR="$(SPECDIR)" MSPEC_LIB="$(MSPEC_LIB)" $(RUBY) tools/spec_sweep/gate.rb --update
 
 # Persist a full benchmark sweep to bench-report/<timestamp>-<commit>.txt.
 # (The shared `bench` target only prints to stdout.)  Knobs: BENCHRUNS=, BENCHMODES=.

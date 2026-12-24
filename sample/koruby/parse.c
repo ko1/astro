@@ -383,11 +383,6 @@ static NODE *kp_send1(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv
     argv[0] = recv; argv[1] = a0;
     return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 2), mid, 1);
 }
-static NODE *kp_send2(struct kp_ctx *tc, uint32_t mid, uint32_t line, NODE *recv, NODE *a0, NODE *a1) {
-    NODE **argv = korb_node_unit_alloc(tc->na, sizeof(NODE *) * 3); if (!argv) abort();
-    argv[0] = recv; argv[1] = a0; argv[2] = a1;
-    return kp_sdi_tag(tc, KP_LINK(tc, node_send, mid, kp_flink(tc, line), INT32_MIN, argv, 3), mid, 2);
-}
 /* Staging depth a caller must reserve to build a kp_sendN node.  node_send is
  * @framehdr, so its dispatcher advances the cursor by (children + KORB_FRAME_HDR)
  * — the reserved meta cells (identity/link) sit below the staged recv/args.  Any
@@ -6655,12 +6650,12 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
             /* An interpolated name is only known at run time: `alias :"#{x}" y`
              * becomes self.alias_method(new, old) — inside a class body / a
              * class_eval block self IS the module, which is what `alias` targets. */
-            const uint32_t line = kp_line(tc, node);
-            NODE *selfn, *nn, *on;
-            WITH_CHAIN(tc, KP_SEND2_SC, (selfn = bake_self(tc),
-                                         nn = (nm != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(nm)) : transduce(tc, al->new_name),
-                                         on = (om != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(om)) : transduce(tc, al->old_name)));
-            return kp_send2(tc, korb_intern(tc->c->vm, "alias_method", 12), line, selfn, nn, on);
+            NODE *nn, *on;   /* newname is a staged (ref) child: both are read one slot above the chain */
+            WITH_CHAIN(tc, 1, (nn = (nm != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(nm)) : transduce(tc, al->new_name),
+                               on = (om != UINT32_MAX) ? ALLOC_node_lit(tc->na, ID2SYM(om)) : transduce(tc, al->old_name)));
+            NODE *const ad = ALLOC_node_alias_dyn(tc->na, nn, on, -2 - tc->chain, kp_line(tc, node));   /* self (the class) one slot below, as node_sclass's staged child */
+            bake_add(tc, &ad->u.node_alias_dyn.self_off);
+            return ad;
         }
         /* `alias my_eval eval`: remember the new name so its call sites get the
          * hidden caller-binding argument too (the lowering is by name). */

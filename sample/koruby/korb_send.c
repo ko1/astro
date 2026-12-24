@@ -777,7 +777,7 @@ static uint8_t korb_class_new_kind(CTX *const c, const korb_value cls) {
         else   /* a Struct-derived class with no members of its own (`class X < Struct`)
                 * acts as a factory (X.new(...) → new struct class), not an instance */
             for (korb_value sc = cls; KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
-                if (sc == korb_const_get(vm, vm->name_struct)) { kind = 2; break; }
+                if (sc == korb_const_get(vm, vm->name_struct) || VAL2CLASS(sc)->alloc_plain == 7) { kind = 2; break; }   /* 7: Struct.dup (korb_class_dup) */
     }
     /* EXPERIMENT NEWFAST: a Struct class (not Data) whose new node_new_entry may run with its built-in #initialize */
     bool strct = kind == 2 && k->members != KORB_NIL && !k->is_data && !k->is_module && !k->is_singleton && !k->uninit;
@@ -2528,7 +2528,7 @@ korb_send_new_cascade(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, ui
             const korb_value c_struct = korb_const_get(vm, vm->name_struct);
             bool struct_factory = self == c_struct;
             for (korb_value sc = self; !struct_factory && KORB_CLASS_P(sc); sc = VAL2CLASS(sc)->superclass)
-                if (sc == c_struct) struct_factory = true;
+                if (sc == c_struct || VAL2CLASS(sc)->alloc_plain == 7) struct_factory = true;   /* 7: Struct.dup */
             if (struct_factory)
                 return korb_struct_define(c, slots, KORB_SLICE_MAKE(&slots[-(korb_sword_t)argc], argc), block, def_env, captured_self, self);   /* → new struct class */
         }

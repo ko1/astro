@@ -2016,13 +2016,22 @@ static RESULT korb_m_class_superclass(CTX *c, korb_value *slots, korb_ref self, 
 /* An Object-based user class's allocate is a generic object — none of the checks below
  * apply, and they re-ran for every ActiveRecord row (Struct/Data/Module lookups and
  * ancestry walks: ~1k cycles a row).  Answered once per class: none of it can change. */
+/* A Struct.dup with no members of its own (a factory): neither it nor a bare subclass has an allocator; S1 = Struct.dup.new(:a) has */
+static bool korb_struct_nomembers_p(const korb_value cls) {
+    for (korb_value k = cls; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
+        if (VAL2CLASS(k)->members != KORB_NIL) return false;
+        if (VAL2CLASS(k)->alloc_plain == 7) return true;
+    }
+    return false;
+}
 static bool korb_class_alloc_plain(CTX *c, korb_value cls) {
     KorbClass *const k = VAL2CLASS(cls);
     if (LIKELY(k->alloc_plain != 0)) return k->alloc_plain == 1;
     struct korb_vm *const vm = c->vm;
     const korb_value st = korb_const_get(vm, vm->name_struct), dt = korb_const_get(vm, korb_intern_lit(vm, "Data", 4));
     const korb_value encc = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));   /* no allocator: Class#allocate raises below */
-    const bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
+    bool noalloc = KORB_CLASS_P(encc) && korb_class_le(cls, encc);
+    for (korb_value sk = k->superclass; !noalloc && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) noalloc = VAL2CLASS(sk)->alloc_plain == 6 || (VAL2CLASS(sk)->alloc_plain == 7 && korb_struct_nomembers_p(cls));   /* under a Method.dup (6) / a member-less Struct.dup (7) */
     const korb_value tmc = korb_const_get(vm, korb_intern_lit(vm, "Time", 4));
     bool is_time = KORB_CLASS_P(tmc) && korb_class_le(cls, tmc);   /* Time stays an ordinary object; only dup / clone tell (korb_obj_copy_impl) */
     for (korb_value sk = k->superclass; !is_time && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) is_time = VAL2CLASS(sk)->alloc_plain == 5;   /* under a Time.dup (korb_class_dup marks it) */
@@ -2054,13 +2063,15 @@ static RESULT korb_m_class_allocate(CTX *c, korb_value *slots, korb_ref self, ko
             KORB_IS_BC(KORB_C_THREAD))
             return korb_raise(c, slots, KORB_E_TYPE, 0, "allocator undefined for %s", korb_sym_name(c->vm, cn));
         {   /* a subclass of an immediate-valued class, or Method / UnboundMethod, has no allocator either */
-            static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL };
-            bool noalloc = false;
-            for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
+            static const enum korb_class imm[] = { KORB_C_NIL, KORB_C_TRUE, KORB_C_FALSE, KORB_C_INTEGER, KORB_C_FLOAT, KORB_C_SYMBOL, KORB_C_PROC, KORB_C_THREAD };
+            bool noalloc = false;   /* not korb_class_no_new_p: Rational / Complex have no new but do allocate (bind_call) */
+            const enum korb_class bb = korb_builtin_base_class(c->vm, cv);   /* also Symbol.dup (dup_base): the copy has no allocator either */
+            for (size_t i = 0; i < sizeof imm / sizeof imm[0] && !noalloc; i++) noalloc = bb == imm[i] || korb_class_le(cv, korb_builtin_class_obj(c->vm, imm[i]));
             for (int i = 0; i < 3 && !noalloc; i++) {
                 const korb_value mc = i == 2 ? korb_const_get(c->vm, korb_intern_lit(c->vm, "Encoding", 8)) : i ? korb_const_get(c->vm, korb_intern_lit(c->vm, "UnboundMethod", 13)) : korb_const_get(c->vm, korb_intern_lit(c->vm, "Method", 6));
                 noalloc = KORB_CLASS_P(mc) && korb_class_le(cv, mc);
             }
+            for (korb_value sk = cv; !noalloc && KORB_CLASS_P(sk); sk = VAL2CLASS(sk)->superclass) noalloc = VAL2CLASS(sk)->alloc_plain == 6 || (VAL2CLASS(sk)->alloc_plain == 7 && korb_struct_nomembers_p(cv));   /* under a Method.dup (6) / a member-less Struct.dup (7) */
             if (noalloc) {
                 char cnm[192];
                 if (cn) korb_class_qname_into(c, cv, cnm, sizeof cnm); else korb_desc_inspect(c, cv, cnm, sizeof cnm);
@@ -3877,6 +3888,13 @@ static RESULT korb_autoload_unregister(CTX *c, korb_value *slots, korb_value mod
 }
 
 /* Module#remove_const(sym|str) → the removed value (flat table tombstone). */
+/* Is row i the cached constant of a builtin class (korb_builtin_class_obj)? */
+static __attribute__((noinline, cold)) bool
+korb_const_builtin_row_p(const struct korb_vm *const vm, const uint32_t i)
+{
+    for (int k = 0; k < KORB_NCLASS; k++) if (vm->class_obj_idx[k] == i) return true;
+    return false;
+}
 static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     uint32_t id;
     { RESULT nr = korb_alias_argsym(c, slots, KORB_SLICE_GET(a, 0), &id);   /* Symbol / String / #to_str */
@@ -3905,9 +3923,11 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
             }
             if (UNLIKELY(vm->privconst_cnt != 0)) korb_const_set_private(c, KORB_REF_GET(self), id, false);   /* a name set again is public */
             vm->const_names[i] = 0;            /* tombstone (interned ids are >0) */
-            korb_const_free_push(vm, i); vm->const_owners[i] = KORB_NIL;   /* reused by the next new constant */
+            const bool keep = korb_const_builtin_row_p(vm, i);   /* a builtin class keeps its row (CRuby's rb_cTrueClass): hidden, off the free list */
+            if (!keep) korb_const_free_push(vm, i);   /* reused by the next new constant */
+            vm->const_owners[i] = KORB_NIL;
             korb_const_index_sync(vm);         /* the (name, owner) index must drop the row */
-            vm->const_vals[i] = KORB_NIL;
+            if (!keep) vm->const_vals[i] = KORB_NIL;
             korb_caches_flush(vm);
             vm->const_serial++;               /* invalidate const caches */
             CHECK(korb_autoload_unregister(c, slots + 1, KORB_REF_GET(self), id));   /* slots[0] parks the result */
