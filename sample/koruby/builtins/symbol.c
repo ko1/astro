@@ -1886,7 +1886,7 @@ static RESULT korb_m_class_instance_method(CTX *c, korb_value *slots, korb_ref s
             if (rm != NULL && rm->kind != KORB_METHOD_UNDEF && KORB_CLASS_P(rdef))
                 return korb_unbound_refined(c, slots, cls, rdef, rm, mid);
         }
-        char cnm[256]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
+        char cnm[1024]; korb_class_desc_into(c, cls, cnm, sizeof cnm);
         if (KORB_CLASS_P(cls) && KORB_CLASS_P(korb_refinement_target(c->vm, cls))) {   /* "#<refinement:Array@M>" */
             char tn[96], on[96];
             korb_desc_inspect(c, korb_refinement_target(c->vm, cls), tn, sizeof tn);

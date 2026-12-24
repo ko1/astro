@@ -5559,6 +5559,20 @@ korb_cvar_owner_top(korb_value cref, korb_value sym, int32_t *idx_out, korb_valu
 }
 
 static void korb_fprint_class_tostr(CTX *c, FILE *fp, korb_value cls);   /* fwd */
+static const char *korb_desc_class(CTX *c, korb_value *scratch, korb_value cls, const char *pre, char *buf, size_t sz);   /* fwd */
+void korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz);
+static const char *korb_class_display_name(CTX *c, korb_value *scratch, korb_value cls, char *buf, size_t sz);   /* fwd */
+/* The class name of a NameError message: a user `def self.name` shows through (CRuby calls #name).  Cold (error paths only).
+ * Clobbers scratch[0..]; the caller re-reads the class (the #name call may move it). */
+static const char *
+korb_cvar_msg_class_name(CTX *const c, korb_value *const scratch, const korb_value cls, char *const out, const size_t outsz)
+{
+    scratch[0] = cls;
+    const char *const r = (KORB_CLASS_P(cls) && !VAL2CLASS(cls)->is_singleton) ? korb_desc_class(c, scratch, cls, "", out, outsz) : NULL;   /* long names go to the VM's desc_big, uncut */
+    if (r != NULL) return r;
+    korb_cvar_class_name(c, scratch[0], out, outsz);
+    return out;
+}
 /* Class/module name for a cvar error message; anonymous ones render like #to_s. */
 void
 korb_cvar_class_name(CTX *c, korb_value cls, char *out, size_t outsz)
@@ -5680,8 +5694,8 @@ korb_cvar_get_c(CTX *c, korb_value *slots, korb_value self, korb_value entry_cel
     if (owner != KORB_NIL) CHECK(korb_cvar_check_overtaken(c, slots, front, owner, sym_id));
     if (owner == KORB_NIL) {
         if (soft) return RESULT_OK(KORB_NIL);
-        char cn[192]; korb_cvar_class_name(c, cref, cn, sizeof cn);
-        slots[0] = cref;                                  /* root across raise + ivar_set */
+        char cnb[192]; const char *const cn = korb_cvar_msg_class_name(c, slots, cref, cnb, sizeof cnb);
+        /* slots[0] = the class (re-read after #name), rooted across raise + ivar_set */
         RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, line, "uninitialized class variable %s in %s",
                           korb_sym_name(c->vm, sym_id), cn);
         if (LIKELY(KORB_EXC_P(ne.value))) {               /* NameError#name → :@@x, #receiver → the resolving class */
@@ -9193,10 +9207,14 @@ RESULT korb_do_alias(CTX *c, korb_value *slots, korb_value klass, uint32_t newm,
         return RESULT_OK(KORB_NIL);
     }
     if (UNLIKELY(src == NULL)) {
-        char kn[192];
-        if (VAL2CLASS(klass)->name_sym) korb_class_qname_into(c, klass, kn, sizeof kn); else korb_desc_inspect(c, klass, kn, sizeof kn);
+        char kn[1024];
+        const bool is_mod = VAL2CLASS(klass)->is_module;
+        if (korb_class_display_name(c, slots, klass, kn, sizeof kn) == NULL) {   /* a user `def self.name` shows through (CRuby calls #name) */
+            const korb_value kl = slots[0];                                      /* #name may have moved it */
+            if (VAL2CLASS(kl)->name_sym) korb_class_qname_into(c, kl, kn, sizeof kn); else korb_desc_inspect(c, kl, kn, sizeof kn);
+        }
         return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",   /* CRuby: NameError, not NoMethodError */
-                          korb_sym_msg_name(c->vm, oldm), VAL2CLASS(klass)->is_module ? "module" : "class", kn);
+                          korb_sym_msg_name(c->vm, oldm), is_mod ? "module" : "class", kn);
     }
     if (UNLIKELY(VAL2CLASS(klass)->prepended != KORB_NIL) && KORB_CLASS_P(src->owner)) {
         slots[0] = klass;                                 /* the warning may run Ruby (Warning.warn) */

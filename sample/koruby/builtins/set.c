@@ -1538,7 +1538,8 @@ static RESULT korb_m_deprecate_constant(CTX *c, korb_value *slots, korb_ref self
 }
 static void korb_visibility_class_name(CTX *c, korb_value *slots, korb_value cls, char *buf, size_t size) {
     if (!VAL2CLASS(cls)->is_singleton) {
-        korb_class_desc_into(c, cls, buf, size);
+        if (korb_class_display_name(c, slots, cls, buf, size)) return;   /* a user `def self.name` shows through (CRuby calls #name) */
+        korb_class_desc_into(c, slots[0], buf, size);                    /* #name may have moved it */
         return;
     }
     /* NameError falls back to #inspect when #name is nil. */
@@ -1605,7 +1606,7 @@ static RESULT korb_set_visibility1(CTX *c, korb_value *slots, korb_value selfv, 
         if (!strcmp(nm, "send") || !strcmp(nm, "__send__") || !strcmp(nm, "public_send")) return RESULT_OK(KORB_NIL);
         if (k->is_singleton && (!strcmp(nm, "new") || !strcmp(nm, "allocate"))) return RESULT_OK(KORB_NIL);
         const char *const kind = k->is_module ? "module" : "class";
-        char cnm[256]; korb_visibility_class_name(c, slots + 2, selfv, cnm, sizeof cnm);
+        char cnm[1024]; korb_visibility_class_name(c, slots + 2, selfv, cnm, sizeof cnm);   /* 1024: a deeply nested name is not cut */
         RESULT ne = korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",
                                korb_sym_msg_name(c->vm, mid), kind, cnm);
         if (LIKELY(KORB_EXC_P(ne.value))) {                    /* NameError#name */
@@ -1843,7 +1844,7 @@ static RESULT korb_set_class_visibility(CTX *c, korb_value *slots, korb_ref self
               continue;
           }
           if (nm && strcmp(nm, "allocate") == 0) continue; }   /* no equivalent body to install */
-        char cnm[256]; korb_visibility_class_name(c, slots + 2, slots[0], cnm, sizeof cnm);
+        char cnm[1024]; korb_visibility_class_name(c, slots + 2, slots[0], cnm, sizeof cnm);
         return korb_raise(c, slots + 2, KORB_E_NAME, 0, "undefined method '%s' for class '%s'",   /* not a class method → NameError */
                           korb_sym_msg_name(c->vm, mid), cnm);
     }
@@ -3228,10 +3229,11 @@ static RESULT korb_m_class_cvar_get(CTX *c, korb_value *slots, korb_ref self, ko
     const korb_value owner = KORB_CLASS_P(cls) ? korb_cvar_owner_top(cls, ID2SYM(id), &idx, &front) : KORB_NIL;
     if (owner != KORB_NIL) CHECK(korb_cvar_check_overtaken(c, slots, front, owner, id));
     if (owner == KORB_NIL) {
-        char cn[192];
-        if (KORB_CLASS_P(cls)) korb_cvar_class_name(c, KORB_REF_GET(msg_self), cn, sizeof cn);
-        else                   snprintf(cn, sizeof cn, "%s", korb_type_name(cls));
-        slots[0] = cls;                                   /* root the class across raise + ivar_set */
+        char cnb[192];
+        const char *cn = cnb;
+        if (KORB_CLASS_P(cls)) cn = korb_cvar_msg_class_name(c, slots, KORB_REF_GET(msg_self), cnb, sizeof cnb);
+        else                   snprintf(cnb, sizeof cnb, "%s", korb_type_name(cls));
+        slots[0] = KORB_CLASS_P(cls) ? KORB_REF_GET(self) : cls;   /* root the class across raise + ivar_set (#name may have moved it) */
         RESULT ne = korb_raise(c, slots + 1, KORB_E_NAME, 0, "uninitialized class variable %s in %s",
                           korb_sym_name(c->vm, id), cn);
         if (LIKELY(KORB_EXC_P(ne.value))) {               /* NameError#name → :@@x, #receiver → the class */
@@ -3389,7 +3391,7 @@ static RESULT korb_m_class_remove_method(CTX *c, korb_value *slots, korb_ref sel
                 k->methods[i]->mid = UINT32_MAX; found = true; korb_mtab_reindex(k); break;
             }
         if (!found) {
-            char cnm[256]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
+            char cnm[1024]; korb_class_desc_into(c, KORB_REF_GET(self), cnm, sizeof cnm);
             return korb_raise(c, slots, KORB_E_NAME, 0, "method '%s' not defined in %s", korb_sym_msg_name(c->vm, mid), cnm);
         }
         korb_caches_flush(c->vm);
@@ -3448,7 +3450,7 @@ korb_undef_one_link(CTX *c, korb_value *slots, korb_value cls, uint32_t mid, con
                                    !strcmp(nm, "<=>") || !strcmp(nm, "!") || !strcmp(nm, "!=") ||
                                    korb_universal_send_p(c->vm, mid) || mid == c->vm->mid_new;
             if (!on_object && !intrinsic)
-            {   char cnm[256]; korb_undef_class_desc(c, cls, cnm, sizeof cnm);
+            {   char cnm[1024]; korb_undef_class_desc(c, cls, cnm, sizeof cnm);
                 return korb_raise(c, slots, KORB_E_NAME, 0, "undefined method '%s' for %s '%s'",
                                   korb_sym_msg_name(c->vm, mid), k->is_module ? "module" : "class", cnm); }
         }
