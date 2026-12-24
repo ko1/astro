@@ -25,7 +25,7 @@ koruby が「何を、どの試験で守っているか」「変えたら何を�
 | make test（STRESS 64 + PURGE） | GC の rooting 漏れ・動いた後の古いポインタ | 同じ corpus | `make test STRESS=1` | 約 6.7 分 | C の確保・root・moving GC の道を触った回 |
 | 同 + 毎回 major | old 世代と AST の node 単位の走査 | 同じ corpus | gate の `s64major` | 約 12.8 分 | gate |
 | make test-gc | 間隔 64・17 と major の 3 回 | 同じ corpus | `make test-gc` | 未確認（17 は 1 本で 706 s のものがある） | GC の区切り |
-| make rubyspec | 本物の mspec（core / language / library） | CRuby の木の `spec/ruby`（ruby/spec と同期）を書き換えずに。koruby にも rubyharness にも写しは無い | `make rubyspec` | 約 1 分 | 毎回の merge 前 |
+| make rubyspec | 本物の mspec（core / language / library） | 比べる CRuby と同じ revision の `spec/ruby` の写し（`cruby/<rev>/cruby-src`、書き換えない）。koruby にも rubyharness にも spec 本体は無い | `make rubyspec` | 約 1 分 | 毎回の merge 前 |
 | cext-test | CRuby の C API の層 | 手書きの api_test.c + CRuby の ext/digest・test/digest | `make cext-test` | 約 16 s | cext.c・kompat を触ったら |
 | test-blop | IO の待ちの 3 つの engine | rubyharness の手書き | `make test-blop` | 約 1.3 分 | IO・thread・socket を触ったら |
 | AOT の checksum 4 本 | AOT の SD が interp と同じ結果 | 外の app（DOOM・ruby-bench・mame/optcarrot）、driver で手を入れた | `make doom-aot` ほか | 合計約 3 分 | AOT・node.def・parse.c を触ったら |
@@ -53,25 +53,26 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 
 ### 比べる相手の CRuby
 
-- `make test` は `RUBY=` で渡した ruby と比べる。**koruby の Makefile は `RUBY` を決めておらず、rubyharness の既定は PATH の `ruby`**（`harness.mk` の `RUBY ?= ruby`）。`RUBY=~/ruby/install/master/bin/ruby` を付けないと、PATH にある古い版（4.0 系）と比べることになる。
+- `make test` は `RUBY=` で渡した ruby と比べる。koruby の Makefile は `RUBY ?= $(HOME)/ruby/install/master/bin/ruby` を `harness.mk` の include の前に置く（2026-12-24 に足した。それまでは rubyharness の既定 `RUBY ?= ruby` で、PATH にある古い版 4.0 系と比べていた）。`make test` / `make rubyspec` とも `RUBY=` を付けなくてよい。
+  `make -n test` は流さない: `prelude_ast.so` の再帰 make が止まらず増え続ける（2026-12-24 に手元で起きた。値を見るだけなら別の .mk から `make -f Makefile -f x.mk pr` で変数を echo する）。
 - 全体テスト（gate）は、道具に書いた revision（`ab_go.sh` の `CREV`）と、手元と sp3 の `install/master` の `RUBY_REVISION` が同じかを最初に確かめ、違えば止まる。
 - CRuby を新しくすると、koruby を変えなくても差の数が動く（例: 2026-12-22 に 3732ab9a9f へ上げて base の差が +55 行、12-23 に 8c579c076a で sort の比較の順が変わり 2 本で差が増えた）。だから差は、いつも同じ CRuby で流した base と new の間で見る。
 
 ### rubyspec が読む spec
 
-- `make rubyspec` は `tools/spec_sweep/sweep.rb` が流す。spec の場所は `SPECDIR`、無ければ **`~/ruby/src/master/spec/ruby`**（`sweep.rb` の既定）。
-  - `~/ruby/src/master` は CRuby の開発に使う作業の木である。手元で `make rubyspec` を流すと、その木がいま checkout している commit の spec が流れる。木が別の branch にいれば、結果も変わる。
-- 全体テスト（gate）は作業の木を読まない。比べる相手の CRuby と同じ revision のソースを `git archive` で書き出し（`mk_cruby_src.sh`）、その写しを `SPECDIR` に渡す。写しは revision ごとに `~/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby/<revision>/cruby-src` に置く。
+- `make rubyspec` は `tools/spec_sweep/sweep.rb` が流す。spec の場所は `SPECDIR`。**Makefile の既定は、`RUBY` の `RUBY_REVISION`（先頭 10 桁）に合った写し `~/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby/<rev>/cruby-src/spec/ruby`**（2026-12-24 から。それまでは作業の木 `~/ruby/src/master/spec/ruby` で、その木がいま checkout している commit の spec が流れた）。mspec も同じ写しの `spec/mspec/lib`（`MSPEC_LIB`）。
+  写しが無いと、作り方（`mk_cruby_src.sh <rev>`）を表示して止まる。`SPECDIR=` を渡せば上書きできる（gate はこちら）。`sweep.rb` 単体を直接流したときの既定は今も `~/ruby/src/master/spec/ruby`。
+- 写しの revision: 写しの `cruby-src/REVISION`（`mk_cruby_src.sh` が書く。足したのは 97ba7325bc の分だけ）、無ければ `git rev-parse HEAD`。`gate.rb` が `baseline.tsv` の先頭の `# spec-revision: <rev>` と見比べ、違えば警告する（止めない）。
+- 全体テスト（gate）は作業の木を読まない。比べる相手の CRuby と同じ revision のソースを `git archive` で書き出し（`mk_cruby_src.sh`）、その写しを `SPECDIR` に渡す。写しは revision ごとに `~/ruby/src/trials/2026-12-15-koruby-todo-teams/cruby/<revision>/cruby-src` に置く（spec・ext・bootstraptest・tool と REVISION）。
 - spec を rubyharness の submodule にしていないのは、spec が「その版の CRuby の動き」を書いたものだからである。比べる相手の CRuby と版がずれると、CRuby の側の変更が koruby の失敗に見える。CRuby の木の `spec/ruby` は ruby/spec と同期されているので、CRuby の revision を 1 つ決めれば spec も決まる。
-- 基準の表 `baseline.tsv` は、ファイルごとの「例の数・失敗・エラー」である。**どの revision の spec で取ったかは、表の中には書いていない**（commit のメッセージにだけある。今の表は 2026-12-22 の 92c26a831 で、CRuby 3732ab9a9f の spec）。
+- 基準の表 `baseline.tsv` の 1 行目は `# spec-revision: 3732ab9a9f (the 4 io/buffer rows were aligned to 97ba7325bc by team 95)`（コメント行。`gate.rb` の読み込みは `#` の行を飛ばす）。`--update` は今の spec の revision を書き直す。
 
 ### 今ある食い違い（2026-12-24）
 
-- 基準の表は 3732ab9a9f の spec、gate が流すのは 8c579c076a の spec。spec の側が変わったファイルは、koruby を変えなくても増減に見えうる（今は base と new の両方で「退行なし」なので表に出ていない）。
-- 手元の `make rubyspec` は作業の木を読むので、gate と同じ spec とは限らない。
-- 手元の `make test` は `RUBY=` を付け忘れると PATH の ruby と比べる。
-
-直す案（未着手）: 手元でも `install/master` の revision に合わせた写しを既定で使う、`baseline.tsv` の先頭に spec の revision を書いて流すときに違えば警告する、koruby の Makefile で `RUBY` の既定を `install/master` にする。
+- 基準の表は 3732ab9a9f の spec（io/buffer の 4 行だけ 97ba7325bc）。gate が流すのは今は 97ba7325bc の spec。**gate.rb は revision が違うと警告を出す**ので、表を取り直す（`REBASE=1 … --update`）まではログに警告が出続ける。spec の側が変わったファイルは、koruby を変えなくても増減に見えうる（今は base と new の両方で「退行なし」なので表に出ていない）。
+- 直した（2026-12-24、team 96）: koruby の Makefile の `RUBY` の既定、手元の `make rubyspec` の spec の既定、`baseline.tsv` の revision の行と警告。
+  確かめたこと: 手元で `make rubyspec`（JOBS=4、約 195 s）が既定の写し 97ba7325bc を読み、上の警告を出して `NO REGRESSIONS`（files=3765・F=46・E=16、koruby は w96-t の 48e7c53c7）。revision が一致すると警告が出ないこと・写しが無いと止まることは、関数と Makefile の条件を単体で見ただけで、通しては流していない。`SWEEP_TMP` を長い path にすると socket の UNIX ソケットの path が長すぎて 31 件の偽の退行（E=128）になる（gate.rb の既定 `/tmp/ksw` を使う）。
+- 残り: 手元の `make rubyspec` は、`install/master` の revision の写しを作っていなければ止まる。写しの `REVISION` は 97ba7325bc の分だけ（8c579c076a・3732ab9a9f の写しには無く、`git rev-parse` も効かないので警告に revision が出ない）。
 
 ## 何を変えたら何を流すか
 
@@ -106,7 +107,7 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
   koruby の Makefile は `include $(RUBYHARNESS)/harness.mk` で取り込み、`INTERP=./koruby`。
   全部が `p …` の行のファイルは、SEGV した行を空にして続きを流し直す（1 ファイル 30 行まで）。
 - 流し方: `make test RUBY=~/ruby/install/master/bin/ruby JOBS=2`。絞るときは `CAT=array`（`t/**/array*.rb` の先頭一致）、外すときは `SKIP_LIST=<file>`、上限は `TIMEOUT=`（既定 15 s、STRESS では 120 s）。
-- 本数（2026-12-24、数えた）: 走るファイル 3,432。内訳は `t/hand` 3,311（うち cov_* 403、garuby_* 70）、`t/cov` 116、`t/syntax` 3。
+- 本数（2026-12-24、数えた。`t/cov/cases` を外す前は 3,432）: 走るファイル 3,394。内訳は `t/hand` 3,311（うち cov_* 403、garuby_* 70）、`t/cov` 78（`gen/` 38・`cruby/` 38・`tools/` 2）、`t/syntax` 3。
   `t/cruby_cov`（333）は `.harness-skip` があるので流さない（CRuby の C のカバレッジを埋めるためのもので、`--include-marked` で流せる）。
   README にある `t/method`・`t/spec`（生成物）は今の木には無い。
 - 判定（列の順に `TOTAL PASS FAIL CRASH WCRASH TIMEO REFTO REFBAD`）:
@@ -118,7 +119,7 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 - 今の数（sp3、CRuby 8c579c076a、2026-12-23）: master 3fffee75d の素の make test は PASS 919,541・FAIL 7,224・CRASH 0・WCRASH 0・TIMEOUT 1。
   FAIL は 0 にならない。既知の差は todo.md と、行ごとの基準線 `t/hand/KNOWN_FAIL.koruby`（507 行、11/28 に作り 12/05 に足した。今の gate は使わず base との差で見る）。
   素で時間切れになる 3 本は `KNOWN_TIMEOUT.koruby`、STRESS 64 + major で切れる 10 本は `KNOWN_TIMEOUT.koruby.stress_major` に書き、gate はこれを `SKIP_LIST` にする。
-- 限界: 標準出力だけを比べる。標準エラー・終了コードは比べない（CRuby も koruby も 0 以外のときに一覧に出すだけ）。SD（AOT の機械語）は走らない。
+- 限界: 標準出力だけを比べる。標準エラーは比べない。終了コードは、`run_specs.rb --rc-diff`（rubyharness 7e160567、2026-12-24）を付けたときだけ、要約の後に `RCDIFF-TOTAL <n> (of which REF_EXIT_DIFF <m>)` と `RCDIFF <file> actual=<n> expected=<m>`（koruby と CRuby の終了コードが違うファイル全部）を出す。素の `make test` には付かない。gate は `ab_sp3.sh`・`ab_sp3_back.sh` の run が `RUNSPECS=…` を上書きして `--rc-diff` を渡し、`src/ab_rcdiff.rb <base_log> <new_log>` が「new にだけある RCDIFF」を失敗として出す（道具は手元で base の木の `make test CAT=` 1 本と手で作った 2 つの出力で確かめた。sp3 の gate ではまだ流していない）。SD（AOT の機械語）は走らない。
 
 #### 中身と由来（ディレクトリごと、本数は 2026-12-24 に数えた）
 期待値はどれも CRuby master をその場で流して作るので、どこから来たテストでも「正解」は CRuby。rubyharness の最初の commit は 2026-06-07（cd941db、astro の sample/rubyharness から 11/26 に別 repo へ切り出した）。
@@ -132,7 +133,7 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
 | `t/hand/lead_*_1223`・`cf_*_1223` | 4 | 12/23 の呼び出しの道の SEGV と review の指摘の再現から作った総当たり（lead と callfix） | 書いたもの |
 | `t/cov/gen/*.rb` | 38 | `t/cov/cases/<Class>.rb`（クラスごとの DSL、11/26 に 3,106 の古い case を移した。`MIGRATION.tsv`）から `t/cov/regen` が生成 | 生成物。直すのは cases の方 |
 | `t/cov/cruby/test_*.rb` | 38 | 同じ cases から生成した CRuby の test-unit の形（CRuby の `test/ruby` へ上げるため）。make test では test-unit の要約を比べる | 生成物 |
-| `t/cov/cases/*.rb` | 38 | 上の 2 つの元の DSL。make test では何も試さない（下の「守られていない所」） | |
+| `t/cov/cases/*.rb` | 38 | 上の 2 つの元の DSL。`.harness-skip` を置いたので make test では流さない（rubyharness 17360cad、2026-12-24。CRuby も koruby も 5 行目の `cover` で NoMethodError になり、両方の stdout が空で一致して何も試さなかった） | |
 | `t/syntax/hand_*.rb` | 3 | 手書きの構文の組み合わせ。README の生成物（`gen_syntax.rb`）は今の木に無い | |
 | `t/cruby_cov` | 333 | CRuby 自身の C のカバレッジを埋めるために書いたもの（記録は `~/ruby/src/cov/docs/`）。CRuby 専用 | `.harness-skip` で make test では流さない |
 | （README の）`t/method`・`t/spec` | 0 | `gen_golden.rb` の生成と、ruby/spec から式を抜き出す `gen_from_rubyspec.rb`。今の木には無い | |
@@ -172,8 +173,10 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
   - ほかに、引数の束縛を変えたときは `test/ruby` の test_keyword・test_proc を手で流す決まりがある。10/17 からの `test/ruby` の調べで見つけた差は、rubyharness の手書きのテスト（`*_1017.rb` など）と todo に移してある。
   - `test/ruby/enc/`（22 ファイル）は `cruby_tests.sh ruby` が直下しか見ないので、数に入っていなかった（todo）。
 - **btest（`bootstraptest/test_*.rb`、35 ファイル）**
-  - koruby で流した記録は見つからない（2026-12-24 に docs・trials・memory を grep した）。道具も無い。
-  - `bootstraptest/runner.rb` は、テストごとに `--ruby=` の処理系を子プロセスで起こして出力を比べる形で、test-unit や拡張を使わない。互換の入口の試験として、test-all より軽く流せる見込みである（未確認）。
+  - 道具（2026-12-24 に足した、team 96 の `src/`）: `btest_run.sh`（1 ファイルずつ `runner.rb` を CRuby で動かし、`--ruby=` に koruby / CRuby を渡す。CRuby の写しは書き換えず、`$OUT/w/bootstraptest` に patch した runner.rb とテスト file の symlink を作って流す）、`btest_skip.txt`（外すテストの一覧、下）、`btest_sum.rb`（ファイルごとの通った数 / 全部。テスト行も rc 行も無いファイルは FAIL）。写しは `cruby/<rev>/cruby-src` に `bootstraptest/` と `tool/` を足した（`mk_cruby_src.sh`）。
+  - 外すもの（user の決定 2026-12-24）: `test_ractor`・`test_ractor_nt_switch` はファイルごと（247 テスト）、そのほかは、テストの本文に `RubyVM` の文字が出る 14 テスト（test_constant_cache 2、test_eval 1、test_gc 1、test_insns 1、test_yjit 7、test_yjit_rust_port 2）。行番号で外す（runner の `add_assertion` に 1 か所足した patch。runner に選ぶ仕組みは無い）。`RubyVM` の文字を含まず YJIT の API を使うテストがあるかは、残った失敗の本文を見ただけで、網羅は確かめていない。
+  - 手元の数（2026-12-24、koruby は w96-b の 12219981b、CRuby 97ba7325bc、J=2、通った / 全部）: 外す前は koruby 2,042 / 2,162・CRuby 2,162 / 2,162（記録の 2,043 / 2,163 は test_fiber の数え方が 1 違う）、外した後は koruby 1,862 / 1,901・CRuby 1,901 / 1,901。外した後の koruby の落ちは 39 件（test_class 4・test_eval 5・test_flow 8・test_load 1・test_method 2・test_proc 2・test_thread 4・test_yjit 12・test_yjit_rust_port 1）。
+  - 全体テスト（gate）の BACK の段に入れた（sp3 では未走行。手元で base の木に 1 本ずつ流して progress の行が出ることだけ確かめた）。base と new で落ちた番号を比べ、new だけの落ちを FAIL に出す。
 - **`t/cov/cruby/test_*.rb`（38 本）は別物。** koruby のカバレッジのテストから生成した test-unit の形のファイルで、CRuby の `test/ruby` へ上げるためのもの。CRuby 由来ではない。
 - **2026-12-24 の流し直し**（sp3、koruby dcf029598、CRuby 8c579c076a、`~/ruby/src/trials/2026-12-24-koruby-cruby-tests`）:
   - btest（初回）: 全部通ったファイルは koruby 24 / 35（CRuby 35 / 35）、テストは koruby 2,043 / 2,163。runner は koruby を相手に最後まで動き、35 ファイルで約 5 分（うち test_ractor が 196 秒）。落ちた 120 件のうち約 60 は Ractor の隔離の検査が無いこと、約 14 は `RubyVM::YJIT` があるのに `simulate_oom!` などが無いこと。残りは `class` の本体の `break` / `next`（8）、定数の探索（約 5）、`remove_const(:TrueClass)` の後の `true.inspect`（3）、動的な Symbol の alias（2）、SEGV 1 件（test_class 48、`Symbol.dup` の `allocate`）など。
@@ -187,9 +190,10 @@ CRuby 自身のテストは、**定期の試験にも全体テスト（gate）�
     - 「全部通った」には、koruby では 0 件しか走らないファイル（CRuby では走る）が混じる: 11/23 は 556 のうち 80 本、今回は 538 のうち 43 本。実際に走って全部通ったのは 476 → 495 本。
     - 11/23 との差は koruby だけの結果ではない（CRuby もテストのファイルも変わった。悪くなった 93 本のうち 71 本はテストの側が変わっている）。本物の退行の数は切り分けていない。
     - errors の多くは今回も test_ast（2,826）と test_compile_prism（191）。
-  - どちらも、まだ全体テスト（gate）には入れていない。
-  - Ractor のテスト（btest の test_ractor・test_ractor_nt_switch、test-all の test_ractor）は、当面は流さない・数えない（2026-12-24 に決めた）。Ractor を除くと btest は 1,870 / 1,916。
-  - `RubyVM` を触るテスト（btest の `RubyVM::YJIT` の API を使うもの、test-all の test_ast・test_compile_prism・test_iseq など）も、同じく流さない・数えない（2026-12-24 に決めた）。外した後の数は未集計。
+  - test-all はまだ全体テスト（gate）に入れていない（btest は入れた、上）。
+  - Ractor のテスト（btest の test_ractor・test_ractor_nt_switch、test-all の `test_ractor*.rb`）は、当面は流さない・数えない（2026-12-24 に決めた）。
+  - `RubyVM` を触るテストも、同じく流さない・数えない（同日）。btest の外し方は上。test-all は、2026-12-24 の koruby のログに `RubyVM` が出るファイル（test_ast・test_compile_prism・test_objspace・test_gc_compact・test_optimization・test_method・test_proc など 11 本）と `test_ractor*.rb`（11 本）で、一覧は team 96 の `src/testall_skip.txt`。記録の数の足し直し（流し直していない）で、720 ファイルの koruby: テスト 20,268・failures+errors 3,861 が、698 ファイルの 16,379・640 になる（CRuby は 23,122 → 19,233、14 のまま）。gate にはまだ入れていない。
+
 
 #### ruby-bench の micro
 - `make rubybench-all` が ruby/ruby-bench の 1 ファイルの micro を全部流して CRuby と結果を比べる。rubyharness の README には 26 / 31 が一致とある（日付は未確認）。
@@ -267,7 +271,7 @@ koruby は moving GC（既定の backend は copy_gen）なので、C のロー�
   | ruby-json（itrs=200） | `make ruby-json-aot` | 14207606204983450109 | 約 16 s |
   | optcarrot（180 フレーム） | `make optcarrot-aot FRAMES=180` | 59662 | 約 21 s |
 - rubyharness には ほかに rubyboy・protoboeuf・etanni・json-parse・knucleotide の `*-aot` がある（README に CRuby と一致と書かれた時点の記録、gate には無い）。
-- 限界: AOT の SD が実際に使われたか（swaps > 0、compile-miss の数）は判定に入っていない（railsbench-pgo README の gate の節に「checksum 一致だけ見た」）。
+- 限界: gate の AOT の段は SD の数（tops / bound）を progress に出し 0 なら FAIL にする（下の「守られていない所」。2026-12-24 から、sp3 ではまだ流していない）。`--compiled-only` なので、app の body が interp に落ちると `compile-miss` で止まる。
   AOT の焼きの make が落ちても koruby は exit 0 になる（memory feedback_aot_bake_make_failure_silent）。
 
 #### PGO の段（gate の BACK、2026-12-23 から）
@@ -385,22 +389,23 @@ merge が溜まってから（前回の gate 以降の koruby の merge が 5 �
 |---|---|---|---|
 | build | `make -j12 koruby koruby_regex.so prelude_ast.so ruby_prism/.done`、警告の数 | build が通る・警告 0 | 約 45 s |
 | root | `make root`（CRuby の stdlib・rubygems・bundled gems の写し） | | 約 30 s |
-| test | `make test TIMEOUT=60 SKIP_LIST=KNOWN_TIMEOUT.koruby` | 互換 | 約 147 s |
+| test | `make test TIMEOUT=60 SKIP_LIST=KNOWN_TIMEOUT.koruby`（`--rc-diff` 付き、2026-12-24 から） | 互換 | 約 147 s |
 | s64 | 同 + `STRESS=1`、`BARUBY_GC_STRESS=64 BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096`、TIMEOUT=300 | rooting・古いポインタ | 約 400 s |
 | s64major | 同 + `ARO_GC_MAJOR_EVERY=1`、TIMEOUT=600、`KNOWN_TIMEOUT.koruby.stress_major` | old 世代・node 単位 | 約 765 s |
 | rubyspec | `make rubyspec` | spec | 約 55 s |
 | BACK: cext-test | | C API | 約 16 s |
 | BACK: test-blop | `make -j4 test-blop` | IO の engine | 約 78 s |
-| BACK: AOT 4 本 | doom・rubykon・ruby-json・optcarrot の checksum | AOT の SD | 約 185 s |
+| BACK: AOT 4 本 | doom・rubykon・ruby-json・optcarrot の checksum と SD の数（tops / bound。0 なら FAIL、2026-12-24 から） | AOT の SD | 約 185 s |
 | BACK: pgo | 4 本 | PGO の採取・焼き・結び | 約 77 s |
 | BACK: test-build | | `--build` | 約 300 s |
+| BACK: btest | CRuby の `bootstraptest`（Ractor・RubyVM の分を外す）の通った数を base と new で並べ、new だけの落ちを FAIL | 互換の入口 | 未走行（手元で koruby 約 3 分） |
 | BACK: patterns | 23 本 × 4 構成 | GC の構成ごとの組み合わせ | 約 110 s |
 
 2 本の木で、前半は約 48 分（17:39〜18:28 UTC）、BACK は約 28 分（17:07〜17:35 UTC）。wasm・railsbench・gem・CodeQL は流さない。
 BACK は PGO / AOT / parse.c / node.def / code store / main.c の `--build` を変えたときに流す。CRuby の参照の出力は sp3 で毎回作るので、置き場は無い。
 
 ### base と new の比べ方
-- 段ごとの数（progress の行の `TOTAL` と rc）を並べる。数の差は CRuby の .ref 側の揺れや直った分が混ざるので、それだけでは決めない。
+- 段ごとの数（progress の行の `TOTAL` と rc、`rcdiff=`）を並べる。`src/ab_rcdiff.rb <base の test.log> <new の test.log> ...` は、new にだけある RCDIFF（終了コードが CRuby と違うファイル）を `NEW_RCDIFF` で出して exit 1 にする。数の差は CRuby の .ref 側の揺れや直った分が混ざるので、それだけでは決めない。
 - `ruby ab_cmp.rb <keep_base> <keep_new>`: テストごとに、違う行の集合（参照の行の中身で）を base と new で比べ、new だけで違う行を出す（`MORE <test> base=… new=… new-only-ref-lines=…`、`NEWFILE`）。一時ファイル名・時刻・木のパス・pid・番地は比べる前にならす。
 - rubyspec は `spec.<tree>.tsv` を並べ、baseline からの退行（`NO REGRESSIONS`）を見る。
 - CRASH・WCRASH・TIMEOUT の行も読む。REFTO・REFBAD が 0 でなければ、その段はそこで止まる（参照が壊れたものを koruby の FAIL と数えない）。
@@ -419,17 +424,19 @@ BACK は PGO / AOT / parse.c / node.def / code store / main.c の `--build` を�
 - **make test は AOT を焼かない。** 地点の呼び出しを最初の呼び先に結ぶ形（call 命令の書き換え）・SD の入口の形は、BACK の AOT 4 本・PGO の段・総当たりの表を AOT で流したときにしか通らない（callfix README「make test は SD を走らせないので、1 はここでだけ見える」）。
 - **gate と STRESS を通った変更から SEGV が出た（2026-12-23）。** 4052817a9（pgo-batch2 の merge）の後、受けたブロックを渡す地点（`def f(&) = x(&)`）で、ブロック無しの呼び出しが埋めた cache をブロックつきの呼び出しがメソッドの種類を見ずに使い、SEGV した。
   直し（d486e29e2）は、method_missing で method が NULL の cache を使う別の SEGV を入れた（gate で WHOLE_CRASH 40）。2e08a86ff で直し、総当たりの表を足した。見つけたのは Codex の review と別の作業で、gate ではない。表は今ある形だけを網羅する。
-- **標準エラーと終了コードは make test で比べない。** 出力が同じで koruby だけ 0 以外で終わっても PASS になる（rc を見るのは patterns と、CRuby が 0 以外のときの一覧だけ）。警告の文面の差は stdout に出す形にしたテストでしか見えない。
-- **`t/cov/cases/*.rb`（38 本）は make test で何も試していない。** DSL の元で、CRuby も koruby も 5 行目の `cover` で NoMethodError になり、両方の標準出力が空で一致する（2026-12-24 に CRuby で 1 本流して確かめた。koruby 側は未確認）。試すのは `gen/` の方。
+- **標準エラーは make test で比べない。終了コードは `--rc-diff` を付けたときだけ。** 素の make test では、出力が同じで koruby だけ 0 以外で終わっても PASS になる。gate は 2026-12-24 から `--rc-diff` を付け base / new で比べる作りにしたが、sp3 ではまだ流していない。警告の文面の差は stdout に出す形にしたテストでしか見えない。
+- **`t/cov/cases/*.rb`（38 本）は 2026-12-24 に make test の対象から外した**（`.harness-skip`）。koruby 側でも 5 行目の `cover` で NoMethodError になるのを 1 本で確かめた。生成された `gen/` の方は今まで通り流れる。
 - **wasm の build は 2026-10-09 から止まっている**（CLAUDE.md、todo.md「wasm のほうもたまには見といて」）。定期の点検は無い。
 - **`KORUBY_POOL=0` は build と小さいプログラムだけ。** make test と optcarrot AOT は 12/09 に一度流した。POOL=0 の STRESS・rubyspec・wasm は未確認（todo.md）。
 - **railsbench の出力の中身は見ていない。** 速さを測るだけで、正しさは確かめていない（railsbench-pgo README の確かめていないことの節）。gate にも無い。
-- **AOT の SD が実際に使われたかは gate で見ない。** checksum の一致だけで、全部 interp に落ちても通る（`ASTRO_AOT_STRICT` は 1 つも当たらないときだけ落ちる）。PGO の段は結んだ数を見るので、そちらは守られている。
+- **AOT の SD の数は、gate の progress に出すようにした（2026-12-24、sp3 ではまだ流していない）。** 4 本の AOT の段は `KORUBY_PROFILE_VERBOSE=1` を付け、`--compiled-only` の走行が終わりに出す `koruby: lazy bind: tops bound T, bodies waiting W, ran R, bound B, not bound N` を `sd[tops=… ran=… bound=… notbound=…]` として progress の行に載せ、行が無い・T + B が 0 なら `FAIL` の行を足す。
+  手元の optcarrot（10 フレーム）の AOT は tops 11・ran 1450・bound 1036・notbound 414。ただし T + B が 0 でないだけでは「app の SD が使われた」とは言えない: 焼かずに interp で流しても tops 10・bound 611（prelude の preload の SD）になる。app の body が interp に落ちたかを見るのは `--compiled-only` 自身の `AOT compile-miss`（空の store で流すと `(program root)` で出て止まる。手元で確かめた）で、これは元からあった。
 - **gate の STRESS は間隔 64 だけ。** 64 では 1 sweep に 1 度しか出ない bug があった（10/30）。7・17 は patterns・test-build・dev_cmp だけ。
 - **CodeQL は gate に無く、12/18 の時点で緑でない**（value-read-after-gc 231 件、基準 40）。その後は未確認。leak-check・lean-check・test-sd-entry・gem の drop-in・CRuby の test/ruby・library 以外の標準ライブラリのテストも gate に無い。
 - **gem の drop-in は 10 月から全体を流していない。** eval / cref の変更は c 系の gem を流す決まりだが、どこまで守られているかは未確認。
 - **digest の 6 failures**（cext-test の rc=2）は base・new とも同じで通しているが、中身は未確認。
-- **rubyharness の `t/hand` に試験が作った一時ディレクトリが 128 個残っている**（`io_tmp_*`・`argf_tmp_*`・`rp_tmp_*`、2026-12-24 に数えた）。どれかのテストが後始末をしていない（どのテストかは未確認）。中に `.rb` は無い（2026-12-24 に数えて 0）ので make test には拾われないが、木が汚れる。
+- **`t/hand` の一時ファイルの残り（2026-12-24 に直した）。** 残っていたのは `io_tmp_*`・`argf_tmp_*`・`rp_tmp_*` のディレクトリと `argf_limit_tmp_*.txt`・`syntax_check_warnings_tmp_*.rb` の計 325 個（`.rb` を含むディレクトリは 0）。どのテストも最後まで走れば自分で消す（`ensure`）ので、上限で殺された走行（STRESS・時間切れ）の残りだった。5 本の作り先を `Dir.tmpdir` にし（rubyharness bfbc4f1d。`param_gc_paths_1021`・`file_read_rb_binary_1022` の cwd の `pgc_tmp.txt`・`rbm.dat` も）、CRuby と koruby の出力が同じことを確かめた。残りは消した。
+  `/tmp` にも同名のものが 533 個あるが、手元の他の走行の分で、手を付けていない。`t/hand` の未追跡のうち `out.cr`（12/06）は、どのテストも作らない（grep で 0）ので残してある。
 - **既知の失敗が多い。** FAIL 7,224 行（12/23）は位置の比較なので、1 か所の差の後ろにある本物の退行が隠れうる。base との差で見るので、base で既に違っていた行の中の退行は、参照の行の中身が同じなら見えない（`ab_cmp.rb` の作りからの推測）。
 
 ## 罠
