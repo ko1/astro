@@ -4826,8 +4826,6 @@ static RESULT korb_m_mod_refine(CTX *c, korb_value *slots, korb_ref self, korb_s
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_NIL));
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_NIL));
       CHECK(korb_ary_push_val(c, slots + 2, dst, KORB_REF_GET(oref))); }
-    /* the block's scope, for an import_methods inside it (its prelude wrapper's frame has swapped c->refinements out) */
-    CHECK(korb_class_ivar_set(c, slots + 2, rref, ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)), slots[1]));
     if (block != NULL && block != KORB_BLK_CPROC) {   /* korb_block_home_refinements: the block's own scope */
         korb_nodetab_set(&vm->dmref, block, slots[1]);
     }
@@ -5028,21 +5026,24 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong arguments");
     korb_ref rref = SLOTS_PUSH(slots, KORB_SLICE_GET(a, 0));   /* the refinement module */
     korb_ref mref = SLOTS_PUSH(slots, KORB_SLICE_GET(a, 1));   /* the argument Array */
-    /* An imported body runs in the refine block's scope: the set active where `refine` was called plus the owner's
-     * refinements (CRuby's import_methods takes its caller's cref).  It cannot be read off CTX here: the prelude
-     * wrapper is an ISEQ frame, so korb_invoke_method has already swapped it out.  korb_m_mod_refine left it on R;
-     * without it, rebuild the owner's part (a late-bound entry, like korb_m_mod_refine installs). */
-    slots[0] = korb_class_ivar_get(KORB_REF_GET(rref), ID2SYM(korb_intern_lit(vm, "__korb_refine_scope", 19)));
-    if (!KORB_ARRAY_P(slots[0])) slots[0] = KORB_NIL;
-    if (slots[0] == KORB_NIL) { const korb_value owner = korb_class_ivar_get(KORB_REF_GET(rref),
+    /* An imported body sees the owner's refinements as they are now, not the set around the refine block
+     * (CRuby: the method's cref without refinements, then the refine block's activated table). */
+    slots[0] = KORB_NIL;
+    { const korb_value owner = korb_class_ivar_get(KORB_REF_GET(rref),
                               ID2SYM(korb_intern(vm, KORB_IV_REFINE_OWNER, sizeof KORB_IV_REFINE_OWNER - 1)));
       if (KORB_CLASS_P(owner)) {
           slots[1] = owner;
-          slots[0] = UNWRAP(korb_ary_new(c, slots + 2, 3));
+          slots[0] = UNWRAP(korb_ary_new(c, slots + 2, 6));
           korb_ref sc = KORB_REF_AT(&slots[0]);
-          CHECK(korb_ary_push_val(c, slots + 2, sc, KORB_NIL));
-          CHECK(korb_ary_push_val(c, slots + 2, sc, KORB_NIL));
-          CHECK(korb_ary_push_val(c, slots + 2, sc, slots[1]));
+          for (uint32_t i = 0; ; i += 2) {
+              const korb_value ra = korb_mod_refinements_ary(vm, slots[1]);
+              if (!KORB_ARRAY_P(ra) || i + 1 >= VAL2ARY(ra)->len) break;
+              slots[2] = korb_ary_ptr(VAL2ARY(ra))[i];
+              slots[3] = korb_ary_ptr(VAL2ARY(ra))[i + 1];
+              CHECK(korb_ary_push_val(c, slots + 4, sc, slots[2]));
+              CHECK(korb_ary_push_val(c, slots + 4, sc, slots[3]));
+              CHECK(korb_ary_push_val(c, slots + 4, sc, slots[1]));
+          }
       } }
     const uint32_t n = VAL2ARY(KORB_REF_GET(mref))->len;
     if (UNLIKELY(n == 0)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given 0, expected 1+)");
@@ -5076,13 +5077,27 @@ static RESULT korb_bi_refinement_import(CTX *c, korb_value *slots, korb_slice a)
           } }
         { const korb_value m = korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i];
           const KorbClass *const mk = VAL2CLASS(m);
-          for (uint32_t j = 0; j < mk->method_cnt; j++) {   /* no GC below: method slots are libc */
-              const struct korb_method tmp = *mk->methods[j];
+          const uint32_t mcnt = mk->method_cnt;
+          for (uint32_t j = 0; j < mcnt; j++) {
+              /* the module's own `using`s stay, the owner's refinements over them */
+              slots[1] = slots[0];
+              { const korb_value os = VAL2CLASS(korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i])->methods[j]->refine_set;
+                if (KORB_ARRAY_P(os) && VAL2ARY(os)->len > 0 && KORB_ARRAY_P(slots[0])) {
+                    slots[2] = os;
+                    slots[1] = UNWRAP(korb_ary_new(c, slots + 3, 8));
+                    korb_ref dsc = KORB_REF_AT(&slots[1]);
+                    for (uint32_t q = 0; KORB_ARRAY_P(slots[2]) && q < VAL2ARY(slots[2])->len; q++)
+                        CHECK(korb_ary_push_val(c, slots + 3, dsc, korb_ary_ptr(VAL2ARY(slots[2]))[q]));
+                    for (uint32_t q = 0; KORB_ARRAY_P(slots[0]) && q < VAL2ARY(slots[0])->len; q++)
+                        CHECK(korb_ary_push_val(c, slots + 3, dsc, korb_ary_ptr(VAL2ARY(slots[0]))[q]));
+                } }
+              /* no GC below: method slots are libc; the module is re-read (the pushes above may move it) */
+              const struct korb_method tmp = *VAL2CLASS(korb_ary_ptr(VAL2ARY(KORB_REF_GET(mref)))[i])->methods[j];
               struct korb_method *const dst =
                   korb_class_method_slot(c->vm, VAL2CLASS(KORB_REF_GET(rref)), tmp.mid);
               *dst = tmp;
               dst->owner = KORB_REF_GET(rref);
-              dst->refine_set = slots[0];         /* the refinement's own scope, built above */
+              dst->refine_set = slots[1];
           } }
         korb_caches_flush(vm);
     }
