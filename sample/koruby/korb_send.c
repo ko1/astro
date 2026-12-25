@@ -3445,7 +3445,9 @@ korb_send_impl_vis(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint3
             else if (KORB_STRING_P(name)) {
                 /* before interning: CRuby's rb_check_id; a miss is a private call only for a name that already exists */
                 str_known = korb_sym_find(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len) != UINT32_MAX;
-                rmid = korb_intern_enc(vm, korb_str_ptr(VAL2STR(name)), VAL2STR(name)->len, KORB_STR_ENC(name));
+                const RESULT ir = korb_str_check_id(c, slots, name, line);   /* malformed bytes: EncodingError (rb_check_id) */
+                if (UNLIKELY(ir.state != KORB_NORMAL)) return ir;
+                rmid = SYM2ID(ir.value);
             }
             else {                                          /* coerce a #to_str name (scratch above the args; args/self are GC-rooted below) */
                 const uint32_t to_str = korb_intern_lit(vm, "to_str", 6);
@@ -4981,6 +4983,11 @@ korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t live_cnt)
     const RESULT r = korb_interrupts(c, slots);
     return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - live_cnt);
 }
+__attribute__((noinline, cold)) RESULT
+korb_invoke_simple_polled(CTX *c, korb_value *slots, struct korb_method *m, const uint32_t argc, const uint32_t line, const uint32_t mid)
+{
+    return korb_invoke_simple_impl(c, slots, m, argc, line, mid, KORB_NIL, KORB_NIL, true);
+}
 
 /* ====================================================================================================
  * 8. super
@@ -5109,11 +5116,17 @@ korb_super_slow(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t
     korb_value expected = KORB_NIL;                     /* `obj.instance_eval { super }`: the class self must be of */
     if (UNLIKELY(in_block) && KORB_CLASS_P(def_class) && !VAL2CLASS(def_class)->is_singleton && !korb_obj_kind_of_p(c, self, def_class)) {
         if (!VAL2CLASS(def_class)->is_module) expected = def_class;
-        else {                                            /* a module's method: the class it was called through (CRuby's iclass) */
+        else {
+            /* a module's method and self lacks the module: search from the class it was called through (CRuby's
+             * iclass), and self must be of the class `super` lands in (CRuby [Bug #22562]) */
             const korb_value *home = frame_base ? korb_block_home_base(c->vm, frame_base) : NULL;
             if (home == NULL) home = korb_dm_body_base_of(c, frame_base);   /* instance_eval inside a define_method body */
-            if (home != NULL) expected = korb_class_obj_of(c, home[-1]);
-            if (KORB_CLASS_P(expected) && korb_obj_kind_of_p(c, self, expected)) expected = KORB_NIL;   /* a refinement's: self is the refined class's */
+            if (home != NULL) m = korb_super_find(c, mid, entry_cell, home[-1], &found_def);
+            if (m != NULL && KORB_CLASS_P(m->owner)) {
+                const korb_value rt = UNLIKELY(c->vm->refinements_active) ? korb_refinement_target(c->vm, m->owner) : KORB_NIL;
+                expected = KORB_CLASS_P(rt) ? rt : m->owner;
+                if (VAL2CLASS(expected)->is_module || korb_obj_kind_of_p(c, self, expected)) expected = KORB_NIL;
+            }
         }
     }
     if (UNLIKELY(KORB_CLASS_P(expected))) {
@@ -5360,7 +5373,10 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
 {
     const struct korb_method *const cur =
         (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD) ? (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u) : NULL;
-    const korb_value def_class = cur ? (cur->super_owner != KORB_NIL ? cur->super_owner : cur->owner) : KORB_NIL;
+    korb_value def_class = cur ? (cur->super_owner != KORB_NIL ? cur->super_owner : cur->owner) : KORB_NIL;
+    /* an alias made in a refinement: its super goes on from the refinement (the refined class, inclusive) */
+    if (UNLIKELY(c->vm->refinements_active) && cur != NULL && cur->super_owner != KORB_NIL &&
+        KORB_CLASS_P(cur->owner) && KORB_CLASS_P(korb_refinement_target(c->vm, cur->owner))) def_class = cur->owner;
     if (out_def_class) *out_def_class = def_class;
     korb_value found_def = KORB_NIL;
     struct korb_method *m = NULL;
@@ -5373,7 +5389,7 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
     if (KORB_CLASS_P(rtarget)) {
         m = korb_refined_exact(c->vm, act, rtarget, mid, def_class, cur, &found_def);
         if (m != NULL) {
-            if (cur->mro_occ) m = korb_method_occ(c->vm, m, cur->mro_occ);
+            if (cur->mro_occ) m = korb_method_occ(c->vm, m, cur->occ_key, cur->occ_k);
             if (out_def_class) *out_def_class = found_def;
             return m;
         }
@@ -5384,10 +5400,11 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
      * (MRO [M, C, ...]); for plain inheritance / include it is equivalent to the
      * def_class.included-then-superclass walk.  From a refinement: at its target, inclusive. */
     if (KORB_CLASS_P(walk_from)) {
-        KORB_MRO_OF(mro, n, korb_dispatch_class(c, self));
-        int di = -1;
-        for (int i = 0, seen = 0; i < n; i++)            /* the occurrence this frame runs as */
-            if (mro[i] == walk_from) { di = i; if (seen++ == (int)(cur ? cur->mro_occ : 0)) break; }
+        const korb_value dk = korb_dispatch_class(c, self);
+        KORB_MRO_OF(mro, n, dk);
+        /* the occurrence this frame runs as: its copy's, else the first */
+        int di = (cur != NULL && cur->mro_occ) ? korb_occ_index(dk, mro, n, walk_from, cur->occ_key, cur->occ_k) : -1;
+        if (di < 0) di = korb_occ_index(dk, mro, n, walk_from, 0, 0);
         if (di < 0 && KORB_CLASS_P(rtarget)) {           /* the target is not self's ancestor any more */
             /* a refined module's method bound onto an object without it: the refinement's superclass is the module */
             m = korb_class_find_method(VAL2CLASS(rtarget)->is_module ? rtarget : korb_dispatch_class(c, self), mid, &found_def);
@@ -5415,9 +5432,9 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
             if (m != NULL) {                              /* found in a module that also sits earlier */
                 /* a visibility clone (`private :m` over an inherited m) runs its owner's body as the copy after it */
                 const korb_value own = (m->vis_clone && KORB_CLASS_P(m->owner) && m->owner != mro[fi]) ? m->owner : mro[fi];
-                uint32_t occ = 0;
-                for (int i = 0; i < fi; i++) occ += (mro[i] == own);
-                if (UNLIKELY(occ != 0)) m = korb_method_occ(c->vm, m, occ);
+                int oi = fi;
+                while (oi < n && mro[oi] != own) oi++;
+                m = korb_occ_at(c->vm, dk, mro, n, oi, m);
             }
         } else {
             /* def_class not in self's class MRO (e.g. an extended/singleton or a

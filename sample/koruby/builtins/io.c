@@ -1161,12 +1161,20 @@ static RESULT korb_io_tty_fd(CTX *c, korb_value *slots, korb_ref self, int *out)
     *out = korb_io_fd(c, KORB_REF_GET(self));
     return RESULT_OK(KORB_NIL);
 }
-/* IO#__tty_get → the terminal state as an opaque String (for __tty_set) */
+/* CRuby's io/console failure: "<strerror> - <path>" (rb_sys_fail_str(io path)), the bare strerror for an IO without a path */
+static RESULT korb_tty_fail(CTX *const c, korb_value *const slots, const korb_ref self, const int e) {
+    const KorbIORep *const rep = korb_io_rep(c, KORB_REF_GET(self));
+    return korb_raise_errno(c, slots, e, NULL, rep->path);
+}
+/* IO#__tty_get([with_path]) → the terminal state as an opaque String (for __tty_set); a failure names the path only for console_mode */
 static RESULT korb_m_io_tty_get(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    (void)a; int fd;
+    int fd;
     CHECK(korb_io_tty_fd(c, slots, self, &fd));
     struct termios t;
-    if (tcgetattr(fd, &t) != 0) return korb_raise_errno(c, slots, errno, "tcgetattr", "");
+    if (tcgetattr(fd, &t) != 0) {
+        const int e = errno;
+        return KORB_SLICE_LEN(a) > 0 ? korb_tty_fail(c, slots, self, e) : korb_raise_errno(c, slots, e, NULL, NULL);
+    }
     return korb_str_new(c, slots, (const char *)&t, (uint32_t)sizeof t);
 }
 /* IO#__tty_set(state) — restore a state __tty_get returned */
@@ -1188,7 +1196,7 @@ static RESULT korb_m_io_tty_mode(CTX *c, korb_value *slots, korb_ref self, korb_
     const long mode = FIXNUM_P(KORB_SLICE_GET(a, 0)) ? FIX2LONG(KORB_SLICE_GET(a, 0)) : -1;
     const bool intr = KORB_SLICE_LEN(a) > 1 && KORB_TRUTHY(KORB_SLICE_GET(a, 1));
     struct termios t;
-    if (tcgetattr(fd, &t) != 0) return korb_raise_errno(c, slots, errno, "tcgetattr", "");
+    if (tcgetattr(fd, &t) != 0) return korb_tty_fail(c, slots, self, errno);
     switch (mode) {
       case 0:
         t.c_iflag &= (tcflag_t)~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXOFF | IXANY | IMAXBEL);
@@ -1266,7 +1274,7 @@ static RESULT korb_m_io_tty_echo_p(CTX *c, korb_value *slots, korb_ref self, kor
     (void)a; int fd;
     CHECK(korb_io_tty_fd(c, slots, self, &fd));
     struct termios t;
-    if (tcgetattr(fd, &t) != 0) return korb_raise_errno(c, slots, errno, "tcgetattr", "");
+    if (tcgetattr(fd, &t) != 0) return korb_tty_fail(c, slots, self, errno);
     return RESULT_OK((t.c_lflag & ECHO) ? KORB_TRUE : KORB_FALSE);
 }
 /* IO#__tty_winsize([rows, cols]) → [rows, cols]; with an argument, sets it first */
@@ -1278,9 +1286,9 @@ static RESULT korb_m_io_tty_winsize(CTX *c, korb_value *slots, korb_ref self, ko
         memset(&w, 0, sizeof w);
         w.ws_row = (unsigned short)(FIXNUM_P(KORB_SLICE_GET(a, 0)) ? FIX2LONG(KORB_SLICE_GET(a, 0)) : 0);
         w.ws_col = (unsigned short)(FIXNUM_P(KORB_SLICE_GET(a, 1)) ? FIX2LONG(KORB_SLICE_GET(a, 1)) : 0);
-        if (ioctl(fd, TIOCSWINSZ, &w) != 0) return korb_raise_errno(c, slots, errno, "ioctl(TIOCSWINSZ)", "");
+        if (ioctl(fd, TIOCSWINSZ, &w) != 0) return korb_tty_fail(c, slots, self, errno);
     }
-    if (ioctl(fd, TIOCGWINSZ, &w) != 0) return korb_raise_errno(c, slots, errno, "ioctl(TIOCGWINSZ)", "");
+    if (ioctl(fd, TIOCGWINSZ, &w) != 0) return korb_tty_fail(c, slots, self, errno);
     slots[0] = UNWRAP(korb_ary_new(c, slots, 2));
     CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), LONG2FIX(w.ws_row)));
     CHECK(korb_ary_push_val(c, slots + 1, KORB_REF_AT(&slots[0]), LONG2FIX(w.ws_col)));
@@ -4596,7 +4604,7 @@ void korb_init_io(CTX *c, korb_value *slots) {
     IOM("close_read", close_read, 0);   IOM("close_write", close_write, 0);
     IOM("stat", stat, 0);        IOM("fileno", fileno, 0);   IOM("to_i", fileno, 0);
     IOM("tty?", tty_p, 0);       IOM("isatty", tty_p, 0);
-    IOM("__tty_get", tty_get, 0);  IOM("__tty_set", tty_set, 1);  IOM("__tty_mode", tty_mode, -1);
+    IOM("__tty_get", tty_get, -1);  IOM("__tty_set", tty_set, 1);  IOM("__tty_mode", tty_mode, -1);
     IOM("__tty_echo_p", tty_echo_p, 0);  IOM("__tty_winsize", tty_winsize, -1);
     IOM("__tty_ttyname", tty_ttyname, 0);  IOM("__fionread", fionread, 0);
     IOM("flush", flush, 0);      IOM("eof?", eof_p, 0);     IOM("eof", eof_p, 0);

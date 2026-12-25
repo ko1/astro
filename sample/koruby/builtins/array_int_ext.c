@@ -1556,7 +1556,8 @@ static void korb_hash_filter_flush(CTX *c, KorbHash *const h, const uint32_t w, 
 static RESULT korb_hash_filter_bang(CTX *c, korb_value *slots, korb_ref self, NODE *block, korb_value *def_env, korb_value *cself, bool keep_truthy, bool ret_nil_if_unchanged, const char *meth) {
     if (UNLIKELY(block == NULL)) {                       /* no block → an Enumerator (to_enum(:meth)) — even when frozen */
         slots[0] = KORB_REF_GET(self);
-        slots[1] = ID2SYM(korb_intern(c->vm, meth, (uint32_t)strlen(meth)));
+        const char *const nm = korb_enum_called_name(c, slots[0], meth);   /* filter! / select! */
+        slots[1] = ID2SYM(korb_intern(c->vm, nm, (uint32_t)strlen(nm)));
         return korb_send(c, slots + 2, korb_intern_lit(c->vm, "__to_enum_sized", 15), 0, 1);
     }
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));    /* a block-bearing modify on a frozen Hash → FrozenError */

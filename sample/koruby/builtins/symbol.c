@@ -216,20 +216,25 @@ static bool korb_name_to_sym(CTX *c, korb_value name, korb_value *out) {
     if (KORB_STRING_P(name)) { const KorbString *s = VAL2STR(name); *out = ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, KORB_STR_ENC(name))); return true; }
     return false;
 }
-/* valid instance-variable name: '@' + (letter|'_'|non-ASCII) + (alnum|'_'|
- * non-ASCII)*; not '@@x'.  A byte >= 0x80 is part of a multibyte identifier
- * character, which Ruby allows. */
-static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
-    const char *const nm = korb_sym_name(vm, sym);
-    const unsigned char f = (unsigned char)nm[1];
-    if (nm[0] != '@' || f == '\0' || f == '@') return false;
-    if (!((f >= 'a' && f <= 'z') || (f >= 'A' && f <= 'Z') || f == '_' || f >= 0x80)) return false;
-    for (const char *p = nm + 2; *p; p++) {
-        const unsigned char ch = (unsigned char)*p;
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-              ch == '_' || ch >= 0x80)) return false;
+/* identifier characters of p[0..n): ASCII alnum / '_' or any non-ASCII character, stepped by the
+ * name's encoding (a Shift_JIS / Windows-31J trail byte can be '`' or '\\'); no leading digit */
+static bool korb_ident_name_p(struct korb_vm *const vm, const unsigned char *const p, const uint32_t n, const uint32_t enc) {
+    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
+    const bool legacy = enc != KORB_ENC_UTF8 && enc != KORB_ENC_USASCII && enc != KORB_ENC_BINARY;
+    for (uint32_t i = 0; i < n; ) {
+        const unsigned char ch = p[i];
+        if (ch >= 0x80) { i += legacy ? korb_str_char_bytes(vm, enc, p, i, n) : 1; continue; }
+        if (!(ch == '_' || isalnum(ch))) return false;
+        i++;
     }
     return true;
+}
+/* valid instance-variable name: '@' + identifier (not '@@x', no leading digit) */
+static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
+    const char *const nm = korb_sym_name(vm, sym);
+    const uint32_t len = vm->sym_lens[sym];
+    if (len < 2 || nm[0] != '@') return false;
+    return korb_ident_name_p(vm, (const unsigned char *)nm + 1, len - 1, vm->sym_encs[sym]);
 }
 /* Resolve an ivar-name argument to a Symbol: Symbol/String direct, else via
  * #to_str; *ok is set false when it's none of those. */
@@ -506,18 +511,51 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
 /* A Method made by #super_method (or bound from one) can stand for a LATER occurrence of its owner in the receiver's MRO (a module that is
  * there twice).  Calling it must run as that occurrence, so the `super` inside resumes after it: the copy korb_method_occ makes, which is what
  * `mro_occ` is read from.  Only the Method object's own call path comes here; an ordinary send never does. */
-static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, struct korb_method *entry, const korb_value recv)
+static __attribute__((noinline)) struct korb_method *korb_meth_occ_slow(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv, const uint32_t pos, const bool split);
+static struct korb_method *korb_meth_occ_entry(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv)
 {
+    if (entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
     const uint32_t pos = m->mro_pos;
-    if (LIKELY(pos < 2) || entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
-    KORB_MRO_OF(mro, n, korb_dispatch_class(c, recv));
-    if (pos > (uint32_t)n || mro[pos - 1] != m->owner) return entry;
-    uint32_t occ = 0;
-    for (uint32_t i = 0; i + 1 < pos; i++) occ += mro[i] == m->owner;
-    return occ != 0 ? korb_method_occ(c->vm, entry, occ) : entry;
+    const bool split = entry->mro_occ && (entry->occ_key & KORB_OCC_SPLIT);   /* a later mix moved it out of the table */
+    /* KORB_OCC_BEFORE | s with nothing mixed in since: the owner's first occurrence in the class it was taken from is the one it was found at */
+    if (LIKELY(pos < 2 && !split && (m->occ_ser == 0 || (m->occ_ser == (KORB_OCC_BEFORE | c->vm->incl_serial) &&
+                                                           (!m->unbound || m->recv == korb_dispatch_class(c, recv)))))) return entry;
+    return korb_meth_occ_slow(c, m, entry, recv, pos, split);
+}
+static __attribute__((noinline)) struct korb_method *
+korb_meth_occ_slow(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv, const uint32_t pos, const bool split)
+{
+    const korb_value dk = korb_dispatch_class(c, recv);
+    if (pos < 2 && !split) {   /* owner there once: the walk below would return entry too (no copy) */
+        KORB_MRO_PEEK(pmro, pn, dk);
+        int pc = 0;
+        for (int i = 0; i < pn && pc < 2; i++) pc += pmro[i] == m->owner;
+        if (pc < 2) {
+            /* an unrelated mix: re-key to now if that names the same iclass, so the exit above takes it until the next mix */
+            const uint32_t now = KORB_OCC_BEFORE | c->vm->incl_serial;
+            const korb_value from = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+            if (pc == 1 && (m->occ_ser & KORB_OCC_BEFORE) && !(m->occ_ser & KORB_OCC_SPLIT) && from == dk &&
+                korb_occ_index(dk, pmro, pn, m->owner, m->occ_ser, 0) == korb_occ_index(dk, pmro, pn, m->owner, now, 0))
+                m->occ_ser = now;
+            return entry;
+        }
+    }
+    KORB_MRO_OF(mro, n, dk);
+    int first = -1, cnt = 0;
+    for (int i = 0; i < n; i++) if (mro[i] == m->owner) { if (first < 0) first = i; cnt++; }
+    /* CRuby (convert_umethod_to_method_components): the iclass it was found at if the receiver has it, else the owner's first */
+    uint32_t os = m->occ_ser;
+    if (cnt > 1 && (os & KORB_OCC_BEFORE)) {   /* bind_call: the iclass in the class it was taken from, not dk's first by then */
+        const korb_value from = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+        if (from != dk) os = korb_occ_ser_exact(from, m->owner, os);
+    }
+    int at = (os != 0 && cnt > 1) ? korb_occ_index(dk, mro, n, m->owner, os, 0) : -1;
+    if (at < 0 && m->occ_ser == 0 && pos >= 2 && pos <= (uint32_t)n && mro[pos - 1] == m->owner) at = (int)pos - 1;
+    if (at < 0 && split) return first >= 0 ? korb_occ_at(c->vm, dk, mro, n, first, entry) : korb_method_occ(c->vm, entry, KORB_OCC_POS, 0);
+    return at >= 0 ? korb_occ_at(c->vm, dk, mro, n, at, entry) : entry;
 }
 static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
+    KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     if (UNLIKELY(m->unbound)) return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'call' for an UnboundMethod (use #bind)");
     uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a);
     /* Method#call is a frame CRuby shows, and the callee window built here has no
@@ -1652,7 +1690,9 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
     }
     int di = -1;
     const uint16_t pos = m->mro_pos;
-    if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
+    if (m->occ_ser != 0) di = korb_occ_index(start, mro, n, cur_owner, m->occ_ser, 0);   /* the iclass it came from, wherever a later mix moved it */
+    if (di >= 0) { /* found by its iclass */ }
+    else if (pos != 0 && pos <= n && mro[pos - 1] == cur_owner) di = pos - 1;   /* the occurrence this Method came from */
     else if (pos != 0 && pos <= n && mro[pos - 1] == korb_refinement_target(c->vm, cur_owner)) di = pos - 2;   /* a refinement: walk on from its class */
     else for (int i = 0; i < n; i++) if (mro[i] == cur_owner) { di = i; break; }
     if (di >= 0 && !m->from_super) {   /* koruby's Integer#clamp is CRuby's Comparable#clamp: super starts above that module */
@@ -1660,12 +1700,21 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         if (KORB_CLASS_P(ro) && ro != cur_owner)
             for (int i = di + 1; i < n; i++) if (mro[i] == ro) { di = i; break; }
     }
+    bool tgt_at = false;
     {   const korb_value tgt = di < 0 ? korb_refinement_target(c->vm, cur_owner) : KORB_NIL;
         if (KORB_CLASS_P(tgt))                                      /* a refinement's super: the refined class's own, then up */
-            for (int i = 0; i < n; i++) if (mro[i] == tgt) { di = i - 1; break; }
-        if (di < 0 && !(KORB_CLASS_P(tgt) && n > 0 && mro[0] == tgt)) return RESULT_OK(KORB_NIL);
+            for (int i = 0; i < n; i++) if (mro[i] == tgt) {
+                KORB_MRO_BUF(tm);                                   /* the target's own lookup: its prepended modules first */
+                const int tn = korb_linearize_mro(tgt, tm, KORB_MRO_MAX);
+                int p = 0;
+                while (p < tn && tm[p] != tgt) p++;
+                di = (p < tn && i - p >= 0) ? i - p - 1 : i - 1;
+                tgt_at = true;
+                break;
+            }
+        if (di < 0 && !tgt_at) return RESULT_OK(KORB_NIL);
     }
-    if (mid != m->mid)                                              /* alias: descend past the original definition first */
+    if (mid != m->mid && !tgt_at)                                   /* alias: descend past the original definition first (one made in a refinement goes on from the refined class) */
         for (int i = di + 1; i < n; i++)
             if (KORB_CLASS_P(mro[i]) && korb_class_owns_method(VAL2CLASS(mro[i]), mid, km)) { di = i; break; }
     /* the refinements active where the method was written (its cref, not the caller's) refine the classes
@@ -1695,6 +1744,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         {   const int vj = korb_reflect_virt_between(c->vm, mro, di, i, mid);   /* CRuby has a class between that koruby lacks */
             if (vj >= 0) return korb_super_virtual_make(c, slots, mro[vj], start, mro[i], recv, unbound, mid, vj + 1);
         }
+        const uint32_t oser = korb_mro_ser_at(start, mro, n, i);   /* before the alloc moves what mro names */
         slots[0] = mro[i];                                          /* root super-owner across the alloc */
         slots[1] = start;                                           /* the class whose MRO the chain walks */
         /* Keep the ORIGINAL class as the unbound recv: it is what the next
@@ -1706,6 +1756,7 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         ARO_STORE(c, VAL2METH(r.value), (korb_value *)(uintptr_t)&VAL2METH(r.value)->owner, slots[0]);   /* #owner is where the super definition lives */
         VAL2METH(r.value)->from_super = 1;
         VAL2METH(r.value)->mro_pos = (uint16_t)(i + 1);
+        VAL2METH(r.value)->occ_ser = oser;
         /* Pin to the definition mro[i] OWNS.  Resolving by name from that class
          * instead would walk its own prepends and hand back the very method we
          * are stepping off — `m = m.super_method` then never terminates
@@ -1953,6 +2004,7 @@ static RESULT korb_m_meth_unbind(CTX *c, korb_value *slots, korb_ref self, korb_
         if (src->owner != KORB_NIL) ARO_STORE(c, um, (korb_value *)(uintptr_t)&um->owner, src->owner);
         um->from_super = src->from_super;
         um->mro_pos = src->mro_pos;
+        if (src->occ_ser != 0) um->occ_ser = src->occ_ser;
         um->missing = src->missing;                   /* a method_missing-backed one stays that */
     }
     return r;
@@ -2013,6 +2065,10 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (pinned != NULL) VAL2METH(r.value)->entry = pinned;         /* the bind must not re-resolve a redefined name */
     VAL2METH(r.value)->from_super = 1;                             /* #inspect: the defining module, not recv's class */
     VAL2METH(r.value)->mro_pos = VAL2METH(KORB_REF_GET(self))->mro_pos;   /* the occurrence it came from (checked against the receiver's MRO when called) */
+    {   const KorbMethod *const um = VAL2METH(KORB_REF_GET(self));   /* the iclass in the class it was taken from, not obj's first */
+        const uint32_t os = korb_occ_ser_exact(um->recv, um->owner, um->occ_ser);
+        if (os != 0) VAL2METH(r.value)->occ_ser = os;
+    }
     if (VAL2METH(KORB_REF_GET(self))->default_new) {   /* rebinding Class#new runs the ALLOCATOR on the target, not its
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);
@@ -2026,7 +2082,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * along like Method#call's (tilt binds a compiled template method and yields). */
 static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                     NODE *block, korb_value *def_env, korb_value *cself) {
-    const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
+    KorbMethod *m = VAL2METH(KORB_REF_GET(self));
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, UINT32_MAX);
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */

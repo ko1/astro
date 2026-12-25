@@ -18,12 +18,16 @@ module Marshal
       raise TypeError, "instance of IO needed" if rest[0].nil?
       an_io = rest[0]
     elsif rest.size == 1
-      if rest[0].is_a?(Integer) then limit = rest[0]
+      if rest[0].is_a?(Integer) && rest[0].bit_length < 63 then limit = rest[0]   # a Bignum is taken for the io
       elsif rest[0].nil? then raise TypeError, "instance of IO needed"
       else an_io = rest[0]
       end
     end
     raise TypeError, "instance of IO needed" if an_io && !an_io.respond_to?(:write)
+    if limit
+      raise RangeError, "integer #{limit} too big to convert to 'int'" if limit >= 2**31
+      raise RangeError, "integer #{limit} too small to convert to 'int'" if limit < -2**31
+    end
     # plain data (nil/true/false/Integer/Float/String/Symbol/Array/Hash) is
     # encoded in C; anything else comes back nil and is written below from scratch
     if an_io.nil? && (limit.nil? || limit < 0) && (fast = __marshal_fast_dump(obj))
@@ -53,7 +57,17 @@ module Marshal
   # class2path: a name that is not a constant path (nil, or "#<Module:0x…>::N" under an anonymous module) is anonymous
   def self._class_name(k)
     n = MODULE_NAME.bind_call(k)
-    n.nil? || n.start_with?("#") ? nil : n
+    return nil if (n.nil? || n.start_with?("#"))
+    # CRuby's class2path: the path must lead back to this very class (a constant re-bound to another class: "X can't be referred to")
+    r = nil
+    begin
+      r = Object.const_get(n)
+    rescue NameError
+      return n if k.equal?(ARGF.class)   # named by no constant (CRuby: "ARGF.class"); its "no _dump_data" error speaks
+      raise ArgumentError, "undefined class/module #{n}"
+    end
+    raise TypeError, "#{n} can't be referred to" unless r.equal?(k)
+    n
   end
   def self._anon_label(k) = MODULE_NAME.bind_call(k) || k.inspect   # the message names the temporary path (#<Module:0x…>::N)
 
@@ -419,7 +433,8 @@ module Marshal
     end
   end
   def self._dump_udump0(o, name, out, st)
-    d = o.__send__(:_dump, -1)
+    lim = st[:limit]
+    d = o.__send__(:_dump, lim.nil? || lim < 0 ? -1 : lim - st[:depth])   # the depth left (CRuby)
     unless String === d
       raise TypeError, "_dump() must return string"
     end
@@ -472,6 +487,9 @@ module Marshal
 
   # Exception: CRuby stores the message and backtrace as the pseudo-ivars
   # :mesg and :bt (no '@'), ahead of any real instance variables.
+  # The pseudo-ivar names CRuby writes (no '@') for the state koruby keeps in @__ ivars.
+  EXC_PSEUDO__ = { :@__name => :name, :@__args => :args, :@__key => :key, :@__receiver => :receiver,
+                   :@__status => :status, :@__errno => :errno, :@__matchee => :matchee }.freeze
   def self._dump_exception(o, out, st)
     name = _class_name(o.class)
     raise TypeError, "can't dump anonymous class #{o.class}" if name.nil?
@@ -480,12 +498,22 @@ module Marshal
     uiv = IVARS_OF.bind_call(o)                          # the internal ones too (Exception#instance_variables hides them)
     uiv -= EXC_SKIP_IVARS__ if NameError === o || FrozenError === o   # a KeyError keeps its receiver (CRuby)
     uiv -= [:@__priv_call, :@__bt_locs, :@__bt_orig]   # backtrace_locations memo / the positions kept by set_backtrace: CRuby does not dump them
+    has_priv = NoMethodError === o                     # CRuby writes private_call? (false when unset)
+    priv = has_priv && IVARS_OF.bind_call(o).include?(:@__priv_call) && IVAR_GET.bind_call(o, :@__priv_call) ? true : false
+    pseudo = uiv.select { EXC_PSEUDO__.key?(_1) }
+    pseudo -= [:@__args] unless has_priv                # only NoMethodError has args
+    pseudo |= [:@__errno] if SystemCallError === o && !pseudo.include?(:@__errno)   # raised from C: the class's errno
+    uiv = uiv - pseudo - [:@__has_recv]
     cause = (o.cause rescue nil)                       # only set on a raised exception
-    _long(2 + (cause ? 1 : 0) + uiv.length, out)
+    _long(2 + (cause ? 1 : 0) + pseudo.length + (has_priv ? 1 : 0) + uiv.length, out)
     _symdump(:mesg, out, st); _dump(o.respond_to?(:__raw_mesg, true) ? o.send(:__raw_mesg) : o.message, out, st)
     _symdump(:bt, out, st);   _dump(o.backtrace, out, st)
     if cause
       _symdump(:cause, out, st); _dump(cause, out, st)
+    end
+    pseudo.each { |iv| _symdump(EXC_PSEUDO__[iv], out, st); _dump(iv == :@__errno && !IVARS_OF.bind_call(o).include?(iv) ? o.errno : IVAR_GET.bind_call(o, iv), out, st) }
+    if has_priv
+      _symdump(:private_call?, out, st); _dump(priv, out, st)
     end
     uiv.each { |iv| _symdump(iv, out, st); _dump(o.instance_variable_get(iv), out, st) }
   end
@@ -642,7 +670,8 @@ module Marshal
 
   # --- load ------------------------------------------------------------------
 
-  def self.load(data, proc = nil, freeze: false)
+  def self.load(source, proc = nil, freeze: false)
+    data = source
     # plain data (nil/true/false/Integer/Float/String/Symbol/Array/Hash) is
     # decoded in C; anything else comes back nil and is read below from scratch
     if proc.nil? && !freeze && String === data && data.instance_of?(String) && (r = __marshal_fast_load(data))
@@ -853,7 +882,7 @@ module Marshal
   # internally).
   FREEZE = Kernel.instance_method(:freeze)
 
-  def self._read(st)
+  def self._read(st, cb = true)
     st[:link] = false                         # only OUR _read0 may set it (a bare _read0 for a
     v = _read0(st)                            # structural name must not leak its symlink flag here)
     was_link = st[:link]; st[:link] = false
@@ -871,7 +900,7 @@ module Marshal
       end
     end
     # The proc sees each object as it is BUILT and its return value replaces it.
-    p = st[:proc]
+    p = cb && st[:proc]
     p ? p.call(v) : v
   end
 
@@ -1021,7 +1050,7 @@ module Marshal
         # The payload holds UTC fields; :offset only says which local zone to
         # show it in.  Rebuild through the integer seconds so the nanoseconds
         # stay exact (Time#- goes through a Float).
-        obj = Time.at(obj.to_i, obj.nsec + (obj.instance_variable_get(:@__subns) || 0), :nsec).getlocal(offset) if Time === obj && offset
+        obj = Time.at(obj.to_i, obj.nsec + (obj.instance_variable_get(:@__subns) || 0), :nsec).getlocal(offset) if Time === obj && offset && !((data.getbyte(3) || 0) & 0x40 != 0 && zname.nil?)   # the payload's UTC bit wins over :offset (CRuby)
         # A zone name rides along as the pseudo-ivar :zone.  CRuby rebuilds the
         # timezone OBJECT from it through the class's .find_timezone hook; with no
         # hook the name itself becomes #zone.
@@ -1111,7 +1140,7 @@ module Marshal
       cls = _const(_read0(st))
       st[:reuse] = idx
       st[:cbi] = true if cls == Hash && [0x7b, 0x7d].include?(st[:s].getbyte(st[:i]))
-      inner = _read(st)
+      inner = _read(st, false)   # the proc sees the subclass object, not its plain core
       if inner.is_a?(Struct) && cls.is_a?(Class) && cls <= Struct && inner.size != cls.members.size
         raise TypeError, "struct #{cls.name} not compatible (struct size differs)"
       end
@@ -1193,7 +1222,14 @@ module Marshal
           EXC_INIT.bind_call(obj, ivars[:mesg])
           _exc_with_cause(obj, ivars[:cause]) if ivars[:cause]   # sets the cause on obj itself
           obj.set_backtrace(ivars[:bt]) if ivars[:bt] && obj.respond_to?(:set_backtrace)
-          ivars.each { |name, val| obj.instance_variable_set(name, val) if name.to_s.start_with?("@") }
+          ivars.each do |name, val|
+            if name.to_s.start_with?("@") then obj.instance_variable_set(name, val)
+            elsif (iv = EXC_PSEUDO__.key(name))        # CRuby's pseudo-ivar -> the @__ one koruby keeps
+              IVAR_SET.bind_call(obj, iv, val)
+              IVAR_SET.bind_call(obj, :@__has_recv, true) if name == :receiver
+            elsif name == :private_call? then IVAR_SET.bind_call(obj, :@__priv_call, val)
+            end
+          end
         elsif klass <= Set                               # builtin Set: fill from @hash's keys (no #initialize / #add)
           if (h = ivars[:@hash]).is_a?(Hash)
             obj.compare_by_identity if h.compare_by_identity?

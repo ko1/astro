@@ -688,6 +688,7 @@ bool   korb_value_eq(korb_value a, korb_value b);
 
 /* ---- receiver method dispatch (x.foo) — enum/fn in context.h ------------- */
 enum korb_class korb_class_of(korb_value v);
+bool korb_autoload_in_ancestry_noobj_p(CTX *c, korb_value cls, uint32_t sym);   /* same, without Object */
 bool korb_autoload_in_ancestry_p(CTX *c, korb_value cls, uint32_t sym);   /* defined?(A) of a superclass's autoload */
 bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
 korb_value korb_nesting_inner(CTX *c, korb_value self, const korb_value *ecell, uint32_t mode);   /* the class of the innermost Module.nesting level of the running frame */
@@ -1268,6 +1269,7 @@ RESULT korb_coerce_to_int_pub(CTX *c, korb_value *slots, korb_value *v);
 RESULT korb_hash_init_kw_check(CTX *c, korb_value *slots, korb_value *kwslot, uint32_t line);   /* Hash.new / #initialize capacity: */
 RESULT korb_str_dup_pub(CTX *c, korb_value *slots, korb_value *src);
 RESULT korb_str_intern_sym(CTX *c, korb_value *slots, korb_value sv, uint32_t line);   /* builtins/string.c */
+RESULT korb_str_check_id(CTX *c, korb_value *slots, korb_value sv, uint32_t line);     /* builtins/string.c */
 void korb_fprint_inspect_s(CTX *c, korb_value *slots, FILE *fp, korb_value v);
 bool korb_find_bang_override(CTX *c, korb_value v);
 /* `!v` of a heap object is known to be BasicObject's: korb_find_bang_override answered so for its class (or singleton) and no method changed since. */
@@ -2049,8 +2051,8 @@ korb_proc_call_inl(CTX *c, korb_value *slots, const uint64_t flink, const korb_v
 }
 
 static inline __attribute__((always_inline, no_stack_protector)) RESULT
-korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
-                   uint32_t line, uint32_t mid, korb_value self, korb_value def_class)
+korb_invoke_simple_impl(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
+                        uint32_t line, uint32_t mid, korb_value self, korb_value def_class, const bool poll)
 {
     if (UNLIKELY(argc != (uint32_t)m->params_cnt))
         return korb_raise_arity(c, slots, m, mid, line,
@@ -2083,6 +2085,8 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
      * top cell.  Every korb_invoke_simple caller stages self there (bottom header). */
     (void)def_class; (void)self;
     NODE *const body = m->body;
+    /* preemption point, as node_simple_entry's: a send / public_send recursion never enters through it (poll = the cold copy) */
+    if (UNLIKELY(poll) && UNLIKELY(c->interrupt_flag)) CHECK(korb_entry_interrupts(c, base + locals_cnt, locals_cnt));
     const bool bref_scope = UNLIKELY(m->uses_backref != 0);   /* $~ is per method frame */
     if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (m->uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
@@ -2102,6 +2106,24 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
     return r;
 }
 
+/* The pending-interrupt case in one cold out-of-line copy (korb_send.c), so the inlined callers keep only flag test + jne. */
+RESULT korb_invoke_simple_polled(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc, uint32_t line, uint32_t mid);
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
+                   uint32_t line, uint32_t mid, korb_value self, korb_value def_class)
+{
+    if (UNLIKELY(c->interrupt_flag)) return korb_invoke_simple_polled(c, slots, m, argc, line, mid);
+    return korb_invoke_simple_impl(c, slots, m, argc, line, mid, self, def_class, false);
+}
+
+/* No poll: for a caller whose own entry polls anyway (kcx_send_fast: an rb_funcall from a C extension; any Ruby recursion through it re-enters via node_simple_entry),
+ * where one more live value would add a push to a hot prologue. */
+static inline __attribute__((always_inline, no_stack_protector)) RESULT
+korb_invoke_simple_nopoll(CTX *c, korb_value *slots, struct korb_method *m, uint32_t argc,
+                          uint32_t line, uint32_t mid, korb_value self, korb_value def_class)
+{
+    return korb_invoke_simple_impl(c, slots, m, argc, line, mid, self, def_class, false);
+}
 
 /* EXPERIMENT acct48 (korb_runtime.c): the binding stub an instance calls, and the undo when its cache is refilled. */
 RESULT korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcache *ic);
@@ -2524,7 +2546,7 @@ static inline bool korb_ic_splat_fits(const struct korb_inlcache *const ic, cons
 #define KORB_SD_COLD(f) extern __typeof__(f) f __attribute__((cold))
 KORB_SD_COLD(korb_call_ret_cold); KORB_SD_COLD(korb_call_ret_cold_e); KORB_SD_COLD(korb_blk_entry_ret_cold_send); KORB_SD_COLD(korb_blk_entry_ret_cold_call); KORB_SD_COLD(korb_block_yield_tail_e);
 KORB_SD_COLD(korb_dm_entry_slow); KORB_SD_COLD(korb_dm_entry_exit);
-KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_entry_overflow_at); KORB_SD_COLD(korb_entry_interrupts); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
+KORB_SD_COLD(korb_entry_overflow); KORB_SD_COLD(korb_entry_overflow_at); KORB_SD_COLD(korb_entry_interrupts); KORB_SD_COLD(korb_invoke_simple_polled); KORB_SD_COLD(korb_interrupts); KORB_SD_COLD(korb_ivar_arith_slow);
 KORB_SD_COLD(korb_const_path_miss); KORB_SD_COLD(korb_str_frozen_fill); KORB_SD_COLD(korb_regexp_lit_fill);
 KORB_SD_COLD(korb_raise); KORB_SD_COLD(korb_raise_line_fill); KORB_SD_COLD(korb_raise_break_lje_pub);
 KORB_SD_COLD(korb_raise_return_lje_pub); KORB_SD_COLD(korb_capture_backtrace); KORB_SD_COLD(korb_bt_unwind);
