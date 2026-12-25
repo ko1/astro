@@ -8648,12 +8648,14 @@ static void korb_vm_orphan_method(struct korb_vm *vm, struct korb_method *m)
         vm->orphan_capa = nc;
     }
     vm->orphans[vm->orphan_cnt++] = m;
-    /* only a major GC frees orphans, and a loop of defs allocates nothing on the GC heap that would bring one */
-    aro_gc_account_external(vm->ctx, (ssize_t)sizeof *m);
-    const bool below = vm->orphan_ext < KORB_ORPHAN_GC_BYTES;
-    vm->orphan_ext += sizeof *m;
-    if (below && vm->orphan_ext >= KORB_ORPHAN_GC_BYTES)   /* …so ask once, at the next poll point, as node units do */
-        __atomic_or_fetch(&vm->ctx->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
+    /* only copy_gen's major frees orphans (korb_orphan_sweep), and a loop of defs allocates nothing that would bring one */
+    if (BARUBY_GC == BARUBY_GC_COPY_GEN) {
+        aro_gc_account_external(vm->ctx, (ssize_t)sizeof *m);
+        const bool below = vm->orphan_ext < KORB_ORPHAN_GC_BYTES;
+        vm->orphan_ext += sizeof *m;
+        if (below && vm->orphan_ext >= KORB_ORPHAN_GC_BYTES)   /* …so ask once, at the next poll point, as node units do */
+            __atomic_or_fetch(&vm->ctx->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
+    }
 }
 
 /* Every method-table lookup records its mid: a (re)definition of a mid no
