@@ -1495,6 +1495,13 @@ re_named_group_ahead(const re_parser_t *const q)
     return false;
 }
 
+/* Onigmo's fetch_name error for `\k<..>` / `(?(..)`: the name runs through the closer when that is the pattern's last byte. */
+static void
+re_error_name_closer(re_parser_t *q, const uint8_t *const s, const uint8_t *const e)
+{
+    re_error_nm(q, "invalid group name <", s, (e + 1 >= q->end) ? q->end : e, ">");
+}
+
 /* Resolve a reference body to a group index; -1 (with the parse error
  * set) on failure.  0 is a valid answer only for `\g<0>`. */
 static int
@@ -1511,7 +1518,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
             if (*p == '+' || *p == '-') { ne = p; break; }
         }
         if (ne != e) {
-            if (!ref_all_digits(ne + 1, e)) { re_error(q, "invalid group name"); return -1; }
+            if (!ref_all_digits(ne + 1, e)) { re_error_name_closer(q, s, e); return -1; }
             /* a recursion level relative to this one (node_re_backref_lv) */
             q->ref_lv0 = true;
             q->ref_lvl = (*ne == '-' ? -1 : 1) * ref_decimal(ne + 1, e);
@@ -1524,10 +1531,13 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
         if (!rel) {
             /* `\g<0>` calls the whole pattern; `\k<0>` / `(?(0)…)` are errors. */
             if (n == 0 && kind == REF_CALL) return 0;
-            if (n == 0) { re_error(q, "0 is not a valid backreference"); return -1; }
+            if (n == 0) { re_error_name_closer(q, s, e); return -1; }
             idx = n;
         } else if (n == 0) {
-            re_error_nm(q, "invalid group name <", neg ? s : s + 1, ne, ">"); return -1;   /* \g<+0> \g<-0> */
+            if (kind == REF_BACKREF) {   /* \k<-0> is a bad name, \k<+0> an unknown one */
+                if (neg) re_error_name_closer(q, s, e); else re_error_nm(q, "undefined name <", s, ne, "> reference");
+            } else re_error_nm(q, "invalid group name <", neg ? s : s + 1, ne, ">");   /* \g<+0> \g<-0> */
+            return -1;
         } else if (neg) {
             idx = q->n_groups + 1 - n;   /* relative to the groups opened so far */
         } else if (kind == REF_BACKREF) {
