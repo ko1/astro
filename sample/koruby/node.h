@@ -688,6 +688,7 @@ bool   korb_value_eq(korb_value a, korb_value b);
 
 /* ---- receiver method dispatch (x.foo) — enum/fn in context.h ------------- */
 enum korb_class korb_class_of(korb_value v);
+bool korb_autoload_in_ancestry_noobj_p(CTX *c, korb_value cls, uint32_t sym);   /* same, without Object */
 bool korb_autoload_in_ancestry_p(CTX *c, korb_value cls, uint32_t sym);   /* defined?(A) of a superclass's autoload */
 bool korb_range_each_booted(struct korb_vm *vm);   /* Range#each not redefined (for-in, to_a, last(n) count in C) */
 korb_value korb_nesting_inner(CTX *c, korb_value self, const korb_value *ecell, uint32_t mode);   /* the class of the innermost Module.nesting level of the running frame */

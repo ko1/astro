@@ -18396,6 +18396,16 @@ korb_autoload_in_ancestry_p(CTX *c, const korb_value cls, const uint32_t sym)
     return false;
 }
 
+/* Same, for a scoped `A::X`: Object's own registrations are not seen through A */
+bool
+korb_autoload_in_ancestry_noobj_p(CTX *c, const korb_value cls, const uint32_t sym)
+{
+    KORB_MRO_OF(mro, n, cls);
+    const korb_value objc = korb_builtin_class_obj(c->vm, KORB_C_OBJECT);
+    for (int i = 0; i < n; i++) if (mro[i] != objc && korb_autoload_registered_p(c, mro[i], sym)) return true;
+    return false;
+}
+
 /* Run a pending autoload on `mod` for `sym` (the prelude hook requires the file
  * and drops the registration).  `slots` is a free cursor: [0] = recv, [1] = arg.
  * `fbase` is the referencing frame's base, so the require's backtrace continues

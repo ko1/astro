@@ -142,11 +142,15 @@ class Module
     busy.send(:__autoload_busy, name, true)
     loading = (Thread.__current[:__autoload_paths] ||= [])
     loading.push(path)
+    ok = false
     begin
       Module.__autoload_require(path)               # main.require (CRuby; mockable in specs)
+      ok = true
     ensure
       loading.pop
       busy.send(:__autoload_busy, name, false)
+      # the file raised: the constant it had set so far is not kept, the registration stays and the next reference runs the file again
+      busy.send(:__autoload_unset_partial, name, path) unless ok
     end
     __autoload_drop(name)
     owner.send(:__autoload_drop, name) if owner
@@ -155,6 +159,13 @@ class Module
     [owner, path]
   end
   private :__autoload_fire
+
+  private def __autoload_unset_partial(name, path)
+    return unless __const_own_real?(name, nil) && __autoload_table_r.key?(name)
+    saved = __autoload_table_r[name]
+    remove_const(name)
+    __autoload_table[name] = saved
+  end
 
   # CRuby warns (verbose only) when the required file defined the constant in an
   # ENCLOSING scope instead of the one that registered the autoload.
@@ -270,6 +281,7 @@ class Module
     end
     path = path.to_path if !path.is_a?(String) && path.respond_to?(:to_path)
     path = Kernel.__string_value(path) unless path.is_a?(String)   # to_path's result is a StringValue too (#to_str ok, else TypeError)
+    path = path.dup.freeze unless path.frozen?   # autoload? answers a frozen String
     raise ArgumentError, "path name contains null byte" if path.include?("\0")
     raise ArgumentError, "empty feature name" if path.empty?
     # an already defined constant: nothing to do, even on a frozen module (rb_autoload_str)
@@ -278,9 +290,8 @@ class Module
     __autoload_table[n] = path
     # CRuby answers #const_source_location with the autoload REGISTRATION site
     # until the constant is really defined.
-    if (loc = caller_locations(1, 1)&.first)
-      __const_reg_loc(n, loc.path, loc.lineno)
-    end
+    loc = caller_locations(1, 1)&.first
+    __const_reg_loc(n, loc&.path, loc&.lineno)   # also drops the constant caches that read past this scope
     const_added(n) if respond_to?(:const_added, true)   # an autoload defines the constant (CRuby)
     nil
   end
