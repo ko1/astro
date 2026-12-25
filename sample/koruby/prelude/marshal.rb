@@ -670,7 +670,8 @@ module Marshal
 
   # --- load ------------------------------------------------------------------
 
-  def self.load(data, proc = nil, freeze: false)
+  def self.load(source, proc = nil, freeze: false)
+    data = source
     # plain data (nil/true/false/Integer/Float/String/Symbol/Array/Hash) is
     # decoded in C; anything else comes back nil and is read below from scratch
     if proc.nil? && !freeze && String === data && data.instance_of?(String) && (r = __marshal_fast_load(data))
@@ -881,7 +882,7 @@ module Marshal
   # internally).
   FREEZE = Kernel.instance_method(:freeze)
 
-  def self._read(st)
+  def self._read(st, cb = true)
     st[:link] = false                         # only OUR _read0 may set it (a bare _read0 for a
     v = _read0(st)                            # structural name must not leak its symlink flag here)
     was_link = st[:link]; st[:link] = false
@@ -899,7 +900,7 @@ module Marshal
       end
     end
     # The proc sees each object as it is BUILT and its return value replaces it.
-    p = st[:proc]
+    p = cb && st[:proc]
     p ? p.call(v) : v
   end
 
@@ -1139,7 +1140,7 @@ module Marshal
       cls = _const(_read0(st))
       st[:reuse] = idx
       st[:cbi] = true if cls == Hash && [0x7b, 0x7d].include?(st[:s].getbyte(st[:i]))
-      inner = _read(st)
+      inner = _read(st, false)   # the proc sees the subclass object, not its plain core
       if inner.is_a?(Struct) && cls.is_a?(Class) && cls <= Struct && inner.size != cls.members.size
         raise TypeError, "struct #{cls.name} not compatible (struct size differs)"
       end
