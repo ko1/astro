@@ -2471,10 +2471,36 @@ static RESULT korb_m_mod_constants(CTX *c, korb_value *slots, korb_ref self, kor
         for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
             const korb_value key = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];   /* Symbol: immediate, GC-stable */
             if (!SYMBOL_P(key)) continue;
+            if (UNLIKELY(vm->privconst_cnt != 0) && korb_const_private_p(vm, KORB_REF_GET(self), SYM2ID(key))) continue;   /* private_constant */
             bool dup = false;
             const KorbArray *const d = VAL2ARY(KORB_REF_GET(arr));
             for (uint32_t j = 0; j < d->len; j++) if (korb_ary_ptr(d)[j] == key) { dup = true; break; }
             if (!dup) CHECK(korb_ary_push_val(c, slots + 2, arr, key));
+        }
+    }
+    /* and those of the ancestors (the tables are re-read each time: the push may move the modules) */
+    if (inherit && KORB_CLASS_P(KORB_REF_GET(self))) {
+        KORB_MRO_BUF(mro);
+        const int n = korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX);
+        for (int m = 1; m < n; m++) {
+            if (korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX) != n) break;
+            if (mro[m] == korb_builtin_class_obj(vm, KORB_C_OBJECT)) continue;
+            const korb_value am = mro[m];
+            slots[0] = korb_ivar_get(c, am, ID2SYM(vm->mid_autoloads));
+            if (!KORB_HASH_P(slots[0])) continue;
+            for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
+                const korb_value key = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];
+                if (!SYMBOL_P(key) || !korb_autoload_registered_p(c, am, SYM2ID(key))) continue;
+                if (korb_const_private_p(vm, am, SYM2ID(key))) continue;
+                bool dup = false;
+                const KorbArray *const d = VAL2ARY(KORB_REF_GET(arr));
+                for (uint32_t j = 0; j < d->len; j++) if (korb_ary_ptr(d)[j] == key) { dup = true; break; }
+                if (dup) continue;
+                CHECK(korb_ary_push_val(c, slots + 2, arr, key));
+                if (korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX) != n) break;
+                slots[0] = korb_ivar_get(c, mro[m], ID2SYM(vm->mid_autoloads));
+                if (!KORB_HASH_P(slots[0])) break;
+            }
         }
     }
     return RESULT_OK(KORB_REF_GET(arr));
@@ -3774,6 +3800,9 @@ static RESULT korb_m_mod_const_own_real_p(CTX *c, korb_value *slots, korb_ref se
 static RESULT korb_m_mod_const_reg_loc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
     const korb_value nv = KORB_SLICE_GET(a, 0), fv = KORB_SLICE_GET(a, 1), lv = KORB_SLICE_GET(a, 2);
+    /* a constant read cached from further out must look again, but only a name some constant already has can be cached
+     * (startup registers many autoloads of new names: flushing for each costs ~56M instructions) */
+    if (SYMBOL_P(nv) && korb_const_index(c->vm, SYM2ID(nv)) != UINT32_MAX) c->vm->const_serial++;
     if (SYMBOL_P(nv) && KORB_STRING_P(fv) && FIXNUM_P(lv)) {
         const KorbString *const fs = VAL2STR(fv);
         korb_const_reg_loc(c->vm, SYM2ID(nv), KORB_REF_GET(self),
@@ -3974,7 +4003,9 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
         }
     { const RESULT dr = korb_autoload_unregister(c, slots, KORB_REF_GET(self), id);   /* no value yet: drop the registration */
       if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
-      if (dr.value != KORB_NIL) { vm->const_serial++; return RESULT_OK(KORB_NIL); } }
+      if (dr.value != KORB_NIL) {
+          if (UNLIKELY(vm->privconst_cnt != 0)) korb_const_set_private(c, KORB_REF_GET(self), id, false);   /* a name set again is public */
+          vm->const_serial++; return RESULT_OK(KORB_NIL); } }
     return korb_const_not_defined_err(c, slots, KORB_REF_GET(self), id);
 }
 /* Module#const_defined?(sym|str) — flat table membership. */
