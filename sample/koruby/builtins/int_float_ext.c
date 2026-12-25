@@ -682,7 +682,7 @@ static RESULT korb_obj_copy_impl(CTX *c, korb_value *slots, korb_ref self, uint3
         KorbMethod *m = korb_alloc(c, slots + 2, sizeof(KorbMethod), KORB_OBJ_METHOD);
         const KorbMethod *src = VAL2METH(slots[1]);        /* re-read: alloc may have GC-moved the source */
         m->mid = src->mid; m->unbound = src->unbound; m->missing = src->missing;
-        m->default_new = src->default_new; m->from_super = src->from_super; m->mro_pos = src->mro_pos; m->entry = src->entry;
+        m->default_new = src->default_new; m->from_super = src->from_super; m->mro_pos = src->mro_pos; m->occ_ser = src->occ_ser; m->entry = src->entry;
         korb_klass_word_sync(c, (korb_value)(uintptr_t)m);
         ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->recv,  src->recv);
         ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, src->owner);

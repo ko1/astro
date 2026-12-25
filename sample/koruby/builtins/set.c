@@ -1928,12 +1928,6 @@ static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice 
 /* Define reader/writer accessors for a[0..n). Names may be Symbol/String, or a
  * #to_str-coercible object (TypeError otherwise). cls is kept rooted in slots[0]. */
 /* An identifier after the sigil(s): a letter, `_` or non-ASCII, then those or digits (CRuby's rb_is_*_name) */
-static bool korb_ident_name_p(const unsigned char *p, uint32_t n) {
-    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
-    for (uint32_t i = 0; i < n; i++)
-        if (!(p[i] >= 0x80 || p[i] == '_' || isalnum(p[i]))) return false;
-    return true;
-}
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);   /* fwd (below) */
 static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint32_t n, int reader, int writer) {
     struct korb_vm *const vm = c->vm;
@@ -1966,9 +1960,10 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
                 sym = sr.value;
             } else return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));   /* the probe dispatched: re-read */
         }
+        if (KORB_STRING_P(sym) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(sym), KORB_STR_ENC(sym)))) return korb_raise_sym_enc(c, slots, sym);   /* a broken name (CRuby) */
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
-        if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
+        if (UNLIKELY(!korb_ident_name_p(vm, (const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)], vm->sym_encs[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
             RESULT er = korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", korb_sym_msg_name(vm, SYM2ID(sym)));
             if (er.state == KORB_RAISE && KORB_EXC_P(er.value)) {   /* #name is the offending name, #receiver the module */
                 slots[2] = er.value;
@@ -2471,10 +2466,36 @@ static RESULT korb_m_mod_constants(CTX *c, korb_value *slots, korb_ref self, kor
         for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
             const korb_value key = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];   /* Symbol: immediate, GC-stable */
             if (!SYMBOL_P(key)) continue;
+            if (UNLIKELY(vm->privconst_cnt != 0) && korb_const_private_p(vm, KORB_REF_GET(self), SYM2ID(key))) continue;   /* private_constant */
             bool dup = false;
             const KorbArray *const d = VAL2ARY(KORB_REF_GET(arr));
             for (uint32_t j = 0; j < d->len; j++) if (korb_ary_ptr(d)[j] == key) { dup = true; break; }
             if (!dup) CHECK(korb_ary_push_val(c, slots + 2, arr, key));
+        }
+    }
+    /* and those of the ancestors (the tables are re-read each time: the push may move the modules) */
+    if (inherit && KORB_CLASS_P(KORB_REF_GET(self))) {
+        KORB_MRO_BUF(mro);
+        const int n = korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX);
+        for (int m = 1; m < n; m++) {
+            if (korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX) != n) break;
+            if (mro[m] == korb_builtin_class_obj(vm, KORB_C_OBJECT)) continue;
+            const korb_value am = mro[m];
+            slots[0] = korb_ivar_get(c, am, ID2SYM(vm->mid_autoloads));
+            if (!KORB_HASH_P(slots[0])) continue;
+            for (uint32_t i = 0; i < VAL2HASH(slots[0])->len; i++) {
+                const korb_value key = korb_hash_pairs(VAL2HASH(slots[0]))[2 * i];
+                if (!SYMBOL_P(key) || !korb_autoload_registered_p(c, am, SYM2ID(key))) continue;
+                if (korb_const_private_p(vm, am, SYM2ID(key))) continue;
+                bool dup = false;
+                const KorbArray *const d = VAL2ARY(KORB_REF_GET(arr));
+                for (uint32_t j = 0; j < d->len; j++) if (korb_ary_ptr(d)[j] == key) { dup = true; break; }
+                if (dup) continue;
+                CHECK(korb_ary_push_val(c, slots + 2, arr, key));
+                if (korb_linearize_mro(KORB_REF_GET(self), mro, KORB_MRO_MAX) != n) break;
+                slots[0] = korb_ivar_get(c, mro[m], ID2SYM(vm->mid_autoloads));
+                if (!KORB_HASH_P(slots[0])) break;
+            }
         }
     }
     return RESULT_OK(KORB_REF_GET(arr));
@@ -3192,7 +3213,7 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
  * #name (the given name verbatim) and #receiver (self) attached. */
 static RESULT korb_cvar_name_check(CTX *c, korb_value *slots, uint32_t id, korb_value self, korb_value orig_name) {
     const char *const nm = korb_sym_name(c->vm, id);
-    if (LIKELY(nm[0] == '@' && nm[1] == '@' && korb_ident_name_p((const unsigned char *)nm + 2, c->vm->sym_lens[id] - 2)))
+    if (LIKELY(nm[0] == '@' && nm[1] == '@' && korb_ident_name_p(c->vm, (const unsigned char *)nm + 2, c->vm->sym_lens[id] - 2, c->vm->sym_encs[id])))
         return RESULT_OK(KORB_NIL);
     slots[0] = self; slots[1] = orig_name;
     RESULT ne = korb_raise(c, slots + 2, KORB_E_NAME, 0, "'%s' is not allowed as a class variable name", nm);
@@ -3774,6 +3795,9 @@ static RESULT korb_m_mod_const_own_real_p(CTX *c, korb_value *slots, korb_ref se
 static RESULT korb_m_mod_const_reg_loc(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
     (void)slots;
     const korb_value nv = KORB_SLICE_GET(a, 0), fv = KORB_SLICE_GET(a, 1), lv = KORB_SLICE_GET(a, 2);
+    /* a constant read cached from further out must look again, but only a name some constant already has can be cached
+     * (startup registers many autoloads of new names: flushing for each costs ~56M instructions) */
+    if (SYMBOL_P(nv) && korb_const_index(c->vm, SYM2ID(nv)) != UINT32_MAX) c->vm->const_serial++;
     if (SYMBOL_P(nv) && KORB_STRING_P(fv) && FIXNUM_P(lv)) {
         const KorbString *const fs = VAL2STR(fv);
         korb_const_reg_loc(c->vm, SYM2ID(nv), KORB_REF_GET(self),
@@ -3974,7 +3998,9 @@ static RESULT korb_m_class_remove_const(CTX *c, korb_value *slots, korb_ref self
         }
     { const RESULT dr = korb_autoload_unregister(c, slots, KORB_REF_GET(self), id);   /* no value yet: drop the registration */
       if (UNLIKELY(dr.state != KORB_NORMAL)) return dr;
-      if (dr.value != KORB_NIL) { vm->const_serial++; return RESULT_OK(KORB_NIL); } }
+      if (dr.value != KORB_NIL) {
+          if (UNLIKELY(vm->privconst_cnt != 0)) korb_const_set_private(c, KORB_REF_GET(self), id, false);   /* a name set again is public */
+          vm->const_serial++; return RESULT_OK(KORB_NIL); } }
     return korb_const_not_defined_err(c, slots, KORB_REF_GET(self), id);
 }
 /* Module#const_defined?(sym|str) — flat table membership. */
