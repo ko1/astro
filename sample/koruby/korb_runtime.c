@@ -1717,6 +1717,7 @@ static RESULT korb_m_cpx_eql(CTX *c, korb_value *slots, korb_ref self, korb_slic
     (void)c;(void)slots;
     const korb_value o = KORB_SLICE_GET(a, 0);
     if (!KORB_COMPLEX_P(o)) return RESULT_OK(KORB_FALSE);
+    if (o == KORB_REF_GET(self)) return RESULT_OK(KORB_TRUE);   /* the same object is eql? even with a NaN part (CRuby) */
     const KorbComplex *x = SELF_CPX, *y = VAL2CPX(o);
     return RESULT_OK((korb_value_eql(x->re, y->re) && korb_value_eql(x->im, y->im)) ? KORB_TRUE : KORB_FALSE);
 }

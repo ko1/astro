@@ -23,7 +23,13 @@ abort "no prism library under #{lib} (run templates/template.rb)" unless files.i
 files.each do |rel|
   dst = File.join(tmp, "ruby", rel)
   FileUtils.mkdir_p(File.dirname(dst))
-  File.binwrite(dst, rewrite(File.binread(File.join(lib, rel))))
+  body = rewrite(File.binread(File.join(lib, rel)))
+  if rel == "prism/serialize.rb"
+    # CRuby's prism is a C extension that never loads serialize.rb, so `defined?(StringIO)` stays nil after a
+    # Prism parse; use the plain-Ruby reader (the TruffleRuby one) instead of requiring stringio
+    body = body.sub(/^require "stringio"\n/, "").sub('RUBY_ENGINE == "truffleruby"', "true")
+  end
+  File.binwrite(dst, body)
 end
 File.binwrite(File.join(tmp, "ruby", "prism", "prism.rb"), rewrite(File.binread(File.join(src, "lib", "ruby", "prism", "prism.rb"))))
 FileUtils.rm_rf(out)
