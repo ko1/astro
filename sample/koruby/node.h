@@ -2084,6 +2084,8 @@ korb_invoke_simple(CTX *c, korb_value *slots, struct korb_method *m, uint32_t ar
      * top cell.  Every korb_invoke_simple caller stages self there (bottom header). */
     (void)def_class; (void)self;
     NODE *const body = m->body;
+    /* preemption point, as node_simple_entry's: a send / public_send recursion never enters through it */
+    if (UNLIKELY(c->interrupt_flag)) CHECK(korb_entry_interrupts(c, base + locals_cnt, locals_cnt));
     const bool bref_scope = UNLIKELY(m->uses_backref != 0);   /* $~ is per method frame */
     if (bref_scope) { korb_value *const bcell = korb_re_tilde_cell(c); korb_bref_push(c, *bcell, base, (m->uses_backref & 2u) != 0); *bcell = KORB_NIL; }
     RESULT r = (*body->head.dispatcher)(c, body, base + locals_cnt);
