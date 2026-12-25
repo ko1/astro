@@ -2000,7 +2000,8 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
     if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);
     bf[0] = *captured_self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
-    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
+    /* an escaped frame has its EP cell replaced by its env (korb_frame_escaped), so an EP still def_env is not escaped: one compare, the tail asks the rest */
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(bf[-1] == def_env) && LIKELY(!c->interrupt_flag)) return r;
     return korb_block_yield_tail_e(c, slots, r);   /* nothing but slots live across the block (2 spills + 2 reloads a yield) */
 }
 
