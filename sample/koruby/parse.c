@@ -5281,10 +5281,10 @@ static NODE *
 build_fwd_kwargs(struct kp_ctx *tc, struct korb_kw_info *kw, uint32_t n, uint32_t depth)
 {
     if (n == 0) {                                        /* base: {} (+ **kwrest merged on top) */
-        if (kw->kwrest_slot >= 0) {                      /* a copy of **kwrest (its class, default, identity): the named keywords go after it */
+        if (kw->kwrest_slot >= 0) {                      /* a copy of **kwrest: CRuby merges it into a new Hash only when named keywords exist (identity only) */
             NODE *src; const uint32_t sc = kind_node_hash_splat_dup.slot_count;
             WITH_CHAIN(tc, sc, (src = bake_lget_at(tc, depth, kw->kwrest_slot)));
-            return KP_LINK(tc, node_hash_splat_dup, 1, src, kp_flink_at(tc, kp_cur_line(tc), sc));
+            return KP_LINK(tc, node_hash_splat_dup, kw->count != 0, src, kp_flink_at(tc, kp_cur_line(tc), sc));
         }
         return ALLOC_node_hash_new(tc->na, kw->count);
     }
