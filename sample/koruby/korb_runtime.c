@@ -3640,25 +3640,31 @@ korb_hash_ensure(CTX *c, korb_value *slots, korb_ref href, uint32_t need)
     return RESULT_OK(KORB_REF_GET(href));
 }
 
+/* `**obj` (not nil, not a Hash) → obj.to_hash, or a TypeError */
+static RESULT
+korb_splat_obj_to_hash(CTX *const c, korb_value *const slots, korb_value src, const uint32_t line)
+{
+    const char *const orig = korb_coerce_name(c, src);   /* the class's qualified name (interned: survives the send) */
+    const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
+    if (KORB_OBJECT_P(src) && korb_responds_to_coerce_p(c, slots, &src, to_hash)) {
+        slots[0] = src;
+        const RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (!KORB_HASH_P(r.value))
+            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
+                              korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
+        return RESULT_OK(r.value);
+    }
+    if (!KORB_HASH_P(src)) return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Hash", orig);
+    return RESULT_OK(src);
+}
+
 /* merge `**src` into href: copy each src pair (Hash) into href.  nil → no-op. */
 RESULT
 korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, const uint32_t line)
 {
     if (src == KORB_NIL) return RESULT_OK(KORB_REF_GET(href));
-    if (UNLIKELY(!KORB_HASH_P(src))) {                 /* `**obj` → obj.to_hash */
-        const char *const orig = korb_coerce_name(c, src);   /* the class's qualified name (interned: survives the send) */
-        const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
-        if (KORB_OBJECT_P(src) && korb_responds_to_coerce_p(c, slots, &src, to_hash)) {
-            slots[0] = src;
-            RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_HASH_P(r.value))
-                return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
-                                  korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-            src = r.value;
-        }
-        if (!KORB_HASH_P(src)) return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Hash", orig);
-    }
+    if (UNLIKELY(!KORB_HASH_P(src))) src = UNWRAP(korb_splat_obj_to_hash(c, slots, src, line));
     korb_ref sref = SLOTS_PUSH(slots, src);          /* root src across grow GCs */
     uint32_t n = VAL2HASH(KORB_REF_GET(sref))->len;
     for (uint32_t i = 0; i < n; i++) {

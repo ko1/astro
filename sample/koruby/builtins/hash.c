@@ -815,13 +815,14 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
 RESULT
 korb_hash_kwsplat_dup(CTX *const c, korb_value *const slots, const korb_value src, const uint32_t line, const uint32_t ident_only)
 {
-    if (UNLIKELY(!KORB_HASH_P(src) || ident_only)) {   /* ident_only: a bare `super`'s `**rest` keeps no class or default, only compare_by_identity (CRuby's merge into an empty Hash) */
+    if (UNLIKELY(src == KORB_NIL || ident_only)) {     /* ident_only: a bare `super` with named keywords merges `**rest` into a new Hash: only compare_by_identity stays */
         slots[0] = src;                                  /* rooted across the allocation */
         slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
         if (KORB_HASH_P(slots[0]) && (VAL2HASH(slots[0])->head.flags & KORB_FL_CMP_BY_ID)) ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_CMP_BY_ID;
         return korb_hash_merge_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0], line);
     }
     slots[0] = src;
+    if (UNLIKELY(!KORB_HASH_P(src))) slots[0] = UNWRAP(korb_splat_obj_to_hash(c, slots + 1, src, line));   /* its #to_hash result is what gets copied */
     korb_ref self = KORB_REF_AT(&slots[0]);
     slots[1] = UNWRAP(korb_hash_copy_table(c, slots + 1, self));
     korb_ref dst = KORB_REF_AT(&slots[1]);
