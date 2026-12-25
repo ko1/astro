@@ -176,7 +176,7 @@ typedef struct CTX_struct {
     int        n_branches;
     size_t     backtrack_count;
     size_t     memo_threshold;
-    bool       memo_eligible;
+    bool       memo_eligible;   /* backtracks are counted (also set for a deadline, with the memo kept off) */
 
     /* Encoding / flags */
     agre_encoding_t encoding;

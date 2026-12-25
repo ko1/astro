@@ -153,6 +153,8 @@ static __attribute__((cold, noinline)) void agre_arm_deadline(CTX *c) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     c->deadline_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec + agre_timeout_ns;
     c->timed_out = false;
+    /* the deadline is checked on counted backtracks: count them even where the memo is unsound */
+    if (!c->memo_eligible) { c->memo_eligible = true; c->memo_threshold = SIZE_MAX; }
     astrogre_bt_next(c);
 }
 
