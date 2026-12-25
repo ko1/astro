@@ -18150,6 +18150,24 @@ korb_r2k_unmarked_copy(CTX *c, korb_value *slots, korb_value *const cell)
     *cell = d;
     return RESULT_OK(KORB_NIL);
 }
+/* The kwrest collect for a special Hash (class / default / identity): cur[0] is the new kwrest Hash, *kslot the passed one. */
+__attribute__((noinline, cold)) RESULT
+korb_kwrest_collect_special(CTX *c, korb_value *const cur, korb_value *const kslot, const struct korb_kw_info *const kw)
+{
+    const korb_ref kr = KORB_REF_AT(&cur[0]);
+    if (VAL2HASH(*kslot)->head.flags & KORB_FL_CMP_BY_ID) ((AroObjectHeader *)(uintptr_t)cur[0])->flags |= KORB_FL_CMP_BY_ID;
+    const uint32_t hn = VAL2HASH(*kslot)->len;
+    for (uint32_t i = 0; i < hn; i++) {
+        const korb_value key = korb_hash_pairs(VAL2HASH(*kslot))[2 * i];
+        bool declared = false;
+        for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
+        if (declared) continue;
+        cur[1] = key;
+        const korb_value val = korb_hash_pairs(VAL2HASH(*kslot))[2 * i + 1];
+        CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+    }
+    return korb_kwrest_inherit(c, cur + 2, &cur[0], *kslot);
+}
 /* Can a method of this shape carry the ruby2_keywords flag?  The splat has to be
  * the last positional parameter (a post arg would eat the marked Hash) and there
  * must be no keyword parameter at all (CRuby warns and skips otherwise). */
@@ -20141,21 +20159,22 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             cur[0] = UNWRAP(korb_hash_new(c, cur, 4));
             korb_ref kr = KORB_REF_AT(&cur[0]);
             const korb_value kh = bf[1 + kw->kwrest_slot];
-            const bool kh_special = kh != KORB_NIL && UNLIKELY(korb_hash_special_p(kh));   /* its identity / class / default carry over */
-            if (UNLIKELY(kh_special) && (VAL2HASH(kh)->head.flags & KORB_FL_CMP_BY_ID)) ((AroObjectHeader *)(uintptr_t)cur[0])->flags |= KORB_FL_CMP_BY_ID;
             if (kh != KORB_NIL) {
-                const uint32_t hn = VAL2HASH(kh)->len;
-                for (uint32_t i = 0; i < hn; i++) {
-                    const korb_value key = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i];
-                    bool declared = false;
-                    for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
-                    if (declared) continue;
-                    cur[1] = key;
-                    const korb_value val = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i + 1];
-                    CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+                if (UNLIKELY(korb_hash_special_p(kh))) {         /* its identity / class / default carry over */
+                    CHECK(korb_kwrest_collect_special(c, cur, &bf[1 + kw->kwrest_slot], kw));
+                } else {
+                    const uint32_t hn = VAL2HASH(kh)->len;
+                    for (uint32_t i = 0; i < hn; i++) {
+                        const korb_value key = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i];
+                        bool declared = false;
+                        for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
+                        if (declared) continue;
+                        cur[1] = key;
+                        const korb_value val = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i + 1];
+                        CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+                    }
                 }
             }
-            if (UNLIKELY(kh_special)) CHECK(korb_kwrest_inherit(c, cur + 2, &cur[0], bf[1 + kw->kwrest_slot]));
             bf[1 + kw->kwrest_slot] = KORB_REF_GET(kr);
         }
     }
