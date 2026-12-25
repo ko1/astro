@@ -9291,8 +9291,8 @@ static RESULT korb_m_class_alias_method(CTX *c, korb_value *slots, korb_ref self
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* a singleton: its attached object is named */
     slots[0] = KORB_REF_GET(self);                       /* root self across the coercion dispatches */
     uint32_t newm, oldm;
+    { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 1), &oldm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }   /* the old name first (CRuby) */
     { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 0), &newm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
-    { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 1), &oldm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     return korb_do_alias(c, slots + 1, slots[0], newm, oldm, a.p + KORB_FLINK_OFF, 0);
 }
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj);   /* fwd */
@@ -28742,6 +28742,14 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
 }
 
 /* A negative base (-2..-36): prefixes still win (a leading 0 means auto-detect), else its magnitude; -1 is 10. */
+/* A non-empty string of only white space and at most one sign: CRuby reports it as an invalid value before it looks at the radix. */
+static bool korb_int_str_no_digits(const char *const p, const uint32_t len) {
+    if (len == 0) return false;
+    uint32_t i = 0;
+    while (i < len && (p[i] == ' ' || (p[i] >= '\t' && p[i] <= '\r'))) i++;
+    if (i < len && (p[i] == '+' || p[i] == '-')) i++;
+    return i == len;
+}
 static int korb_int_neg_base(const char *const p, const uint32_t len, const int base) {
     uint32_t i = 0;
     while (i < len && isspace((unsigned char)p[i])) i++;
@@ -28851,7 +28859,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_STRING_P(a0)) {
         const KorbString *s = VAL2STR(a0);
         if (base_given && base < 0 && base >= -36) base = korb_int_neg_base(korb_str_ptr(s), s->len, base);
-        if (base_given && base != 0 && (base < 2 || base > 36))   /* raised even with exception: false (CRuby) */
+        if (base_given && base != 0 && (base < 2 || base > 36) && !korb_int_str_no_digits(korb_str_ptr(s), s->len))   /* raised even with exception: false (CRuby) */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
         korb_value v;
         if (UNLIKELY(!korb_str_to_int(c, slots, korb_str_ptr(s), s->len, base, &v)))
@@ -28889,7 +28897,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (KORB_STRING_P(r.value)) {
                 if (base_given && base < 0 && base >= -36) base = korb_int_neg_base(korb_str_ptr(VAL2STR(r.value)), VAL2STR(r.value)->len, base);
-                if (base_given && base != 0 && (base < 2 || base > 36)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
+                if (base_given && base != 0 && (base < 2 || base > 36) && !korb_int_str_no_digits(korb_str_ptr(VAL2STR(r.value)), VAL2STR(r.value)->len)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
                 slots[0] = r.value; const KorbString *s = VAL2STR(slots[0]); korb_value iv;
                 if (UNLIKELY(!korb_str_to_int(c, slots + 1, korb_str_ptr(s), s->len, base, &iv)))
                     return exc ? korb_raise_bad_integer(c, slots + 1, slots[0]) : RESULT_OK(KORB_NIL);

@@ -4899,9 +4899,6 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
         return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "wrong number of arguments (given %u, expected 1)",
                           KORB_SLICE_LEN(a));
     const korb_value mod = KORB_SLICE_GET(a, 0);
-    if (UNLIKELY(!KORB_CLASS_P(mod) || !VAL2CLASS(mod)->is_module))
-        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)",
-                          korb_coerce_name(c, mod));
     {   /* only main and a module have #using: Kernel has none (CRuby) */
         const korb_value sv = KORB_REF_GET(self);
         if (UNLIKELY(!KORB_CLASS_P(sv) && !(KORB_OBJECT_P(sv) && KORB_OBJ_MAIN_P(sv))))
@@ -4928,6 +4925,9 @@ static RESULT korb_m_mod_using(CTX *c, korb_value *slots, korb_ref self, korb_sl
                 return korb_raise(c, slots, KORB_E_RUNTIME, 0, "main.using is permitted only at toplevel");   /* a class / module body, or a block in one */
         }
     }
+    if (UNLIKELY(!KORB_CLASS_P(mod) || !VAL2CLASS(mod)->is_module))   /* after the scope checks (CRuby) */
+        return korb_raise(c, slots, KORB_E_TYPE, 0, "wrong argument type %s (expected Module)",
+                          korb_coerce_name(c, mod));
     korb_ref mref = SLOTS_PUSH(slots, mod);
     slots[0] = UNWRAP(korb_ary_new(c, slots + 1, 8));
     korb_ref dst = KORB_REF_AT(&slots[0]);
