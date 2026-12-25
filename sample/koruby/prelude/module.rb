@@ -353,7 +353,7 @@ class Module
         nm = (nm.encode(Encoding::UTF_8) rescue nm.b) unless nm.encoding.ascii_compatible?
       end
       case r
-      when 0 then raise NameError.new("undefined method '#{n}' for class '#{self}'", n)
+      when 0 then raise NameError.new("undefined method '#{n}' for #{Class === self ? 'class' : 'module'} '#{self}'", n)
       when 3 then raise TypeError, "#{n.inspect} is not a symbol nor a string"
       when 2 then warn "Skipping set of ruby2_keywords flag for #{nm} (method accepts keywords " \
                        "or post arguments or method does not accept argument splat)", uplevel: 1

@@ -15087,6 +15087,7 @@ korb_cmp_full(CTX *c, korb_value a, korb_value b)
         korb_value x = a, y = b;
         if ((!KORB_COMPLEX_P(x) || korb_cpx_real_part(x, &x)) && (!KORB_COMPLEX_P(y) || korb_cpx_real_part(y, &y))) return korb_cmp_values(x, y);
     }
+    if (UNLIKELY(cv == 2) && AROH_IS_GC_OBJECT(a) && KORB_RANGE_P(a) && (a == b || (AROH_IS_GC_OBJECT(b) && KORB_RANGE_P(b) && korb_value_eq(a, b)))) return 0;   /* Object#<=>: equal (a Range has no <=> of its own) */
     return cv;
 }
 
