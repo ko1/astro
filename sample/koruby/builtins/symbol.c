@@ -511,13 +511,20 @@ static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, stru
     if (entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
     const uint32_t pos = m->mro_pos;
     const bool split = entry->mro_occ && (entry->occ_key & KORB_OCC_SPLIT);   /* a later mix moved it out of the table */
-    if (LIKELY(pos < 2 && m->occ_ser == 0 && !split)) return entry;
+    /* KORB_OCC_BEFORE | s with nothing mixed in since: the owner's first occurrence in the class it was taken from is the one it was found at */
+    if (LIKELY(pos < 2 && !split && (m->occ_ser == 0 || (m->occ_ser == (KORB_OCC_BEFORE | c->vm->incl_serial) &&
+                                                           (!m->unbound || m->recv == korb_dispatch_class(c, recv)))))) return entry;
     const korb_value dk = korb_dispatch_class(c, recv);
     KORB_MRO_OF(mro, n, dk);
     int first = -1, cnt = 0;
     for (int i = 0; i < n; i++) if (mro[i] == m->owner) { if (first < 0) first = i; cnt++; }
     /* CRuby (convert_umethod_to_method_components): the iclass it was found at if the receiver has it, else the owner's first */
-    int at = (m->occ_ser != 0 && cnt > 1) ? korb_occ_index(dk, mro, n, m->owner, m->occ_ser, 0) : -1;
+    uint32_t os = m->occ_ser;
+    if (cnt > 1 && (os & KORB_OCC_BEFORE)) {   /* bind_call: the iclass in the class it was taken from, not dk's first by then */
+        const korb_value from = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+        if (from != dk) os = korb_occ_ser_exact(from, m->owner, os);
+    }
+    int at = (os != 0 && cnt > 1) ? korb_occ_index(dk, mro, n, m->owner, os, 0) : -1;
     if (at < 0 && m->occ_ser == 0 && pos >= 2 && pos <= (uint32_t)n && mro[pos - 1] == m->owner) at = (int)pos - 1;
     if (at < 0 && split) return first >= 0 ? korb_occ_at(c->vm, dk, mro, n, first, entry) : korb_method_occ(c->vm, entry, KORB_OCC_POS, 0);
     return at >= 0 ? korb_occ_at(c->vm, dk, mro, n, at, entry) : entry;
@@ -2033,7 +2040,10 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
     if (pinned != NULL) VAL2METH(r.value)->entry = pinned;         /* the bind must not re-resolve a redefined name */
     VAL2METH(r.value)->from_super = 1;                             /* #inspect: the defining module, not recv's class */
     VAL2METH(r.value)->mro_pos = VAL2METH(KORB_REF_GET(self))->mro_pos;   /* the occurrence it came from (checked against the receiver's MRO when called) */
-    if (VAL2METH(KORB_REF_GET(self))->occ_ser != 0) VAL2METH(r.value)->occ_ser = VAL2METH(KORB_REF_GET(self))->occ_ser;
+    {   const KorbMethod *const um = VAL2METH(KORB_REF_GET(self));   /* the iclass in the class it was taken from, not obj's first */
+        const uint32_t os = korb_occ_ser_exact(um->recv, um->owner, um->occ_ser);
+        if (os != 0) VAL2METH(r.value)->occ_ser = os;
+    }
     if (VAL2METH(KORB_REF_GET(self))->default_new) {   /* rebinding Class#new runs the ALLOCATOR on the target, not its
                                              * own `def self.new` — rspec-mocks reaches the original this way */
         KorbMethod *const bm = VAL2METH(r.value);

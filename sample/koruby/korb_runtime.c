@@ -7180,7 +7180,6 @@ static struct korb_method *korb_class_find_method(korb_value klass, uint32_t mid
  * remove_method.  `owner` doubles as the class #call dispatches from, so a
  * caller that already fixed one (bind, super_method) re-pins from there. */
 static struct korb_method *korb_refined_find(CTX *c, korb_value klass, uint32_t mid, korb_value *out_def);   /* fwd */
-static uint32_t korb_first_occ_ser(korb_value klass, korb_value owner);   /* fwd */
 static void korb_meth_pin(CTX *const c, const korb_value mv) {
     KorbMethod *const m = VAL2METH(mv);
     if (m->missing) return;                      /* lives behind method_missing */
@@ -7208,7 +7207,8 @@ static void korb_meth_pin(CTX *const c, const korb_value mv) {
     }
     m->entry = km;
     km->pinned = 1;                                     /* a redefinition orphans this entry instead */
-    m->occ_ser = korb_first_occ_ser(from, def);         /* the iclass it was found at: a later mix may put another in front */
+    /* the owner's first iclass as of now (a later mix may put another in front): not looked up, the MRO walk costs a Method */
+    m->occ_ser = (KORB_CLASS_P(def) && VAL2CLASS(def)->is_module && from != def) ? KORB_OCC_BEFORE | c->vm->incl_serial : 0;
     if (m->owner == KORB_NIL && KORB_CLASS_P(def))
         ARO_STORE(c, m, (korb_value *)(uintptr_t)&m->owner, def);
 }
@@ -12799,29 +12799,25 @@ korb_chain_copy(CTX *c, korb_value *slots, const korb_value *srcp, const korb_va
  * first occurrence from now on.  The rows of the chain index added by this mix are the ones past s0 at its end. */
 static bool korb_mro_sers(korb_value klass, const korb_value *mro, int n, uint32_t *restrict out);   /* fwd */
 static int korb_ptr_cmp(const void *a, const void *b);   /* fwd */
-struct korb_super_where { bool direct, in_blk; };
+/* is there a `super` in a block of the def (not in a def nested in it)? */
 static bool
-korb_super_where_node(NODE *const n, void *const arg)
+korb_super_in_blk_node(NODE *const n, void *const arg)
 {
-    extern const struct NodeKind kind_node_super, kind_node_super_blk, kind_node_super_blkproc, kind_node_super_fwd, kind_node_super_fwd_lv,
-                                 kind_node_super_fwd_outer, kind_node_defined_super, kind_node_defined_super_outer, kind_node_def, kind_node_singleton_def;
-    static const struct NodeKind *const kinds[] = { &kind_node_super, &kind_node_super_blk, &kind_node_super_blkproc, &kind_node_super_fwd,
-                                                    &kind_node_super_fwd_lv, &kind_node_super_fwd_outer, &kind_node_defined_super, &kind_node_defined_super_outer };
-    struct korb_super_where *const w = arg;
+    extern const struct NodeKind kind_node_def, kind_node_singleton_def;
+    bool *const in_blk = arg;
     const struct NodeKind *const kind = n->head.kind;
-    if (kind == &kind_node_entry) { w->in_blk |= korb_entry_super_p(&n->u.node_entry); return false; }   /* a proc may outlive the frame */
-    for (uint32_t i = 0; i < sizeof kinds / sizeof *kinds; i++) w->direct |= kind == kinds[i];
-    return !w->in_blk && kind != &kind_node_def && kind != &kind_node_singleton_def;
+    if (kind == &kind_node_entry) { *in_blk |= korb_entry_super_p(&n->u.node_entry); return false; }   /* a proc may outlive the frame */
+    return !*in_blk && kind != &kind_node_def && kind != &kind_node_singleton_def;
 }
 /* The method frames on every stack (entry | KORB_FID_METHOD cells, as korb_node_gc_roots reads them), sorted: a Fixnum that looks
  * like one only splits an entry that did not need it */
 static uintptr_t *
-korb_running_entries(CTX *const c, uint32_t *const out_n)
+korb_running_entries(CTX *const c, const korb_value *const top, uint32_t *const out_n)
 {
     const struct korb_vm *const vm = c->vm;
     const uintptr_t *lo[64], *hi[64];
     uint32_t nr = 0;
-    lo[nr] = (const uintptr_t *)(c->slots - 4); hi[nr++] = (const uintptr_t *)c->slots_top;
+    lo[nr] = (const uintptr_t *)(c->slots - 4); hi[nr++] = (const uintptr_t *)(top > c->slots_top ? top : c->slots_top);   /* frames pushed since the last alloc */
     if (vm->running_fiber != NULL && vm->main_slots != NULL) { lo[nr] = (const uintptr_t *)(vm->main_slots - 4); hi[nr++] = (const uintptr_t *)vm->main_slots_top; }
     uintptr_t *v = NULL;
     uint32_t n = 0, cap = 0;
@@ -12845,7 +12841,7 @@ korb_running_entries(CTX *const c, uint32_t *const out_n)
     *out_n = n;
     return v;
 }
-/* Can something go on running m's occurrences as they were before a mix?  0: no (no `super` in it), 1: a frame running it,
+/* Can something go on running m's occurrences as they were before a mix?  0: no, 1: a frame running it,
  * 2: always (its `super` sits in a block a proc can keep, or it is a define_method, whose running ones only C locals name).
  * A Method keeps the serial of its iclass instead (KorbMethod.occ_ser). */
 static int
@@ -12857,23 +12853,50 @@ korb_occ_super_kind(const struct korb_method *const m)
         return (e != NULL && e != KORB_BLK_CPROC && e->head.kind == &kind_node_entry && korb_entry_super_p(&e->u.node_entry)) ? 2 : 0;
     }
     if (m->kind != KORB_METHOD_ISEQ || m->body == NULL) return 0;
-    struct korb_super_where w = { false, false };
-    korb_node_walk(m->body, korb_super_where_node, &w);
-    return w.in_blk ? 2 : w.direct ? 1 : 0;
+    bool in_blk = false;
+    korb_node_walk(m->body, korb_super_in_blk_node, &in_blk);
+    return in_blk ? 2 : 1;   /* without a `super` node too: eval("super") in it (a running one is looked up, a bsearch) */
 }
 static bool
-korb_occ_running(CTX *const c, const void *const p, uintptr_t **const run, uint32_t *const run_n)
+korb_occ_running(CTX *const c, const korb_value *const top, const void *const p, uintptr_t **const run, uint32_t *const run_n)
 {
-    if (*run_n == UINT32_MAX - 1) *run = korb_running_entries(c, run_n);   /* once per mix */
+    if (*run_n == UINT32_MAX - 1) *run = korb_running_entries(c, top, run_n);   /* once per mix */
     if (*run_n == UINT32_MAX) return true;
     const uintptr_t key = (uintptr_t)p;
     return bsearch(&key, *run, *run_n, sizeof **run, korb_ptr_cmp) != NULL;
 }
+/* did x come into some run before serial s0 (a row of it older than this mix)?  If not, no MRO has it behind what this mix added */
+static bool
+korb_incl_mixed_before(korb_incl *const t, const korb_value x, const uint32_t s0)
+{
+    const uint32_t sl = korb_incl_slot(t, x, false);
+    if (sl == UINT32_MAX) return true;
+    for (uint32_t r = t->hhead[sl]; r; r = t->next[r - 1]) if (t->ser[r - 1] <= s0) return true;   /* a chain copy adds old serials late */
+    return false;
+}
+/* is x in klass's chain runs behind its entry of serial sn, at one older than s0?  Read off the runs (no MRO copy, no malloc);
+ * when the runs do not spell the MRO, korb_mro_sers fails and the mix is not late either */
+static bool
+korb_late_in_runs(const korb_value klass, const korb_value x, const uint32_t sn, const uint32_t s0)
+{
+    bool past = false;
+    for (korb_value k = klass; KORB_CLASS_P(k); k = VAL2CLASS(k)->superclass) {
+        uint32_t m, o; korb_value cell[2];
+        const korb_value *const e = korb_chain_of(k, &m, &o, cell);
+        for (uint32_t i = 0; i < m; i++) {
+            if (KORB_CHAIN_IS_MARK(e[2 * i]) || e[2 * i] != x) continue;
+            const uint32_t se = e[2 * i + 1] != 0 ? (uint32_t)FIX2LONG(e[2 * i + 1]) : 0;
+            if (past && se <= s0) return true;
+            past |= se == sn;
+        }
+    }
+    return false;
+}
 static void
-korb_occ_split_late(CTX *c, const uint32_t s0)
+korb_occ_split_late(CTX *c, const korb_value *const top, const uint32_t s0)
 {
     struct korb_vm *const vm = c->vm;
-    const korb_incl *const t = &vm->incl;
+    korb_incl *const t = &vm->incl;
     bool flushed = false;
     korb_value *done = NULL;   /* the modules split by this mix: once each, whatever number of classes it is late in */
     uint32_t ndone = 0;
@@ -12881,7 +12904,8 @@ korb_occ_split_late(CTX *c, const uint32_t s0)
     uint32_t run_n = UINT32_MAX - 1;   /* not read yet */
     for (uint32_t r = t->cnt; r-- > 0 && t->ser[r] > s0;) {
         const korb_value x = t->mod[r], k = t->klass[r];
-        if (!KORB_CLASS_P(x) || !KORB_CLASS_P(k) || VAL2CLASS(k)->is_module) continue;
+        if (!KORB_CLASS_P(x) || !KORB_CLASS_P(k) || VAL2CLASS(k)->is_module || !korb_incl_mixed_before(t, x, s0) ||
+            !korb_late_in_runs(k, x, t->ser[r], s0)) continue;
         bool seen = false;
         for (uint32_t d = 0; d < ndone && !seen; d++) seen = done[d] == x;
         if (seen) continue;
@@ -12907,7 +12931,7 @@ korb_occ_split_late(CTX *c, const uint32_t s0)
             /* a copy a frame runs as a later occurrence: from now on the occ_k-th of those mixed in by s0 */
             for (struct korb_method **pp = &old->occ_next; *pp != NULL;) {
                 struct korb_method *const cp = *pp;
-                if (!(cp->occ_key & KORB_OCC_POS) || (sk == 1 && !korb_occ_running(c, cp, &run, &run_n))) { pp = &cp->occ_next; continue; }
+                if (!(cp->occ_key & KORB_OCC_POS) || (sk == 1 && !korb_occ_running(c, top, cp, &run, &run_n))) { pp = &cp->occ_next; continue; }
                 *pp = cp->occ_next;
                 const uint32_t k = cp->occ_key & ~KORB_OCC_POS;
                 cp->occ_next = NULL;
@@ -12916,7 +12940,7 @@ korb_occ_split_late(CTX *c, const uint32_t s0)
                 cp->occ_k = (uint8_t)(k < 255 ? k : 255);
                 flushed = true;
             }
-            if (sk == 1 && !korb_occ_running(c, old, &run, &run_n)) continue;
+            if (sk == 1 && !korb_occ_running(c, top, old, &run, &run_n)) continue;
             struct korb_method *const nm = calloc(1, sizeof *nm);
             if (nm == NULL) { fprintf(stderr, "koruby: oom (method entry)\n"); abort(); }
             KORB_SIDE_ROOTED();   /* the old entry goes on vm->orphans */
@@ -12948,7 +12972,7 @@ korb_include_apply(CTX *c, korb_value *slots, korb_ref cref, korb_ref dst, korb_
     if (r.state == KORB_NORMAL) {
         CHECK(korb_chain_note(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));   /* before anything builds an MRO from the new list */
         if (VAL2CLASS(KORB_REF_GET(cref))->is_module) CHECK(korb_chain_propagate(c, slots + 1, KORB_REF_GET(cref), slots[0], prepend));
-        if (c->vm->incl_serial != s0) korb_occ_split_late(c, s0);
+        if (c->vm->incl_serial != s0) korb_occ_split_late(c, slots, s0);
     }
     if (UNLIKELY(c->vm->vis_clone_cnt != 0) && resync && r.state == KORB_NORMAL) korb_vis_clones_resync(c->vm, UINT32_MAX);   /* a clone's source may be in mod now */
     return r;
@@ -13520,14 +13544,14 @@ korb_mro_ser_at(const korb_value klass, const korb_value *const mro, const int n
     free(sers);
     return r;
 }
-/* the serial of owner's first iclass in klass's MRO (where a lookup from klass finds it), 0 = none / not a module */
+/* A Method's occ_ser as the serial of its iclass: KORB_OCC_BEFORE | s (korb_meth_pin) names the owner's first one in klass's MRO
+ * mixed in by s, klass being where the Method was taken from; 0 = none / unknown */
 static uint32_t
-korb_first_occ_ser(const korb_value klass, const korb_value owner)
+korb_occ_ser_exact(const korb_value klass, const korb_value owner, const uint32_t key)
 {
-    if (!KORB_CLASS_P(klass) || !KORB_CLASS_P(owner) || klass == owner || !VAL2CLASS(owner)->is_module) return 0;
+    if (!(key & KORB_OCC_BEFORE) || !KORB_CLASS_P(klass) || !KORB_CLASS_P(owner)) return key & KORB_OCC_BEFORE ? 0 : key;
     KORB_MRO_OF(mro, n, klass);
-    for (int i = 0; i < n; i++) if (mro[i] == owner) return korb_mro_ser_at(klass, mro, n, i);
-    return 0;
+    return korb_mro_ser_at(klass, mro, n, korb_occ_index(klass, mro, n, owner, key, 0));
 }
 static korb_value korb_bt_outer_handle(const korb_value h, const korb_value *const base);   /* fwd (backtrace lexical walk) */
 /* `super` — invoke `mid` starting from after def_class in self's MRO, keeping
