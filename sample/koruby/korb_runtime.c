@@ -8651,9 +8651,10 @@ static void korb_vm_orphan_method(struct korb_vm *vm, struct korb_method *m)
     /* only copy_gen's major frees orphans (korb_orphan_sweep), and a loop of defs allocates nothing that would bring one */
     if (BARUBY_GC == BARUBY_GC_COPY_GEN) {
         aro_gc_account_external(vm->ctx, (ssize_t)sizeof *m);
-        const bool below = vm->orphan_ext < KORB_ORPHAN_GC_BYTES;
+        const size_t before = vm->orphan_ext;
         vm->orphan_ext += sizeof *m;
-        if (below && vm->orphan_ext >= KORB_ORPHAN_GC_BYTES)   /* …so ask once, at the next poll point, as node units do */
+        /* …so ask at the next poll point, as node units do; again per 8 MB, as GC.disable drops the request */
+        if (before / KORB_ORPHAN_GC_BYTES != vm->orphan_ext / KORB_ORPHAN_GC_BYTES)
             __atomic_or_fetch(&vm->ctx->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
     }
 }
