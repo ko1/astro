@@ -1702,6 +1702,7 @@ static RESULT korb_lazy_count_op(CTX *c, korb_value *slots, korb_ref self, korb_
     KORB_ENUM_INIT_CHECK(c, slots, KORB_REF_GET(self));
     korb_sword_t n; CHECK(korb_num2long(c, slots, KORB_SLICE_GET(a, 0), &n));
     if (n < 0) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "attempt to %s negative size", op);
+    if (n > FIXNUM_MAX) n = FIXNUM_MAX;                  /* a count past a Fixnum (2**62 ..) is only "all of them": LONG2FIX would wrap */
     if (SELF_ENUM->mode == 3 && !SELF_ENUM->lazy) {      /* plain generator: take = bounded, drop = materialize */
         if (!strcmp(op, "take")) return korb_enum_gen_run(c, slots, self, n);
         RESULT fr = korb_enum_snap_gen(c, slots, &self); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr;

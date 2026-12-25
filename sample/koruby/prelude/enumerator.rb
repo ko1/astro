@@ -654,7 +654,7 @@ class Enumerator::Lazy
   def uniq(&blk) = super(&blk)
   def compact = super
   def take(n)
-    raise ArgumentError, "attempt to take negative size" if Integer === n && n < 0
+    raise ArgumentError, "attempt to take negative size" if Integer === n && n < 0 && n >= -2**63   # past a long: super's NUM2LONG RangeError
     super
   end
   def drop(n) = super

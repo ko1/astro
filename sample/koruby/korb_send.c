@@ -5368,7 +5368,10 @@ korb_super_find_slow(CTX *c, uint32_t mid, korb_value entry_cell, korb_value sel
 {
     const struct korb_method *const cur =
         (((uintptr_t)entry_cell & 7u) == KORB_FID_METHOD) ? (const struct korb_method *)((uintptr_t)entry_cell & ~(uintptr_t)7u) : NULL;
-    const korb_value def_class = cur ? (cur->super_owner != KORB_NIL ? cur->super_owner : cur->owner) : KORB_NIL;
+    korb_value def_class = cur ? (cur->super_owner != KORB_NIL ? cur->super_owner : cur->owner) : KORB_NIL;
+    /* an alias made in a refinement: its super goes on from the refinement (the refined class, inclusive) */
+    if (UNLIKELY(c->vm->refinements_active) && cur != NULL && cur->super_owner != KORB_NIL &&
+        KORB_CLASS_P(cur->owner) && KORB_CLASS_P(korb_refinement_target(c->vm, cur->owner))) def_class = cur->owner;
     if (out_def_class) *out_def_class = def_class;
     korb_value found_def = KORB_NIL;
     struct korb_method *m = NULL;
