@@ -176,7 +176,7 @@ typedef struct CTX_struct {
     int        n_branches;
     size_t     backtrack_count;
     size_t     memo_threshold;
-    bool       memo_eligible;
+    bool       memo_eligible;   /* backtracks are counted (also set for a deadline, with the memo kept off) */
 
     /* Encoding / flags */
     agre_encoding_t encoding;
@@ -247,13 +247,14 @@ static inline void agre_clear_valid(CTX *const c) {
     for (int i = 0; i <= c->n_groups; i++) c->caps[i].valid = false;
 }
 
-/* The memo key (id, pos) omits rep counters, so it is only sound while every
- * enclosing rep's continuation state is the saturated (min 0, unbounded) one. */
+/* The memo key (id, pos) omits rep counters and whether a rep's turn began at
+ * `pos` (an empty turn leaves the rep), so it is only sound while every
+ * enclosing rep is saturated (min 0, unbounded) and none began its turn here. */
 static inline bool
-memo_key_sound(const CTX *c)
+memo_key_sound(const CTX *c, const size_t pos)
 {
     for (const struct rep_frame *f = c->rep_top; f; f = f->prev)
-        if (f->min != 0 || f->max != -1) return false;
+        if (f->min != 0 || f->max != -1 || (f->body_must_consume != 1 && f->last_pos == pos)) return false;
     return true;
 }
 

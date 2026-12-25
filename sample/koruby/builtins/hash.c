@@ -810,6 +810,51 @@ static RESULT korb_m_hash_merge(CTX *c, korb_value *slots, korb_ref self, korb_s
     }
     return RESULT_OK(KORB_REF_GET(dst));
 }
+/* A call's lone `**h` (no other argument key): the callee gets a copy of h with its class, default,
+ * default_proc and compare_by_identity (CRuby rb_hash_dup).  nil is an empty Hash; an object goes through #to_hash. */
+RESULT
+korb_hash_kwsplat_dup(CTX *const c, korb_value *const slots, const korb_value src, const uint32_t line, const uint32_t ident_only)
+{
+    if (UNLIKELY(src == KORB_NIL || ident_only)) {     /* ident_only: a bare `super` with named keywords merges `**rest` into a new Hash: only compare_by_identity stays */
+        slots[0] = src;                                  /* rooted across the allocation */
+        slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 0));
+        if (KORB_HASH_P(slots[0]) && (VAL2HASH(slots[0])->head.flags & KORB_FL_CMP_BY_ID)) ((AroObjectHeader *)(uintptr_t)slots[1])->flags |= KORB_FL_CMP_BY_ID;
+        return korb_hash_merge_val(c, slots + 2, KORB_REF_AT(&slots[1]), slots[0], line);
+    }
+    slots[0] = src;
+    if (UNLIKELY(!KORB_HASH_P(src))) slots[0] = UNWRAP(korb_splat_obj_to_hash(c, slots + 1, src, line));   /* its #to_hash result is what gets copied */
+    korb_ref self = KORB_REF_AT(&slots[0]);
+    slots[1] = UNWRAP(korb_hash_copy_table(c, slots + 1, self));
+    korb_ref dst = KORB_REF_AT(&slots[1]);
+    if (((const AroObjectHeader *)(uintptr_t)KORB_REF_GET(self))->flags & KORB_FL_HAS_KLASS) {
+        const korb_value ov = korb_copy_klass(c, korb_klass_override_get(c->vm, KORB_REF_GET(self)), KORB_REF_GET(self));
+        if (ov != KORB_NIL) korb_klass_override_set(c, KORB_REF_GET(dst), ov);
+        CHECK(korb_copy_gen_ivars(c, slots + 2, self, &slots[1]));
+    }
+    KorbHash *const dh = VAL2HASH(KORB_REF_GET(dst));
+    const KorbHash *const sh = VAL2HASH(KORB_REF_GET(self));
+    ARO_STORE(c, dh, &dh->default_val,  sh->default_val);
+    ARO_STORE(c, dh, &dh->default_proc, sh->default_proc);
+    return RESULT_OK(KORB_REF_GET(dst));
+}
+/* After a method's **rest took the undeclared keys of the Hash `src` the call passed: the rest keeps src's
+ * class, default and default_proc (compare_by_identity was set before the pairs went in). */
+RESULT
+korb_kwrest_inherit(CTX *const c, korb_value *const slots, korb_value *const dstp, const korb_value src)
+{
+    slots[0] = src;
+    const korb_ref self = KORB_REF_AT(&slots[0]);
+    if (((const AroObjectHeader *)(uintptr_t)src)->flags & KORB_FL_HAS_KLASS) {
+        const korb_value ov = korb_copy_klass(c, korb_klass_override_get(c->vm, slots[0]), slots[0]);
+        if (ov != KORB_NIL) korb_klass_override_set(c, *dstp, ov);
+        CHECK(korb_copy_gen_ivars(c, slots + 1, self, dstp));
+    }
+    KorbHash *const dh = VAL2HASH(*dstp);
+    const KorbHash *const sh = VAL2HASH(slots[0]);
+    ARO_STORE(c, dh, &dh->default_val,  sh->default_val);
+    ARO_STORE(c, dh, &dh->default_proc, sh->default_proc);
+    return RESULT_OK(*dstp);
+}
 /* Hash#update / merge! — like merge but mutates self in place, returns self. */
 static RESULT korb_m_hash_update(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_CHECK_FROZEN(c, slots, KORB_REF_GET(self));

@@ -25,6 +25,19 @@
   （CRuby 0.74 s / 491 MB に対して 3.3 s）。形の特殊化（各枝の終端が一意で先頭文字が重ならない選択肢の `*` をループに）
   は速さの改善として残っている（~/ruby/src/trials/2026-09-27-regex-deep-rep/README.md）。
 
+- **memo の効かない時間の爆発 3 つ（w102a 所見、2026-12-25、koruby の t/hand/garuby_regexp_*_1224.rb）**: CRuby は終わる。
+  (1) `/(?:[ab]*(?>(?:a?|b?c?)*))*d/` を "ab"*n: atomic があるので memo_eligible=0。n=10 で 0.05 s、12 で 1.4 s、14 で 3.5 s（指数）。
+  CRuby は "ab"*3000+"xd" でも 9 ms。直すなら atomic の中も memo を使い、鍵に「周が今の位置で始まった空になりうる loop」を
+  入れる（garuby の regexp.md 3 節。atomic を出た後の続きに効くので外の loop も数える）。
+  (2) `/(.*)(.*)(.*)=[zZ]/` を "x="*n: n_branches=0（`.*` が id の無い特殊化の node になり、memo の鍵が無い）で memo が一度も
+  張られない。n=20 で 2.7 ms、40 で 41 ms、80 で 0.61 s（n^4 に近い）。CRuby は n=3000 で 1 ms。`.*` の node にも id を振って
+  失敗を記録するか、「どこかに必ずある byte の集合（[zZ]）」の前置きの検査が要る。
+  (3) `/(a*)*\1b?c/` を "a"*n+"d": 後方参照で memo_eligible=0、n=15 で 6 s。CRuby も指数（"a"*20+"dc" で止まらない）で、
+  "c" が本文に無いことを先に見て即座に nil にしているだけ。必ずある literal の前置きの検査（Onigmo の exact）が要る。
+  timeout が効かなかったのは e40f16717 で直した（期限を張った照合は memo を切ったまま backtrack を数える）。
+  **ただし (2) の形（id の無い `.*` の node だけで backtrack する式、n_branches=0）は数える所が無いので、期限を張っても期限を見ない**
+  （r102a、`Regexp.new("(.*)(.*)(.*)\\\\1=z", timeout: 0.2).match?("x="*400)` が 15 秒で返らない、expected: 約 0.2 秒で
+  Regexp::TimeoutError）。直すなら期限を張ったときだけ、特殊化した繰り返しの node が縮めるところでも数える（冷たい道だけ）。
 - **backtrack memo を回数つきの repeat の中で切っている (2026-09-26)**: memo の鍵 (id, pos) が囲む repeat の
   残り回数を持たないので、`(?:a+){3}` が誤って失敗していた。min が残るか上限のある repeat の中では memo を
   使わないことで正しくしたが、そこでは多項式時間に戻る (`(?:a+){3,5}\d` を "a"*100+"x" で 40 s、CRuby は

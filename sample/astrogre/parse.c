@@ -1495,6 +1495,13 @@ re_named_group_ahead(const re_parser_t *const q)
     return false;
 }
 
+/* Onigmo's fetch_name error for `\k<..>` / `(?(..)`: the name runs through the closer when that is the pattern's last byte. */
+static void
+re_error_name_closer(re_parser_t *q, const uint8_t *const s, const uint8_t *const e)
+{
+    re_error_nm(q, "invalid group name <", s, (e + 1 >= q->end) ? q->end : e, ">");
+}
+
 /* Resolve a reference body to a group index; -1 (with the parse error
  * set) on failure.  0 is a valid answer only for `\g<0>`. */
 static int
@@ -1511,7 +1518,7 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
             if (*p == '+' || *p == '-') { ne = p; break; }
         }
         if (ne != e) {
-            if (!ref_all_digits(ne + 1, e)) { re_error(q, "invalid group name"); return -1; }
+            if (!ref_all_digits(ne + 1, e)) { re_error_name_closer(q, s, e); return -1; }
             /* a recursion level relative to this one (node_re_backref_lv) */
             q->ref_lv0 = true;
             q->ref_lvl = (*ne == '-' ? -1 : 1) * ref_decimal(ne + 1, e);
@@ -1524,10 +1531,13 @@ re_resolve_ref(re_parser_t *q, const uint8_t *const s, const uint8_t *const e,
         if (!rel) {
             /* `\g<0>` calls the whole pattern; `\k<0>` / `(?(0)…)` are errors. */
             if (n == 0 && kind == REF_CALL) return 0;
-            if (n == 0) { re_error(q, "0 is not a valid backreference"); return -1; }
+            if (n == 0) { re_error_name_closer(q, s, e); return -1; }
             idx = n;
         } else if (n == 0) {
-            re_error_nm(q, "invalid group name <", neg ? s : s + 1, ne, ">"); return -1;   /* \g<+0> \g<-0> */
+            if (kind == REF_BACKREF) {   /* \k<-0> is a bad name, \k<+0> an unknown one */
+                if (neg) re_error_name_closer(q, s, e); else re_error_nm(q, "undefined name <", s, ne, "> reference");
+            } else re_error_nm(q, "invalid group name <", neg ? s : s + 1, ne, ">");   /* \g<+0> \g<-0> */
+            return -1;
         } else if (neg) {
             idx = q->n_groups + 1 - n;   /* relative to the groups opened so far */
         } else if (kind == REF_BACKREF) {
@@ -2890,8 +2900,10 @@ ire_optimize(ire_node_t *n, const bool one_start)
  * survives the lookaround can vary by path, so two memo-keyed-equal
  * subtrees aren't actually equivalent.  Tracked via the `in_la` flag
  * recursing through (?=…), (?!…), (?<=…), (?<!…) bodies. */
+static int ire_fixed_len(const ire_node_t *n, agre_encoding_t enc);
+
 static bool
-ire_memo_eligible_inner(const ire_node_t *n, bool in_la)
+ire_memo_eligible_inner(const ire_node_t *n, bool in_la, const agre_encoding_t enc)
 {
     if (!n) return true;
     switch (n->kind) {
@@ -2911,34 +2923,35 @@ ire_memo_eligible_inner(const ire_node_t *n, bool in_la)
         return true;
     case IRE_GROUP:
         if (in_la) return false;  /* capture inside lookaround → unsound */
-        return ire_memo_eligible_inner(n->u.group.body, in_la);
+        return ire_memo_eligible_inner(n->u.group.body, in_la, enc);
     case IRE_NCGROUP:
-        return ire_memo_eligible_inner(n->u.nc.body, in_la);
+        return ire_memo_eligible_inner(n->u.nc.body, in_la, enc);
     case IRE_LOOKAHEAD: case IRE_NEG_LOOKAHEAD:
+        return ire_memo_eligible_inner(n->u.nc.body, true, enc);
     case IRE_LOOKBEHIND: case IRE_NEG_LOOKBEHIND:
-        return ire_memo_eligible_inner(n->u.nc.body, true);
+        /* a variable-width body is matched to end at c->lb_target, which the (id, pos) key omits */
+        if (ire_fixed_len(n->u.nc.body, enc) < 0) return false;
+        return ire_memo_eligible_inner(n->u.nc.body, true, enc);
     case IRE_ABSENCE:
-        /* The absence body is only ever evaluated as a probe (like a
-         * negative lookahead) — captures inside don't survive, so the
-         * memo soundness rule for lookarounds applies. */
-        return ire_memo_eligible_inner(n->u.nc.body, true);
-    case IRE_REP:           return ire_memo_eligible_inner(n->u.rep.body, in_la);
+        /* the body is matched to end at c->lb_target, which the (id, pos) key omits */
+        return false;
+    case IRE_REP:           return ire_memo_eligible_inner(n->u.rep.body, in_la, enc);
     case IRE_CONCAT:
         for (size_t i = 0; i < n->u.cat.n; i++) {
-            if (!ire_memo_eligible_inner(n->u.cat.xs[i], in_la)) return false;
+            if (!ire_memo_eligible_inner(n->u.cat.xs[i], in_la, enc)) return false;
         }
         return true;
     case IRE_ALT:
-        return ire_memo_eligible_inner(n->u.alt.l, in_la) &&
-               ire_memo_eligible_inner(n->u.alt.r, in_la);
+        return ire_memo_eligible_inner(n->u.alt.l, in_la, enc) &&
+               ire_memo_eligible_inner(n->u.alt.r, in_la, enc);
     }
     return false;
 }
 
 static bool
-ire_memo_eligible(const ire_node_t *n)
+ire_memo_eligible(const ire_node_t *n, const agre_encoding_t enc)
 {
-    return ire_memo_eligible_inner(n, false);
+    return ire_memo_eligible_inner(n, false, enc);
 }
 
 /* True iff matching `n` is guaranteed to consume at least one byte on
@@ -4112,7 +4125,7 @@ astrogre_parse_enc(const char *pat, size_t pat_len, uint32_t flags, const agre_s
     int n_groups = q.n_groups;
     /* Compute memo eligibility BEFORE we free the IR — the walk reads
      * the same kind/union we're about to release. */
-    const bool memo_eligible = ire_memo_eligible(ir);
+    const bool memo_eligible = ire_memo_eligible(ir, q.encoding);
     ire_free(ir);
 
     /* `p` was allocated up-front (nodes routed onto it); fill in the rest. */

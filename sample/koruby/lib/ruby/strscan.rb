@@ -54,6 +54,26 @@ class StringScanner
     def is_a?(c) = c == Regs || c == Object || c == Kernel || c == BasicObject
   end
 
+  # The match of a String pattern compared by bytes (strscan.c memcmp / rb_memsearch): offsets into the subject, no Regexp.
+  class SMatch
+    def initialize(str, beg, len)
+      @str = str; @beg = beg; @len = len
+    end
+    def [](i)
+      raise IndexError, "undefined group name reference: #{i}" unless i.is_a?(Integer)
+      i == 0 ? @str.byteslice(@beg, @len) : nil
+    end
+    def size = 1
+    def to_a = [self[0]]
+    def captures = []
+    def names = []
+    def named_captures = {}
+    def pre_match = @str.byteslice(0, @beg)
+    def post_match = @str.byteslice(@beg + @len..)
+    def byteoffset(i) = i == 0 ? [@beg, @beg + @len] : [nil, nil]
+    def is_a?(c) = c == SMatch || c == Object || c == Kernel || c == BasicObject
+  end
+
   def initialize_copy(orig)
     return self if equal?(orig)
     raise TypeError, "wrong argument type #{Kernel.__cname(orig)} (expected StringScanner)" unless StringScanner === orig
@@ -189,6 +209,12 @@ class StringScanner
     __check_encoding(pattern)
     # A String pattern still produces match data in CRuby (#matched? is true and
     # #[0] is the text), so it goes through an escaped Regexp.
+    pattern = __coerce_pat(pattern)
+    if pattern.is_a?(String) && __byte_mode?(pattern)
+      m = __str_match(pattern, true) or return nil
+      @md_base = 0
+      return [m[0], m]
+    end
     pattern = __to_pattern(pattern)
     if !@fixed_anchor && __anchored?(pattern)
       # \A / ^ / $ refer to the REST of the string unless fixed_anchor is set,
@@ -246,6 +272,52 @@ class StringScanner
   # scan/skip/check/match? take a Regexp or a String (which still produces match
   # data in CRuby, so it goes through an escaped Regexp); anything else is a
   # TypeError.
+  # A String pattern is compared by bytes (strscan.c), also when its encoding differs from the subject's or it is broken
+  # (a Regexp made from it would raise).  Same encoding and valid: the Regexp / C paths keep it.
+  def __coerce_pat(pattern)
+    return pattern if pattern.is_a?(Regexp)
+    if !pattern.is_a?(String) && pattern.respond_to?(:to_str)
+      pattern = pattern.to_str
+    end
+    unless pattern.is_a?(String)
+      raise TypeError, "no implicit conversion of #{pattern.nil? || pattern == true || pattern == false ? pattern.inspect : pattern.class} into String"
+    end
+    if pattern.encoding != @string.encoding && Encoding.compatible?(@string, pattern).nil?
+      raise Encoding::CompatibilityError, "incompatible character encodings: #{__enc_name(@string.encoding)} and #{__enc_name(pattern.encoding)}"
+    end
+    pattern
+  end
+  private :__coerce_pat
+
+  def __byte_mode?(pattern)
+    pattern.encoding != @string.encoding || !pattern.valid_encoding?
+  end
+  private :__byte_mode?
+
+  # headonly: memcmp at the cursor; else the first occurrence from the cursor that starts a character.  nil or an SMatch.
+  def __str_match(pattern, headonly)
+    pb = pattern.b
+    plen = pb.bytesize
+    return nil if @pos > @string.bytesize
+    utf8 = @string.encoding == Encoding::UTF_8
+    return nil if utf8 && @pos < @string.bytesize && (@string.getbyte(@pos) & 0xC0) == 0x80   # not at a character head
+    if headonly
+      return nil unless @string.byteslice(@pos, plen).b == pb
+      return SMatch.new(@string, @pos, plen)
+    end
+    rest = @string.byteslice(@pos, @string.bytesize - @pos).b
+    from = 0
+    while (i = rest.byteindex(pb, from))
+      if utf8 && @pos + i < @string.bytesize && (@string.getbyte(@pos + i) & 0xC0) == 0x80
+        from = i + 1                                       # inside a character
+        next
+      end
+      return SMatch.new(@string, @pos + i, plen)
+    end
+    nil
+  end
+  private :__str_match
+
   def __to_pattern(pattern)
     return pattern if pattern.is_a?(Regexp)
     if !pattern.is_a?(String) && pattern.respond_to?(:to_str)
@@ -292,6 +364,17 @@ class StringScanner
   # EXPERIMENT SSCF: #scan / #skip / #[] are C methods (Class#__ss_install below; SSCAN's Regexp#_ss_scan on the \G form
   # remembered in the pattern, SSSTR's String#_ss_scan = memcmp at the cursor).  What C does not take comes here.
   def __scan_rb(pattern)
+    pattern = __coerce_pat(pattern) unless pattern.is_a?(Regexp)
+    if pattern.is_a?(String) && __byte_mode?(pattern)
+      m = __str_match(pattern, true) or return (@md = nil)
+      @md = m
+      @md_base = 0
+      s = m[0]
+      @prev = @pos
+      @pos += s.bytesize
+      @cpos += s.length if @cpos
+      return s
+    end
     g = FAST[pattern]
     g = StringScanner.__fast(pattern) if g.nil?
     if g
@@ -334,6 +417,18 @@ class StringScanner
 
   def scan_until(re)
     __check_encoding(re)
+    re = __coerce_pat(re)
+    if re.is_a?(String) && __byte_mode?(re)
+      m = __str_match(re, false) or return (@md = nil)
+      @md = m
+      @md_base = 0
+      b, stop_b = m.byteoffset(0)
+      s = @string.byteslice(@pos, stop_b - @pos)
+      @prev = @pos
+      @pos = stop_b
+      @cpos = nil
+      return s
+    end
     if !@fixed_anchor && re.is_a?(Regexp) && __anchored?(re)
       sub = rest
       m = re.send(:__match_byte, sub, 0) or return (@md = nil)

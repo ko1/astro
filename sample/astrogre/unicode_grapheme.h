@@ -24,8 +24,10 @@ agre_grapheme_end(const uint8_t *restrict s, size_t len, size_t pos)
     bool pict = (prev & AGRE_GCB_EXTPICT) != 0;
     /* GB12/GB13: regional indicators only pair up, so join on odd counts. */
     unsigned ri = (AGRE_GCB_CLASS(prev) == AGRE_GCB_RI);
-    /* GB9c: 1 after an InCB consonant (Extend / Linker since), 2 once a Linker followed it */
-    int incb = (prev & AGRE_INCB_CONSONANT) ? 1 : 0;
+    /* GB9c as Onigmo's \X builds it: no leading consonant is needed.  2 after a Linker
+     * (the first char of the core, or a GCB=Extend one later) and InCB=Extend since */
+    int incb = (prev & AGRE_INCB_LINKER) ? 2 : 0;
+    bool prepend_only = AGRE_GCB_CLASS(prev) == AGRE_GCB_PREPEND;
 
     while (pos < len) {
         n = agre_utf8_decode(s + pos, len - pos, &cp);
@@ -57,9 +59,9 @@ agre_grapheme_end(const uint8_t *restrict s, size_t len, size_t pos)
         if (cur & AGRE_GCB_EXTPICT) pict = true;
         else if (b != AGRE_GCB_EXTEND && b != AGRE_GCB_ZWJ) pict = false;
         ri = (b == AGRE_GCB_RI) ? ri + 1 : 0;
-        if (cur & AGRE_INCB_CONSONANT) incb = 1;
-        else if (cur & AGRE_INCB_LINKER) incb = incb ? 2 : 0;
+        if (cur & AGRE_INCB_LINKER) incb = (b == AGRE_GCB_EXTEND || prepend_only) ? 2 : 0;
         else if (!(cur & AGRE_INCB_EXTEND)) incb = 0;
+        prepend_only = prepend_only && b == AGRE_GCB_PREPEND;
         prev = cur;
     }
     return pos;

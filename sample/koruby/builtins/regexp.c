@@ -1617,12 +1617,16 @@ static RESULT korb_m_str_match_op(CTX *c, korb_value *slots, korb_ref self, korb
         return korb_raise((c), (slots), KORB_E_TYPE, 0, "uninitialized Regexp"); \
 } while (0)
 static RESULT korb_m_re_match_op(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
-    KORB_RE_CHECK(c, slots, self);
     korb_value v = KORB_SLICE_GET(a, 0);
+    const bool uninit = UNLIKELY(!KORB_REGEXP_P(KORB_REF_GET(self)) || (VAL2RE(KORB_REF_GET(self))->flags & KORB_RE_UNINIT));
     /* only nil is "no match" (=== answers false instead, so this check is not in korb_re_match_set) */
     if (UNLIKELY(v != KORB_NIL && !KORB_STRING_P(v) && !SYMBOL_P(v) &&
                  !(KORB_OBJECT_P(v) && korb_responds_to_coerce_p(c, slots, &v, korb_intern_lit(c->vm, "to_str", 6)))))
         return korb_raise(c, slots, KORB_E_TYPE, 0, "no implicit conversion of %s into String", korb_coerce_name(c, v));
+    if (UNLIKELY(uninit)) {   /* the operand is checked first (CRuby rb_reg_match: nil, then reg_operand, then the pattern) */
+        if (v == KORB_NIL) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
+        KORB_RE_CHECK(c, slots, self);
+    }
     return korb_re_match_set(c, slots, KORB_REF_GET(self), v, false);
 }
 /* A character index in the SUBJECT's own encoding → a byte offset.  Only UTF-8
@@ -1643,13 +1647,13 @@ static long korb_re_ncp(const struct korb_vm *const vm, korb_value sv) {
 }
 static RESULT korb_m_re_match_q(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {   /* match?(str[, pos]) — no $~ */
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
-    KORB_RE_CHECK(c, slots, self);
     korb_value subj; slots[0] = KORB_REF_GET(self);
     if (UNWRAP(korb_re_subject(c, slots + 1, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE) {
         korb_value v = KORB_SLICE_GET(a, 0);                 /* nil → false; else #to_str or TypeError (rb_reg_match_p) */
         if (v == KORB_NIL) return RESULT_OK(KORB_FALSE);
         CHECK(korb_re_subject_to_str(c, slots + 1, v, &subj));
     }
+    KORB_RE_CHECK(c, slots, self);                           /* after the operand (CRuby), so an uninitialized Regexp#match?(nil) is false */
     slots[1] = subj;
     korb_sword_t posl = 0;
     if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, slots + 2, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
@@ -2153,11 +2157,11 @@ static RESULT korb_m_re_hash(CTX *c, korb_value *slots, korb_ref self, korb_slic
 /* Regexp#match(str[,pos]) → MatchData|nil (sets $~); block form yields it. */
 static RESULT korb_m_re_match(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, 2);
-    KORB_RE_CHECK(c, slots, self);
     slots[0] = KORB_REF_GET(self); korb_value subj;
     if (KORB_SLICE_GET(a, 0) == KORB_NIL) { korb_re_set_lastmatch(c, KORB_NIL); return RESULT_OK(KORB_NIL); }
     if (UNWRAP(korb_re_subject(c, slots + 2, KORB_SLICE_GET(a, 0), &subj)) != KORB_TRUE)
         CHECK(korb_re_subject_to_str(c, slots + 2, KORB_SLICE_GET(a, 0), &subj));
+    KORB_RE_CHECK(c, slots, self);                  /* after the operand (CRuby): match(nil) on an uninitialized Regexp is nil */
     slots[1] = subj;
     long startc = 0;
     if (KORB_SLICE_LEN(a) >= 2) {                  /* pos: #to_int'd, not silently ignored */
@@ -2534,8 +2538,8 @@ static RESULT korb_m_str_match_q(CTX *c, korb_value *slots, korb_ref self, korb_
     korb_sword_t posl = 0;
     if (KORB_SLICE_LEN(a) >= 2 && !korb_to_index(KORB_SLICE_GET(a, 1), &posl)) { CHECK(korb_num2long(c, slots + 2, KORB_SLICE_GET(a, 1), &posl)); }   /* #to_int, TypeError / RangeError */
     long startc = 0;
-    if (KORB_SLICE_LEN(a) >= 2 && !korb_re_start_char(c, slots[0], posl, &startc))
-        return RESULT_OK(KORB_FALSE);                    /* out of range → no match */
+    if (KORB_SLICE_LEN(a) >= 2 && (!korb_re_start_char(c, slots[0], posl, &startc) || startc > korb_re_ncp(c->vm, slots[0])))
+        return RESULT_OK(KORB_FALSE);                    /* out of range → no match, even for an empty pattern (rb_reg_match_p; String#match still clamps) */
     size_t startb = korb_re_startb(c->vm, slots[0], startc);
     CHECK(korb_re_check_subject(c, slots + 2, slots[0]));
     KORB_RE_MATCH(m);

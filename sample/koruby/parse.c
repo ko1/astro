@@ -121,6 +121,7 @@ struct kp_hoist {
 struct kp_ctx {
     uint32_t *cid_sym; size_t cid_sym_n;   /* prism constant id -> symbol id + 1 (0 = not interned yet) */
     const pm_node_t *cur_node;    /* the prism node being transduced: its line names a raise from a helper (kp_cur_line) */
+    const pm_node_t *kw_plain_node;   /* the call's trailing `**h` whose block argument is no one-instruction value: CRuby builds a new Hash for it */
     const pm_node_t *share_val;   /* `# shareable_constant_value:`: the constant's value node, wrapped when reached */
     char *share_spec;             /* its __korb_shareable argument: mode, name, shape */
     const pm_parser_t *parser;
@@ -2174,6 +2175,7 @@ static bool kp_blkarg_no_dup_p(const pm_node_t *e);
 static NODE *kp_make_binding_node(struct kp_ctx *tc, uint32_t line);
 static NODE *kp_make_binding_node_x(struct kp_ctx *tc, uint32_t line, uint32_t user_dispatch);
 extern const struct NodeKind kind_node_hash_merge;   /* hash literal ** splat chain */
+extern const struct NodeKind kind_node_hash_splat_dup;   /* a call's lone `**h`: a copy of h */
 extern const struct NodeKind kind_node_dstr_concat;  /* string-interp concat chain */
 extern const struct NodeKind kind_node_regexp_concat;  /* the same for a dynamic regexp source */
 extern const struct NodeKind kind_node_hash_set;     /* hash-literal set chain */
@@ -5279,13 +5281,12 @@ static NODE *
 build_fwd_kwargs(struct kp_ctx *tc, struct korb_kw_info *kw, uint32_t n, uint32_t depth)
 {
     if (n == 0) {                                        /* base: {} (+ **kwrest merged on top) */
-        NODE *h = ALLOC_node_hash_new(tc->na, kw->count);
-        if (kw->kwrest_slot >= 0) {
-            NODE *src; const uint32_t sc = kind_node_hash_merge.slot_count;
+        if (kw->kwrest_slot >= 0) {                      /* a copy of **kwrest: CRuby merges it into a new Hash only when named keywords exist (identity only) */
+            NODE *src; const uint32_t sc = kind_node_hash_splat_dup.slot_count;
             WITH_CHAIN(tc, sc, (src = bake_lget_at(tc, depth, kw->kwrest_slot)));
-            h = KP_LINK(tc, node_hash_merge, h, src, kp_flink_at(tc, kp_cur_line(tc), kind_node_hash_merge.slot_count));
+            return KP_LINK(tc, node_hash_splat_dup, kw->count != 0, src, kp_flink_at(tc, kp_cur_line(tc), sc));
         }
-        return h;
+        return ALLOC_node_hash_new(tc->na, kw->count);
     }
     const uint32_t sc = kind_node_hash_set.slot_count;
     NODE *acc, *key, *val;
@@ -6340,6 +6341,27 @@ kp_for_block(struct kp_ctx *tc, const pm_for_node_t *fn)
     return entry;
 }
 
+/* a call's lone `**h` is passed as it is (the callee copies it) unless its block argument takes more than one
+ * instruction in CRuby (prism_compile.c's regular_block_arg): then a new Hash is built.  Returns that `**h` node. */
+static const pm_node_t *
+kp_kw_plain_of(const pm_node_t *const node)
+{
+    const pm_arguments_node_t *args; const pm_node_t *blk;
+    if (PM_NODE_TYPE_P(node, PM_CALL_NODE)) { args = ((const pm_call_node_t *)node)->arguments; blk = ((const pm_call_node_t *)node)->block; }
+    else { args = ((const pm_super_node_t *)node)->arguments; blk = ((const pm_super_node_t *)node)->block; }
+    if (args == NULL || args->arguments.size == 0 || blk == NULL || !PM_NODE_TYPE_P(blk, PM_BLOCK_ARGUMENT_NODE)) return NULL;
+    const pm_node_t *const e = ((const pm_block_argument_node_t *)blk)->expression;
+    if (e == NULL) return NULL;   /* anonymous `&` */
+    switch (PM_NODE_TYPE(e)) {
+      case PM_NIL_NODE: case PM_LOCAL_VARIABLE_READ_NODE: case PM_SYMBOL_NODE: case PM_INSTANCE_VARIABLE_READ_NODE:
+      case PM_SELF_NODE: case PM_TRUE_NODE: case PM_FALSE_NODE: case PM_INTEGER_NODE: case PM_GLOBAL_VARIABLE_READ_NODE:
+      case PM_CLASS_VARIABLE_READ_NODE: case PM_CONSTANT_READ_NODE:
+        return NULL;
+      default:
+        return args->arguments.nodes[args->arguments.size - 1];
+    }
+}
+
 static NODE *
 transduce(struct kp_ctx *tc, const pm_node_t *node)
 {
@@ -6357,6 +6379,14 @@ transduce(struct kp_ctx *tc, const pm_node_t *node)
     }
     const pm_node_t *const outer = tc->cur_node;
     tc->cur_node = node;
+    if (UNLIKELY(PM_NODE_TYPE_P(node, PM_CALL_NODE) || PM_NODE_TYPE_P(node, PM_SUPER_NODE))) {
+        const pm_node_t *const saved = tc->kw_plain_node;
+        tc->kw_plain_node = kp_kw_plain_of(node);
+        NODE *const r = transduce_1(tc, node);
+        tc->kw_plain_node = saved;
+        tc->cur_node = outer;
+        return r;
+    }
     NODE *const r = transduce_1(tc, node);
     tc->cur_node = outer;
     return r;
@@ -7012,6 +7042,16 @@ transduce_1(struct kp_ctx *tc, const pm_node_t *node)
       case PM_KEYWORD_HASH_NODE: {       /* trailing `k: v` / `**h` args → a Hash (becomes kwargs) */
         const pm_keyword_hash_node_t *hn = (const pm_keyword_hash_node_t *)node;
         size_t cnt = hn->elements.size;
+        if (cnt == 1 && PM_NODE_TYPE_P(hn->elements.nodes[0], PM_ASSOC_SPLAT_NODE) && node != tc->kw_plain_node) {   /* a lone `**h`: the callee's Hash is a copy of h (class, default, identity kept) */
+            const pm_node_t *const expr = (const pm_node_t *)((const pm_assoc_splat_node_t *)hn->elements.nodes[0])->value;
+            uint32_t akd = 0; int32_t aks = -1;
+            if (expr != NULL || kp_anon_find(tc, KP_ANON_KWREST, &akd, &aks)) {
+                NODE *src;
+                const uint32_t sc = kind_node_hash_splat_dup.slot_count;
+                WITH_CHAIN(tc, sc, (src = expr ? transduce(tc, expr) : kp_fwd_args(tc, akd, aks)));
+                return ALLOC_node_kwargs_mark(tc->na, KP_LINK(tc, node_hash_splat_dup, 0, src, kp_flink_at(tc, kp_cur_line(tc), sc)));
+            }
+        }
         NODE *const h = build_hash(tc, hn->elements.nodes, cnt, (uint32_t)cnt);
         return ALLOC_node_kwargs_mark(tc->na, h);   /* the callee binds a tagged Hash to keywords */
       }

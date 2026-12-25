@@ -3640,25 +3640,31 @@ korb_hash_ensure(CTX *c, korb_value *slots, korb_ref href, uint32_t need)
     return RESULT_OK(KORB_REF_GET(href));
 }
 
+/* `**obj` (not nil, not a Hash) → obj.to_hash, or a TypeError */
+static RESULT
+korb_splat_obj_to_hash(CTX *const c, korb_value *const slots, korb_value src, const uint32_t line)
+{
+    const char *const orig = korb_coerce_name(c, src);   /* the class's qualified name (interned: survives the send) */
+    const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
+    if (KORB_OBJECT_P(src) && korb_responds_to_coerce_p(c, slots, &src, to_hash)) {
+        slots[0] = src;
+        const RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
+        if (UNLIKELY(r.state != KORB_NORMAL)) return r;
+        if (!KORB_HASH_P(r.value))
+            return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
+                              korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
+        return RESULT_OK(r.value);
+    }
+    if (!KORB_HASH_P(src)) return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Hash", orig);
+    return RESULT_OK(src);
+}
+
 /* merge `**src` into href: copy each src pair (Hash) into href.  nil → no-op. */
 RESULT
 korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, const uint32_t line)
 {
     if (src == KORB_NIL) return RESULT_OK(KORB_REF_GET(href));
-    if (UNLIKELY(!KORB_HASH_P(src))) {                 /* `**obj` → obj.to_hash */
-        const char *const orig = korb_coerce_name(c, src);   /* the class's qualified name (interned: survives the send) */
-        const uint32_t to_hash = korb_intern_lit(c->vm, "to_hash", 7);
-        if (KORB_OBJECT_P(src) && korb_responds_to_coerce_p(c, slots, &src, to_hash)) {
-            slots[0] = src;
-            RESULT r = korb_send_impl(c, slots + 1, to_hash, line, 0, NULL, NULL, NULL);
-            if (UNLIKELY(r.state != KORB_NORMAL)) return r;
-            if (!KORB_HASH_P(r.value))
-                return korb_raise(c, slots, KORB_E_TYPE, line, "can't convert %s into Hash (%s#to_hash gives %s)",
-                                  korb_coerce_name(c, slots[0]), korb_coerce_name(c, slots[0]), korb_coerce_name(c, r.value));
-            src = r.value;
-        }
-        if (!KORB_HASH_P(src)) return korb_raise(c, slots, KORB_E_TYPE, line, "no implicit conversion of %s into Hash", orig);
-    }
+    if (UNLIKELY(!KORB_HASH_P(src))) src = UNWRAP(korb_splat_obj_to_hash(c, slots, src, line));
     korb_ref sref = SLOTS_PUSH(slots, src);          /* root src across grow GCs */
     uint32_t n = VAL2HASH(KORB_REF_GET(sref))->len;
     for (uint32_t i = 0; i < n; i++) {
@@ -8648,6 +8654,15 @@ static void korb_vm_orphan_method(struct korb_vm *vm, struct korb_method *m)
         vm->orphan_capa = nc;
     }
     vm->orphans[vm->orphan_cnt++] = m;
+    /* only copy_gen's major frees orphans (korb_orphan_sweep), and a loop of defs allocates nothing that would bring one */
+    if (BARUBY_GC == BARUBY_GC_COPY_GEN) {
+        aro_gc_account_external(vm->ctx, (ssize_t)sizeof *m);
+        const size_t before = vm->orphan_ext;
+        vm->orphan_ext += sizeof *m;
+        /* …so ask at the next poll point, as node units do; again per 8 MB, as GC.disable drops the request */
+        if (before / KORB_ORPHAN_GC_BYTES != vm->orphan_ext / KORB_ORPHAN_GC_BYTES)
+            __atomic_or_fetch(&vm->ctx->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
+    }
 }
 
 /* Every method-table lookup records its mid: a (re)definition of a mid no
@@ -9291,8 +9306,8 @@ static RESULT korb_m_class_alias_method(CTX *c, korb_value *slots, korb_ref self
     { RESULT fr = korb_check_def_frozen(c, slots, KORB_REF_GET(self)); if (UNLIKELY(fr.state != KORB_NORMAL)) return fr; }   /* a singleton: its attached object is named */
     slots[0] = KORB_REF_GET(self);                       /* root self across the coercion dispatches */
     uint32_t newm, oldm;
+    { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 1), &oldm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }   /* the old name first (CRuby) */
     { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 0), &newm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
-    { RESULT r = korb_alias_argsym(c, slots + 1, KORB_SLICE_GET(a, 1), &oldm); if (UNLIKELY(r.state != KORB_NORMAL)) return r; }
     return korb_do_alias(c, slots + 1, slots[0], newm, oldm, a.p + KORB_FLINK_OFF, 0);
 }
 static korb_value korb_klass_override_get(const struct korb_vm *vm, korb_value obj);   /* fwd */
@@ -18134,18 +18149,33 @@ korb_kwargs_unmark_pos_cold(CTX *c, korb_value *slots, korb_value *const cell)
     ((AroObjectHeader *)(uintptr_t)*cell)->flags &= (uint16_t)~KORB_FL_KWARGS;
     if (((const AroObjectHeader *)(uintptr_t)*cell)->flags & KORB_FL_R2K) (void)korb_r2k_unmarked_copy(c, slots, cell);
 }
-/* *cell (a ruby2_keywords-marked Hash, rooted) → a plain copy of its pairs. */
+/* *cell (a ruby2_keywords-marked Hash, rooted) → a copy of it (class, default and identity kept; no marks). */
 __attribute__((noinline, cold)) RESULT
 korb_r2k_unmarked_copy(CTX *c, korb_value *slots, korb_value *const cell)
 {
-    slots[0] = UNWRAP(korb_hash_new(c, slots, VAL2HASH(*cell)->len));
-    for (uint32_t i = 0; i < VAL2HASH(*cell)->len; i++) {
-        slots[1] = korb_hash_pairs(VAL2HASH(*cell))[2 * i];
-        slots[2] = korb_hash_pairs(VAL2HASH(*cell))[2 * i + 1];
-        CHECK(korb_hash_set(c, slots + 3, KORB_REF_AT(&slots[0]), KORB_REF_AT(&slots[1]), slots[2]));
-    }
-    *cell = slots[0];
+    slots[0] = *cell;
+    const korb_value d = UNWRAP(korb_hash_kwsplat_dup(c, slots + 1, slots[0], 0, 0));
+    ((AroObjectHeader *)(uintptr_t)d)->flags &= (uint16_t)~(KORB_FL_KWARGS | KORB_FL_R2K);
+    *cell = d;
     return RESULT_OK(KORB_NIL);
+}
+/* The kwrest collect for a special Hash (class / default / identity): cur[0] is the new kwrest Hash, *kslot the passed one. */
+__attribute__((noinline, cold)) RESULT
+korb_kwrest_collect_special(CTX *c, korb_value *const cur, korb_value *const kslot, const struct korb_kw_info *const kw)
+{
+    const korb_ref kr = KORB_REF_AT(&cur[0]);
+    if (VAL2HASH(*kslot)->head.flags & KORB_FL_CMP_BY_ID) ((AroObjectHeader *)(uintptr_t)cur[0])->flags |= KORB_FL_CMP_BY_ID;
+    const uint32_t hn = VAL2HASH(*kslot)->len;
+    for (uint32_t i = 0; i < hn; i++) {
+        const korb_value key = korb_hash_pairs(VAL2HASH(*kslot))[2 * i];
+        bool declared = false;
+        for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
+        if (declared) continue;
+        cur[1] = key;
+        const korb_value val = korb_hash_pairs(VAL2HASH(*kslot))[2 * i + 1];
+        CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+    }
+    return korb_kwrest_inherit(c, cur + 2, &cur[0], *kslot);
 }
 /* Can a method of this shape carry the ruby2_keywords flag?  The splat has to be
  * the last positional parameter (a post arg would eat the marked Hash) and there
@@ -20139,15 +20169,19 @@ korb_block_yield_full(CTX *c, korb_value *slots, NODE *block, korb_value *def_en
             korb_ref kr = KORB_REF_AT(&cur[0]);
             const korb_value kh = bf[1 + kw->kwrest_slot];
             if (kh != KORB_NIL) {
-                const uint32_t hn = VAL2HASH(kh)->len;
-                for (uint32_t i = 0; i < hn; i++) {
-                    const korb_value key = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i];
-                    bool declared = false;
-                    for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
-                    if (declared) continue;
-                    cur[1] = key;
-                    const korb_value val = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i + 1];
-                    CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+                if (UNLIKELY(korb_hash_special_p(kh))) {         /* its identity / class / default carry over */
+                    CHECK(korb_kwrest_collect_special(c, cur, &bf[1 + kw->kwrest_slot], kw));
+                } else {
+                    const uint32_t hn = VAL2HASH(kh)->len;
+                    for (uint32_t i = 0; i < hn; i++) {
+                        const korb_value key = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i];
+                        bool declared = false;
+                        for (uint32_t j = 0; j < kw->count; j++) if (key == ID2SYM(kw->entries[j].mid)) { declared = true; break; }
+                        if (declared) continue;
+                        cur[1] = key;
+                        const korb_value val = korb_hash_pairs(VAL2HASH(bf[1 + kw->kwrest_slot]))[2 * i + 1];
+                        CHECK(korb_hash_set(c, cur + 2, kr, KORB_REF_AT(&cur[1]), val));
+                    }
                 }
             }
             bf[1 + kw->kwrest_slot] = KORB_REF_GET(kr);
@@ -27989,7 +28023,11 @@ void
 korb_orphan_sweep(CTX *c)
 {
     struct korb_vm *const vm = c->vm;
-    if (korb_node_gc_tracing == NULL || vm->orphan_cnt == 0) return;
+    if (korb_node_gc_tracing == NULL) return;
+    /* all of it, not only what is freed: a pinned survivor counted on would ask for a major on every allocation */
+    aro_gc_account_external(c, -(ssize_t)vm->orphan_ext);
+    vm->orphan_ext = 0;
+    if (vm->orphan_cnt == 0) return;
     uint32_t w = 0, nfreed = 0;
     struct korb_method **freed = NULL;
     for (uint32_t k = 0; k < vm->orphan_cnt; k++) {
@@ -28741,6 +28779,14 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
     return false;
 }
 
+/* A non-empty string of only white space and at most one sign: CRuby reports it as an invalid value before it looks at the radix. */
+static bool korb_int_str_no_digits(const char *const p, const uint32_t len) {
+    if (len == 0) return false;
+    uint32_t i = 0;
+    while (i < len && (p[i] == ' ' || (p[i] >= '\t' && p[i] <= '\r'))) i++;
+    if (i < len && (p[i] == '+' || p[i] == '-')) i++;
+    return i == len;
+}
 /* A negative base (-2..-36): prefixes still win (a leading 0 means auto-detect), else its magnitude; -1 is 10. */
 static int korb_int_neg_base(const char *const p, const uint32_t len, const int base) {
     uint32_t i = 0;
@@ -28851,7 +28897,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
     if (KORB_STRING_P(a0)) {
         const KorbString *s = VAL2STR(a0);
         if (base_given && base < 0 && base >= -36) base = korb_int_neg_base(korb_str_ptr(s), s->len, base);
-        if (base_given && base != 0 && (base < 2 || base > 36))   /* raised even with exception: false (CRuby) */
+        if (base_given && base != 0 && (base < 2 || base > 36) && !korb_int_str_no_digits(korb_str_ptr(s), s->len))   /* raised even with exception: false (CRuby) */
             return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
         korb_value v;
         if (UNLIKELY(!korb_str_to_int(c, slots, korb_str_ptr(s), s->len, base, &v)))
@@ -28889,7 +28935,7 @@ korb_bi_integer(CTX *c, korb_value *slots, korb_slice args)
             if (UNLIKELY(!KORB_STRING_P(r.value) && r.value != KORB_NIL)) return korb_raise_conv_mismatch(c, slots + 1, (slots + 1)[-1], r.value, "String", "to_str");
             if (KORB_STRING_P(r.value)) {
                 if (base_given && base < 0 && base >= -36) base = korb_int_neg_base(korb_str_ptr(VAL2STR(r.value)), VAL2STR(r.value)->len, base);
-                if (base_given && base != 0 && (base < 2 || base > 36)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
+                if (base_given && base != 0 && (base < 2 || base > 36) && !korb_int_str_no_digits(korb_str_ptr(VAL2STR(r.value)), VAL2STR(r.value)->len)) return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "invalid radix %d", base < 0 ? -base : base);
                 slots[0] = r.value; const KorbString *s = VAL2STR(slots[0]); korb_value iv;
                 if (UNLIKELY(!korb_str_to_int(c, slots + 1, korb_str_ptr(s), s->len, base, &iv)))
                     return exc ? korb_raise_bad_integer(c, slots + 1, slots[0]) : RESULT_OK(KORB_NIL);
