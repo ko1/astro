@@ -581,6 +581,8 @@ koruby_extra_cflags(char *buf, size_t n)
              /* acct48 binds a stub call by its return address: cross-jumping merges two sites' identical
               * call tails into one instruction, which then reaches the first site's callee for both */
              " -fno-crossjumping"
+             /* store motion drops the loop's redundant slot stores; wider jump threading cuts the re-checks after a slow path rejoins */
+             " -fgcse-sm --param=max-jump-thread-duplication-stmts=100 --param=max-fsm-thread-path-insns=1000"
              " -I" KORUBY_SRC_DIR
              " -I" ASTRO_RUNTIME_DIR
              " -I" ASTRO_PRISM_INC_DIR
