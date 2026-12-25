@@ -13,6 +13,16 @@
  *      live in a slot and are accessed through korb_ref.
  */
 
+/* attr_writer sites and Math.sqrt's body (W79) are on; -DKORB_NO_W79 turns both off */
+#ifndef KORB_NO_W79
+#ifndef KORB_W79_ATTRW
+#define KORB_W79_ATTRW 1
+#endif
+#ifndef KORB_W79_SQRT
+#define KORB_W79_SQRT 1
+#endif
+#endif
+
 #ifndef KORUBY_CONTEXT_H
 #define KORUBY_CONTEXT_H 1
 

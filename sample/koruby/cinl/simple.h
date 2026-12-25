@@ -24,6 +24,13 @@
             return RESULT_OK(LONG2FIX((unsigned char)korb_str_ptr(s_)[i_])); \
         } \
     })
+/* Math.sqrt of a positive flonum / Fixnum whose root is a flonum (W79, -DKORB_W79_SQRT): 0, negatives, NaN, the rest are the function's */
+#define KORB_CINL_MATH_SQRT(X)  X(MATH_SQRT,  korb_m_math_sqrt,  1, { \
+        double d_ = -1.0; \
+        if (LIKELY(FLONUM_P(cinl_a0))) d_ = korb_flo2d(cinl_a0); \
+        else if (FIXNUM_P(cinl_a0) && LIKELY(!c->vm->num_to_f_redefined)) d_ = (double)FIX2LONG(cinl_a0); \
+        if (LIKELY(d_ > 0.0)) { const korb_value r_ = korb_d2flo(__builtin_sqrt(d_)); if (LIKELY(r_ != 0)) return RESULT_OK(r_); } \
+    })
 /* first / last without a count (the functions are variadic: KORB_CINL_FNV) */
 #define KORB_CINL_ARY_FIRST(X)  X(ARY_FIRST,  korb_m_ary_first,  0, { \
         const KorbArray *const a_ = VAL2ARY(cinl_self); return RESULT_OK(a_->len ? korb_ary_ptr(a_)[0] : KORB_NIL); \
