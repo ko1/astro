@@ -1660,12 +1660,21 @@ static RESULT korb_m_meth_super_method(CTX *c, korb_value *slots, korb_ref self,
         if (KORB_CLASS_P(ro) && ro != cur_owner)
             for (int i = di + 1; i < n; i++) if (mro[i] == ro) { di = i; break; }
     }
+    bool tgt_at = false;
     {   const korb_value tgt = di < 0 ? korb_refinement_target(c->vm, cur_owner) : KORB_NIL;
         if (KORB_CLASS_P(tgt))                                      /* a refinement's super: the refined class's own, then up */
-            for (int i = 0; i < n; i++) if (mro[i] == tgt) { di = i - 1; break; }
-        if (di < 0 && !(KORB_CLASS_P(tgt) && n > 0 && mro[0] == tgt)) return RESULT_OK(KORB_NIL);
+            for (int i = 0; i < n; i++) if (mro[i] == tgt) {
+                KORB_MRO_BUF(tm);                                   /* the target's own lookup: its prepended modules first */
+                const int tn = korb_linearize_mro(tgt, tm, KORB_MRO_MAX);
+                int p = 0;
+                while (p < tn && tm[p] != tgt) p++;
+                di = (p < tn && i - p >= 0) ? i - p - 1 : i - 1;
+                tgt_at = true;
+                break;
+            }
+        if (di < 0 && !tgt_at) return RESULT_OK(KORB_NIL);
     }
-    if (mid != m->mid)                                              /* alias: descend past the original definition first */
+    if (mid != m->mid && !tgt_at)                                   /* alias: descend past the original definition first (one made in a refinement goes on from the refined class) */
         for (int i = di + 1; i < n; i++)
             if (KORB_CLASS_P(mro[i]) && korb_class_owns_method(VAL2CLASS(mro[i]), mid, km)) { di = i; break; }
     /* the refinements active where the method was written (its cref, not the caller's) refine the classes

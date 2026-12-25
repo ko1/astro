@@ -776,9 +776,11 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                 const int hl = snprintf(hb, sizeof hb, spec, sub ? ldexp(v, 64) : v);
                 char *const x = hl > 0 && hl < (int)sizeof hb ? strpbrk(hb, "xX") : NULL;
                 char *const pp = x ? strpbrk(x, "pP") : NULL;
-                if (pp && x[1] && (sub || x[1] == '2')) {
+                char *dg = x ? x + 1 : NULL;                       /* the leading digit; a 0 flag puts zeros before it */
+                while (dg && pp && dg[0] == '0' && dg + 1 < pp && dg[1] != '.') dg++;
+                if (pp && dg && dg[0] && (sub || dg[0] == '2')) {
                     long ex = strtol(pp + 1, NULL, 10) - (sub ? 64 : 0);
-                    if (x[1] == '2') { x[1] = '1'; ex += 1; }
+                    if (dg[0] == '2') { dg[0] = '1'; ex += 1; }
                     char eb[24]; const int el = snprintf(eb, sizeof eb, "%+ld", ex);
                     char *after = pp + 1; while (*after == '+' || *after == '-' || isdigit((unsigned char)*after)) after++;
                     const int grow = el - (int)(after - (pp + 1));     /* a longer exponent eats leading blanks (right-justified width) */
@@ -802,6 +804,15 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     char *const at = dot != NULL ? dot : spec + si - 1;
                     sprintf(at, ".%d%c", estyle ? g_keep - 1 : (g_keep - expt > 0 ? g_keep - expt : 0),
                             estyle ? (conv == 'G' ? 'E' : 'e') : 'f');
+                } else if ((conv == 'g' || conv == 'G') && isfinite(v) && fprec <= 300 && memchr(spec, '#', (size_t)si) != NULL) {
+                    /* glibc's %#g drops the zeros after a rounding carry (999999.5 → "1.e+06"); pick e / f by the rounded exponent */
+                    const int P = fprec == 0 ? 1 : fprec;
+                    char eb[400]; snprintf(eb, sizeof eb, "%.*e", P - 1, v);
+                    const char *const ep = strchr(eb, 'e');
+                    const int X = ep ? atoi(ep + 1) : 0;
+                    const bool estyle = X < -4 || X >= P;
+                    char *const at = dot != NULL ? dot : spec + si - 1;
+                    sprintf(at, ".%d%c", estyle ? P - 1 : P - 1 - X, estyle ? (conv == 'G' ? 'E' : 'e') : 'f');
                 }
             }
             fprintf(ms, spec, v);
@@ -1019,6 +1030,13 @@ static RESULT korb_str_format_at(CTX *c, korb_value *slots, korb_ref self, korb_
                     if (cs->len == 0) { coerce_err = korb_raise(c, slots + 1, KORB_E_ARGUMENT, 0, "%%c requires a character"); has_coerce_err = true; err = true; break; }
                     cnbytes = (int)korb_utf8_seq_len((const unsigned char *)korb_str_ptr(cs), 0, cs->len); if (cnbytes <= 0) cnbytes = 1;
                     cbytes = korb_str_ptr(cs); }
+                else if (cm == fmt_to_int && KORB_BIGNUM_P(cv)) {   /* #to_int gave a Bignum: NUM2INT's RangeError, as for a bare Bignum */
+                    slots[1] = cv;
+                    if (korb_mp_fits_slong_p(VAL2BIG(slots[1])->z)) {
+                        const long bl = (long)korb_mp_get_si(VAL2BIG(slots[1])->z);
+                        coerce_err = korb_raise(c, slots + 2, KORB_E_RANGE, 0, "integer %ld too %s to convert to 'int'", bl, bl > 0 ? "big" : "small");
+                    } else coerce_err = korb_raise_no_int(c, slots + 2, slots[1]);
+                    has_coerce_err = true; err = true; break; }
                 else if (cm == c_to_str || cm == fmt_to_int) {   /* CRuby names the converter it actually called */
                     const char *const want = (cm == c_to_str) ? "String" : "Integer";
                     const char *const meth = (cm == c_to_str) ? "to_str" : "to_int";
