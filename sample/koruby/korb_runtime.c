@@ -28741,7 +28741,6 @@ korb_str_to_int(CTX *c, korb_value *slots, const char *s, uint32_t len, int base
     return false;
 }
 
-/* A negative base (-2..-36): prefixes still win (a leading 0 means auto-detect), else its magnitude; -1 is 10. */
 /* A non-empty string of only white space and at most one sign: CRuby reports it as an invalid value before it looks at the radix. */
 static bool korb_int_str_no_digits(const char *const p, const uint32_t len) {
     if (len == 0) return false;
@@ -28750,6 +28749,7 @@ static bool korb_int_str_no_digits(const char *const p, const uint32_t len) {
     if (i < len && (p[i] == '+' || p[i] == '-')) i++;
     return i == len;
 }
+/* A negative base (-2..-36): prefixes still win (a leading 0 means auto-detect), else its magnitude; -1 is 10. */
 static int korb_int_neg_base(const char *const p, const uint32_t len, const int base) {
     uint32_t i = 0;
     while (i < len && isspace((unsigned char)p[i])) i++;
