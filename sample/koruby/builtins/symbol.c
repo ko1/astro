@@ -511,7 +511,8 @@ static RESULT korb_m_obj_public_method(CTX *c, korb_value *slots, korb_ref self,
 /* A Method made by #super_method (or bound from one) can stand for a LATER occurrence of its owner in the receiver's MRO (a module that is
  * there twice).  Calling it must run as that occurrence, so the `super` inside resumes after it: the copy korb_method_occ makes, which is what
  * `mro_occ` is read from.  Only the Method object's own call path comes here; an ordinary send never does. */
-static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, struct korb_method *entry, const korb_value recv)
+static __attribute__((noinline)) struct korb_method *korb_meth_occ_slow(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv, const uint32_t pos, const bool split);
+static struct korb_method *korb_meth_occ_entry(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv)
 {
     if (entry == NULL || !KORB_CLASS_P(m->owner)) return entry;
     const uint32_t pos = m->mro_pos;
@@ -519,7 +520,26 @@ static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, stru
     /* KORB_OCC_BEFORE | s with nothing mixed in since: the owner's first occurrence in the class it was taken from is the one it was found at */
     if (LIKELY(pos < 2 && !split && (m->occ_ser == 0 || (m->occ_ser == (KORB_OCC_BEFORE | c->vm->incl_serial) &&
                                                            (!m->unbound || m->recv == korb_dispatch_class(c, recv)))))) return entry;
+    return korb_meth_occ_slow(c, m, entry, recv, pos, split);
+}
+static __attribute__((noinline)) struct korb_method *
+korb_meth_occ_slow(CTX *c, KorbMethod *const m, struct korb_method *entry, const korb_value recv, const uint32_t pos, const bool split)
+{
     const korb_value dk = korb_dispatch_class(c, recv);
+    if (pos < 2 && !split) {   /* owner there once: the walk below would return entry too (no copy) */
+        KORB_MRO_PEEK(pmro, pn, dk);
+        int pc = 0;
+        for (int i = 0; i < pn && pc < 2; i++) pc += pmro[i] == m->owner;
+        if (pc < 2) {
+            /* an unrelated mix: re-key to now if that names the same iclass, so the exit above takes it until the next mix */
+            const uint32_t now = KORB_OCC_BEFORE | c->vm->incl_serial;
+            const korb_value from = m->unbound ? m->recv : korb_dispatch_class(c, m->recv);
+            if (pc == 1 && (m->occ_ser & KORB_OCC_BEFORE) && !(m->occ_ser & KORB_OCC_SPLIT) && from == dk &&
+                korb_occ_index(dk, pmro, pn, m->owner, m->occ_ser, 0) == korb_occ_index(dk, pmro, pn, m->owner, now, 0))
+                m->occ_ser = now;
+            return entry;
+        }
+    }
     KORB_MRO_OF(mro, n, dk);
     int first = -1, cnt = 0;
     for (int i = 0; i < n; i++) if (mro[i] == m->owner) { if (first < 0) first = i; cnt++; }
@@ -535,7 +555,7 @@ static struct korb_method *korb_meth_occ_entry(CTX *c, const KorbMethod *m, stru
     return at >= 0 ? korb_occ_at(c->vm, dk, mro, n, at, entry) : entry;
 }
 static RESULT korb_m_meth_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a, NODE *block, korb_value *def_env, korb_value *cself) {
-    const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
+    KorbMethod *const m = VAL2METH(KORB_REF_GET(self));
     if (UNLIKELY(m->unbound)) return korb_raise(c, slots, KORB_E_NOMETHOD, 0, "undefined method 'call' for an UnboundMethod (use #bind)");
     uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a);
     /* Method#call is a frame CRuby shows, and the callee window built here has no
@@ -2062,7 +2082,7 @@ static RESULT korb_m_meth_bind(CTX *c, korb_value *slots, korb_ref self, korb_sl
  * along like Method#call's (tilt binds a compiled template method and yields). */
 static RESULT korb_m_meth_bind_call(CTX *c, korb_value *slots, korb_ref self, korb_slice a,
                                     NODE *block, korb_value *def_env, korb_value *cself) {
-    const KorbMethod *m = VAL2METH(KORB_REF_GET(self));
+    KorbMethod *m = VAL2METH(KORB_REF_GET(self));
     KORB_ARGC_CHECK(c, slots, KORB_SLICE_LEN(a), 1, UINT32_MAX);
     const uint32_t mid = m->mid, argc = KORB_SLICE_LEN(a) - 1;
     slots[0] = m->unbound ? m->recv : m->owner;            /* unbound: recv is the owner class */
