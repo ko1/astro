@@ -216,20 +216,25 @@ static bool korb_name_to_sym(CTX *c, korb_value name, korb_value *out) {
     if (KORB_STRING_P(name)) { const KorbString *s = VAL2STR(name); *out = ID2SYM(korb_intern_enc(c->vm, korb_str_ptr(s), s->len, KORB_STR_ENC(name))); return true; }
     return false;
 }
-/* valid instance-variable name: '@' + (letter|'_'|non-ASCII) + (alnum|'_'|
- * non-ASCII)*; not '@@x'.  A byte >= 0x80 is part of a multibyte identifier
- * character, which Ruby allows. */
-static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
-    const char *const nm = korb_sym_name(vm, sym);
-    const unsigned char f = (unsigned char)nm[1];
-    if (nm[0] != '@' || f == '\0' || f == '@') return false;
-    if (!((f >= 'a' && f <= 'z') || (f >= 'A' && f <= 'Z') || f == '_' || f >= 0x80)) return false;
-    for (const char *p = nm + 2; *p; p++) {
-        const unsigned char ch = (unsigned char)*p;
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-              ch == '_' || ch >= 0x80)) return false;
+/* identifier characters of p[0..n): ASCII alnum / '_' or any non-ASCII character, stepped by the
+ * name's encoding (a Shift_JIS / Windows-31J trail byte can be '`' or '\\'); no leading digit */
+static bool korb_ident_name_p(struct korb_vm *const vm, const unsigned char *const p, const uint32_t n, const uint32_t enc) {
+    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
+    const bool legacy = enc != KORB_ENC_UTF8 && enc != KORB_ENC_USASCII && enc != KORB_ENC_BINARY;
+    for (uint32_t i = 0; i < n; ) {
+        const unsigned char ch = p[i];
+        if (ch >= 0x80) { i += legacy ? korb_str_char_bytes(vm, enc, p, i, n) : 1; continue; }
+        if (!(ch == '_' || isalnum(ch))) return false;
+        i++;
     }
     return true;
+}
+/* valid instance-variable name: '@' + identifier (not '@@x', no leading digit) */
+static bool korb_valid_ivar_name(struct korb_vm *vm, uint32_t sym) {
+    const char *const nm = korb_sym_name(vm, sym);
+    const uint32_t len = vm->sym_lens[sym];
+    if (len < 2 || nm[0] != '@') return false;
+    return korb_ident_name_p(vm, (const unsigned char *)nm + 1, len - 1, vm->sym_encs[sym]);
 }
 /* Resolve an ivar-name argument to a Symbol: Symbol/String direct, else via
  * #to_str; *ok is set false when it's none of those. */

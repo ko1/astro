@@ -1928,12 +1928,6 @@ static RESULT korb_m_catch(CTX *c, korb_value *slots, korb_ref self, korb_slice 
 /* Define reader/writer accessors for a[0..n). Names may be Symbol/String, or a
  * #to_str-coercible object (TypeError otherwise). cls is kept rooted in slots[0]. */
 /* An identifier after the sigil(s): a letter, `_` or non-ASCII, then those or digits (CRuby's rb_is_*_name) */
-static bool korb_ident_name_p(const unsigned char *p, uint32_t n) {
-    if (n == 0 || (p[0] >= '0' && p[0] <= '9')) return false;
-    for (uint32_t i = 0; i < n; i++)
-        if (!(p[i] >= 0x80 || p[i] == '_' || isalnum(p[i]))) return false;
-    return true;
-}
 void korb_name_error_where(CTX *c, korb_value *slots, korb_value *excp, uint32_t name, korb_value recv);   /* fwd (below) */
 static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb_slice a, uint32_t n, int reader, int writer) {
     struct korb_vm *const vm = c->vm;
@@ -1966,9 +1960,10 @@ static RESULT korb_m_class_attr_n(CTX *c, korb_value *slots, korb_ref self, korb
                 sym = sr.value;
             } else return korb_raise_not_sym(c, slots, KORB_SLICE_GET(a, i));   /* the probe dispatched: re-read */
         }
+        if (KORB_STRING_P(sym) && UNLIKELY(!korb_str_enc_valid(vm, VAL2STR(sym), KORB_STR_ENC(sym)))) return korb_raise_sym_enc(c, slots, sym);   /* a broken name (CRuby) */
         if (KORB_STRING_P(sym)) sym = ID2SYM(korb_intern_enc(vm, korb_str_ptr(VAL2STR(sym)), VAL2STR(sym)->len, KORB_STR_ENC(sym)));
         const char *nm = korb_sym_name(vm, SYM2ID(sym));
-        if (UNLIKELY(!korb_ident_name_p((const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
+        if (UNLIKELY(!korb_ident_name_p(vm, (const unsigned char *)nm, vm->sym_lens[SYM2ID(sym)], vm->sym_encs[SYM2ID(sym)]))) {   /* a local or constant name (CRuby) */
             RESULT er = korb_raise(c, slots + 2, KORB_E_NAME, 0, "invalid attribute name '%s'", korb_sym_msg_name(vm, SYM2ID(sym)));
             if (er.state == KORB_RAISE && KORB_EXC_P(er.value)) {   /* #name is the offending name, #receiver the module */
                 slots[2] = er.value;
@@ -3192,7 +3187,7 @@ static RESULT korb_m_class_const_set(CTX *c, korb_value *slots, korb_ref self, k
  * #name (the given name verbatim) and #receiver (self) attached. */
 static RESULT korb_cvar_name_check(CTX *c, korb_value *slots, uint32_t id, korb_value self, korb_value orig_name) {
     const char *const nm = korb_sym_name(c->vm, id);
-    if (LIKELY(nm[0] == '@' && nm[1] == '@' && korb_ident_name_p((const unsigned char *)nm + 2, c->vm->sym_lens[id] - 2)))
+    if (LIKELY(nm[0] == '@' && nm[1] == '@' && korb_ident_name_p(c->vm, (const unsigned char *)nm + 2, c->vm->sym_lens[id] - 2, c->vm->sym_encs[id])))
         return RESULT_OK(KORB_NIL);
     slots[0] = self; slots[1] = orig_name;
     RESULT ne = korb_raise(c, slots + 2, KORB_E_NAME, 0, "'%s' is not allowed as a class variable name", nm);

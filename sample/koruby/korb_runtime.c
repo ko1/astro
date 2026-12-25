@@ -9498,8 +9498,10 @@ static RESULT korb_m_define_method(CTX *c, korb_value *slots, korb_ref self, kor
     korb_value nv = KORB_SLICE_GET(a, 0);
     uint32_t mid;
     if (SYMBOL_P(nv))            mid = SYM2ID(nv);
-    else if (KORB_STRING_P(nv))  mid = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(nv)), VAL2STR(nv)->len, KORB_STR_ENC(nv));
-    else {                                               /* coerce via #to_str (a String-like name) */
+    else if (KORB_STRING_P(nv)) {
+        if (UNLIKELY(!korb_str_enc_valid(c->vm, VAL2STR(nv), KORB_STR_ENC(nv)))) return korb_raise_sym_enc(c, slots, nv);   /* a broken name: EncodingError (CRuby) */
+        mid = korb_intern_enc(c->vm, korb_str_ptr(VAL2STR(nv)), VAL2STR(nv)->len, KORB_STR_ENC(nv));
+    } else {                                               /* coerce via #to_str (a String-like name) */
         const char *const nnm = korb_coerce_name(c, nv);   /* interned: outlives the dispatch (`nv` would go stale) */
         slots[0] = slots[1] = nv;
         RESULT sr = korb_check_funcall(c, slots + 1, &slots[1], korb_intern_lit(c->vm, "to_str", 6));   /* rb_check_funcall: respond_to?(:to_str, true) first, private ok */
