@@ -35,6 +35,9 @@
   (3) `/(a*)*\1b?c/` を "a"*n+"d": 後方参照で memo_eligible=0、n=15 で 6 s。CRuby も指数（"a"*20+"dc" で止まらない）で、
   "c" が本文に無いことを先に見て即座に nil にしているだけ。必ずある literal の前置きの検査（Onigmo の exact）が要る。
   timeout が効かなかったのは e40f16717 で直した（期限を張った照合は memo を切ったまま backtrack を数える）。
+  **ただし (2) の形（id の無い `.*` の node だけで backtrack する式、n_branches=0）は数える所が無いので、期限を張っても期限を見ない**
+  （r102a、`Regexp.new("(.*)(.*)(.*)\\\\1=z", timeout: 0.2).match?("x="*400)` が 15 秒で返らない、expected: 約 0.2 秒で
+  Regexp::TimeoutError）。直すなら期限を張ったときだけ、特殊化した繰り返しの node が縮めるところでも数える（冷たい道だけ）。
 - **backtrack memo を回数つきの repeat の中で切っている (2026-09-26)**: memo の鍵 (id, pos) が囲む repeat の
   残り回数を持たないので、`(?:a+){3}` が誤って失敗していた。min が残るか上限のある repeat の中では memo を
   使わないことで正しくしたが、そこでは多項式時間に戻る (`(?:a+){3,5}\d` を "a"*100+"x" で 40 s、CRuby は

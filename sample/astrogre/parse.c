@@ -2890,8 +2890,10 @@ ire_optimize(ire_node_t *n, const bool one_start)
  * survives the lookaround can vary by path, so two memo-keyed-equal
  * subtrees aren't actually equivalent.  Tracked via the `in_la` flag
  * recursing through (?=…), (?!…), (?<=…), (?<!…) bodies. */
+static int ire_fixed_len(const ire_node_t *n, agre_encoding_t enc);
+
 static bool
-ire_memo_eligible_inner(const ire_node_t *n, bool in_la)
+ire_memo_eligible_inner(const ire_node_t *n, bool in_la, const agre_encoding_t enc)
 {
     if (!n) return true;
     switch (n->kind) {
@@ -2911,34 +2913,35 @@ ire_memo_eligible_inner(const ire_node_t *n, bool in_la)
         return true;
     case IRE_GROUP:
         if (in_la) return false;  /* capture inside lookaround → unsound */
-        return ire_memo_eligible_inner(n->u.group.body, in_la);
+        return ire_memo_eligible_inner(n->u.group.body, in_la, enc);
     case IRE_NCGROUP:
-        return ire_memo_eligible_inner(n->u.nc.body, in_la);
+        return ire_memo_eligible_inner(n->u.nc.body, in_la, enc);
     case IRE_LOOKAHEAD: case IRE_NEG_LOOKAHEAD:
+        return ire_memo_eligible_inner(n->u.nc.body, true, enc);
     case IRE_LOOKBEHIND: case IRE_NEG_LOOKBEHIND:
-        return ire_memo_eligible_inner(n->u.nc.body, true);
+        /* a variable-width body is matched to end at c->lb_target, which the (id, pos) key omits */
+        if (ire_fixed_len(n->u.nc.body, enc) < 0) return false;
+        return ire_memo_eligible_inner(n->u.nc.body, true, enc);
     case IRE_ABSENCE:
-        /* The absence body is only ever evaluated as a probe (like a
-         * negative lookahead) — captures inside don't survive, so the
-         * memo soundness rule for lookarounds applies. */
-        return ire_memo_eligible_inner(n->u.nc.body, true);
-    case IRE_REP:           return ire_memo_eligible_inner(n->u.rep.body, in_la);
+        /* the body is matched to end at c->lb_target, which the (id, pos) key omits */
+        return false;
+    case IRE_REP:           return ire_memo_eligible_inner(n->u.rep.body, in_la, enc);
     case IRE_CONCAT:
         for (size_t i = 0; i < n->u.cat.n; i++) {
-            if (!ire_memo_eligible_inner(n->u.cat.xs[i], in_la)) return false;
+            if (!ire_memo_eligible_inner(n->u.cat.xs[i], in_la, enc)) return false;
         }
         return true;
     case IRE_ALT:
-        return ire_memo_eligible_inner(n->u.alt.l, in_la) &&
-               ire_memo_eligible_inner(n->u.alt.r, in_la);
+        return ire_memo_eligible_inner(n->u.alt.l, in_la, enc) &&
+               ire_memo_eligible_inner(n->u.alt.r, in_la, enc);
     }
     return false;
 }
 
 static bool
-ire_memo_eligible(const ire_node_t *n)
+ire_memo_eligible(const ire_node_t *n, const agre_encoding_t enc)
 {
-    return ire_memo_eligible_inner(n, false);
+    return ire_memo_eligible_inner(n, false, enc);
 }
 
 /* True iff matching `n` is guaranteed to consume at least one byte on
@@ -4112,7 +4115,7 @@ astrogre_parse_enc(const char *pat, size_t pat_len, uint32_t flags, const agre_s
     int n_groups = q.n_groups;
     /* Compute memo eligibility BEFORE we free the IR — the walk reads
      * the same kind/union we're about to release. */
-    const bool memo_eligible = ire_memo_eligible(ir);
+    const bool memo_eligible = ire_memo_eligible(ir, q.encoding);
     ire_free(ir);
 
     /* `p` was allocated up-front (nodes routed onto it); fill in the rest. */
