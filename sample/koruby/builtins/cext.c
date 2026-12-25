@@ -561,7 +561,7 @@ kcx_send_fast(CTX *c, korb_value recv, uint32_t mid, int argc, const KVALUE *arg
     s[2] = 0;                                        /* base[-2] (EP) */
     s[3] = recv;                                     /* base[-1] (self) */
     for (int i = 0; i < argc; i++) s[4 + i] = K(argv[i]);
-    *out = kcx_check(c, korb_invoke_simple(c, s + 4 + argc, m, (uint32_t)argc, 0, mid, recv, def));
+    *out = kcx_check(c, korb_invoke_simple_nopoll(c, s + 4 + argc, m, (uint32_t)argc, 0, mid, recv, def));
     return true;
 }
 

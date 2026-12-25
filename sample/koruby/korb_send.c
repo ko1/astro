@@ -4983,6 +4983,11 @@ korb_entry_interrupts(CTX *c, korb_value *slots, const uint32_t live_cnt)
     const RESULT r = korb_interrupts(c, slots);
     return LIKELY(r.state == KORB_NORMAL) ? r : korb_entry_raise_at_site(c, r, slots - live_cnt);
 }
+__attribute__((noinline, cold)) RESULT
+korb_invoke_simple_polled(CTX *c, korb_value *slots, struct korb_method *m, const uint32_t argc, const uint32_t line, const uint32_t mid)
+{
+    return korb_invoke_simple_impl(c, slots, m, argc, line, mid, KORB_NIL, KORB_NIL, true);
+}
 
 /* ====================================================================================================
  * 8. super
