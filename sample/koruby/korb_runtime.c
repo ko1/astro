@@ -8648,6 +8648,12 @@ static void korb_vm_orphan_method(struct korb_vm *vm, struct korb_method *m)
         vm->orphan_capa = nc;
     }
     vm->orphans[vm->orphan_cnt++] = m;
+    /* only a major GC frees orphans, and a loop of defs allocates nothing on the GC heap that would bring one */
+    aro_gc_account_external(vm->ctx, (ssize_t)sizeof *m);
+    const bool below = vm->orphan_ext < KORB_ORPHAN_GC_BYTES;
+    vm->orphan_ext += sizeof *m;
+    if (below && vm->orphan_ext >= KORB_ORPHAN_GC_BYTES)   /* …so ask once, at the next poll point, as node units do */
+        __atomic_or_fetch(&vm->ctx->interrupt_flag, KORB_INT_GC, __ATOMIC_RELAXED);
 }
 
 /* Every method-table lookup records its mid: a (re)definition of a mid no
@@ -27989,7 +27995,11 @@ void
 korb_orphan_sweep(CTX *c)
 {
     struct korb_vm *const vm = c->vm;
-    if (korb_node_gc_tracing == NULL || vm->orphan_cnt == 0) return;
+    if (korb_node_gc_tracing == NULL) return;
+    /* all of it, not only what is freed: a pinned survivor counted on would ask for a major on every allocation */
+    aro_gc_account_external(c, -(ssize_t)vm->orphan_ext);
+    vm->orphan_ext = 0;
+    if (vm->orphan_cnt == 0) return;
     uint32_t w = 0, nfreed = 0;
     struct korb_method **freed = NULL;
     for (uint32_t k = 0; k < vm->orphan_cnt; k++) {

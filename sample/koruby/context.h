@@ -1540,6 +1540,7 @@ typedef struct korb_wtab {
 /* ObjectSpace::WeakMap entries of every map, as (map, key, value) rows where all
  * three are weak: korb_weak_walk drops a row once any of them is collected.
  * idx maps hash(map, key) to row + 1 (open addressing), rebuilt after a GC. */
+#define KORB_ORPHAN_GC_BYTES ((size_t)8 << 20)   /* entry bytes orphaned since the last major GC before one is asked for (korb_vm_orphan_method) */
 #define KORB_FIBER_GC_EVERY 4096u   /* fibers made since the last GC before one is asked for (builtins/fiber.c) */
 /* dead stacks kept for the next fiber / thread: as many as a GC frees at once, or each new one maps again (trials/2026-11-22-koruby-fiber-pool) */
 #define KORB_STACK_POOL_N KORB_FIBER_GC_EVERY
@@ -1637,6 +1638,7 @@ struct korb_vm {
      * pins them: immortal, and their korb_value fields stay roots (AROH_VISIT_ROOTS) */
     struct korb_method **orphans;
     uint32_t orphan_cnt, orphan_capa;
+    size_t orphan_ext;   /* entry bytes orphaned since the last major GC, counted as external pressure (korb_vm_orphan_method) */
     struct korb_node_arena *node_arena;   /* where AST nodes live (node.c) */
     struct korb_method **orphan_sorted;   /* major GC: the orphans by address (korb_node_gc_orphan) */
     uint32_t orphan_sorted_cnt;
