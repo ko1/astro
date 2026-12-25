@@ -1491,7 +1491,7 @@ NODE_DEF
 node_re_alt(CTX * restrict c, NODE * restrict n, NODE *left, NODE *right, uint32_t id)
 {
     const size_t bit = (size_t)id * (c->str_len + 1) + c->pos;
-    const bool memo_ok = c->memo && memo_key_sound(c);
+    const bool memo_ok = c->memo && memo_key_sound(c, c->pos);
     if (memo_ok && (c->memo[bit >> 3] & (uint8_t)(1u << (bit & 7)))) return MR_FAIL;
 
     const size_t saved = c->pos;
@@ -1501,7 +1501,7 @@ node_re_alt(CTX * restrict c, NODE * restrict n, NODE *left, NODE *right, uint32
 
     if (c->memo_eligible) {
         if (UNLIKELY(++c->backtrack_count > c->bt_next)) agre_bt_slow(c);
-        if (c->memo && (memo_ok || memo_key_sound(c))) c->memo[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+        if (c->memo && (memo_ok || memo_key_sound(c, saved))) c->memo[bit >> 3] |= (uint8_t)(1u << (bit & 7));
     }
     return MR_FAIL;
 }
@@ -1683,8 +1683,9 @@ NODE_DEF
 node_re_rep_cont(CTX * restrict c, NODE * restrict n)
 {
     struct rep_frame *f = c->rep_top;
-    const size_t bit = (size_t)f->id * (c->str_len + 1) + c->pos;
-    const bool memo_ok = c->memo && memo_key_sound(c);
+    const size_t pos = c->pos;
+    const size_t bit = (size_t)f->id * (c->str_len + 1) + pos;
+    const bool memo_ok = c->memo && memo_key_sound(c, pos);
     if (memo_ok && (c->memo[bit >> 3] & (uint8_t)(1u << (bit & 7)))) return MR_FAIL;
 
     /* Stack-floor guard: repetition recurses one C frame per iteration, so a
@@ -1697,7 +1698,7 @@ node_re_rep_cont(CTX * restrict c, NODE * restrict n)
 
     if (!r && c->memo_eligible) {
         if (UNLIKELY(++c->backtrack_count > c->bt_next)) agre_bt_slow(c);
-        if (c->memo && (memo_ok || memo_key_sound(c))) c->memo[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+        if (c->memo && (memo_ok || memo_key_sound(c, pos))) c->memo[bit >> 3] |= (uint8_t)(1u << (bit & 7));
     }
     return r;
 }
