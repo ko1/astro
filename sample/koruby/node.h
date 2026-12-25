@@ -431,6 +431,17 @@ RESULT korb_ary_concat_val(CTX *c, korb_value *slots, korb_ref aref, korb_value 
 RESULT korb_hash_new(CTX *c, korb_value *slots, uint32_t capa);
 RESULT korb_hash_set(CTX *c, korb_value *slots, korb_ref href, korb_ref kref, korb_value val);
 RESULT korb_hash_merge_val(CTX *c, korb_value *slots, korb_ref href, korb_value src, uint32_t line);
+RESULT korb_hash_kwsplat_dup(CTX *c, korb_value *slots, korb_value src, uint32_t line, uint32_t ident_only);
+RESULT korb_kwrest_inherit(CTX *c, korb_value *slots, korb_value *dstp, korb_value src);
+struct korb_kw_info;
+RESULT korb_kwrest_collect_special(CTX *c, korb_value *cur, korb_value *kslot, const struct korb_kw_info *kw);
+/* a Hash whose copy is no plain Hash: another class, compare_by_identity, a default */
+static inline bool
+korb_hash_special_p(const korb_value h)
+{
+    const KorbHash *const kh = VAL2HASH(h);
+    return ((kh->head.flags & (KORB_FL_HAS_KLASS | KORB_FL_CMP_BY_ID)) != 0) | (kh->default_val != KORB_NIL) | (kh->default_proc != KORB_NIL);
+}
 
 /* Range (korb_runtime.c) — begin staged (rooted), end by value */
 RESULT korb_range_new(CTX *c, korb_value *slots, korb_ref bref, korb_value end, uint32_t exclude_end);

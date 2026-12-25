@@ -4690,6 +4690,14 @@ node_hash_merge(CTX *c, NODE *n, korb_value *slots, korb_ref hash@eval, korb_val
     return KP_DEOPT(c, flink, slots, korb_hash_merge_val(c, slots, hash, src, korb_flink_line(flink)));   /* #to_hash links to this frame */
 }
 
+// a call's lone `**h`: the callee's keywords come from a copy of h that keeps its class / default / identity
+NODE_DEF
+node_hash_splat_dup(CTX *c, NODE *n, korb_value *slots, uint32_t ident_only, korb_value src@eval, korb_flink flink)
+{
+    (void)n;
+    return KP_DEOPT(c, flink, slots, korb_hash_kwsplat_dup(c, slots, src, korb_flink_line(flink), ident_only));
+}
+
 // ---- range literals --------------------------------------------------------
 //
 // `b..e` / `b...e`.  begin staged (korb_ref), end in a register.
