@@ -243,12 +243,18 @@ class Exception
   # delegator of an exception compares equal to it.
   def ==(other)
     return true if equal?(other)
-    unless self.class == other.class
+    if self.class == other.class
+      # the same class: the message as it was made and the backtrace as it is kept, never a user's #to_s / #message
+      msg = Exception.instance_method(:__raw_mesg).bind_call(other)
+      bt = Exception.instance_method(:backtrace).bind_call(other)
+    else
       return false unless other.respond_to?(:exception)
       other = (other.exception rescue nil)
       return false unless self.class == other.class
+      msg = other.message
+      bt = other.backtrace
     end
-    message == other.message && backtrace == other.backtrace
+    Exception.instance_method(:__raw_mesg).bind_call(self) == msg && Exception.instance_method(:backtrace).bind_call(self) == bt
   end
 end
 class Thread
