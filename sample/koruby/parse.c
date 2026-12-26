@@ -725,6 +725,7 @@ push_frame(struct kp_ctx *tc, const pm_constant_id_list_t *locals)
     f->body_label = 0;
     f->anon_class_body = false;
     f->block_body = false;
+    f->has_def = false;
     f->anon_cref_method = false;
     f->anon_class_block = false;
     f->sclass_of_self = false;
