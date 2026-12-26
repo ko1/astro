@@ -11023,8 +11023,10 @@ korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t m
         recv = att;
         hook = korb_intern_lit(vm, "singleton_method_added", 22);
     }
-    /* The default no-op is skipped; a missing hook (undef_method) still goes through korb_send so it raises / hits #method_missing like CRuby. */
-    {   const korb_value dc = korb_dispatch_class(c, recv);
+    /* The default no-op is skipped (not under a :c_call / :c_return TracePoint, which shows it); a missing hook (undef_method) still
+     * goes through korb_send so it raises / hits #method_missing like CRuby. */
+    if (!(vm->trace_mask & (KORB_TRE_C_CALL | KORB_TRE_C_RETURN))) {
+        const korb_value dc = korb_dispatch_class(c, recv);
         const struct korb_method *const hm = KORB_CLASS_P(dc) ? korb_find_method_c(vm, dc, hook, NULL) : NULL;
         if (hm != NULL && hm->kind == KORB_METHOD_CFUNC && korb_method_cfn(hm) == (void (*)(void))korb_m_lit_nil) {
             c->carry_base = NULL;   /* the skipped send would have consumed the staged link */
