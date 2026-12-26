@@ -4148,6 +4148,7 @@ korb_unused_block_warn(CTX *c, korb_value *slots, const struct korb_method *m, u
 }
 
 void korb_ub_mid_used_note(struct korb_vm *const vm, const uint32_t mid) {
+    if (UNLIKELY(vm->ra_emit != NULL)) koruby_ra_note_ub(vm, mid);
     if (mid >= vm->ub_mid_cap) {
         uint32_t ncap = vm->ub_mid_cap ? vm->ub_mid_cap : 256;
         while (ncap <= mid) ncap *= 2;

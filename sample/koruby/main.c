@@ -801,8 +801,8 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
  * A check: emit from a parsing run and from a building run, then diff the two dirs. */
 void koruby_emit_ids_reset(void);
 void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a);
-struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; };
-struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0, ub_cap, lits_mask; size_t warn0; uint8_t *ub; uint32_t *lits; };
+struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; uint32_t *lits, lit_n, lit_cap, *ubs, ub_n, ub_cap; };
+struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0; size_t warn0; };
 
 static void
 koruby_ra_open(struct korb_vm *const vm)
@@ -823,6 +823,25 @@ koruby_ra_open(struct korb_vm *const vm)
     const struct koruby_ra_file *const *const files = dlsym(h, "koruby_ra_files");
     if (!ex || !files || *ex != exe_mtime()) { dlclose(h); return; }
     vm->ra_files = files;                             /* never closed: the code repo rows name its strings */
+}
+/* every mark the file's parse (or a replay) sets, set before or not: a run that reads the files in another order needs them all */
+static void
+koruby_ra_note_u32(uint32_t **const v, uint32_t *const n, uint32_t *const cap, const uint32_t x)
+{
+    if (*n == *cap && !(*v = realloc(*v, (*cap = *cap ? 2 * *cap : 64) * sizeof **v))) abort();
+    (*v)[(*n)++] = x;
+}
+void
+koruby_ra_note_lit(struct korb_vm *const vm, const uint32_t h)
+{
+    struct koruby_ra_emit *const e = vm->ra_emit;
+    koruby_ra_note_u32(&e->lits, &e->lit_n, &e->lit_cap, h);
+}
+void
+koruby_ra_note_ub(struct korb_vm *const vm, const uint32_t mid)
+{
+    struct koruby_ra_emit *const e = vm->ra_emit;
+    koruby_ra_note_u32(&e->ubs, &e->ub_n, &e->ub_cap, mid);
 }
 void
 koruby_ra_note_dm(struct korb_vm *const vm, NODE *const entry)
@@ -960,12 +979,21 @@ koruby_ra_flags(const struct Node *const n, const int id, void *const a)
     if (n->head.flags.lambda_lit) any[0] = true;
     if (n->head.flags.thread_body) any[1] = true;
 }
-static bool
-koruby_ra_lit_was(const struct koruby_ra_snap *const s, const uint32_t h)
+static int
+koruby_ra_u32_cmp(const void *const a, const void *const b)
 {
-    if (s->lits == NULL) return false;
-    for (uint32_t j = h & s->lits_mask; s->lits[j] != 0; j = (j + 1) & s->lits_mask) if (s->lits[j] == h) return true;
-    return false;
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+/* sorted, without repeats: n after */
+static uint32_t
+koruby_ra_u32_uniq(uint32_t *const v, const uint32_t n)
+{
+    if (n == 0) return 0;
+    qsort(v, n, sizeof *v, koruby_ra_u32_cmp);
+    uint32_t w = 1;
+    for (uint32_t i = 1; i < n; i++) if (v[i] != v[w - 1]) v[w++] = v[i];
+    return w;
 }
 static void
 koruby_ra_index(const struct koruby_ra_emit *const e)
@@ -1052,11 +1080,8 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     for (uint32_t i = 0; i < rows.n; i++) fprintf(fp, "  { %d, %uU },\n", rows.r[i].id, rows.r[i].v);
     rows.n = 0;
     fprintf(fp, "  { -1, 0 } };\nstatic const uint32_t %s_lits[] = {", pre);
-    for (uint32_t i = 0; vm->lit_hs && i <= vm->lit_hs_mask; i++)
-        if (vm->lit_hs[i] && !koruby_ra_lit_was(s, vm->lit_hs[i])) koruby_ra_row_add(&rows, 0, vm->lit_hs[i]);
-    qsort(rows.r, rows.n, sizeof *rows.r, koruby_ra_row_cmp);
-    for (uint32_t i = 0; i < rows.n; i++) fprintf(fp, " %uU,", rows.r[i].v);
-    rows.n = 0;
+    e->lit_n = koruby_ra_u32_uniq(e->lits, e->lit_n);
+    for (uint32_t i = 0; i < e->lit_n; i++) fprintf(fp, " %uU,", e->lits[i]);
     fprintf(fp, " 0 };\nstatic const int %s_optent[] = {\n", pre);
     for (uint32_t i = 0; i < vm->optent_cap; i++) {
         const struct korb_optent *const o = &vm->optent_tab[i];
@@ -1075,8 +1100,8 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     fprintf(fp, "  -1 };\nstatic const int %s_dms[] = {", pre);
     for (uint32_t i = 0; i < e->dm_n; i++) fprintf(fp, " %d,", koruby_pa_id(e->dms[i], &missing));
     fprintf(fp, " -1 };\nstatic const struct koruby_ra_sym %s_ub[] = {\n", pre);
-    for (uint32_t m = 0; m < vm->ub_mid_cap; m++)
-        if (vm->ub_mid_used[m] && !(m < s->ub_cap && s->ub[m])) koruby_ra_put_sym(fp, vm, m);
+    e->ub_n = koruby_ra_u32_uniq(e->ubs, e->ub_n);
+    for (uint32_t i = 0; i < e->ub_n; i++) koruby_ra_put_sym(fp, vm, e->ubs[i]);
     fprintf(fp, "  { 0, 0, 0 } };\nstatic const struct koruby_ra_sym %s_tl[] = {\n", pre);
     for (uint32_t i = 0; i < koruby_toplevel_local_cnt; i++) koruby_ra_put_sym(fp, vm, koruby_toplevel_local_syms[i]);
     bool any[2] = { false, false };
@@ -1108,16 +1133,10 @@ koruby_ra_begin(CTX *const c)
     if (vm->ra_emit == NULL) return NULL;
     struct koruby_ra_snap *const s = calloc(1, sizeof *s);
     if (!s) abort();
-    *s = (struct koruby_ra_snap){ vm->sym_cnt, code_repo_count(), vm->srcloc_cnt, vm->srcrange_cnt, vm->ub_mid_cap, vm->lit_hs_mask,
-                                  vm->parse_warns_len, NULL, NULL };
-    if (s->ub_cap && !(s->ub = malloc(s->ub_cap))) abort();
-    if (s->ub_cap) memcpy(s->ub, vm->ub_mid_used, s->ub_cap);
-    if (vm->lit_hs) {
-        const size_t sz = ((size_t)vm->lit_hs_mask + 1) * sizeof *vm->lit_hs;
-        if (!(s->lits = malloc(sz))) abort();
-        memcpy(s->lits, vm->lit_hs, sz);
-    }
+    *s = (struct koruby_ra_snap){ vm->sym_cnt, code_repo_count(), vm->srcloc_cnt, vm->srcrange_cnt, vm->parse_warns_len };
     vm->ra_emit->dm_n = 0;
+    vm->ra_emit->lit_n = 0;
+    vm->ra_emit->ub_n = 0;
     return s;
 }
 void
@@ -1125,8 +1144,6 @@ koruby_ra_end(CTX *const c, struct koruby_ra_snap *const s, NODE *const ast, con
 {
     if (s == NULL) return;
     if (ast != NULL) koruby_ra_emit_file(c, c->vm->ra_emit, s, ast, fname, src, len);
-    free(s->ub);
-    free(s->lits);
     free(s);
 }
 #endif
@@ -1144,6 +1161,8 @@ NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname) { (
 void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fname, const char *src, size_t len)
 { (void)c; (void)s; (void)ast; (void)fname; (void)src; (void)len; }
 void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry) { (void)vm; (void)entry; }
+void koruby_ra_note_lit(struct korb_vm *vm, uint32_t h) { (void)vm; (void)h; }
+void koruby_ra_note_ub(struct korb_vm *vm, uint32_t mid) { (void)vm; (void)mid; }
 #endif
 #ifdef __wasi__
 uint64_t koruby_store_version(void) { return 0; }

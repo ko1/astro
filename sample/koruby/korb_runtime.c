@@ -366,6 +366,7 @@ static void korb_lit_hs_grow(struct korb_vm *const vm) {
 }
 void korb_lit_note(struct korb_vm *const vm, const char *const bytes, const uint32_t len) { korb_lit_note_hash(vm, korb_lit_hash(bytes, len)); }
 void korb_lit_note_hash(struct korb_vm *const vm, const uint32_t h) {
+    if (UNLIKELY(vm->ra_emit != NULL)) koruby_ra_note_lit(vm, h);
     korb_lit_hs_grow(vm);
     uint32_t j = h & vm->lit_hs_mask;
     while (vm->lit_hs[j] != 0) {

@@ -77,6 +77,8 @@ struct koruby_ra_snap *koruby_ra_begin(CTX *c);   /* NULL unless emitting */
 NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname);   /* NULL: not prebuilt, parse it */
 void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fname, const char *src, size_t len);
 void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry);
+void koruby_ra_note_lit(struct korb_vm *vm, uint32_t h);    /* emit only: a mark the file sets (req_ast.so replays them all) */
+void koruby_ra_note_ub(struct korb_vm *vm, uint32_t mid);
 void koruby_parse_replay_toplevel(CTX *c, const char *fname, const struct koruby_ra_sym *names, uint32_t n);
 void koruby_parse_replay_lead(struct korb_vm *vm, NODE *body, uint32_t frame_size);
 
