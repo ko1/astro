@@ -1986,8 +1986,11 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
                korb_value block_entry, korb_value def_env, korb_value *captured_self)
 {
     NODE *const block = (NODE *)(uintptr_t)((uintptr_t)block_entry & ~(uintptr_t)1u);
+    /* the baked link's distance d (bits 2..13) is 1..4094 (no wide bits): the block frame's link is then the yield's own with d + 1
+     * (what korb_block_flink_at computes: cb = slots - d, top = slots + 3), so one add; any other link takes korb_yield */
     if (UNLIKELY(((uintptr_t)block_entry & 1u) == 0 || block == KORB_BLK_CPROC || !block->head.flags.yield_simple ||
-                 (korb_value *)(uintptr_t)def_env == KORB_BLK_FWD || block->u.node_entry.params_cnt != argc))
+                 (korb_value *)(uintptr_t)def_env == KORB_BLK_FWD || block->u.node_entry.params_cnt != argc ||
+                 (uint64_t)((flink & 0xFFFFFFFF80003FFCull) - 4u) >= ((uint64_t)4094u << 2)))
         return korb_yield_staged(c, slots, argc, line, flink, block_entry, def_env, captured_self);
     const korb_value *const argv = slots - argc;
     const uint32_t blocals = block->u.node_entry.locals_cnt;
@@ -2002,13 +2005,14 @@ korb_yield_inl(CTX *c, korb_value *slots, const uint32_t argc, uint32_t line, co
     if (UNLIKELY(KORB_STACK_ADDR() < c->cstack_limit)) return korb_yield_staged(c, slots, argc, line, flink, block_entry, def_env, captured_self);
 #endif
     bf[-3] = (korb_value)(uintptr_t)block + KORB_FID_BLOCK;
-    bf[-2] = korb_block_flink_at(c, block, def_env, bf - 2, korb_flink_base(flink, slots), korb_flink_line_bits_of(flink));
+    bf[-2] = flink + 4u;
     bf[-1] = def_env;
     for (uint32_t i = 0; i < argc; i++) bf[1 + i] = argv[i];
     if (blocals > argc) korb_block_nil_locals(&bf[1 + argc], blocals - argc);
     bf[0] = *captured_self;
     const RESULT r = (*block->head.dispatcher)(c, block, bf + 1 + blocals);
-    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(!korb_frame_escaped(bf + 1)) && LIKELY(!c->interrupt_flag)) return r;
+    /* an escaped frame has its EP cell replaced by its env (korb_frame_escaped), so an EP still def_env is not escaped: one compare, the tail asks the rest */
+    if (LIKELY(r.state == KORB_NORMAL) && LIKELY(bf[-1] == def_env) && LIKELY(!c->interrupt_flag)) return r;
     return korb_block_yield_tail_e(c, slots, r);   /* nothing but slots live across the block (2 spills + 2 reloads a yield) */
 }
 
