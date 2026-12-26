@@ -41,6 +41,14 @@ user が貼った元の一覧（2026-11-21 付け）には 2 番目に「unsafe 
 この対応は lead（Claude）が上の順位から起こしたもので、user の言葉ではない（2026-11-27。GC・frame・slots の設計を「原則」として P1 に
 入れたのは誤りで外し、不具合は user の言葉を受けて P1 に戻した）。
 
+### user 依頼: koruby の性能の目標 2 本（2026-12-25）
+
+- 数値・block の本（mandelbrot・inline_arith・nbody・yield・loop・blocks）で garuby `--jit` に勝つ（user「絶対に garuby に勝とう」）。
+  進め方は user「まず C で出来るところを極限まで」「理想は gcc が unboxing して計算してくれること」: AST の解析つきの書き換え
+  （FASTLOOP・Float の式・型つきの別の入口）は上限の実験にとどめ、採用しない。
+- railsbench の PGO（12/25 に約 724〜730 ms）で ZJIT（約 684〜694 ms）を越える。
+- 今の位置と課題: `sample/koruby/docs/status.md`（2026-12-26）。
+
 ### user 依頼: make test の失敗を減らす（2026-12-07）
 
 - 原文: 「これは粛々となおしておいてください。」（make test の CRuby との差: gate316 で 551 ファイル・38,182 行、KNOWN_FAIL に既知として登録されているもの）

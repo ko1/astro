@@ -217,7 +217,7 @@ koruby に入れた最適化、試して入れなかった最適化、これか�
 | ブロック・yield | 共通 | 採用 | 単純なブロックの yield を小さいフレームで | 必須の scalar 引数だけのブロックを薄い関数で yield | block 0.191 → 0.15 s | 大 |
 | ブロック・yield | 共通 | 採用 | ブロックの形の印 | ブロックの形の判定を最初の yield で覚える | optcarrot +3.2%（fat IC と合わせて） | 中 |
 | ブロック・yield | 共通 | 採用 | ブロックのリンクを yield の呼び出しから外す | ブロックのフレームのリンクを毎 yield の関数から外す | block 命令 −6.49%（AOT） | 小 |
-| ブロック・yield | 共通 | 採用（候補、12/26、873790367・47c2499f1） | yield のブロック frame のリンクを baked の link + 4 に、戻りの escape 確認を 1 比較に | link を毎回距離から組み直さず 1 加算にし（範囲外だけ korb_yield へ）、戻りの確認を「EP の cell が def_env のまま」の 1 比較に | yield 1 回 152.19 → 123.19 命令（PGO、3 巡、−29.0）。optcarrot AOT は +0.004%（命令）。時間は未計測 | 小 |
+| ブロック・yield | 共通 | 採用（7e366d4f4、12/26） | yield のブロック frame のリンクを baked の link + 4 に、戻りの escape 確認を 1 比較に | link を毎回距離から組み直さず 1 加算にし（範囲外だけ korb_yield へ）、戻りの確認を「EP の cell が def_env のまま」の 1 比較に | yield 1 回 152.19 → 123.19 命令（PGO、3 巡、−29.0）。optcarrot AOT は +0.004%（命令）。sp4 の PGO で yield 定常 2.657 → 2.167 s、blocks・optcarrot は差が見えない | 小 |
 | ブロック・yield | AOT | 採用 | times・each をブロックごと地点の SD に | times・each のループとブロックを地点の SD に焼く | optcarrot 383.5 → 386.8 fps（差なし） | 小 |
 | ブロック・yield | 共通 | 採用 | ブロック内の &blk 転送で Proc を作らない | ブロックの中で &blk を渡すだけなら Proc を作らない | mb81 1,461 → 1,174 命令 | 小 |
 | ブロック・yield | 共通 | 採用 | ブロック付き呼び出しを 1 比較で入口へ | ブロック付き・全キーワード・== 既定・send(:m) を入口へ | railsbench −0.75% | 小 |
@@ -285,7 +285,7 @@ koruby に入れた最適化、試して入れなかった最適化、これか�
 | インスタンス変数・inline cache | AOT | 予定（未計測） | IC をコードの近くに置く | node の中の IC の load の外れを減らす | 見積もりなし（方法のみ） | 不明 |
 | インスタンス変数・inline cache | AOT | 予定（未計測） | IC を node の外へ | ekey / body / fid などを node から出す | 見積もりなし（L2 外れ 22%） | 不明 |
 | 分岐・コードの配置 | AOT | 採用 | SD を `-fno-tree-slp-vectorize` で焼く | SLP ベクトル化を切り store-forwarding の失敗を防ぐ | nested_loop cycles 1398M → 388M | 大 |
-| 分岐・コードの配置 | AOT | 採用（候補、12/26、751d906e4） | SD を `-fgcse-sm` と jump threading の param で焼く | `-fgcse-sm`・`--param max-jump-thread-duplication-stmts=100`（既定 15）・`--param max-fsm-thread-path-insns=1000`（既定 100）を SD の compile flag に足す | sp4 PGO 定常 mandelbrot −2.3%・inline_arith −1.6%・nbody −1.8%・yield −3.7%、optcarrot fps +3.6%、loopm 変わらず | 小 |
+| 分岐・コードの配置 | AOT | 採用（751d906e4、12/25） | SD を `-fgcse-sm` と jump threading の param で焼く | `-fgcse-sm`・`--param max-jump-thread-duplication-stmts=100`（既定 15）・`--param max-fsm-thread-path-insns=1000`（既定 100）を SD の compile flag に足す | sp4 PGO 定常 mandelbrot −2.3%・inline_arith −1.6%・nbody −1.8%・yield −3.7%、optcarrot fps +3.6%、loopm 変わらず | 小 |
 | 分岐・コードの配置 | PGO | 採用 | 熱い腕を素通りに並べる（m7 + m8） | P の腕の回数で熱い腕を素通りに並べる | railsbench PGO 778.6〜790.3 → 753.8〜769.7 ms | 中 |
 | 分岐・コードの配置 | 共通 | 採用 | mix ベンチと地点ごとの分岐の近道 | 再現ベンチで拾った分岐とランタイムの不足を直す | railsbench cycles −4.6% | 中 |
 | 分岐・コードの配置 | インタプリタ | 採用 | 後判定のループを別ノードに | 後判定の while を別ノードにする | while2 命令 −3.2%、AOT は中立 | 小 |
@@ -734,7 +734,7 @@ m7: ivar_set_H は SD の条件分岐の外れの 15.6% を占めていた。い
 | 名前 | 何をするか | 結果 | 出典 |
 |---|---|---|---|
 | SD を `-fno-tree-slp-vectorize` で焼く | SLP ベクトル化が staged slot への 8 B store 2 本を 16 B load にまとめ、store-forwarding が失敗する | nested_loop cycles 1398M → 388M（pool 版）、master に付けても −9%、optcarrot 中立（2026-09-06） | docs/perf.md §4.10、sample/koruby/docs/copy_and_patch.md |
-| SD を `-fgcse-sm` と jump threading の param で焼く（候補） | 周の中の冗長な store を外に出す（-fgcse-sm）。合流点の経路を複製する jump threading の上限を上げ（max-jump-thread-duplication-stmts 15 → 100、max-fsm-thread-path-insns 100 → 1000）、遅い道が合流した後の型の検査・写しを速い道に持ち越す。mandelbrot 内側 408 → 388 命令 | sp4 PGO 定常 mandelbrot −2.3%・inline_arith −1.6%・nbody −1.8%・yield −3.7%（命令は同じで配置の差の疑い、未確認）、loopm 変わらず、optcarrot fps +3.6%。flonum の dec/enc と slots の出し入れは動かない（2026-12-25、commit 751d906e4。採用は lead が決める） | ~/ruby/src/trials/2026-12-25-koruby-beat-garuby/README.md 6 節・logs/flg_report.txt |
+| SD を `-fgcse-sm` と jump threading の param で焼く（751d906e4） | 周の中の冗長な store を外に出す（-fgcse-sm）。合流点の経路を複製する jump threading の上限を上げ（max-jump-thread-duplication-stmts 15 → 100、max-fsm-thread-path-insns 100 → 1000）、遅い道が合流した後の型の検査・写しを速い道に持ち越す。mandelbrot 内側 408 → 388 命令 | sp4 PGO 定常 mandelbrot −2.3%・inline_arith −1.6%・nbody −1.8%・yield −3.7%（命令は同じで配置の差の疑い、未確認）、loopm 変わらず、optcarrot fps +3.6%。flonum の dec/enc と slots の出し入れは動かない（2026-12-25、commit 751d906e4。採用は lead が決める） | ~/ruby/src/trials/2026-12-25-koruby-beat-garuby/README.md 6 節・logs/flg_report.txt |
 | 後判定のループを別ノードに | `begin ... end while` を node_post_while に分け、interp の dispatcher が post を読まない（実行時に変わらない構造はノードの種類で表す） | while2 命令 −3.2%、nested_loop −1.7%、AOT は中立（2026-07-13） | sample/koruby/docs/perf.md 2026-07-13 |
 
 #### いつも飛んで外れる条件分岐を、固定の並びで素通りにする（6 件）

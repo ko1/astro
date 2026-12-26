@@ -517,6 +517,7 @@
   （`begin; raise "inner"; rescue; raise TypeError, "outer"; end` で CRuby は 2 つ目の `raise TypeError, "outer"` の引数の下、koruby は 1 つ目の `"inner"` の下）。
   位置を行だけで引いているためと見るが未確認。trials/2026-11-20-koruby-unmerged-branches（8/31 の backtrace の枝の意図を確かめた試験 bt_intent.rb の唯一の差）。（Track A 09/29〜）
 
+- [P3][S] 2026-12-26 status 1226（lead から、garuby 差の team の所見）: 行番号が 65,535 を越えると caller_locations の行が 65,535 で止まる（前からの差、CRuby は実際の行）。直し方は未検討。
 ## 反省（TracePoint・ObjectSpace・RubyVM・Method / Proc の情報）— スコープ表では範囲外、ベストエフォート
 
 > 100% 互換は狙わない（AOT の SD は実行中に解釈系へ戻れない）。rubyspec の core/tracepoint（76 例）は通過率に数えない。
@@ -949,6 +950,9 @@
   どの SD かを特定する。（Track A 09/29〜）
 - [P3][M][推定] **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: (2026-11-03) **`Integer.sqrt` の小さな Fixnum も GMP と malloc を通る**: klass_bench3 の scfn が YJIT の 3.8 倍。perf は `__gmpn_sqrtrem` 12%、malloc/free 10%（trials/2026-10-31-method-cache-invalidation 結果 17）。double の sqrt と ±1 の補正で Fixnum を先に返す。（Track A 09/29〜）
 
+- [P3][S] 2026-12-26 status 1226: ruby-bench lobsters が 12/03 より遅い: koruby interp 539→608 ms（1.13 倍）、AOT 458→511 ms（1.12 倍）、PGO は 10% 以内。CRuby・YJIT・ZJIT は 10% 超の変化なし。AOT の反復のばらつき 492〜545 ms。原因は調べていない（trials/2026-12-26-koruby-status/logs/perf/tables.md の (d5)）。
+- [P3][S] 2026-12-26 status 1226: ruby-bench str_concat の koruby AOT が 12/03 の 13 ms から 15 ms（1.15 倍）。整数 ms のログで 2 ms の差なので誤差の可能性が高い。原因は調べていない。
+- [P3][S] 2026-12-26 status 1226: ruby-bench string_malloc_pressure の koruby 3 列が 12/03 の 3.4〜3.7 s から 88 ms（CRuby 68 ms）。12/03 の遅さ（String.new(capacity:) の後で GC が起きない、と見ていた）が直ったのかは確かめていない。反復のばらつき 10〜180 ms。
 ## ビルド・AOT・wasm・harness・ツール
 
 - [P2][S] **korb_fstr_sweep が死んだ fstring を 1 つ見つけるたびに索引を全部作り直す**: (2026-12-12、railsbench の SD 帰属の agent) railsbench（sp4、1e9833a67、AOT）で korb_fstr_index_put が 41.5 M cycles / 繰り返し（全体の 1.0%）、呼び元の 94% が korb_weak_walk。korb_runtime.c の korb_fstr_sweep は died なら fstr_idx を memset して fstr_cnt 本を全部 put し直す（open addressing で 1 本だけ消せないため）。墓標（tombstone）にするか、死んだ数が少ないときは消す分だけ再挿入する。GC ごとの死んだ数は未計測。記録 ~/ruby/src/trials/2026-12-12-koruby-railsbench-sd-attrib/。
@@ -966,7 +970,7 @@
   - 12/08 の 4 回目（branch flinkhash-4 = flinkhash-3 + master、ソースの変更なし）: optcarrot の差は配置の偶然。fix は branch-misses が +1.35 M（base 1.9 M → 3.3 M）で、増分のほぼ全部が 1 つの SD（rotate! を持つ短いメソッドの本体）の `ret` の外れ。その SD の機械語は base と同じ（遅い道の flink 1 か所が movabs になっただけ）で、ローダの配置を変える（`ASTRO_LD_COLD_SPLIT=1` か `ASTRO_LD_NEAR=0`）と差が消える（COLD_SPLIT=1 で 6 本を 5 回ずつ: optcarrot fps base 319.1 / fix 319.8、cycles 比 1.0004、ほかも base と同じか速い）。店の +1.2 MB は pch（node_eval.c の双子 45 個）で、実行される機械語は増えていない。採否は lead。
 - [P3][S] **ノード解説で見つけた未確認の 3 件**（2026-12-07、同上。lead は確かめていない）: (1) `node_while` / `node_post_while` は `@nogc` なのに `korb_interrupts` を呼ぶ（`@nogc` は生成器が読まない宣言だけ）、(2) `node_undef` のコメント「無い名前を undef しても NameError にしない」と CRuby（NameError）の食い違い、実際の動きは未確認、(3) `node_flipflop` は状態をノードに 1 個だけ持つが、`node_flipflop_outer` のコメントは「CRuby はメソッド呼び出しごと」。parse.c がどちらを作るかで再帰のときの結果が違いうる。
 
-- [P2][M] **user 依頼（2026-12-07）「あと、wasm のほうもたまには見といて」**: wasm32-wasip1 の build（`wasi/`、`--build` の全埋め込み AOT .wasm + ブラウザ demo）は 2026-10-09 から止まっている（CLAUDE.md）。定期の点検に入れる: master で wasm の build が通るか、通らなければ壊した変更と直し方。リテラルの `@serialize`（ピン領域）を入れる前後で 1 回ずつ見る。
+- [P2][M] **user 依頼（2026-12-07）「あと、wasm のほうもたまには見といて」**: wasm32-wasip1 の build（`wasi/`、`--build` の全埋め込み AOT .wasm + ブラウザ demo）は 2026-10-09 から止まっている（CLAUDE.md）と書いていたが、2026-12-07 の da0715d26 で一度 build が通った。その後 12/18 に korb_runtime.c が naraku を読むようになり、wasi/Makefile が naraku の -I を渡していない（上の 270 行付近の項）ので今は通らない見込み（2026-12-26 status、確かめていない）。12/07 以降は点検していない。定期の点検に入れる: master で wasm の build が通るか、通らなければ壊した変更と直し方。リテラルの `@serialize`（ピン領域）を入れる前後で 1 回ずつ見る。
 
 - [P2][S] **dev_cmp.sh を新しい DEV_SP3_DIR で使うと astrogre の生成物が無くてビルドが落ちる**: (2026-12-06、Sonnet todoA・todoB が別々に踏んだ) 写し先の木に `sample/astrogre/node_head.h` などが無く、`../astrogre/node.h` の include で build rc=2。dev_cmp は astrogen の生成物を写さない（11/29 の判断）が、写し先で作り直す工程も無い。agent は手で sp3 の木の astrogre を make（PATH に gate-cur の ruby）するか、手元から scp して通した。dev_cmp が初回に astrogre の make を走らせれば直る。
 - [P3][S] **`make test` の objspace_misc_1123o.rb は毎回 TIMEOUT（制限 15 s）**: 単独で 21〜27 s かかる（2c201ddfe とその上の no-GC 型の変更の両方、出力は同じ）。もとから制限を超えるテストで、変更の退行ではない。KNOWN_TIMEOUT に足すか、テストを軽くする（2026-12-02、trials/2026-12-02-koruby-gc-lean-model/nogc）。
@@ -1192,6 +1196,10 @@
   - 2015 の eregon: Fiber を作ると `mmap fiber vslots: Invalid argument`（WASI の mmap エミュレーション）。
   - 2022 の 06-mame: `RangeError: Maximum call stack size exceeded`（上の「深い再帰はエンジンの呼び出しスタックが先に尽きる」）。（Track A 09/29〜）
 
+- [P3][S] 2026-12-26 status 1226: rubyharness の garuby_enc_loop_1224 は koruby で毎回出力が変わる。時間の行（`d < 4 ? "ok" : "#{d} s"`）が koruby では 3.5〜4.7 s で閾値をまたぐ（CRuby 0.015 s）。出力の非決定ではなく遅さ。直すなら速さの調査（手元の 12/21 build で 3 回、master では未確認）。
+- [P3][S] 2026-12-26 status 1226: garuby_enc_binary3_1224 は koruby で MemoryMax=4G の下で 6〜7 s で落ちる（rc 143、出力 0 行、3 回同じ）。sp3 の gate（上限なし）では 60 s の TIMEOUT。メモリか遅さかは未確認（RSS を測る）。
+- [P3][S] 2026-12-26 status 1226: garuby_enc_misc_1224 も同じく 4G の下で 105 行目の後に落ちる（3 回同じ）。gate では TIMEOUT。原因は未確認。
+- [P3][S] 2026-12-26 status 1226: cov_stdh230_1130 は「毎回出力が変わる」と言われていたが、手元の 12/21 build の 3 回は同一（2194 行）で再現しなかった。CRuby との差（NoMethodError の行・`(keyword_init: true)` の文面）は毎回同じで KNOWN_FAIL 済み。gate で揺れが出たら再調査。
 ## カバレッジ（やることが無いときの常時の作業。手順と基準: trials/2026-11-27-koruby-coverage）
 
 user 2026-11-27: 「やることない時の常時 todo としてカバレッジ増やすためのテスト追加」（saruby 側も同じ）。手順は `bash ~/ruby/src/trials/2026-11-27-koruby-coverage/src/cov_run.sh`（sp3、gcov、`-O1`、約 15 分、木は終わると消える）。基準の数字（interp の make test のみ、master e60134d51）は同 README の表。足したテストは `~/ruby/rubyharness/t/hand/cov_<題>_<月日>.rb`（CRuby master と素・STRESS 64 で一致するものだけ。差が出たら直すか、ここに書く）。下の候補は通っていない行の多い関数から選んだもの（未実行の関数は `logs/out/uncovered_functions.tsv`）。

@@ -116,7 +116,8 @@ koruby の試験は、ほとんどが「同じものを CRuby で流した結果
   - TIMEO: koruby が上限を超えた。REFTO: CRuby の参照が上限を超えた。REFBAD: CRuby が signal か `[BUG]` で死んだ（koruby が同じ終わり方でないとき）。REFTO・REFBAD は比べられなかったという意味で、koruby の FAIL ではない。
   - `REF_EXIT_DIFF`: CRuby が 0 以外で終わり、koruby が別の値で終わったファイルの一覧。数には入れない。
   - 0 以外が 1 つでもあれば exit 1。
-- 今の数（sp3、CRuby 8c579c076a、2026-12-23）: master 3fffee75d の素の make test は PASS 919,541・FAIL 7,224・CRASH 0・WCRASH 0・TIMEOUT 1。
+- 今の数（sp3、CRuby fc64ea34e8、2026-12-25、team 102 の全体テスト）: 841d04363（master 1d8c8dd13 と同じ木）の素の make test は PASS 951,755・FAIL 10,199（t/hand 9,586・t/cov 613・t/syntax 0）・CRASH 0・WCRASH 1（huge_alloc_team23）・TIMEOUT 8。STRESS 64 は FAIL 10,185・CRASH 0・WCRASH 2・TIMEOUT 10。12/23 の FAIL 7,224 から増えたのは、主に rubyharness に後から足された試験（garuby_*_1225 ほか）の分で、同じ CRuby・同じ rubyharness の base（751d906e4）は 10,340。
+  - 前の回（sp3、CRuby 8c579c076a、2026-12-23）: master 3fffee75d は PASS 919,541・FAIL 7,224・CRASH 0・WCRASH 0・TIMEOUT 1。
   FAIL は 0 にならない。既知の差は todo.md と、行ごとの基準線 `t/hand/KNOWN_FAIL.koruby`（507 行、11/28 に作り 12/05 に足した。今の gate は使わず base との差で見る）。
   素で時間切れになる 3 本は `KNOWN_TIMEOUT.koruby`、STRESS 64 + major で切れる 10 本は `KNOWN_TIMEOUT.koruby.stress_major` に書き、gate はこれを `SKIP_LIST` にする。
 - 限界: 標準出力だけを比べる。標準エラーは比べない。終了コードは、`run_specs.rb --rc-diff`（rubyharness 7e160567、2026-12-24）を付けたときだけ、要約の後に `RCDIFF-TOTAL <n> (of which REF_EXIT_DIFF <m>)` と `RCDIFF <file> actual=<n> expected=<m>`（koruby と CRuby の終了コードが違うファイル全部）を出す。素の `make test` には付かない。gate は `ab_sp3.sh`・`ab_sp3_back.sh` の run が `RUNSPECS=…` を上書きして `--rc-diff` を渡し、`src/ab_rcdiff.rb <base_log> <new_log>` が「new にだけある RCDIFF」を失敗として出す（道具は手元で base の木の `make test CAT=` 1 本と手で作った 2 つの出力で確かめた。sp3 の gate ではまだ流していない）。SD（AOT の機械語）は走らない。
