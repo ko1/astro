@@ -201,6 +201,29 @@ static uint32_t astro_ld_got_n;
 
 static char *astro_ld_alloc(size_t size, size_t align, char **xp);
 
+// Host symbols by name: a dlsym(RTLD_DEFAULT) per relocation was a tenth of startup (the same ~200 names, again
+// per instance).  Only hits are kept: a later dlopen can add a name, never change a found one's address.
+#define ASTRO_LD_HSYM_CAPA 2048
+static struct { uint32_t h; const char *name; void *p; } astro_ld_hsym[ASTRO_LD_HSYM_CAPA];
+static uint32_t astro_ld_hsym_n;
+
+static void *
+astro_ld_host_sym(const char *const name)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *s = (const unsigned char *)name; *s; s++) h = (h ^ *s) * 16777619u;
+    uint32_t i = h & (ASTRO_LD_HSYM_CAPA - 1);
+    for (; astro_ld_hsym[i].name; i = (i + 1) & (ASTRO_LD_HSYM_CAPA - 1))
+        if (astro_ld_hsym[i].h == h && strcmp(astro_ld_hsym[i].name, name) == 0) return astro_ld_hsym[i].p;
+    void *const p = dlsym(RTLD_DEFAULT, name);
+    if (!p || astro_ld_hsym_n >= ASTRO_LD_HSYM_CAPA / 2) return p;   // keep it sparse
+    char *const copy = strdup(name);   // name is in the object, closed after this weave
+    if (!copy) return p;
+    astro_ld_hsym[i].h = h; astro_ld_hsym[i].name = copy; astro_ld_hsym[i].p = p;
+    astro_ld_hsym_n++;
+    return p;
+}
+
 static bool
 astro_ld_got_for(const uintptr_t target, char **const wp, uintptr_t *const xp)
 {
@@ -702,7 +725,7 @@ astro_ld_instantiate(NODE *n)
                 if (end == sname + 15 || *end != '\0' || hk >= hv.n || hv.v[hk] == 0) { ASTRO_LD_FAILR(ASTRO_LD_W_HOLE_SYM, t, A, sname); ok = false; break; }
                 S = (uintptr_t)hv.v[hk];
             } else if (sym->st_shndx == SHN_UNDEF) {
-                void *const p = dlsym(RTLD_DEFAULT, sname);
+                void *const p = astro_ld_host_sym(sname);
                 if (!p) { ASTRO_LD_FAILR(ASTRO_LD_W_SYM_DLSYM, t, 0, sname); ok = false; break; }
                 S = (uintptr_t)p;
             } else if (sym->st_shndx == SHN_ABS) {
