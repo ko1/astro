@@ -75,6 +75,13 @@ node_block_new(struct korb_node_arena *const na, size_t size)
 #endif
         b = calloc(1, size);
     if (!b) { fprintf(stderr, "koruby: out of memory (AST)\n"); abort(); }
+#if !defined(__wasi__) && defined(MADV_HUGEPAGE)
+    if (size >= ((size_t)4 << 20)) {   /* the prelude's parse (14 MB): 2 MB pages, a fault each instead of 512 */
+        const uintptr_t lo = ((uintptr_t)b + ((size_t)2 << 20) - 1) & ~(uintptr_t)(((size_t)2 << 20) - 1);
+        const uintptr_t hi = ((uintptr_t)b + size) & ~(uintptr_t)(((size_t)2 << 20) - 1);
+        if (hi > lo) (void)madvise((void *)lo, hi - lo, MADV_HUGEPAGE);
+    }
+#endif
     b->size = size;
     if (!na->idx_dirty) {
         if (na->npend == sizeof na->pend / sizeof na->pend[0]) na->idx_dirty = true;
