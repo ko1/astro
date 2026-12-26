@@ -156,9 +156,14 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
 2. **railsbench の PGO で ZJIT を越える。** 今は 732 ms 対 688 ms で 4 round とも負け。
    - 事実: 命令数は ZJIT より少ないが IPC が低い（1.247 対 1.410）。差は前段（命令 cache・iTLB）。熱い機械語の text の 42.5% は
      「その機械語では通らない腕」（W90〜W94）。
-   - 事実: 効いたのは貼り先を 2 MB page にする試作（−13.5〜−19.9 ms）だけ。ただし W^X を捨てる形で既定にしていない。
+   - 事実: 効いたのは貼り先を 2 MB page にする試作（W93 −13.5〜−19.9 ms、W^X なし）だけ。W^X を保った形（W97）でも同じ大きさ。
      align・cold の貼り分け・通らない腕の cold 化は差なし。熱い順に固めて貼るのは +13.5〜15.1 ms で逆効果。
-   - user の判断（2026-12-26）: W^X を保ったまま 2 MB page に貼る形を作ってよい。試作中。
+   - user の判断（2026-12-26）: W^X を保ったまま 2 MB page に貼る形を作ってよい。
+   - W97（2026-12-26、branch w97-thpwx、EXPERIMENT `ASTRO_LD_THP=wx`、既定は今のまま）: arena を無名の 1 枚にし普段は RX、書く間だけ
+     2 MB の塊を RW（X なし）にする。sp4 の railsbench PGO で ms 727.6 → 707.4（s1）、732.1 → 709.7（s2、同じ P の焼き直し）、
+     同じ round の差 −18.7 / −20.3 で 8 round とも速い。W^X を捨てた形との差は見えない。iTLB の L2 外れ 4.77 → 1.01 M / 反復。
+     代わりに 1 反復目が約 20 ms 遅い（mprotect 約 2.26 万回）。fork の後に書くと 2 MB page が割れ、khugepaged が 60 s 以内に戻した。
+     既定にするかは user の判断（docs/idea_code_store.md の「memfd の 2 ビュー」の説明が変わる）。
 
 ### 起動
 
@@ -183,7 +188,7 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
 
 1. 実行時の call 命令の書き換え（korb_entry_call、2026-10-10 から既定）は、細かい技として正式に残す（optimizations.md の
    「実行時に call 命令を書き換えて、SD から SD を直接呼ぶ」）。切ると railsbench の AOT +4.2〜6.1%・PGO +4.6〜7.6% 遅い。
-2. railsbench: W^X を保ったまま 2 MB page に貼る形を作ってよい（上）。
+2. railsbench: W^X を保ったまま 2 MB page に貼る形を作ってよい（上）。→ W97 で作った（上、既定にするかは未決）。
 3. 機械生成のもの（build の出力・code store・古い作業 dir）は消してよい。status のページは聞かずに更新してよい。
 
 ### 止まっているもの
