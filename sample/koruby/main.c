@@ -695,12 +695,18 @@ koruby_ast_hash_apply(struct korb_vm *const vm, NODE *const *const nodes, const 
 }
 #ifndef KORUBY_EMBED
 /* the prelude's, once P is known (koruby_pa_load leaves them) */
+static void korb_pa_build_all(struct korb_vm *vm);
 static void
 koruby_pa_hash_now(CTX *const c)
 {
     void (*const f)(CTX *) = c->vm->pa_hash_apply;
     c->vm->pa_hash_apply = NULL;
+    const char *const ck = getenv("KORUBY_AST_HASH_CHECK");
+    const bool apply = !OPTION.baking && !c->vm->prof && !(ck && strcmp(ck, "1") == 0);   /* as koruby_ast_hash_apply */
+    if (!apply || (!OPTION.bind_lazy && !OPTION.plain)) korb_pa_build_all(c->vm);   /* a body built later would get no hash / no bind */
     if (f != NULL) f(c);
+    c->vm->pa_hashed = apply;
+    c->vm->pa_plain = OPTION.plain;
 }
 #endif
 
@@ -754,25 +760,381 @@ koruby_hash_row(const struct Node *const n, const int id, void *const a)
     r->hv[id] = h;
     r->ok[id / 32] |= 1u << (id % 32);
 }
+static void
+koruby_hash_rows_make(struct koruby_hash_rows *const r)
+{
+    koruby_emit_ids_each(koruby_hash_max, &r->n);
+    r->hv = calloc((size_t)r->n + 1, sizeof *r->hv);
+    r->ok = calloc((size_t)r->n / 32 + 1, sizeof *r->ok);
+    if (!r->hv || !r->ok) abort();
+    astro_hash_memo_begin();
+    koruby_emit_ids_each(koruby_hash_row, r);
+    astro_hash_memo_end();
+}
 /* <pre>_hv / <pre>_hok: the emitted builder's node hashes by id (koruby_ast_hash_apply) */
+static void
+koruby_hash_rows_write(FILE *const fp, const char *const pre, const struct koruby_hash_rows *const r)
+{
+    fprintf(fp, "static const uint64_t %s_hv[] = {", pre);
+    for (uint32_t i = 0; i < r->n; i++) fprintf(fp, "%s0x%llxULL,", i % 8 ? " " : "\n  ", (unsigned long long)r->hv[i]);
+    fprintf(fp, " 0 };\nstatic const uint32_t %s_hok[] = {", pre);
+    for (uint32_t i = 0; i <= r->n / 32; i++) fprintf(fp, "%s0x%xU,", i % 8 ? " " : "\n  ", r->ok[i]);
+    fprintf(fp, " 0 };\n");
+}
 static void
 koruby_emit_hashes(FILE *const fp, const char *const pre)
 {
     struct koruby_hash_rows r = { NULL, NULL, 0 };
-    koruby_emit_ids_each(koruby_hash_max, &r.n);
-    r.hv = calloc((size_t)r.n + 1, sizeof *r.hv);
-    r.ok = calloc((size_t)r.n / 32 + 1, sizeof *r.ok);
-    if (!r.hv || !r.ok) abort();
-    astro_hash_memo_begin();
-    koruby_emit_ids_each(koruby_hash_row, &r);
-    astro_hash_memo_end();
-    fprintf(fp, "static const uint64_t %s_hv[] = {", pre);
-    for (uint32_t i = 0; i < r.n; i++) fprintf(fp, "%s0x%llxULL,", i % 8 ? " " : "\n  ", (unsigned long long)r.hv[i]);
-    fprintf(fp, " 0 };\nstatic const uint32_t %s_hok[] = {", pre);
-    for (uint32_t i = 0; i <= r.n / 32; i++) fprintf(fp, "%s0x%xU,", i % 8 ? " " : "\n  ", r.ok[i]);
-    fprintf(fp, " 0 };\n");
+    koruby_hash_rows_make(&r);
+    koruby_hash_rows_write(fp, pre, &r);
     free(r.hv);
     free(r.ok);
+}
+struct koruby_pal_ids { NODE **v; uint32_t n; };
+static void
+koruby_pal_by_id(const struct Node *const n, const int id, void *const a)
+{
+    struct koruby_pal_ids *const b = a;
+    if (id >= 0 && (uint32_t)id < b->n) b->v[id] = (NODE *)(uintptr_t)n;
+}
+/* ------------------------------------------------------------------ prelude_ast.so's lazy bodies (korb_pa_build)
+ * The builder's text is cut by method body: a def's body and the nodes only it reaches get a function of their own,
+ * run at the body's first use.  The outer builder makes placeholders for its root and the code repo rows inside it.
+ * A body stays outer when it is small, makes a literal object (its fill may GC), has a node with no bake hash (an equal
+ * hole) or a node that is not an ALLOC where a placeholder goes, or shares a deferred row with another body. */
+#define KORUBY_PAL_MIN 16
+extern const struct NodeKind kind_node_def, kind_node_singleton_def;   /* node_alloc.c */
+struct koruby_pal {
+    const char *t;
+    uint32_t n, decl_end, syn;
+    uint32_t *beg, *end, *kb, *kn, *kv, kv_n, kv_cap;
+    uint32_t *kname, *klen;           /* an ALLOC line's kind name (node_xxx) in t */
+    uint8_t *lit, *row, *cand, *pre, *outer, *above, *sts;
+    int32_t *own, *cnt, *stamp, *bnum;
+    uint32_t nb, *broot;              /* the lazy bodies by number: their roots */
+    const uint32_t *hok;
+    NODE *const *by_id;
+    uint32_t n_sl, n_op;
+    const int32_t *sl_id;             /* a srcloc row's node */
+    const uint32_t *op_at, *op_ids;   /* an optent row's nodes: op_ids[op_at[j] .. op_at[j + 1]) */
+    int32_t *sl_def, *op_def;         /* the body that replays the row when built, -1: at load */
+};
+static bool koruby_pal_hok(const struct koruby_pal *const p, const uint32_t i) { return (p->hok[i / 32] >> (i % 32)) & 1u; }
+static void
+koruby_pal_kid(struct koruby_pal *const p, const uint32_t k)
+{
+    if (p->kv_n == p->kv_cap) {
+        p->kv_cap = p->kv_cap ? p->kv_cap * 2 : 65536;
+        p->kv = realloc(p->kv, sizeof *p->kv * p->kv_cap);
+        if (!p->kv) abort();
+    }
+    p->kv[p->kv_n++] = k;
+}
+/* each id's lines, the ids they name, its kind; false: not a shape this cuts */
+static bool
+koruby_pal_parse(struct koruby_pal *const p, const char *const t, const size_t len)
+{
+    static const char decl[] = "static NODE *koruby_pa_build_nodes[", arr[] = "koruby_pa_build_nodes[", line[] = "    koruby_pa_build_nodes[";
+    const char *const d = strstr(t, decl);
+    if (!d || strstr(t, "ASTRO_SD_PROTO") || strstr(t, "astro_cs_pool_attach(")) return false;
+    p->t = t;
+    p->n = (uint32_t)strtoul(d + sizeof decl - 1, NULL, 10);
+    const char *const de = strchr(d, '\n');
+    if (!de || p->n == 0) return false;
+    p->decl_end = (uint32_t)(de + 1 - t);
+    const uint32_t n = p->n;
+    p->beg = calloc(n, sizeof *p->beg); p->end = calloc(n, sizeof *p->end); p->kb = calloc(n, sizeof *p->kb); p->kn = calloc(n, sizeof *p->kn);
+    p->kname = calloc(n, sizeof *p->kname); p->klen = calloc(n, sizeof *p->klen);
+    p->lit = calloc(n, 1); p->row = calloc(n, 1); p->cand = calloc(n, 1); p->pre = calloc(n, 1); p->outer = calloc(n, 1);
+    p->above = calloc(n, 1); p->sts = calloc(n, 1);
+    p->own = malloc(n * sizeof *p->own); p->cnt = malloc(n * sizeof *p->cnt); p->stamp = malloc(n * sizeof *p->stamp);
+    p->bnum = malloc(n * sizeof *p->bnum); p->broot = malloc(n * sizeof *p->broot);
+    if (!p->beg || !p->end || !p->kb || !p->kn || !p->kname || !p->klen || !p->lit || !p->row || !p->cand || !p->pre ||
+        !p->outer || !p->above || !p->sts || !p->own || !p->cnt || !p->stamp || !p->bnum || !p->broot) abort();
+    for (const char *l = t + p->decl_end; l < t + len; ) {
+        const char *const nl = memchr(l, '\n', (size_t)(t + len - l));
+        const char *const le = nl ? nl + 1 : t + len;
+        if ((size_t)(le - l) > sizeof line - 1 && memcmp(l, line, sizeof line - 1) == 0) {
+            char *q;
+            const unsigned long id = strtoul(l + sizeof line - 1, &q, 10);
+            if (id >= n || *q != ']') return false;
+            if (p->end[id] == 0) { p->beg[id] = (uint32_t)(l - t); p->kb[id] = p->kv_n; }
+            else if (p->end[id] != (uint32_t)(l - t)) return false;   /* one id's lines are one run */
+            p->end[id] = (uint32_t)(le - t);
+            if (q[1] == ' ' && q[2] == '=' && q[3] == ' ') {
+                const char *x = q + 4;
+                if (strncmp(x, "ALLOC_", 6) == 0) {
+                    const char *e = x + 6;
+                    while (e < le && (isalnum((unsigned char)*e) || *e == '_')) e++;
+                    p->kname[id] = (uint32_t)(x + 6 - t); p->klen[id] = (uint32_t)(e - x - 6);
+                }
+                for (; x < le; x++) {
+                    if (*x == '"' || *x == '\'') {   /* a C literal: its text names no node */
+                        const char qc = *x;
+                        for (x++; x < le && *x != qc; x++) if (*x == '\\') x++;
+                        continue;
+                    }
+                    if (*x == 'k' && strncmp(x, arr, sizeof arr - 1) == 0) {
+                        koruby_pal_kid(p, (uint32_t)strtoul(x + sizeof arr - 1, NULL, 10));
+                        x += sizeof arr - 2;
+                    }
+                    else if (*x == 'k' && strncmp(x, "korb_lit_cell(", 14) == 0) p->lit[id] = 1;
+                }
+                p->kn[id] = p->kv_n - p->kb[id];
+            }
+        }
+        l = le;
+    }
+    for (uint32_t i = 0; i < n; i++) if (p->end[i] == 0) return false;
+    for (uint32_t k = 0; k < p->kv_n; k++) if (p->kv[k] >= n) return false;
+    return true;
+}
+static void
+koruby_pal_push(uint32_t **const st, uint32_t *const sn, uint32_t *const sc, const uint32_t v)
+{
+    if (*sn == *sc) { *sc = *sc ? *sc * 2 : 4096; *st = realloc(*st, sizeof **st * *sc); if (!*st) abort(); }
+    (*st)[(*sn)++] = v;
+}
+/* outer[]: what the load builds; from x, not into candidate roots nor (stop_rows) rows some body reaches */
+static void
+koruby_pal_mark_outer(struct koruby_pal *const p, const uint32_t from, const bool stop_rows, uint32_t **const st, uint32_t *const sc)
+{
+    uint32_t sn = 0;
+    koruby_pal_push(st, &sn, sc, from);
+    while (sn) {
+        const uint32_t x = (*st)[--sn];
+        if (p->outer[x] || p->cand[x] || (stop_rows && p->row[x] && p->cnt[x] > 0 && x != from)) continue;
+        p->outer[x] = 1;
+        for (uint32_t k = 0; k < p->kn[x]; k++) koruby_pal_push(st, &sn, sc, p->kv[p->kb[x] + k]);
+    }
+}
+struct koruby_pal_kids { NODE **v; uint32_t n, cap; };
+static bool
+koruby_pal_kid_fn(NODE *const n, void *const a)
+{
+    struct koruby_pal_kids *const k = a;
+    if (k->n == k->cap) { k->cap = k->cap ? k->cap * 2 : 16; k->v = realloc(k->v, sizeof *k->v * k->cap); if (!k->v) abort(); }
+    k->v[k->n++] = n;
+    return false;
+}
+/* does an SD made from x reach a placeholder (the children it does not call through their dispatchers) */
+static bool
+koruby_pal_reach(struct koruby_pal *const p, const uint32_t x)
+{
+    if (p->sts[x]) return p->sts[x] == 3;
+    p->sts[x] = 1;
+    NODE *const n = p->by_id[x];
+    if (n->head.kind == &kind_node_def || n->head.kind == &kind_node_singleton_def) { p->sts[x] = 2; return false; }   /* passes body and entry, runs neither */
+    struct koruby_pal_kids k = { NULL, 0, 0 };
+    (*n->head.kind->walk_func)(n, koruby_pal_kid_fn, &k);
+    bool r = false;
+    for (uint32_t i = 0; i < k.n && !r; i++) {
+        if (k.v[i]->head.flags.no_inline) continue;
+        const int c = koruby_emit_id_of(k.v[i]);
+        if (c < 0) continue;
+        if (p->pre[c]) r = true;
+        else if (p->outer[c] && p->sts[c] != 1) r = koruby_pal_reach(p, (uint32_t)c);
+    }
+    free(k.v);
+    p->sts[x] = r ? 3 : 2;
+    return r;
+}
+static void
+koruby_pal_def_rows(struct koruby_pal *const p, uint8_t *const bad)
+{
+    for (uint32_t i = 0; i < p->n_sl; i++) {
+        const int32_t x = p->sl_id[i];
+        p->sl_def[i] = (x >= 0 && p->own[x] >= 0 && !p->pre[x]) ? p->own[x] : -1;
+    }
+    for (uint32_t j = 0; j < p->n_op; j++) {
+        int32_t o = -1;
+        for (uint32_t k = p->op_at[j]; k < p->op_at[j + 1]; k++) {
+            const uint32_t x = p->op_ids[k];
+            if (p->own[x] < 0 || p->pre[x]) continue;
+            if (o >= 0 && o != p->own[x]) { bad[o] = bad[p->own[x]] = 1; }
+            o = p->own[x];
+        }
+        p->op_def[j] = o;
+    }
+}
+/* own[x] = the root of the lazy body that builds x, or -1 */
+static uint32_t
+koruby_pal_plan(struct koruby_pal *const p, const bool verbose)
+{
+    const uint32_t n = p->n;
+    uint32_t *st = NULL, sc = 0, rounds = 0;
+    uint8_t *const bad = calloc(n, 1);
+    uint32_t *const nint = calloc(n, sizeof(uint32_t));
+    if (!bad || !nint) abort();
+    uint32_t why_small = 0, why_lit = 0, why_hash = 0, why_kind = 0, why_rows = 0;
+    for (;;) {
+        rounds++;
+        for (uint32_t i = 0; i < n; i++) { p->cnt[i] = 0; p->own[i] = -1; p->stamp[i] = -1; p->outer[i] = 0; p->pre[i] = 0; p->sts[i] = 0; }
+        for (uint32_t b = 0; b < n; b++) {
+            if (!p->cand[b]) continue;
+            uint32_t sn = 0;
+            koruby_pal_push(&st, &sn, &sc, b);
+            while (sn) {
+                const uint32_t x = st[--sn];
+                if (p->stamp[x] == (int32_t)b || (p->cand[x] && x != b)) continue;
+                p->stamp[x] = (int32_t)b;
+                p->cnt[x]++;
+                p->own[x] = (int32_t)b;
+                for (uint32_t k = 0; k < p->kn[x]; k++) koruby_pal_push(&st, &sn, &sc, p->kv[p->kb[x] + k]);
+            }
+        }
+        koruby_pal_mark_outer(p, p->syn, true, &st, &sc);
+        for (uint32_t i = 0; i < n; i++) if (p->cnt[i] > 1 && !p->outer[i]) koruby_pal_mark_outer(p, i, false, &st, &sc);
+        for (uint32_t i = 0; i < n; i++) {
+            if (p->outer[i] || p->cnt[i] != 1) p->own[i] = -1;
+            p->pre[i] = p->own[i] >= 0 && (p->cand[i] || p->row[i]);
+        }
+        memset(bad, 0, n);
+        memset(nint, 0, n * sizeof(uint32_t));
+        for (uint32_t i = 0; i < n; i++) {
+            const int32_t o = p->own[i];
+            if (o < 0) continue;
+            nint[o]++;
+            if (p->lit[i]) { if (!bad[o]) why_lit++; bad[o] = 1; }
+            else if (!koruby_pal_hok(p, i)) { if (!bad[o]) why_hash++; bad[o] = 1; }
+            else if (p->pre[i] && p->klen[i] == 0) { if (!bad[o]) why_kind++; bad[o] = 1; }
+        }
+        for (uint32_t b = 0; b < n; b++) if (p->cand[b] && !bad[b] && nint[b] < KORUBY_PAL_MIN) { why_small++; bad[b] = 1; }
+        uint8_t *const rb = calloc(n, 1);
+        if (!rb) abort();
+        koruby_pal_def_rows(p, rb);
+        for (uint32_t b = 0; b < n; b++) if (rb[b] && !bad[b]) { why_rows++; bad[b] = 1; }
+        free(rb);
+        bool any = false;
+        for (uint32_t b = 0; b < n; b++) if (p->cand[b] && bad[b]) { p->cand[b] = 0; any = true; }
+        if (!any) break;
+    }
+    p->nb = 0;
+    uint32_t lazy_nodes = 0;
+    for (uint32_t b = 0; b < n; b++) {
+        p->bnum[b] = -1;
+        if (p->cand[b]) { p->bnum[b] = (int32_t)p->nb; p->broot[p->nb++] = b; lazy_nodes += nint[b]; }
+    }
+    for (uint32_t i = 0; i < n; i++) if (p->outer[i] && !p->pre[i]) p->above[i] = koruby_pal_reach(p, i);
+    if (verbose)
+        fprintf(stderr, "koruby: prelude lazy bodies: %u bodies, %u of %u nodes, rounds %u; kept: small %u, literal %u, hash %u, kind %u, rows %u\n",
+                p->nb, lazy_nodes, n, rounds, why_small, why_lit, why_hash, why_kind, why_rows);
+    free(st); free(bad); free(nint);
+    return p->nb;
+}
+static void
+koruby_pal_hole(FILE *const fp, const struct koruby_pal *const p, const uint32_t x)
+{
+    const int nl = (int)p->klen[x];
+    const char *const k = p->t + p->kname[x];
+    char pg[160];
+    snprintf(pg, sizeof pg, "kind_%.*s_pg", nl, k);
+    fprintf(fp, "    koruby_pa_build_nodes[%u] = korb_pa_hole(_ectx->vm, sizeof(struct NodeHead) + ", x);
+    if (dlsym(RTLD_DEFAULT, pg))   /* @pg_variant: ALLOC's size follows the arena */
+        fprintf(fp, "(korb_node_pg_room_p(_ectx->vm->node_arena) ? sizeof(struct %.*s_pg_struct) : sizeof(struct %.*s_struct))", nl, k, nl, k);
+    else
+        fprintf(fp, "sizeof(struct %.*s_struct)", nl, k);
+    fprintf(fp, ", %dU);\n", p->bnum[p->own[x]]);
+    if (p->by_id[x]->head.flags.no_inline) fprintf(fp, "    koruby_pa_build_nodes[%u]->head.flags.no_inline = 1;\n", x);
+}
+/* the outer builder: everything but the lazy bodies' nodes, their roots and rows as placeholders */
+static void
+koruby_pal_write_outer(FILE *const fp, const struct koruby_pal *const p)
+{
+    fwrite(p->t, 1, p->decl_end, fp);
+    fprintf(fp, "\n");
+    uint32_t parts = 0, k = 0;
+    for (uint32_t x = 0; x < p->n; x++) {
+        if (p->own[x] >= 0 && !p->pre[x]) continue;
+        if (k == 0) fprintf(fp, "static void\nkoruby_pa_build_part%u(CTX *_ectx)\n{\n    (void)_ectx;\n", parts);
+        if (p->pre[x]) koruby_pal_hole(fp, p, x);
+        else {
+            fwrite(p->t + p->beg[x], 1, p->end[x] - p->beg[x], fp);
+            if (p->above[x]) fprintf(fp, "    koruby_pa_build_nodes[%u]->head.flags.pa_above = 1;\n", x);
+        }
+        if (++k == 1000) { fprintf(fp, "}\n\n"); parts++; k = 0; }
+    }
+    if (k) { fprintf(fp, "}\n\n"); parts++; }
+    fprintf(fp, "NODE *\nkoruby_pa_build(CTX *_ectx)\n{\n    if (koruby_pa_build_nodes[%u]) return koruby_pa_build_nodes[%u];\n", p->syn, p->syn);
+    for (uint32_t i = 0; i < parts; i++) fprintf(fp, "    koruby_pa_build_part%u(_ectx);\n", i);
+    fprintf(fp, "    return koruby_pa_build_nodes[%u];\n}\n", p->syn);
+}
+/* the lazy bodies' builders (after the tables they read) and koruby_pa_body */
+static void
+koruby_pal_write_bodies(FILE *const fp, const struct koruby_pal *const p, const uint32_t *const sl_k, const uint32_t *const sl_line,
+                        void (*const put_op)(FILE *, uint32_t, void *), void *const op_arg)
+{
+    uint32_t *const at = calloc((size_t)p->nb + 1, sizeof *at), *const ids = malloc(sizeof *ids * (p->n + 1));
+    if (!at || !ids) abort();
+    for (uint32_t x = 0; x < p->n; x++) if (p->own[x] >= 0) at[p->bnum[p->own[x]] + 1]++;
+    for (uint32_t b = 0; b < p->nb; b++) at[b + 1] += at[b];
+    uint32_t *const fill = malloc(sizeof *fill * (p->nb + 1));
+    if (!fill) abort();
+    memcpy(fill, at, sizeof *fill * (p->nb + 1));
+    for (uint32_t x = 0; x < p->n; x++) if (p->own[x] >= 0) ids[fill[p->bnum[p->own[x]]]++] = x;
+    for (uint32_t b = 0; b < p->nb; b++) {
+        const int32_t r = (int32_t)p->broot[b];
+        fprintf(fp, "static const uint32_t koruby_pa_b%u_ids[] = {", b);
+        for (uint32_t i = at[b]; i < at[b + 1]; i++) fprintf(fp, "%s%uU,", (i - at[b]) % 16 ? " " : "\n  ", ids[i]);
+        fprintf(fp, " 0 };\n");
+        bool any_op = false;
+        for (uint32_t j = 0; j < p->n_op; j++) {
+            if (p->op_def[j] != r) continue;
+            if (!any_op) fprintf(fp, "static const int koruby_pa_b%u_opt[] = {\n", b);
+            any_op = true;
+            put_op(fp, j, op_arg);
+        }
+        if (any_op) fprintf(fp, "  -1 };\n");
+        uint32_t npre = 0;
+        for (uint32_t i = at[b]; i < at[b + 1]; i++) npre += p->pre[ids[i]];
+        fprintf(fp, "static void\nkoruby_pa_b%u(CTX *_ectx)\n{\n    node_dispatcher_func_t _d[%u];\n", b, npre);
+        for (uint32_t i = at[b], j = 0; i < at[b + 1]; i++)
+            if (p->pre[ids[i]]) fprintf(fp, "    _d[%u] = koruby_pa_build_nodes[%u]->head.dispatcher;\n", j++, ids[i]);
+        for (uint32_t i = at[b]; i < at[b + 1]; i++) {
+            const uint32_t x = ids[i];
+            if (p->pre[x]) fprintf(fp, "    korb_pa_place(_ectx->vm->node_arena, koruby_pa_build_nodes[%u]);\n", x);
+            fwrite(p->t + p->beg[x], 1, p->end[x] - p->beg[x], fp);
+        }
+        fprintf(fp, "    korb_pa_hash_ids(_ectx->vm, koruby_pa_build_nodes, koruby_pa_hv, koruby_pa_hok, koruby_pa_b%u_ids, %uU);\n", b, at[b + 1] - at[b]);
+        for (uint32_t i = 0; i < p->n_sl; i++)
+            if (p->sl_def[i] == r)
+                fprintf(fp, "    korb_reg_srcloc(_ectx->vm, koruby_pa_build_nodes[%d], koruby_pa_fsym[%u], %uU);\n", p->sl_id[i], sl_k[i], sl_line[i]);
+        if (any_op) fprintf(fp, "    koruby_pa_opt_rows(_ectx->vm, koruby_pa_b%u_opt);\n", b);
+        for (uint32_t i = at[b], j = 0; i < at[b + 1]; i++)
+            if (p->pre[ids[i]]) fprintf(fp, "    korb_pa_filled(_ectx->vm, koruby_pa_build_nodes[%u], _d[%u]);\n", ids[i], j++);
+        fprintf(fp, "}\n");
+    }
+    fprintf(fp, "static void (*const koruby_pa_bfn[])(CTX *) = {");
+    for (uint32_t b = 0; b < p->nb; b++) fprintf(fp, "%skoruby_pa_b%u,", b % 8 ? " " : "\n  ", b);
+    fprintf(fp, " NULL };\nvoid koruby_pa_body(CTX *c, uint32_t b) { koruby_pa_bfn[b](c); }\nconst uint32_t koruby_pa_nbodies = %uU;\n", p->nb);
+    free(at); free(ids); free(fill);
+}
+static void
+koruby_pal_free(struct koruby_pal *const p)
+{
+    free(p->beg); free(p->end); free(p->kb); free(p->kn); free(p->kv); free(p->kname); free(p->klen);
+    free(p->lit); free(p->row); free(p->cand); free(p->pre); free(p->outer); free(p->above); free(p->sts);
+    free(p->own); free(p->cnt); free(p->stamp); free(p->bnum); free(p->broot);
+}
+/* an optent row: body, blk, kw, kwd, dm, es_n, es ids..., res ids (KORB_REST_ENTRIES, -2 = none) */
+static void
+koruby_pa_put_optent(FILE *const fp, const struct korb_optent *const o, uint32_t *const missing)
+{
+    fprintf(fp, "  %d, %d, %d, %d, %d, %d,", koruby_pa_id(o->body, missing), koruby_pa_id(o->blk, missing),
+            koruby_pa_id(o->kw, missing), koruby_pa_id(o->kwd, missing), koruby_pa_id(o->dm, missing), o->es ? (int)o->es_n : -1);
+    for (uint32_t k = 0; o->es && k < o->es_n; k++) fprintf(fp, " %d,", koruby_pa_id(o->es[k], missing));
+    for (uint32_t k = 0; k < KORB_REST_ENTRIES; k++) fprintf(fp, " %d,", o->res ? koruby_pa_id(o->res[k], missing) : -2);
+    fprintf(fp, "\n");
+}
+struct koruby_pa_ops { const struct korb_optent **v; uint32_t *missing; };
+static void koruby_pa_put_op(FILE *const fp, const uint32_t j, void *const a) { const struct koruby_pa_ops *const o = a; koruby_pa_put_optent(fp, o->v[j], o->missing); }
+static void
+koruby_pa_op_id(uint32_t **const v, uint32_t *const n, uint32_t *const cap, const struct Node *const x)
+{
+    const int id = koruby_emit_id_of(x);
+    if (id < 0) return;
+    if (*n == *cap) { *cap = *cap ? *cap * 2 : 256; *v = realloc(*v, sizeof **v * *cap); if (!*v) abort(); }
+    (*v)[(*n)++] = (uint32_t)id;
 }
 static int
 koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest,
@@ -792,14 +1154,81 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
         }
     koruby_emit_set_vm(vm);
     koruby_emit_symk_begin(sym0, sym1);
+    char *bt = NULL;
+    size_t bl = 0;
+    FILE *const bf = open_memstream(&bt, &bl);
+    if (!bf) abort();
     astro_hash_memo_begin();   /* the emitter hashes every node: unmemoized it re-walks each subtree */
-    astro_emit_ast_c_program_params(fp, syn, "koruby_pa_build", "node.h", "CTX *_ectx");
+    astro_emit_ast_c_program_params(bf, syn, "koruby_pa_build", "node.h", "CTX *_ectx");
     astro_hash_memo_end();
-    koruby_emit_hashes(fp, "koruby_pa");
+    fclose(bf);
+    struct koruby_hash_rows hr = { NULL, NULL, 0 };
+    koruby_hash_rows_make(&hr);
+    uint32_t missing = 0;
+    /* a srcloc's file goes by name: the symbol ids below the prelude's parse differ between the bake and a run */
+    uint32_t files[16], nfiles = 0;
+    uint32_t *const sl_k = calloc((size_t)(sl1 - sl0) + 1, sizeof *sl_k), *const sl_line = calloc((size_t)(sl1 - sl0) + 1, sizeof *sl_line);
+    int32_t *const sl_id = calloc((size_t)(sl1 - sl0) + 1, sizeof *sl_id);
+    if (!sl_k || !sl_line || !sl_id) abort();
+    for (uint32_t i = sl0; i < sl1; i++) {
+        const uint32_t fs = vm->srclocs[i].file_sym;
+        uint32_t k = 0;
+        while (k < nfiles && files[k] != fs) k++;
+        if (k == nfiles) {
+            if (nfiles == sizeof files / sizeof files[0]) { fprintf(stderr, "koruby: too many prelude source files\n"); fclose(fp); return 1; }
+            files[nfiles++] = fs;
+        }
+        sl_k[i - sl0] = k; sl_line[i - sl0] = vm->srclocs[i].line; sl_id[i - sl0] = koruby_pa_id(vm->srclocs[i].node, &missing);
+    }
+    const struct korb_optent **const ops = calloc((size_t)vm->optent_cap + 1, sizeof *ops);
+    uint32_t *const op_at = calloc((size_t)vm->optent_cap + 2, sizeof *op_at), *op_ids = NULL, op_n = 0, op_cap = 0, nops = 0;
+    if (!ops || !op_at) abort();
+    for (uint32_t i = 0; i < vm->optent_cap; i++) {
+        const struct korb_optent *const o = &vm->optent_tab[i];
+        if (o->body == NULL || koruby_emit_id_of(o->body) < 0) continue;
+        ops[nops] = o;
+        op_at[nops] = op_n;
+        const struct Node *const one[] = { o->body, o->blk, o->kw, o->kwd, o->dm };
+        for (uint32_t k = 0; k < 5; k++) koruby_pa_op_id(&op_ids, &op_n, &op_cap, one[k]);
+        for (uint32_t k = 0; o->es && k < o->es_n; k++) koruby_pa_op_id(&op_ids, &op_n, &op_cap, o->es[k]);
+        for (uint32_t k = 0; o->res && k < KORB_REST_ENTRIES; k++) koruby_pa_op_id(&op_ids, &op_n, &op_cap, o->res[k]);
+        nops++;
+    }
+    op_at[nops] = op_n;
+    /* the cut by method body (koruby_pal_plan) */
+    struct koruby_pal pl;
+    memset(&pl, 0, sizeof pl);
+    uint32_t nb = 0;
+    if (koruby_pal_parse(&pl, bt, bl)) {
+        NODE **const by_id = calloc(pl.n, sizeof *by_id);
+        if (!by_id) abort();
+        koruby_emit_ids_each(koruby_pal_by_id, &(struct koruby_pal_ids){ by_id, pl.n });
+        pl.by_id = by_id;
+        pl.hok = hr.ok;
+        pl.syn = (uint32_t)koruby_emit_id_of(syn);
+        for (uint32_t i = repo0; i < repo1; i++) { const int id = koruby_emit_id_of(code_repo_body_at(i)); if (id >= 0) pl.row[id] = 1; }
+        for (uint32_t x = 0; x < pl.n; x++) {
+            const NODE *const d = by_id[x];
+            const NODE *const b = d == NULL ? NULL : d->head.kind == &kind_node_def ? d->u.node_def.body :
+                                  d->head.kind == &kind_node_singleton_def ? d->u.node_singleton_def.body : NULL;
+            const int id = b ? koruby_emit_id_of(b) : -1;
+            if (id >= 0) pl.cand[id] = 1;
+        }
+        pl.n_sl = sl1 - sl0; pl.sl_id = sl_id; pl.sl_def = calloc((size_t)pl.n_sl + 1, sizeof *pl.sl_def);
+        pl.n_op = nops; pl.op_at = op_at; pl.op_ids = op_ids; pl.op_def = calloc((size_t)nops + 1, sizeof *pl.op_def);
+        if (!pl.sl_def || !pl.op_def) abort();
+        for (uint32_t x = 0; x < pl.n; x++) if (by_id[x] == NULL) { pl.n = 0; break; }
+        nb = pl.n ? koruby_pal_plan(&pl, getenv("KORUBY_PRELUDE_LAZY_VERBOSE") != NULL) : 0;
+        const int rid = koruby_emit_id_of(root);
+        if (nb && rid >= 0 && pl.above[rid]) { fprintf(stderr, "koruby: --emit-prelude-ast: the prelude's top reaches a lazy body: none lazy\n"); nb = 0; }
+        free(by_id);
+    }
+    if (nb) koruby_pal_write_outer(fp, &pl);
+    else fwrite(bt, 1, bl, fp);
+    koruby_hash_rows_write(fp, "koruby_pa", &hr);
     fprintf(fp, "void\nkoruby_pa_hashes(CTX *c)\n{\n    koruby_ast_hash_apply(c->vm, koruby_pa_build_nodes, sizeof koruby_pa_build_nodes / sizeof koruby_pa_build_nodes[0], koruby_pa_hv, koruby_pa_hok, \"<prelude>\");\n}\n");
     const uint32_t *xs;
     const uint32_t nx = koruby_emit_symk_end(&xs);
-    uint32_t missing = 0;
     fprintf(fp, "\nconst uint64_t koruby_pa_digest = 0x%llxULL;\n", (unsigned long long)digest);
     fprintf(fp, "const uint64_t koruby_pa_exe = %lluULL;\n", (unsigned long long)exe_mtime());
     fprintf(fp, "const uint32_t koruby_pa_locals = %uU, koruby_pa_sym0 = %uU, koruby_pa_sym1 = %uU;\n", locals, sym0, sym1);
@@ -817,19 +1246,9 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
         fprintf(fp, ", %d, %d },\n", koruby_pa_id(code_repo_body_at(i), &missing), code_repo_skip_specialize_at(i) ? 1 : 0);
     }
     fprintf(fp, "  { 0, -1, 0 } };\n");
-    /* a srcloc's file goes by name: the symbol ids below the prelude's parse differ between the bake and a run */
-    uint32_t files[16], nfiles = 0;
     fprintf(fp, "static const struct { int id; uint32_t file, line; } koruby_pa_srcloc[] = {\n");
-    for (uint32_t i = sl0; i < sl1; i++) {
-        const uint32_t fs = vm->srclocs[i].file_sym;
-        uint32_t k = 0;
-        while (k < nfiles && files[k] != fs) k++;
-        if (k == nfiles) {
-            if (nfiles == sizeof files / sizeof files[0]) { fprintf(stderr, "koruby: too many prelude source files\n"); fclose(fp); return 1; }
-            files[nfiles++] = fs;
-        }
-        fprintf(fp, "  { %d, %uU, %uU },\n", koruby_pa_id(vm->srclocs[i].node, &missing), k, vm->srclocs[i].line);
-    }
+    for (uint32_t i = 0; i < sl1 - sl0; i++)
+        if (!nb || pl.sl_def[i] < 0) fprintf(fp, "  { %d, %uU, %uU },\n", sl_id[i], sl_k[i], sl_line[i]);
     fprintf(fp, "  { -1, 0, 0 } };\n");
     fprintf(fp, "static const struct { const char *s; uint32_t n; uint8_t enc; } koruby_pa_files[] = {\n");
     for (uint32_t k = 0; k < nfiles; k++) {
@@ -837,33 +1256,15 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
         koruby_emit_cstr_len(fp, vm->sym_names[files[k]], vm->sym_lens[files[k]]);
         fprintf(fp, ", %uU, %u },\n", vm->sym_lens[files[k]], (unsigned)vm->sym_encs[files[k]]);
     }
-    fprintf(fp, "  { 0, 0, 0 } };\n");
+    fprintf(fp, "  { 0, 0, 0 } };\nstatic uint32_t koruby_pa_fsym[16];\n");
     fprintf(fp, "static const uint32_t koruby_pa_lits[] = {");
     for (uint32_t i = 0; vm->lit_hs && i <= vm->lit_hs_mask; i++) if (vm->lit_hs[i]) fprintf(fp, " %uU,", vm->lit_hs[i]);
     fprintf(fp, " 0 };\n");
-    /* optent rows: body, blk, kw, kwd, dm, es_n, es ids..., res ids (KORB_REST_ENTRIES, -1 = none) */
     fprintf(fp, "static const int koruby_pa_optent[] = {\n");
-    for (uint32_t i = 0; i < vm->optent_cap; i++) {
-        const struct korb_optent *const o = &vm->optent_tab[i];
-        if (o->body == NULL || koruby_emit_id_of(o->body) < 0) continue;
-        fprintf(fp, "  %d, %d, %d, %d, %d, %d,", koruby_pa_id(o->body, &missing), koruby_pa_id(o->blk, &missing),
-                koruby_pa_id(o->kw, &missing), koruby_pa_id(o->kwd, &missing), koruby_pa_id(o->dm, &missing), o->es ? (int)o->es_n : -1);
-        for (uint32_t k = 0; o->es && k < o->es_n; k++) fprintf(fp, " %d,", koruby_pa_id(o->es[k], &missing));
-        for (uint32_t k = 0; k < KORB_REST_ENTRIES; k++) fprintf(fp, " %d,", o->res ? koruby_pa_id(o->res[k], &missing) : -2);
-        fprintf(fp, "\n");
-    }
+    for (uint32_t j = 0; j < nops; j++) if (!nb || pl.op_def[j] < 0) koruby_pa_put_optent(fp, ops[j], &missing);
     fprintf(fp, "  -1 };\n");
-    fprintf(fp, "void\nkoruby_pa_syms(CTX *c)\n{\n"
-                "    uint32_t *const ids = malloc(sizeof(uint32_t) * %uU);\n    if (!ids) abort();\n"
-                "    korb_intern_rows(c->vm, koruby_pa_symtab, ids);\n    korb_intern_rows(c->vm, koruby_pa_xsyms, ids + %uU);\n"
-                "    c->vm->emb_ids = ids;\n}\n", sym1 - sym0 + nx + 1, sym1 - sym0);
-    fprintf(fp, "void\nkoruby_pa_replay(CTX *c)\n{\n    NODE **const n = koruby_pa_build_nodes;\n    struct korb_vm *const vm = c->vm;\n"
-                "    for (uint32_t i = 0; koruby_pa_repo[i].id >= 0; i++) code_repo_append(koruby_pa_repo[i].name, n[koruby_pa_repo[i].id], koruby_pa_repo[i].skip);\n"
-                "    uint32_t fsym[16];\n"
-                "    for (uint32_t k = 0; koruby_pa_files[k].s; k++) fsym[k] = korb_intern_enc(vm, koruby_pa_files[k].s, koruby_pa_files[k].n, koruby_pa_files[k].enc);\n"
-                "    for (uint32_t i = 0; koruby_pa_srcloc[i].id >= 0; i++) korb_reg_srcloc(vm, n[koruby_pa_srcloc[i].id], fsym[koruby_pa_srcloc[i].file], koruby_pa_srcloc[i].line);\n"
-                "    for (uint32_t i = 0; koruby_pa_lits[i]; i++) korb_lit_note_hash(vm, koruby_pa_lits[i]);\n"
-                "    for (const int *o = koruby_pa_optent; o[0] >= 0; ) {\n"
+    fprintf(fp, "static void\nkoruby_pa_opt_rows(struct korb_vm *const vm, const int *o)\n{\n    NODE **const n = koruby_pa_build_nodes;\n"
+                "    while (o[0] >= 0) {\n"
                 "        const int es_n = o[5];\n"
                 "        struct Node **es = NULL, **res = NULL;\n"
                 "        if (es_n >= 0) { es = calloc((size_t)es_n + 1, sizeof *es); if (!es) abort(); for (int k = 0; k < es_n; k++) es[k] = n[o[6 + k]]; }\n"
@@ -871,11 +1272,29 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
                 "        if (ro[0] != -2) { res = calloc(%uU, sizeof *res); if (!res) abort(); for (int k = 0; k < %d; k++) res[k] = ro[k] >= 0 ? n[ro[k]] : NULL; }\n"
                 "        korb_optent_restore(vm, n[o[0]], es, es_n > 0 ? (uint32_t)es_n : 0, o[1] >= 0 ? n[o[1]] : NULL, o[2] >= 0 ? n[o[2]] : NULL,\n"
                 "                            o[3] >= 0 ? n[o[3]] : NULL, o[4] >= 0 ? n[o[4]] : NULL, res);\n"
-                "        o = ro + %d;\n    }\n",
+                "        o = ro + %d;\n    }\n}\n",
             KORB_REST_ENTRIES, (int)KORB_REST_ENTRIES, (int)KORB_REST_ENTRIES);
+    fprintf(fp, "void\nkoruby_pa_syms(CTX *c)\n{\n"
+                "    uint32_t *const ids = malloc(sizeof(uint32_t) * %uU);\n    if (!ids) abort();\n"
+                "    korb_intern_rows(c->vm, koruby_pa_symtab, ids);\n    korb_intern_rows(c->vm, koruby_pa_xsyms, ids + %uU);\n"
+                "    c->vm->emb_ids = ids;\n}\n", sym1 - sym0 + nx + 1, sym1 - sym0);
+    fprintf(fp, "void\nkoruby_pa_replay(CTX *c)\n{\n    NODE **const n = koruby_pa_build_nodes;\n    struct korb_vm *const vm = c->vm;\n"
+                "    for (uint32_t i = 0; koruby_pa_repo[i].id >= 0; i++) code_repo_append(koruby_pa_repo[i].name, n[koruby_pa_repo[i].id], koruby_pa_repo[i].skip);\n"
+                "    for (uint32_t k = 0; koruby_pa_files[k].s; k++) koruby_pa_fsym[k] = korb_intern_enc(vm, koruby_pa_files[k].s, koruby_pa_files[k].n, koruby_pa_files[k].enc);\n"
+                "    for (uint32_t i = 0; koruby_pa_srcloc[i].id >= 0; i++) korb_reg_srcloc(vm, n[koruby_pa_srcloc[i].id], koruby_pa_fsym[koruby_pa_srcloc[i].file], koruby_pa_srcloc[i].line);\n"
+                "    for (uint32_t i = 0; koruby_pa_lits[i]; i++) korb_lit_note_hash(vm, koruby_pa_lits[i]);\n"
+                "    koruby_pa_opt_rows(vm, koruby_pa_optent);\n");
     if (vm->lambda_lit_any) fprintf(fp, "    vm->lambda_lit_any = true;\n");
     fprintf(fp, "}\n");
+    if (nb) {
+        struct koruby_pa_ops oa = { ops, &missing };
+        koruby_pal_write_bodies(fp, &pl, sl_k, sl_line, koruby_pa_put_op, &oa);
+    }
+    else fprintf(fp, "void koruby_pa_body(CTX *c, uint32_t b) { (void)c; (void)b; }\nconst uint32_t koruby_pa_nbodies = 0;\n");
     fclose(fp);
+    free(bt); free(hr.hv); free(hr.ok); free(sl_k); free(sl_line); free(sl_id); free(ops); free(op_at); free(op_ids);
+    free(pl.sl_def); free(pl.op_def);
+    koruby_pal_free(&pl);
     if (missing) { fprintf(stderr, "koruby: --emit-prelude-ast: %u noted nodes are not in the builder\n", missing); return 1; }
     return 0;
 }
@@ -899,12 +1318,25 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
         dlclose(h);
         return false;
     }
-    struct korb_node_unit *const prev = korb_node_unit_begin(c->vm->node_arena, false, len);
+    void (*const body)(CTX *, uint32_t) = (void (*)(CTX *, uint32_t))dlsym(h, "koruby_pa_body");
+    const uint32_t *const nb = dlsym(h, "koruby_pa_nbodies");
+    struct korb_vm *const vm = c->vm;
+    struct korb_node_unit *const prev = korb_node_unit_begin(vm->node_arena, false, len);
     syms(c);                                          /* the parse's names in its order (ids may start elsewhere: see above) */
     build(c);
-    free((void *)c->vm->emb_ids);
-    c->vm->emb_ids = NULL;
     replay(c);
+    if (body && nb && *nb) {                          /* the bodies wait for their first use (korb_pa_build) */
+        vm->pa_body = body;
+        vm->pa_nbodies = *nb;
+        vm->pa_built = calloc(*nb, 1);
+        if (!vm->pa_built) abort();
+        vm->pa_ids = vm->emb_ids;
+        vm->pa_in = rootf();
+        const char *const lz = getenv("KORUBY_PRELUDE_LAZY");
+        if ((lz && strcmp(lz, "0") == 0) || OPTION.prof_run || OPTION.baking)
+            korb_pa_build_all(vm);                    /* P's nodes get room the placeholders lack; a bake reads them all */
+    } else free((void *)vm->emb_ids);
+    vm->emb_ids = NULL;
     c->vm->pa_hash_apply = hashes;                    /* once P is known (koruby_pa_hash_now) */
     c->parsed_unit = korb_node_unit_parsed(c->vm->node_arena);
     korb_node_unit_end(c->vm->node_arena, prev);
@@ -2362,6 +2794,7 @@ RESULT
 korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     if (UNLIKELY(n->head.dispatcher != korb_bind_first_dispatch)) return (*n->head.dispatcher)(c, n, slots);   /* a saved pointer */
+    if (UNLIKELY(korb_pa_unbuilt_p(n))) korb_pa_ready(n);   /* the SD reads the body */
     struct korb_lazy_bind *const lb = c->vm->lazy;
     const struct korb_lazy_ent e = *korb_lazy_find(lb, n);   /* a copy: instantiation below may add entries */
     n->head.dispatcher = e.orig;
@@ -2374,6 +2807,125 @@ korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots)
     if (e.r) { const struct korb_prof_mark k = { e.r, e.marks }; korb_prof_check_lines('R', &k, n, 0, 1); }
     return (*n->head.dispatcher)(c, n, slots);
 }
+/* ------------------------------------------------------------------ prelude_ast.so's lazy bodies
+ * A method body (and the rows inside it) starts as a placeholder at its node's size: kind korb_pa_lazy_kind, the bake's
+ * hash, the VM in head.pool, its body's number in head.hash_opt, its size in head.nholes.  The first use (a call, a bind,
+ * a walk, any kind function) runs that body's builder, which makes the same nodes in place (korb_pa_place). */
+static void
+korb_pa_build(struct korb_vm *const vm, const uint32_t b)
+{
+    if (vm->pa_built[b]) return;
+    vm->pa_built[b] = 1;
+    vm->pa_nbuilt++;
+    CTX *const c = vm->ctx;
+    const uint32_t *const ids = vm->emb_ids;
+    vm->emb_ids = vm->pa_ids;
+    struct korb_node_unit *const prev = korb_node_unit_reopen(vm->node_arena, vm->pa_in);
+    (*vm->pa_body)(c, b);
+    korb_node_unit_restore(vm->node_arena, prev);
+    vm->emb_ids = ids;
+}
+static bool
+korb_pa_above_fn(NODE *const n, void *const a)
+{
+    (void)a;
+    const bool d = n->head.flags.pa_above;   /* korb_node_walk built a placeholder before this */
+    n->head.flags.pa_above = false;
+    return d;
+}
+void
+korb_pa_ready(NODE *const n)
+{
+    if (n->head.kind == &korb_pa_lazy_kind) korb_pa_build((struct korb_vm *)(uintptr_t)n->head.pool, (uint32_t)n->head.hash_opt);
+    else if (n->head.flags.pa_above) korb_node_walk(n, korb_pa_above_fn, NULL);
+}
+NODE *
+korb_pa_hole(struct korb_vm *const vm, const size_t size, const uint32_t body)
+{
+    NODE *const n = korb_node_alloc_raw(vm->node_arena, size);
+    n->head.kind = &korb_pa_lazy_kind;
+    n->head.dispatcher = korb_pa_lazy_dispatch;
+    n->head.dispatcher_name = "korb_pa_lazy_dispatch";
+    n->head.pool = (const astro_hole_t *)(const void *)vm;
+    n->head.hash_opt = body;
+    n->head.nholes = (uint32_t)size;
+    return n;
+}
+/* the builder made the placeholder's node: the dispatcher it had is lazy bind's, or its own */
+void
+korb_pa_filled(struct korb_vm *const vm, NODE *const n, const node_dispatcher_func_t was)
+{
+    n->head.hash_opt = 0;
+    n->head.flags.pa_above = false;
+    if (was == korb_bind_first_dispatch) {
+        struct korb_lazy_ent *const e = vm->lazy ? korb_lazy_find(vm->lazy, n) : NULL;
+        if (e == NULL) { fprintf(stderr, "[BUG] korb_pa_filled: a lazy bind row it does not have\n"); abort(); }
+        e->orig = n->head.dispatcher;
+        n->head.dispatcher = korb_bind_first_dispatch;
+    } else if (was != korb_pa_lazy_dispatch) {
+        fprintf(stderr, "[BUG] korb_pa_filled: a placeholder was given dispatcher %p\n", (void *)(uintptr_t)was);
+        abort();
+    } else if (vm->pa_plain) {
+        astro_hash_memo_begin();
+        astro_cs_load(n, NULL);
+        astro_hash_memo_end();
+    }
+}
+/* the bake's hashes of a body built after koruby_pa_hash_now */
+void
+korb_pa_hash_ids(const struct korb_vm *const vm, NODE *const *const nodes, const uint64_t *const hv, const uint32_t *const hok,
+                 const uint32_t *const ids, const uint32_t n)
+{
+    if (!vm->pa_hashed) return;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t k = ids[i];
+        if (!((hok[k / 32] >> (k % 32)) & 1u)) continue;
+        nodes[k]->head.hash_value = hv[k];
+        nodes[k]->head.flags.has_hash_value = true;
+    }
+}
+static void
+korb_pa_build_all(struct korb_vm *const vm)
+{
+    for (uint32_t b = 0; b < vm->pa_nbodies; b++) korb_pa_build(vm, b);
+}
+/* a placeholder, or (--plain) a row whose SD reaches one: build, then on as the node would have gone */
+RESULT
+korb_pa_lazy_dispatch(CTX *c, NODE *n, korb_value *slots)
+{
+    if (UNLIKELY(n->head.dispatcher != korb_pa_lazy_dispatch)) return (*n->head.dispatcher)(c, n, slots);   /* a saved pointer */
+    korb_pa_ready(n);
+    if (n->head.dispatcher == korb_pa_lazy_dispatch) {   /* a row over the body: its own SD now */
+        n->head.dispatcher = n->head.kind->default_dispatcher;
+        if (c->vm->pa_plain) {
+            astro_hash_memo_begin();
+            astro_cs_load(n, NULL);
+            astro_hash_memo_end();
+        }
+    }
+    return (*n->head.dispatcher)(c, n, slots);
+}
+static node_hash_t korb_pa_k_hash(NODE *n) { korb_pa_ready(n); return (*n->head.kind->hash_func)(n); }
+static void korb_pa_k_spec(FILE *fp, NODE *n, bool p) { korb_pa_ready(n); (*n->head.kind->specializer)(fp, n, p); }
+static void korb_pa_k_dump(FILE *fp, NODE *n, bool o) { korb_pa_ready(n); (*n->head.kind->dumper)(fp, n, o); }
+static void korb_pa_k_replace(NODE *p, NODE *o, NODE *x) { korb_pa_ready(p); (*p->head.kind->replacer)(p, o, x); }
+static void korb_pa_k_emit(FILE *fp, NODE *n) { korb_pa_ready(n); (*n->head.kind->emit_ast)(fp, n); }
+static void korb_pa_k_walk(NODE *n, node_walk_fn_t fn, void *a) { korb_pa_ready(n); (*n->head.kind->walk_func)(n, fn, a); }
+static void korb_pa_k_label(FILE *fp, NODE *n, const struct korb_vm *vm) { korb_pa_ready(n); (*n->head.kind->label_func)(fp, n, vm); }
+static void korb_pa_k_prof(NODE *n, struct korb_prof_walk *w) { korb_pa_ready(n); (*n->head.kind->prof_func)(n, w); }
+const struct NodeKind korb_pa_lazy_kind = {
+    .default_dispatcher_name = "korb_pa_lazy_dispatch",
+    .default_dispatcher = korb_pa_lazy_dispatch,
+    .slot_count = 0,
+    .hash_func = korb_pa_k_hash,
+    .specializer = korb_pa_k_spec,
+    .dumper = korb_pa_k_dump,
+    .replacer = korb_pa_k_replace,
+    .emit_ast = korb_pa_k_emit,
+    .walk_func = korb_pa_k_walk,
+    .label_func = korb_pa_k_label,
+    .prof_func = korb_pa_k_prof,
+};
 /* At exit: the counts, and ASTRO_AOT_STRICT's check, which lazy makes over the tops and the bodies that ran */
 static bool
 korb_lazy_strict_failed(const struct korb_vm *vm)
@@ -2387,6 +2939,8 @@ korb_lazy_strict_failed(const struct korb_vm *vm)
     if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
         fprintf(stderr, "koruby: lazy bind: tops bound %u, bodies waiting %u, ran %u, bound %u, not bound %u\n",
                 lb->top_bound, lb->n, lb->ran, lb->bound, lb->ran - lb->bound);
+    if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
+        fprintf(stderr, "koruby: prelude bodies: %u of %u lazy ones built\n", vm->pa_nbuilt, vm->pa_nbodies);
     if (!getenv("ASTRO_AOT_STRICT") || lb->top_bound + lb->bound > 0) return false;
     fprintf(stderr, "koruby: ASTRO_AOT_STRICT: no cached SD matched a top or a body that ran "
             "(hash mismatch or empty code store)\n");
@@ -3459,8 +4013,14 @@ main(int argc, char *argv[])
         if (prelude_ast) {
             astro_hash_memo_begin();
             unsigned int pswaps = astro_cs_load(prelude_ast, NULL) ? 1 : 0;
-            for (uint32_t i = 0; i < g_prelude_repo_count; i++)
-                if (astro_cs_load(code_repo_body_at(i), NULL)) pswaps++;
+            for (uint32_t i = 0; i < g_prelude_repo_count; i++) {
+                NODE *const b = code_repo_body_at(i);
+                if (UNLIKELY(korb_pa_unbuilt_p(b))) {   /* its SD at its first run (korb_pa_lazy_dispatch) */
+                    if (b->head.kind != &korb_pa_lazy_kind) b->head.dispatcher = korb_pa_lazy_dispatch;
+                    continue;
+                }
+                if (astro_cs_load(b, NULL)) pswaps++;
+            }
             astro_hash_memo_end();
             korb_dispatchers_swapped(c->vm);
             if (OPTION.verbose)

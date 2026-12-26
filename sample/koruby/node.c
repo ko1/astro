@@ -45,6 +45,7 @@ struct korb_node_arena {   /* one per VM (vm->node_arena) */
     bool repo_window;                /* code_repo rows keep their index (code_repo_window) */
     CTX *gc_ctx;                     /* the context of the running major GC */
     NODE *repo_dummy;                /* stands in for a dead body in code_repo (rows keep their index) */
+    NODE *place;                     /* the next node is built here (korb_pa_place) */
     size_t dead_units, dead_bytes, sweeps;
     size_t node_cnt;
 };
@@ -134,15 +135,25 @@ node_unit_bytes(struct korb_node_arena *const na, size_t size)
 /* @pg_variant: a run with a profile makes its base nodes at the variant's size */
 static inline bool node_pg_room(const struct korb_node_arena *const na) { return na->pg_room; }
 void korb_node_pg_room_on(struct korb_node_arena *const na) { na->pg_room = true; }
+bool korb_node_pg_room_p(const struct korb_node_arena *const na) { return na->pg_room; }
 static NODE *
 node_allocate(struct korb_node_arena *const na, const size_t size)
 {
+    if (UNLIKELY(na->place != NULL)) {
+        NODE *const p = na->place;
+        na->place = NULL;
+        if (p->head.nholes != size) { fprintf(stderr, "[BUG] korb_pa_place: a %zu-byte node for a %u-byte placeholder\n", size, p->head.nholes); abort(); }
+        return p;
+    }
     NODE *const n = node_unit_bytes(na, size);
     (na->cur ? na->cur : na->immortal)->nodes++;
     if (size > na->max_node) na->max_node = size;
     na->node_cnt++;
     return n;
 }
+/* a lazy body's placeholder, made at the node's size, becomes the next node built (prelude_ast.so) */
+void korb_pa_place(struct korb_node_arena *const na, NODE *const n) { na->place = n; }
+NODE *korb_node_alloc_raw(struct korb_node_arena *const na, const size_t size) { return node_allocate(na, size); }
 /* Zeroed memory that lives and dies with the unit being parsed (what its nodes point at). */
 void *korb_node_unit_alloc(struct korb_node_arena *const na, const size_t size) { return node_unit_bytes(na, size ? size : 1); }
 int korb_node_gc_mode(const struct korb_node_arena *const na) { return na->mode; }
@@ -739,6 +750,7 @@ korb_spec_plan(NODE *e, uint32_t budget)
 void
 korb_node_walk(NODE *n, node_walk_fn_t fn, void *a)
 {
+    if (n && UNLIKELY(n->head.kind == &korb_pa_lazy_kind)) korb_pa_ready(n);   /* fn sees the body's node */
     if (n && fn(n, a)) (*n->head.kind->walk_func)(n, fn, a);
 }
 void
