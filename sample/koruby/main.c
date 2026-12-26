@@ -639,11 +639,19 @@ uint64_t koruby_store_version(void) { return preload_version(); }
  * The prelude's parse, prebuilt: koruby_emit_prelude_ast writes its builder (astro_emit_ast_c_program) plus a replay of
  * what the parse noted outside the tree; make compiles it into prelude_ast.so; koruby_pa_load runs it instead of the
  * parse when it was made from this prelude text by this binary. */
+/* FNV-1a-like over 8-byte words: any edit changes it, at an eighth of the byte loop's cost (the prelude: about 4M) */
 static uint64_t
-koruby_pa_digest(const char *p, size_t n)
+koruby_pa_digest(const char *const p, const size_t n)
 {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)p[i]; h *= 1099511628211ULL; }
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
     return h;
 }
 int koruby_emit_id_of(const struct Node *n);   /* node_embed.c */
@@ -788,21 +796,6 @@ void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a)
 struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; };
 struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0, ub_cap, lits_mask; size_t warn0; uint8_t *ub; uint32_t *lits; };
 
-/* FNV-1a-like over 8-byte words: any edit changes it (cheaper than the byte loop for 200 KB of rubygems) */
-static uint64_t
-koruby_ra_digest(const char *const p, const size_t n)
-{
-    uint64_t h = 1469598103934665603ULL ^ (uint64_t)n;
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-        uint64_t w;
-        memcpy(&w, p + i, 8);
-        h = (h ^ w) * 1099511628211ULL;
-        h ^= h >> 29;
-    }
-    for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
-    return h;
-}
 static void
 koruby_ra_open(struct korb_vm *const vm)
 {
@@ -906,7 +899,7 @@ koruby_ra_load(CTX *const c, const char *const src, const size_t len, const char
     for (const struct koruby_ra_file *const *p = vm->ra_files; *p; p++) {
         const struct koruby_ra_file *const f = *p;
         if (f->size != len || strcmp(f->path, fname) != 0) continue;
-        const bool same = f->digest == koruby_ra_digest(src, len);
+        const bool same = f->digest == koruby_pa_digest(src, len);
         if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: %s %s\n", same ? "built" : "parsed (changed)", fname);
         return same ? koruby_ra_run(c, f, fname, src, len) : NULL;
     }
@@ -1069,7 +1062,7 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     fprintf(fp, "  { 0, 0, 0 } };\nconst struct koruby_ra_file %s = {\n  ", pre);
     koruby_emit_cstr_len(fp, fname, (uint32_t)strlen(fname));
     fprintf(fp, ", %zuULL, 0x%llxULL, 0x%llxULL, %s_build, %s_build_nodes, sizeof %s_build_nodes / sizeof %s_build_nodes[0], %uU, %d,\n",
-            len, (unsigned long long)koruby_ra_digest(src, len), (unsigned long long)root_hash, pre, pre, pre, pre,
+            len, (unsigned long long)koruby_pa_digest(src, len), (unsigned long long)root_hash, pre, pre, pre, pre,
             koruby_toplevel_locals_cnt, koruby_pa_id(ast, &missing));
     fprintf(fp, "  %s_syms, %s_files, %s_tl, %s_ub, %s_repo, %s_srclocs, %s_ranges, %s_traces, %s_leads, %s_lits, %s_optent, %s_dms,\n  ",
             pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre);
