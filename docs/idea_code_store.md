@@ -486,7 +486,7 @@ pool SD は、穴の値を読んで間接に呼ぶ (正しさは同じ)。
 
 ### 2.6.3 arena
 
-- memfd の同じページを RW と RX の 2 ビューで持つ (W^X を保ちつつ、チャンクごとの `mprotect` が要らない)。
+- 既定は arena を無名の 1 枚（huge page〈THP、2 MB〉、`MADV_HUGEPAGE`）にして普段は RX、書く間だけ 2 MB の塊を RW（X なし）にする窓で W^X を保つ（織り込み 1 回・call の書き換え 1 回ごとに mprotect の対）。窓の中は loader の C だけが走り SD は走らない。`ASTRO_LD_THP=0` で従来の形（memfd の同じページを RW と RX の 2 ビューで持ち、`mprotect` が要らない。shmem は THP に載らない機械では 4 KB page）に戻る。map に失敗したときも 2 ビューに落ちる。
   再配置は RX ビューの番地で計算して RW ビューへ書く。
 - RX 側はホストの text から ±2 GB に収まる場所を探して置き (ホストへの呼び出しを rel32 の直呼びにするため。
   `ASTRO_LD_NEAR=0` で探さない)、見つからなければどこでもよい (届かない呼び出しはスタブを通る)。
