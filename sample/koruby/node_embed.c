@@ -53,11 +53,50 @@ koruby_emit_sym_args(FILE *fp, uint32_t id)
     fprintf(fp, ", %uU", len);
 }
 
-/* korb_id operand: `korb_intern(_ectx->vm, "name", len)`; 0 stays 0. */
+/* A prelude_ast / req_ast builder names a symbol by its slot in `_ectx->vm->emb_ids`: [base, end) is its own syms table's
+ * (the parse's new names, k = id - base), anything else an extra row after them.  Emit time only. */
+static struct { bool on; uint32_t base, end, n, cap; uint32_t *extra, *slot_of; uint32_t slot_cap; } koruby_emit_symk;
+void
+koruby_emit_symk_begin(const uint32_t base, const uint32_t end)
+{
+    koruby_emit_symk.on = true;
+    koruby_emit_symk.base = base; koruby_emit_symk.end = end; koruby_emit_symk.n = 0;
+    if (koruby_emit_symk.slot_cap) memset(koruby_emit_symk.slot_of, 0, koruby_emit_symk.slot_cap * sizeof(uint32_t));
+}
+/* the extra rows' ids, in slot order; ends the mode */
+uint32_t
+koruby_emit_symk_end(const uint32_t **const extra)
+{
+    koruby_emit_symk.on = false;
+    *extra = koruby_emit_symk.extra;
+    return koruby_emit_symk.n;
+}
+static uint32_t
+koruby_emit_symk_slot(const uint32_t id)
+{
+    if (id >= koruby_emit_symk.base && id < koruby_emit_symk.end) return id - koruby_emit_symk.base;
+    if (id >= koruby_emit_symk.slot_cap) {
+        const uint32_t nc = id + 1024;
+        if (!(koruby_emit_symk.slot_of = realloc(koruby_emit_symk.slot_of, nc * sizeof(uint32_t)))) abort();
+        memset(koruby_emit_symk.slot_of + koruby_emit_symk.slot_cap, 0, (nc - koruby_emit_symk.slot_cap) * sizeof(uint32_t));
+        koruby_emit_symk.slot_cap = nc;
+    }
+    if (koruby_emit_symk.slot_of[id] == 0) {
+        if (koruby_emit_symk.n == koruby_emit_symk.cap
+            && !(koruby_emit_symk.extra = realloc(koruby_emit_symk.extra, (koruby_emit_symk.cap = koruby_emit_symk.cap ? 2 * koruby_emit_symk.cap : 256) * sizeof(uint32_t))))
+            abort();
+        koruby_emit_symk.extra[koruby_emit_symk.n++] = id;
+        koruby_emit_symk.slot_of[id] = koruby_emit_symk.n;
+    }
+    return koruby_emit_symk.end - koruby_emit_symk.base + koruby_emit_symk.slot_of[id] - 1;
+}
+
+/* korb_id operand: `korb_intern(_ectx->vm, "name", len)` (a prebuilt builder: its emb_ids slot); 0 stays 0. */
 void
 koruby_emit_intern(FILE *fp, uint32_t id)
 {
     if (id == 0) { fprintf(fp, "0U"); return; }
+    if (koruby_emit_symk.on && id < koruby_emit_vm->sym_cnt) { fprintf(fp, "_ectx->vm->emb_ids[%uU]", koruby_emit_symk_slot(id)); return; }
     fprintf(fp, "korb_intern(_ectx->vm, ");
     koruby_emit_sym_args(fp, id);
     fprintf(fp, ")");
@@ -80,7 +119,10 @@ koruby_emit_serialized(FILE *fp, const char *name, void (*dump)(astro_buf *, kor
 void
 koruby_emit_value(FILE *fp, korb_value v)
 {
-    if (SYMBOL_P(v)) {
+    if (SYMBOL_P(v) && koruby_emit_symk.on && SYM2ID(v) != 0 && SYM2ID(v) < koruby_emit_vm->sym_cnt) {
+        fprintf(fp, "ID2SYM(_ectx->vm->emb_ids[%uU])", koruby_emit_symk_slot(SYM2ID(v)));
+    }
+    else if (SYMBOL_P(v)) {
         fprintf(fp, "ID2SYM(korb_intern(_ectx->vm, ");
         koruby_emit_sym_args(fp, SYM2ID(v));
         fprintf(fp, "))");

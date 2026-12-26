@@ -2231,6 +2231,7 @@ struct korb_vm {
     bool thread_body_any;              /* some block is a thread's body: node_block_break checks its frame */
     /* req_ast.so (main.c koruby_ra_load): its files once opened (ra_tried), and the emit's state (KORUBY_REQ_AST_EMIT) */
     const struct koruby_ra_file *const *ra_files;
+    const uint32_t *emb_ids;           /* a prebuilt builder's symbol ids while it runs (its korb_id operands index it) */
     bool ra_tried, ra_verbose;
     struct koruby_ra_emit *ra_emit;
     uint64_t *ub_seen;                 /* unused-block warnings given: (method, class, call shape) keys, 0 = empty */

@@ -16440,15 +16440,10 @@ static void korb_sym_hash_put(struct korb_vm *vm, uint32_t id)
  * alone (so the common one-encoding-per-name case probes exactly once), but the
  * match also compares the encoding, so the same bytes under two encodings become
  * two ids and simply sit in the same probe chain. */
-uint32_t
-korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
+/* Room for `more` names: id 0 burnt, the arrays and the index (kept under 0.75 load) grown once. */
+static void
+korb_sym_room(struct korb_vm *const vm, const uint32_t more)
 {
-    if (UNLIKELY(vm->sym_hash_cap == 0)) {            /* lazy init */
-        vm->sym_hash_cap = 1024;
-        vm->sym_hash = calloc(vm->sym_hash_cap, sizeof(uint32_t));
-        if (!vm->sym_hash) { fprintf(stderr, "koruby: oom (sym hash)\n"); abort(); }
-        for (uint32_t i = 1; i < vm->sym_cnt; i++) korb_sym_hash_put(vm, i);   /* index any pre-existing (never id 0) */
-    }
     if (UNLIKELY(vm->sym_cnt == 0)) {
         /* Burn id 0 on a reserved entry the index never holds.  0 is the "no
          * symbol" sentinel everywhere — an anonymous parameter, an unnamed
@@ -16465,6 +16460,60 @@ korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
         vm->sym_names[0] = rz; vm->sym_lens[0] = 0; vm->sym_encs[0] = KORB_ENC_USASCII;
         vm->sym_cnt = 1;                              /* unindexed: `:""` still gets an id of its own */
     }
+    const uint32_t want = vm->sym_cnt + more;
+    if (want > vm->sym_capa) {
+        uint32_t cap = vm->sym_capa ? vm->sym_capa : 64;
+        while (cap < want) cap *= 2;
+        vm->sym_capa = cap;
+        vm->sym_names = realloc(vm->sym_names, sizeof(char *) * vm->sym_capa);
+        vm->sym_lens  = realloc(vm->sym_lens,  sizeof(uint32_t) * vm->sym_capa);
+        vm->sym_encs  = realloc(vm->sym_encs,  sizeof(uint8_t)  * vm->sym_capa);
+        if (!vm->sym_names || !vm->sym_lens || !vm->sym_encs) { fprintf(stderr, "koruby: out of memory (symbols)\n"); abort(); }
+    }
+    uint32_t hc = vm->sym_hash_cap ? vm->sym_hash_cap : 1024;
+    while (want * 4u >= hc * 3u) hc *= 2;
+    if (hc != vm->sym_hash_cap) {                     /* first use, or past 0.75 load: re-index all */
+        free(vm->sym_hash);
+        vm->sym_hash_cap = hc;
+        vm->sym_hash = calloc(vm->sym_hash_cap, sizeof(uint32_t));
+        if (!vm->sym_hash) { fprintf(stderr, "koruby: oom (sym hash)\n"); abort(); }
+        for (uint32_t i = 1; i < vm->sym_cnt; i++) korb_sym_hash_put(vm, i);   /* id 0 stays out of the index */
+    }
+}
+/* the id of (name, len, want) under hash h, else a new id for it: `name` is kept as is (the caller's to keep alive) */
+static uint32_t
+korb_sym_get(struct korb_vm *const vm, const char *const name, const uint32_t len, const uint8_t want, const uint32_t h,
+             const bool copy)
+{
+    const uint32_t mask = vm->sym_hash_cap - 1;
+    uint32_t slot = h & mask;
+    for (; ; slot = (slot + 1) & mask) {              /* find-or-miss */
+        const uint32_t e = vm->sym_hash[slot];
+        if (e == 0) break;                            /* empty slot → not interned */
+        const uint32_t id = e - 1;
+        if (vm->sym_lens[id] == len && vm->sym_encs[id] == want &&
+            memcmp(vm->sym_names[id], name, len) == 0)
+            return id;
+    }
+    const char *kept = name;
+    if (copy) {
+        char *const c = malloc((size_t)len + 1);
+        if (!c) { fprintf(stderr, "koruby: out of memory (symbols)\n"); abort(); }
+        memcpy(c, name, len);
+        c[len] = '\0';
+        kept = c;
+    }
+    const uint32_t id = vm->sym_cnt++;
+    vm->sym_names[id] = kept;
+    vm->sym_lens[id] = len;
+    vm->sym_encs[id] = want;
+    vm->sym_hash[slot] = id + 1;                      /* the room was made: the probe's empty slot is this name's */
+    return id;
+}
+uint32_t
+korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
+{
+    if (UNLIKELY(vm->sym_hash_cap == 0 || vm->sym_cnt == 0)) korb_sym_room(vm, 0);
     bool ascii_only;
     const uint32_t h = korb_str_hash_ascii(name, len, &ascii_only);
     /* CRuby normalises an ASCII-only name to US-ASCII regardless of the source
@@ -16473,40 +16522,35 @@ korb_intern_enc(struct korb_vm *vm, const char *name, size_t len, uint32_t enc)
      * ISO-2022-JP, …) never reaches — those keep their own tag. */
     const uint8_t want = (uint8_t)((ascii_only && (korb_enc_ascii_compat_idx(vm, enc) || len == 0))   /* an empty one is 7BIT in any encoding */
                                    ? KORB_ENC_USASCII : enc);
-    uint32_t mask = vm->sym_hash_cap - 1;
-    for (uint32_t slot = h & mask; ; slot = (slot + 1) & mask) {   /* find-or-miss */
-        const uint32_t e = vm->sym_hash[slot];
-        if (e == 0) break;                            /* empty slot → not interned */
-        const uint32_t id = e - 1;
-        if (vm->sym_lens[id] == len && vm->sym_encs[id] == want &&
-            memcmp(vm->sym_names[id], name, len) == 0)
-            return id;
+    if (UNLIKELY(vm->sym_cnt == vm->sym_capa || (vm->sym_cnt + 1) * 4u >= vm->sym_hash_cap * 3u)) {
+        const uint32_t m = vm->sym_hash_cap - 1;      /* grow only for a new name */
+        for (uint32_t slot = h & m; vm->sym_hash[slot]; slot = (slot + 1) & m) {
+            const uint32_t id = vm->sym_hash[slot] - 1;
+            if (vm->sym_lens[id] == len && vm->sym_encs[id] == want && memcmp(vm->sym_names[id], name, len) == 0) return id;
+        }
+        korb_sym_room(vm, 1);                         /* doubles, as before */
     }
-    if (vm->sym_cnt == vm->sym_capa) {
-        vm->sym_capa = vm->sym_capa ? vm->sym_capa * 2 : 64;
-        vm->sym_names = realloc(vm->sym_names, sizeof(char *) * vm->sym_capa);
-        vm->sym_lens  = realloc(vm->sym_lens,  sizeof(uint32_t) * vm->sym_capa);
-        vm->sym_encs  = realloc(vm->sym_encs,  sizeof(uint8_t)  * vm->sym_capa);
-        if (!vm->sym_names || !vm->sym_lens || !vm->sym_encs) { fprintf(stderr, "koruby: out of memory (symbols)\n"); abort(); }
+    return korb_sym_get(vm, name, (uint32_t)len, want, h, true);
+}
+uint32_t
+korb_sym_name_hash(const char *const name, const size_t len)
+{
+    return korb_str_hash(name, len);
+}
+/* A prebuilt builder's names in its parse's order (prelude_ast.so / req_ast.so, never closed: the names stay there).
+ * The rows carry the bake's hash and its final encoding; ids[i] gets row i's id (NULL: not wanted). */
+void
+korb_intern_rows(struct korb_vm *const vm, const struct koruby_ra_sym *const rows, uint32_t *const restrict ids)
+{
+    uint32_t n = 0;
+    while (rows[n].s) n++;
+    korb_sym_room(vm, n);
+    for (uint32_t i = 0; i < n; i++) {
+        const struct koruby_ra_sym *const r = &rows[i];
+        const uint32_t h = r->h ? r->h : korb_str_hash(r->s, r->n);
+        const uint32_t id = korb_sym_get(vm, r->s, r->n, r->enc, h, false);
+        if (ids) ids[i] = id;
     }
-    char *copy = malloc(len + 1);
-    if (!copy) { fprintf(stderr, "koruby: out of memory (symbols)\n"); abort(); }
-    memcpy(copy, name, len);
-    copy[len] = '\0';
-    const uint32_t id = vm->sym_cnt++;
-    vm->sym_names[id] = copy;
-    vm->sym_lens[id] = (uint32_t)len;
-    vm->sym_encs[id] = want;
-    if ((vm->sym_cnt * 4u) >= (vm->sym_hash_cap * 3u)) {   /* grow index past 0.75 load, then re-index all */
-        vm->sym_hash_cap *= 2;
-        vm->sym_hash = realloc(vm->sym_hash, sizeof(uint32_t) * vm->sym_hash_cap);
-        if (!vm->sym_hash) { fprintf(stderr, "koruby: oom (sym hash)\n"); abort(); }
-        memset(vm->sym_hash, 0, sizeof(uint32_t) * vm->sym_hash_cap);
-        for (uint32_t i = 1; i < vm->sym_cnt; i++) korb_sym_hash_put(vm, i);   /* id 0 stays out of the index */
-    } else {
-        korb_sym_hash_put(vm, id);
-    }
-    return id;
 }
 /* The id of an already-interned UTF-8 name, or UINT32_MAX (rb_check_symbol_cstr:
  * look up without creating).  The same normalisation as korb_intern_enc. */
