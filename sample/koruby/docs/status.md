@@ -158,7 +158,7 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
      「その機械語では通らない腕」（W90〜W94）。
    - 事実: 効いたのは貼り先を 2 MB page にする試作（−13.5〜−19.9 ms）だけ。ただし W^X を捨てる形で既定にしていない。
      align・cold の貼り分け・通らない腕の cold 化は差なし。熱い順に固めて貼るのは +13.5〜15.1 ms で逆効果。
-   - **user の判断待ち**: W^X を保ったまま 2 MB page に貼る形を作るか。
+   - user の判断（2026-12-26）: W^X を保ったまま 2 MB page に貼る形を作ってよい。試作中。
 
 ### 起動
 
@@ -179,11 +179,12 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
 - railsbench で CRuby の約 3 倍（335 対 92 MiB）。空の script でも 2 倍（36〜38 対 17 MiB）。内訳（機械語の mmap か heap か）は AOT / PGO で
   取れていない。次は smaps を読めなかった理由を直して内訳を取る。
 
-### user の判断待ち
+### user の判断（2026-12-26 に出たもの）
 
-1. 実行時の call 命令の書き換え（korb_entry_call、2026-10-10 から既定）を正式な仕組みとして残すか。切ると railsbench の AOT +4.2〜6.1%・
-   PGO +4.6〜7.6% 遅い。比べるための branch pgo-dcoff・paper-dcoff を残してある。MoreVMs の原稿には書いていない。
-2. railsbench: W^X を保ったまま 2 MB page に貼る形を作るか（上）。
+1. 実行時の call 命令の書き換え（korb_entry_call、2026-10-10 から既定）は、細かい技として正式に残す（optimizations.md の
+   「実行時に call 命令を書き換えて、SD から SD を直接呼ぶ」）。切ると railsbench の AOT +4.2〜6.1%・PGO +4.6〜7.6% 遅い。
+2. railsbench: W^X を保ったまま 2 MB page に貼る形を作ってよい（上）。
+3. 機械生成のもの（build の出力・code store・古い作業 dir）は消してよい。status のページは聞かずに更新してよい。
 
 ### 止まっているもの
 
