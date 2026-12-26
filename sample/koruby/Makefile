@@ -186,11 +186,13 @@ prelude_ast.so: koruby $(wildcard prelude/*.rb)
 	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
 
 # The .rb files the startup (rubygems) and req_ast.list's features read, prebuilt the same way (main.c koruby_ra_load):
-# a file's builder is used only while its path, size and content and this binary match.  Emitted from an empty cwd.
+# a file's builder is used only while its path, size and content and this binary match.  Emitted from an empty cwd and
+# environment: the user's (RUBYOPT, GEM_*, BUNDLE_*, ~/.gemrc) would change which files are read and in what order.
 req_ast.so: koruby prelude_ast.so req_ast.list root/.complete
 	rm -rf req_ast.d && mkdir req_ast.d
-	d=$$(mktemp -d) && cd $$d && KORUBY_REQ_AST=0 KORUBY_REQ_AST_EMIT=$(CURDIR)/req_ast.d $(CURDIR)/koruby \
-	  -e "$$(sed -n 's/^\([^#].*\)$$/require "\1"/p' $(CURDIR)/req_ast.list)" < /dev/null; rc=$$?; cd $(CURDIR) && rmdir $$d && [ $$rc = 0 ]
+	d=$$(mktemp -d) && cd $$d && env -i PATH="$$PATH" HOME="$$d" LANG=C.UTF-8 TMPDIR="$${TMPDIR:-/tmp}" \
+	  KORUBY_REQ_AST=0 KORUBY_REQ_AST_EMIT=$(CURDIR)/req_ast.d $(CURDIR)/koruby \
+	  -e "$$(sed -n 's/^\([^#].*\)$$/require "\1"/p' $(CURDIR)/req_ast.list)" < /dev/null; rc=$$?; cd $(CURDIR) && rm -rf "$$d" && [ $$rc = 0 ]
 	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ req_ast.d/*.c
 
 # Generated files: grouped target (single generator invocation).
