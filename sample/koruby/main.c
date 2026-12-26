@@ -654,6 +654,24 @@ koruby_pa_digest(const char *const p, const size_t n)
     for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
     return h;
 }
+/* the prelude files as stat(2) sees them: equal means unchanged without reading them (ctime moves on any write); 0 = a file is missing */
+static uint64_t
+koruby_pa_stat_sig(void)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < KORUBY_PRELUDE_NFILES; i++) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s", KORUBY_PRELUDE_DIR, KORUBY_PRELUDE_FILES[i]);
+        struct stat st;
+        if (stat(path, &st) != 0) return 0;
+        const uint64_t w[] = { (uint64_t)st.st_dev, (uint64_t)st.st_ino, (uint64_t)st.st_size,
+                               (uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec,
+                               (uint64_t)st.st_ctim.tv_sec, (uint64_t)st.st_ctim.tv_nsec };
+        h = (h ^ koruby_pa_digest(path, strlen(path))) * 1099511628211ULL;
+        h = (h ^ koruby_pa_digest((const char *)w, sizeof w)) * 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
 int koruby_emit_id_of(const struct Node *n);   /* node_embed.c */
 void koruby_emit_symk_begin(uint32_t base, uint32_t end);   /* node_embed.c */
 uint32_t koruby_emit_symk_end(const uint32_t **extra);
@@ -666,7 +684,7 @@ koruby_pa_id(const struct Node *n, uint32_t *missing)
     return id;
 }
 static int
-koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest,
+koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest, size_t len,
                         uint32_t sym0, uint32_t repo0, uint32_t sl0)
 {
     struct korb_vm *const vm = c->vm;
@@ -690,6 +708,8 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     const uint32_t nx = koruby_emit_symk_end(&xs);
     uint32_t missing = 0;
     fprintf(fp, "\nconst uint64_t koruby_pa_digest = 0x%llxULL;\n", (unsigned long long)digest);
+    fprintf(fp, "const uint64_t koruby_pa_stat = 0x%llxULL, koruby_pa_len = %lluULL;\n",
+            (unsigned long long)koruby_pa_stat_sig(), (unsigned long long)len);
     fprintf(fp, "const uint64_t koruby_pa_exe = %lluULL;\n", (unsigned long long)exe_mtime());
     fprintf(fp, "const uint32_t koruby_pa_locals = %uU, koruby_pa_sym0 = %uU, koruby_pa_sym1 = %uU;\n", locals, sym0, sym1);
     fprintf(fp, "NODE *koruby_pa_root(void) { return koruby_pa_build_nodes[%d]; }\n", koruby_pa_id(root, &missing));
@@ -768,26 +788,32 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     if (missing) { fprintf(stderr, "koruby: --emit-prelude-ast: %u noted nodes are not in the builder\n", missing); return 1; }
     return 0;
 }
-/* The prelude from prelude_ast.so: true when it was made from `src` by this binary and has run (*ast, *locals set). */
+/* The prelude from prelude_ast.so: true when it was made from the prelude by this binary and has run (*ast, *locals set).
+ * The files are read (*src, *len) only when their stat differs from the build's; then their digest decides. */
 static bool
-koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals)
+koruby_pa_load(CTX *c, char **const src, size_t *const len, NODE **ast, uint32_t *locals)
 {
     const char *const e = getenv("KORUBY_PRELUDE_AST");
     if (e && strcmp(e, "0") == 0) return false;
     void *const h = dlopen(KORUBY_SRC_DIR "/prelude_ast.so", RTLD_NOW | RTLD_LOCAL);
     if (h == NULL) return false;
     const uint64_t *const dg = dlsym(h, "koruby_pa_digest"), *const ex = dlsym(h, "koruby_pa_exe");
+    const uint64_t *const sg = dlsym(h, "koruby_pa_stat"), *const pl = dlsym(h, "koruby_pa_len");
     const uint32_t *const lc = dlsym(h, "koruby_pa_locals");
     void (*const syms)(CTX *) = (void (*)(CTX *))dlsym(h, "koruby_pa_syms");
     void (*const replay)(CTX *) = (void (*)(CTX *))dlsym(h, "koruby_pa_replay");
     NODE *(*const build)(CTX *) = (NODE *(*)(CTX *))dlsym(h, "koruby_pa_build");
     NODE *(*const rootf)(void) = (NODE *(*)(void))dlsym(h, "koruby_pa_root");
-    if (!dg || !ex || !lc || !syms || !replay || !build || !rootf ||
-        *dg != koruby_pa_digest(src, len) || *ex != exe_mtime()) {
+    if (!dg || !ex || !sg || !pl || !lc || !syms || !replay || !build || !rootf || *ex != exe_mtime()) {
         dlclose(h);
         return false;
     }
-    struct korb_node_unit *const prev = korb_node_unit_begin(c->vm->node_arena, false, len);
+    if (*sg == koruby_pa_stat_sig()) *len = (size_t)*pl;
+    else {
+        if (*src == NULL) *src = load_prelude_source(len);
+        if (*dg != koruby_pa_digest(*src, *len)) { dlclose(h); return false; }
+    }
+    struct korb_node_unit *const prev = korb_node_unit_begin(c->vm->node_arena, false, *len);
     syms(c);                                          /* the parse's names in its order (ids may start elsewhere: see above) */
     build(c);
     free((void *)c->vm->emb_ids);
@@ -1179,9 +1205,9 @@ koruby_ra_end(CTX *const c, struct koruby_ra_snap *const s, NODE *const ast, con
 #if defined(__wasi__) && !defined(KORUBY_EMBED)
 /* no dlopen on WASI: the prelude is always parsed */
 static uint64_t koruby_pa_digest(const char *p, size_t n) { (void)p; (void)n; return 0; }
-static int koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest, uint32_t sym0, uint32_t repo0, uint32_t sl0)
-{ (void)c; (void)path; (void)root; (void)locals; (void)digest; (void)sym0; (void)repo0; (void)sl0; fprintf(stderr, "koruby: --emit-prelude-ast needs dlopen (not on WASI)\n"); return 1; }
-static bool koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals) { (void)c; (void)src; (void)len; (void)ast; (void)locals; return false; }
+static int koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest, size_t len, uint32_t sym0, uint32_t repo0, uint32_t sl0)
+{ (void)c; (void)path; (void)root; (void)locals; (void)digest; (void)len; (void)sym0; (void)repo0; (void)sl0; fprintf(stderr, "koruby: --emit-prelude-ast needs dlopen (not on WASI)\n"); return 1; }
+static bool koruby_pa_load(CTX *c, char **src, size_t *len, NODE **ast, uint32_t *locals) { (void)c; (void)src; (void)len; (void)ast; (void)locals; return false; }
 #endif
 #if defined(__wasi__) || defined(KORUBY_EMBED)
 /* no req_ast.so: a required file is always parsed */
@@ -3192,10 +3218,11 @@ main(int argc, char *argv[])
      * Captured here because koruby_toplevel_locals_cnt is overwritten by the
      * user-program parse. */
     size_t prelude_len = 0;
-    char *prelude_src = OPTION.dump_ast ? NULL : load_prelude_source(&prelude_len);
+    char *prelude_src = NULL;
     NODE *prelude_ast = NULL;
     uint32_t prelude_locals = 0;
-    const bool prelude_built = prelude_src && !OPTION.emit_prelude_ast && koruby_pa_load(c, prelude_src, prelude_len, &prelude_ast, &prelude_locals);
+    const bool prelude_built = !OPTION.dump_ast && !OPTION.emit_prelude_ast && koruby_pa_load(c, &prelude_src, &prelude_len, &prelude_ast, &prelude_locals);
+    if (!prelude_built && !OPTION.dump_ast && prelude_src == NULL) prelude_src = load_prelude_source(&prelude_len);
     if (!prelude_built) {
         const uint32_t sym0 = c->vm->sym_cnt, repo0 = code_repo_count(), sl0 = c->vm->srcloc_cnt;
         const bool baking = OPTION.baking;
@@ -3212,11 +3239,11 @@ main(int argc, char *argv[])
         korb_lit_fill(c, c->slots);   /* the emit below dumps the values */
         if (OPTION.emit_prelude_ast)
             return koruby_emit_prelude_ast(c, OPTION.emit_prelude_ast, prelude_ast, prelude_locals,
-                                           koruby_pa_digest(prelude_src, prelude_len), sym0, repo0, sl0);
+                                           koruby_pa_digest(prelude_src, prelude_len), prelude_len, sym0, repo0, sl0);
     }
     {   /* the option-dependent tail (Gem / DidYouMean ...): its own small parse, on both paths */
         size_t feat_len = 0;
-        char *const feat_src = prelude_src ? koruby_prelude_features(&feat_len) : NULL;
+        char *const feat_src = !OPTION.dump_ast ? koruby_prelude_features(&feat_len) : NULL;
         if (feat_src) {
             NODE *const fa = koruby_parse_source(c, feat_src, feat_len, KORB_PRELUDE_FILE, true);
             if (fa) prelude_ast = ALLOC_node_seq(c->vm->node_arena, prelude_ast, fa);
