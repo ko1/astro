@@ -4,7 +4,7 @@
 # is tracked through a marker file so `make GC=foo` after `make GC=bar`
 # relinks even when no source changed.
 
-all: koruby koruby_regex.so ruby_prism/.done prelude_ast.so
+all: koruby koruby_regex.so ruby_prism/.done prelude_ast.so $(if $(wildcard root/.complete),req_ast.so)
 
 # root/: CRuby's stdlib + rubygems + the bundled gems, so koruby alone requires what
 # CRuby would (tools/make_root.sh; needs a CRuby of the same version, CRUBY=).
@@ -178,11 +178,20 @@ koruby: $(KORUBY_DEPS)
 	$(call KORUBY_LINK)
 	@# a new binary invalidates prelude_ast.so (it matches one binary); targets that need only koruby would leave it stale
 	@[ ! -e prelude_ast.so ] || $(MAKE) --no-print-directory prelude_ast.so
+	@[ ! -e req_ast.so ] || $(MAKE) --no-print-directory req_ast.so
 
 # The prelude's parse, prebuilt (main.c koruby_pa_load): used only while it matches the prelude text and this binary.
 prelude_ast.so: koruby $(wildcard prelude/*.rb)
 	./koruby --emit-prelude-ast=prelude_ast.c -e 0 < /dev/null
 	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ prelude_ast.c
+
+# The .rb files the startup (rubygems) and req_ast.list's features read, prebuilt the same way (main.c koruby_ra_load):
+# a file's builder is used only while its path, size and content and this binary match.  Emitted from an empty cwd.
+req_ast.so: koruby prelude_ast.so req_ast.list root/.complete
+	rm -rf req_ast.d && mkdir req_ast.d
+	d=$$(mktemp -d) && cd $$d && KORUBY_REQ_AST=0 KORUBY_REQ_AST_EMIT=$(CURDIR)/req_ast.d $(CURDIR)/koruby \
+	  -e "$$(sed -n 's/^\([^#].*\)$$/require "\1"/p' $(CURDIR)/req_ast.list)" < /dev/null; rc=$$?; cd $(CURDIR) && rmdir $$d && [ $$rc = 0 ]
+	$(CC) $(KORUBY_CPPFLAGS) -O0 -w -fPIC -shared -o $@ req_ast.d/*.c
 
 # Generated files: grouped target (single generator invocation).
 $(NODE_GENFILES) &: node.def koruby_gen.rb $(LIB)/astrogen.rb
@@ -216,8 +225,8 @@ test-blop: koruby koruby_epoll koruby_uring
 .PHONY: test-blop
 
 clean:
-	rm -f koruby koruby_epoll koruby_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so
-	rm -rf code_store
+	rm -f koruby koruby_epoll koruby_uring $(NODE_GENFILES) .built_gc prelude_ast.c prelude_ast.so req_ast.so
+	rm -rf code_store req_ast.d
 
 # CodeQL GC-borrow gate (docs/c_ext_api_design.md §4.1).  Run after changes:
 # builds a DB from the koruby build trace and fails if any String/Array byte-
@@ -245,7 +254,7 @@ cext-test: koruby
 .PHONY: cext-test
 
 # --build: each tools/build_test/*.rb as an exe, its output compared with the interpreter's (plain and STRESS 17)
-test-build: koruby root
+test-build: koruby root req_ast.so
 	bash tools/build_test/run.sh
 .PHONY: test-build
 
@@ -283,7 +292,7 @@ test-gc: koruby root
 	for iv in $(STRESS_MAJOR_INTERVALS); do echo "== STRESS=$$iv, every GC a major"; \
 	  $(MAKE) --no-print-directory test STRESS=1 TIMEOUT=300 GC_STRESS_ENV="BARUBY_GC_STRESS=$$iv BARUBY_GC_PURGE=1 KORUBY_HW_CHECK=4096 ARO_GC_MAJOR_EVERY=1"; done
 .PHONY: test-gc
-test bench: koruby root prelude_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
+test bench: koruby root prelude_ast.so req_ast.so ruby_prism/.done   # Ruby::Prism: error_highlight, #syntax_tree
 
 # rubyspec gate: core / language / library through the real mspec (tools/spec_sweep/sweep.rb, about a minute),
 # compared file by file with tools/spec_sweep/baseline.tsv; any file whose failures + errors rise fails it.
@@ -298,7 +307,7 @@ MSPEC_LIB  ?= $(abspath $(SPECDIR)/../mspec/lib)
 spec-dir-check:
 	@test -d "$(SPECDIR)" || { echo "rubyspec: no spec copy for CRuby $(SPECREV) at $(SPECDIR)"; \
 	  echo "  make one: bash ~/ruby/src/trials/2026-12-24-koruby-todo-team96/src/mk_cruby_src.sh $(SPECREV)   (or SPECDIR=<spec/ruby>)"; exit 1; }
-rubyspec: koruby root ruby_prism/.done spec-dir-check
+rubyspec: koruby root req_ast.so ruby_prism/.done spec-dir-check
 	@SPECDIR="$(SPECDIR)" MSPEC_LIB="$(MSPEC_LIB)" $(RUBY) tools/spec_sweep/gate.rb
 rubyspec-update: koruby root ruby_prism/.done spec-dir-check
 	@SPECDIR="$(SPECDIR)" MSPEC_LIB="$(MSPEC_LIB)" $(RUBY) tools/spec_sweep/gate.rb --update

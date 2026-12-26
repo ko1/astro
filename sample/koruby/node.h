@@ -43,6 +43,41 @@ void code_repo_append(const char *name, NODE *body, bool skip);
 void korb_lit_note_hash(struct korb_vm *vm, uint32_t h);
 void korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Node **es, uint32_t es_n, struct Node *blk,
                          struct Node *kw, struct Node *kwd, struct Node *dm, struct Node **res);
+/* A required file's parse, prebuilt (main.c koruby_ra_load, req_ast.so): its builder and what the parse noted outside
+ * the tree.  Node ids index `nodes`; every list ends with id -1 (or s NULL). */
+struct koruby_ra_sym { const char *s; uint32_t n; uint8_t enc; };
+struct koruby_ra_repo { const char *name; int id; unsigned char skip; };
+struct koruby_ra_srcloc { int id; uint32_t file, line; };
+struct koruby_ra_range { int id; uint32_t start_col, end_line, end_col; };
+struct koruby_ra_trace { int id; uint32_t line, body_line, end_line; int32_t id_off; uint8_t kind; };
+struct koruby_ra_lead { int id; uint32_t fs; };
+struct koruby_ra_file {
+    const char *path;
+    uint64_t size, digest, hash;                 /* hash: HASH of the root (a check compares it) */
+    struct Node *(*build)(CTX *);
+    struct Node **nodes;
+    uint32_t n_nodes, locals;
+    int root;
+    const struct koruby_ra_sym *syms, *files, *tl_names, *ub_names;
+    const struct koruby_ra_repo *repo;
+    const struct koruby_ra_srcloc *srclocs;
+    const struct koruby_ra_range *ranges;
+    const struct koruby_ra_trace *traces;
+    const struct koruby_ra_lead *leads;
+    const uint32_t *lits;                        /* ends with 0 */
+    const int *optent, *dms;                     /* optent rows as the prelude's; dms: define_method blocks' entries */
+    const char *warns;
+    uint32_t warns_len, n_tl;
+    bool lambda_any, thread_any;
+};
+struct korb_vm;
+struct koruby_ra_snap;
+struct koruby_ra_snap *koruby_ra_begin(CTX *c);   /* NULL unless emitting */
+NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname);   /* NULL: not prebuilt, parse it */
+void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fname, const char *src, size_t len);
+void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry);
+void koruby_parse_replay_toplevel(CTX *c, const char *fname, const struct koruby_ra_sym *names, uint32_t n);
+void koruby_parse_replay_lead(struct korb_vm *vm, NODE *body, uint32_t frame_size);
 
 struct NodeHead {
     struct NodeFlags {
@@ -334,6 +369,7 @@ void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t 
 node_hash_t korb_ivg_hash(const struct korb_ivgcache *ic);
 void korb_prof_ivc(struct korb_prof_walk *w, struct korb_ivcache *ic, uint32_t name);
 node_hash_t korb_ivc_hash(const struct korb_ivcache *ic);
+void korb_sck_lead_each(const struct korb_vm *vm, void (*fn)(struct Node *, uint32_t, void *), void *a);
 void korb_sck_lead_add(struct korb_vm *vm, const void *home, struct Node *body, uint32_t locals_cnt);   /* §13.7: a LEAD site's cache, its def's body and frame size */
 bool korb_sck_root(const struct korb_vm *vm, const void *home, struct Node **root, uint32_t *locals_cnt);
 uint32_t korb_shape_child(struct korb_vm *vm, uint32_t shape, uint32_t sym);   /* find-or-create (D's binding) */

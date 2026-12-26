@@ -2315,6 +2315,7 @@ kp_def_lead(struct korb_vm *const vm, NODE *const body, const uint32_t frame_siz
     *s.sck = KORB_SCK_LEAD;
     korb_sck_lead_add(vm, s.home, body, frame_size);
 }
+void koruby_parse_replay_lead(struct korb_vm *const vm, NODE *const body, const uint32_t frame_size) { kp_def_lead(vm, body, frame_size); }
 
 /* the link of an operator whose receiver the source wrote as `self` (KORB_FLINK_SELF) */
 static uint64_t kp_flink_self(const uint64_t fl, const pm_node_t *const recv)
@@ -3071,6 +3072,7 @@ kp_defines_method_p(struct kp_ctx *tc, uint32_t mid)
 static void
 kp_dm_entries(struct korb_vm *const vm, NODE *const entry)
 {
+    if (UNLIKELY(vm->ra_emit != NULL)) koruby_ra_note_dm(vm, entry);   /* req_ast.so replays these under P */
     NODE *const scoped = OPTION.baking || OPTION.prof_run ? korb_dm_bref_of(vm, entry, false) : NULL;
     if (OPTION.baking) korb_dm_entry_of(vm, scoped ? scoped : entry, false);
 }
@@ -6233,14 +6235,13 @@ kp_case_split(struct kp_ctx *tc, const struct kp_case_val *const vals, size_t lo
 /* A file's top-level names, found by its frame identity (korb_fid_main packs the
  * file symbol) when a closure written there is asked for its binding. */
 static void
-kp_note_file_locals(struct kp_ctx *tc, const uint32_t *const syms, const uint32_t n)
+kp_note_file_locals_of(struct korb_vm *const vm, const char *const fname, const uint32_t *const syms, const uint32_t n)
 {
-    struct korb_vm *const vm = tc->c->vm;
     struct korb_locals_info *const li = malloc(sizeof *li + sizeof(uint32_t) * n);   /* immortal */
     if (li == NULL) return;
     li->n = n;
     for (uint32_t i = 0; i < n; i++) li->names[i] = syms[i];
-    const uint32_t fsym = korb_intern(vm, tc->fname, (uint32_t)strlen(tc->fname));
+    const uint32_t fsym = korb_intern(vm, fname, (uint32_t)strlen(fname));
     for (uint32_t i = 0; i < vm->file_locals_cnt; i++)
         if (vm->file_locals[i].fsym == fsym) { free((void *)vm->file_locals[i].li); vm->file_locals[i].li = li; return; }   /* loaded again: readers look the file up each time */
     if (vm->file_locals_cnt == vm->file_locals_cap) {
@@ -6250,6 +6251,21 @@ kp_note_file_locals(struct kp_ctx *tc, const uint32_t *const syms, const uint32_
         vm->file_locals = nt; vm->file_locals_cap = cap;
     }
     vm->file_locals[vm->file_locals_cnt++] = (struct korb_file_locals){ fsym, li };
+}
+static void
+kp_note_file_locals(struct kp_ctx *tc, const uint32_t *const syms, const uint32_t n)
+{
+    kp_note_file_locals_of(tc->c->vm, tc->fname, syms, n);
+}
+/* req_ast.so's replay: the top-level names a file's parse exposes (transduce_1's PM_PROGRAM_NODE) */
+void
+koruby_parse_replay_toplevel(CTX *const c, const char *const fname, const struct koruby_ra_sym *const names, const uint32_t n)
+{
+    uint32_t *const tl = n ? korb_node_unit_alloc(c->vm->node_arena, sizeof(uint32_t) * n) : NULL;
+    for (uint32_t i = 0; i < n; i++) tl[i] = korb_intern_enc(c->vm, names[i].s, names[i].n, names[i].enc);
+    koruby_toplevel_local_cnt = n;
+    koruby_toplevel_local_syms = tl;
+    kp_note_file_locals_of(c->vm, fname, tl, n);
 }
 
 static NODE *transduce_1(struct kp_ctx *tc, const pm_node_t *node);

@@ -320,6 +320,19 @@ koruby_emit_id_put(const struct Node *const n, const int id)
     if (koruby_emit_ids.k[i] == NULL) koruby_emit_ids.n++;
     koruby_emit_ids.k[i] = n; koruby_emit_ids.v[i] = id;
 }
+/* a builder of its own: the ids of the last one would name nodes this one shares */
+void
+koruby_emit_ids_reset(void)
+{
+    if (koruby_emit_ids.cap) memset(koruby_emit_ids.k, 0, koruby_emit_ids.cap * sizeof *koruby_emit_ids.k);
+    koruby_emit_ids.n = 0;
+}
+/* the emitted builder's nodes */
+void
+koruby_emit_ids_each(void (*const fn)(const struct Node *, int, void *), void *const a)
+{
+    for (uint32_t i = 0; i < koruby_emit_ids.cap; i++) if (koruby_emit_ids.k[i]) fn(koruby_emit_ids.k[i], koruby_emit_ids.v[i], a);
+}
 /* -1: not in the emitted builder */
 int
 koruby_emit_id_of(const struct Node *const n)

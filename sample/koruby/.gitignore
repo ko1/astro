@@ -31,4 +31,6 @@ bench-report/
 /tmp/
 /prelude_ast.c
 /prelude_ast.so
+/req_ast.so
+/req_ast.d/
 /node_prof.c

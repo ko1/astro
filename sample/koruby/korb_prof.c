@@ -643,6 +643,13 @@ korb_sck_lead_add(struct korb_vm *const vm, const void *const home, NODE *const 
     if (!vm->sck_leads && !(vm->sck_leads = calloc(1, sizeof(*vm->sck_leads)))) abort();
     korb_sck_put(vm->sck_leads, home, body, locals_cnt);
 }
+/* every LEAD body and its frame size (main.c's req_ast emit) */
+void
+korb_sck_lead_each(const struct korb_vm *const vm, void (*const fn)(NODE *, uint32_t, void *), void *const a)
+{
+    const struct korb_sck_map *const m = vm->sck_leads;
+    for (uint32_t i = 0; m && m->t && i <= m->mask; i++) if (m->t[i].k) fn(m->t[i].root, m->t[i].fs, a);
+}
 bool
 korb_sck_root(const struct korb_vm *const vm, const void *const home, NODE **const root, uint32_t *const locals_cnt)
 {

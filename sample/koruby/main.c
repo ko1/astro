@@ -777,6 +777,343 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
     *locals = *lc;
     return true;                                      /* never closed: the code repo rows name its strings */
 }
+
+/* ------------------------------------------------------------------ req_ast.so
+ * The same for the .rb files require / load reads (rubygems at startup, req_ast.list's features).  KORUBY_REQ_AST_EMIT=dir
+ * writes a builder per file read (ra_<k>.c) and their index; make compiles them into req_ast.so; koruby_ra_load runs a
+ * file's builder in place of its parse when path, size, content and binary match.  KORUBY_REQ_AST=0: always parse.
+ * A check: emit from a parsing run and from a building run, then diff the two dirs. */
+void koruby_emit_ids_reset(void);
+void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a);
+struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; };
+struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0, ub_cap, lits_mask; size_t warn0; uint8_t *ub; uint32_t *lits; };
+
+/* FNV-1a-like over 8-byte words: any edit changes it (cheaper than the byte loop for 200 KB of rubygems) */
+static uint64_t
+koruby_ra_digest(const char *const p, const size_t n)
+{
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
+    return h;
+}
+static void
+koruby_ra_open(struct korb_vm *const vm)
+{
+    vm->ra_tried = true;
+    const char *const em = getenv("KORUBY_REQ_AST_EMIT");
+    if (em && *em && !OPTION.baking && !OPTION.preload_bake && !OPTION.aot_compile && !OPTION.pg_compile) {   /* a bake's parse differs */
+        struct koruby_ra_emit *const e = calloc(1, sizeof *e);
+        if (!e || !(e->dir = strdup(em))) abort();
+        vm->ra_emit = e;
+    }
+    const char *const off = getenv("KORUBY_REQ_AST");
+    if (off && strcmp(off, "0") == 0) return;
+    vm->ra_verbose = off && strcmp(off, "v") == 0;   /* each file: built, or why parsed */
+    void *const h = dlopen(KORUBY_SRC_DIR "/req_ast.so", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL) return;
+    const uint64_t *const ex = dlsym(h, "koruby_ra_exe");
+    const struct koruby_ra_file *const *const files = dlsym(h, "koruby_ra_files");
+    if (!ex || !files || *ex != exe_mtime()) { dlclose(h); return; }
+    vm->ra_files = files;                             /* never closed: the code repo rows name its strings */
+}
+void
+koruby_ra_note_dm(struct korb_vm *const vm, NODE *const entry)
+{
+    struct koruby_ra_emit *const e = vm->ra_emit;
+    if (e->dm_n == e->dm_cap) {
+        e->dm_cap = e->dm_cap ? 2 * e->dm_cap : 16;
+        if (!(e->dms = realloc(e->dms, e->dm_cap * sizeof *e->dms))) abort();
+    }
+    e->dms[e->dm_n++] = entry;
+}
+/* the parse's side tables, in the order koruby_parse_source notes them */
+static NODE *
+koruby_ra_run(CTX *const c, const struct koruby_ra_file *const f, const char *const fname, const char *const src, const size_t len)
+{
+    struct korb_vm *const vm = c->vm;
+    memset(f->nodes, 0, f->n_nodes * sizeof *f->nodes);   /* a file loaded again gets nodes of its own, as a parse */
+    struct korb_node_unit *const prev = korb_node_unit_begin(vm->node_arena, false, len);
+    for (const struct koruby_ra_sym *s = f->syms; s->s; s++) korb_intern_enc(vm, s->s, s->n, s->enc);
+    if (f->warns_len) {
+        char *const nb = realloc(vm->parse_warns, vm->parse_warns_len + f->warns_len);
+        if (!nb) abort();
+        memcpy(nb + vm->parse_warns_len, f->warns, f->warns_len);
+        vm->parse_warns = nb;
+        vm->parse_warns_len += f->warns_len;
+    }
+    vm->parse_inst_eval = false;
+    korb_note_source(vm, fname, src, len, 1, false);
+    f->build(c);
+    NODE **const n = f->nodes;
+    koruby_parse_replay_toplevel(c, fname, f->tl_names, f->n_tl);
+    for (const struct koruby_ra_repo *r = f->repo; r->id >= 0; r++) code_repo_append(r->name, n[r->id], r->skip);
+    uint32_t fsym[16], nf = 0;
+    for (const struct koruby_ra_sym *s = f->files; s->s && nf < 16; s++) fsym[nf++] = korb_intern_enc(vm, s->s, s->n, s->enc);
+    for (const struct koruby_ra_srcloc *l = f->srclocs; l->id >= 0; l++) korb_reg_srcloc(vm, n[l->id], fsym[l->file], l->line);
+    for (const struct koruby_ra_range *r = f->ranges; r->id >= 0; r++) korb_reg_srcrange(vm, n[r->id], r->start_col, r->end_line, r->end_col);
+    const uint32_t tfile = korb_intern(vm, fname, (uint32_t)strlen(fname));
+    for (const struct koruby_ra_trace *t = f->traces; t->id >= 0; t++) {
+        struct korb_trace_rec *const r = korb_trace_rec_new(vm, n[t->id], t->kind);
+        r->line = t->line; r->body_line = t->body_line; r->end_line = t->end_line; r->id_off = t->id_off; r->file = tfile;
+    }
+    for (const uint32_t *l = f->lits; *l; l++) korb_lit_note_hash(vm, *l);
+    for (const int *o = f->optent; o[0] >= 0; ) {
+        const int es_n = o[5];
+        struct Node **es = NULL, **res = NULL;
+        if (es_n >= 0) { es = calloc((size_t)es_n + 1, sizeof *es); if (!es) abort(); for (int k = 0; k < es_n; k++) es[k] = n[o[6 + k]]; }
+        const int *const ro = o + 6 + (es_n > 0 ? es_n : 0);
+        if (ro[0] != -2) {
+            res = calloc(KORB_REST_ENTRIES, sizeof *res);
+            if (!res) abort();
+            for (int k = 0; k < (int)KORB_REST_ENTRIES; k++) res[k] = ro[k] >= 0 ? n[ro[k]] : NULL;
+        }
+        korb_optent_restore(vm, n[o[0]], es, es_n > 0 ? (uint32_t)es_n : 0, o[1] >= 0 ? n[o[1]] : NULL, o[2] >= 0 ? n[o[2]] : NULL,
+                            o[3] >= 0 ? n[o[3]] : NULL, o[4] >= 0 ? n[o[4]] : NULL, res);
+        o = ro + KORB_REST_ENTRIES;
+    }
+    for (const struct koruby_ra_lead *l = f->leads; l->id >= 0; l++) koruby_parse_replay_lead(vm, n[l->id], l->fs);
+    for (const int *d = f->dms; *d >= 0; d++) {
+        if (OPTION.prof_run) korb_dm_bref_of(vm, n[*d], false);   /* kp_dm_entries */
+        if (UNLIKELY(vm->ra_emit != NULL)) koruby_ra_note_dm(vm, n[*d]);
+    }
+    for (const struct koruby_ra_sym *s = f->ub_names; s->s; s++) korb_ub_mid_used_note(vm, korb_intern_enc(vm, s->s, s->n, s->enc));
+    if (f->lambda_any) vm->lambda_lit_any = true;
+    if (f->thread_any) vm->thread_body_any = true;
+    c->parsed_unit = korb_node_unit_parsed(vm->node_arena);
+    korb_node_unit_end(vm->node_arena, prev);
+    koruby_toplevel_locals_cnt = f->locals;
+    return n[f->root];
+}
+NODE *
+koruby_ra_load(CTX *const c, const char *const src, const size_t len, const char *const fname)
+{
+    struct korb_vm *const vm = c->vm;
+    if (!vm->ra_tried) koruby_ra_open(vm);
+    if (vm->ra_files == NULL) return NULL;
+    /* what makes a parse differ from the bake's: these parse as they always did */
+    if (OPTION.baking || OPTION.frozen_literals || OPTION.fsl_off || OPTION.debug_fsl || vm->parse_debug_fsl || vm->cov_state ||
+        vm->trace_swapped || vm->load_fname_enc || vm->parse_inst_eval) {
+        if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: parsed (options) %s\n", fname);
+        return NULL;
+    }
+    for (const struct koruby_ra_file *const *p = vm->ra_files; *p; p++) {
+        const struct koruby_ra_file *const f = *p;
+        if (f->size != len || strcmp(f->path, fname) != 0) continue;
+        const bool same = f->digest == koruby_ra_digest(src, len);
+        if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: %s %s\n", same ? "built" : "parsed (changed)", fname);
+        return same ? koruby_ra_run(c, f, fname, src, len) : NULL;
+    }
+    if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: parsed (no builder of this path and size) %s\n", fname);
+    return NULL;
+}
+
+static void
+koruby_ra_put_sym(FILE *const fp, const struct korb_vm *const vm, const uint32_t id)
+{
+    fprintf(fp, "  { ");
+    koruby_emit_cstr_len(fp, vm->sym_names[id], vm->sym_lens[id]);
+    fprintf(fp, ", %uU, %u },\n", vm->sym_lens[id], (unsigned)vm->sym_encs[id]);
+}
+/* rows by node id: the side tables are hashed by node address, which differs between runs (the check diffs them) */
+struct koruby_ra_row { int id; uint32_t v; };
+struct koruby_ra_rows { struct koruby_ra_row *r; uint32_t n, cap; };
+static void
+koruby_ra_row_add(struct koruby_ra_rows *const rs, const int id, const uint32_t v)
+{
+    if (rs->n == rs->cap && !(rs->r = realloc(rs->r, (rs->cap = rs->cap ? 2 * rs->cap : 64) * sizeof *rs->r))) abort();
+    rs->r[rs->n++] = (struct koruby_ra_row){ id, v };
+}
+static int
+koruby_ra_row_cmp(const void *const a, const void *const b)
+{
+    const struct koruby_ra_row *const x = a, *const y = b;
+    return x->id != y->id ? (x->id < y->id ? -1 : 1) : (x->v < y->v ? -1 : x->v > y->v);
+}
+static void
+koruby_ra_put_lead(NODE *const root, const uint32_t fs, void *const a)
+{
+    const int id = koruby_emit_id_of(root);
+    if (id >= 0) koruby_ra_row_add(a, id, fs);
+}
+static void
+koruby_ra_flags(const struct Node *const n, const int id, void *const a)
+{
+    (void)id;
+    bool *const any = a;
+    if (n->head.flags.lambda_lit) any[0] = true;
+    if (n->head.flags.thread_body) any[1] = true;
+}
+static bool
+koruby_ra_lit_was(const struct koruby_ra_snap *const s, const uint32_t h)
+{
+    if (s->lits == NULL) return false;
+    for (uint32_t j = h & s->lits_mask; s->lits[j] != 0; j = (j + 1) & s->lits_mask) if (s->lits[j] == h) return true;
+    return false;
+}
+static void
+koruby_ra_index(const struct koruby_ra_emit *const e)
+{
+    char path[4096];
+    snprintf(path, sizeof path, "%s/ra_index.c", e->dir);
+    FILE *const fp = fopen(path, "w");
+    if (!fp) { perror(path); return; }
+    fprintf(fp, "#include \"node.h\"\n");
+    for (uint32_t k = 0; k < e->n; k++) fprintf(fp, "extern const struct koruby_ra_file koruby_ra%u;\n", k);
+    fprintf(fp, "const struct koruby_ra_file *const koruby_ra_files[] = {");
+    for (uint32_t k = 0; k < e->n; k++) fprintf(fp, " &koruby_ra%u,", k);
+    fprintf(fp, " NULL };\nconst uint64_t koruby_ra_exe = %lluULL;\n", (unsigned long long)exe_mtime());
+    fclose(fp);
+}
+/* one file's builder and side tables (the parse's, or a replay's for the check) */
+static void
+koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct koruby_ra_snap *const s, NODE *const ast,
+                    const char *const fname, const char *const src, const size_t len)
+{
+    struct korb_vm *const vm = c->vm;
+    const uint32_t sym1 = vm->sym_cnt, repo1 = code_repo_count(), sl1 = vm->srcloc_cnt, sr1 = vm->srcrange_cnt;
+    NODE *syn = ast;                                  /* one DAG, as the prelude's */
+    for (uint32_t i = s->repo0; i < repo1; i++) syn = ALLOC_node_seq(vm->node_arena, code_repo_body_at(i), syn);
+    char path[4096], pre[32];
+    snprintf(path, sizeof path, "%s/ra_%u.c", e->dir, e->n);
+    snprintf(pre, sizeof pre, "koruby_ra%u", e->n);
+    FILE *const fp = fopen(path, "w");
+    if (!fp) { perror(path); return; }
+    koruby_emit_set_vm(vm);
+    koruby_emit_ids_reset();
+    astro_hash_memo_begin();
+    char fn[64];
+    snprintf(fn, sizeof fn, "%s_build", pre);
+    astro_emit_ast_c_program_params(fp, syn, fn, "node.h", "CTX *_ectx");
+    const node_hash_t root_hash = HASH(ast);
+    astro_hash_memo_end();
+    uint32_t missing = 0;
+    fprintf(fp, "\nstatic const struct koruby_ra_sym %s_syms[] = {\n", pre);
+    for (uint32_t id = s->sym0; id < sym1; id++) koruby_ra_put_sym(fp, vm, id);
+    fprintf(fp, "  { 0, 0, 0 } };\nstatic const struct koruby_ra_repo %s_repo[] = {\n", pre);
+    for (uint32_t i = s->repo0; i < repo1; i++) {
+        const char *const nm = code_repo_name_at(i);
+        fprintf(fp, "  { ");
+        if (nm) koruby_emit_cstr_len(fp, nm, (uint32_t)strlen(nm)); else fprintf(fp, "0");
+        fprintf(fp, ", %d, %d },\n", koruby_pa_id(code_repo_body_at(i), &missing), code_repo_skip_specialize_at(i) ? 1 : 0);
+    }
+    uint32_t files[16], nfiles = 0;
+    fprintf(fp, "  { 0, -1, 0 } };\nstatic const struct koruby_ra_srcloc %s_srclocs[] = {\n", pre);
+    for (uint32_t i = s->sl0; i < sl1; i++) {
+        const uint32_t fs = vm->srclocs[i].file_sym;
+        uint32_t k = 0;
+        while (k < nfiles && files[k] != fs) k++;
+        if (k == nfiles) {
+            if (nfiles == 16) { fprintf(stderr, "koruby: req_ast: %s: too many source files\n", fname); missing++; break; }
+            files[nfiles++] = fs;
+        }
+        fprintf(fp, "  { %d, %uU, %uU },\n", koruby_pa_id(vm->srclocs[i].node, &missing), k, vm->srclocs[i].line);
+    }
+    fprintf(fp, "  { -1, 0, 0 } };\nstatic const struct koruby_ra_sym %s_files[] = {\n", pre);
+    for (uint32_t k = 0; k < nfiles; k++) koruby_ra_put_sym(fp, vm, files[k]);
+    fprintf(fp, "  { 0, 0, 0 } };\nstatic const struct koruby_ra_range %s_ranges[] = {\n", pre);
+    for (uint32_t i = s->sr0; i < sr1; i++)
+        fprintf(fp, "  { %d, %uU, %uU, %uU },\n", koruby_pa_id(vm->srcranges[i].node, &missing), vm->srcranges[i].start_col,
+                vm->srcranges[i].end_line, vm->srcranges[i].end_col);
+    fprintf(fp, "  { -1, 0, 0, 0 } };\nstatic const struct koruby_ra_trace %s_traces[] = {\n", pre);
+    const uint32_t tfile = korb_intern(vm, fname, (uint32_t)strlen(fname));
+    for (uint32_t i = 0; i < vm->tr_n; i++) {
+        const struct korb_trace_rec *const r = &vm->tr_chunk[i / KORB_TR_CHUNK][i % KORB_TR_CHUNK];
+        const int id = r->n ? koruby_emit_id_of(r->n) : -1;
+        if (id < 0) continue;
+        if (r->file != tfile) missing++;
+        fprintf(fp, "  { %d, %uU, %uU, %uU, %d, %u },\n", id, r->line, r->body_line, r->end_line, r->id_off, (unsigned)r->kind);
+    }
+    fprintf(fp, "  { -1, 0, 0, 0, 0, 0 } };\nstatic const struct koruby_ra_lead %s_leads[] = {\n", pre);
+    struct koruby_ra_rows rows = { NULL, 0, 0 };
+    korb_sck_lead_each(vm, koruby_ra_put_lead, &rows);
+    qsort(rows.r, rows.n, sizeof *rows.r, koruby_ra_row_cmp);
+    for (uint32_t i = 0; i < rows.n; i++) fprintf(fp, "  { %d, %uU },\n", rows.r[i].id, rows.r[i].v);
+    rows.n = 0;
+    fprintf(fp, "  { -1, 0 } };\nstatic const uint32_t %s_lits[] = {", pre);
+    for (uint32_t i = 0; vm->lit_hs && i <= vm->lit_hs_mask; i++)
+        if (vm->lit_hs[i] && !koruby_ra_lit_was(s, vm->lit_hs[i])) koruby_ra_row_add(&rows, 0, vm->lit_hs[i]);
+    qsort(rows.r, rows.n, sizeof *rows.r, koruby_ra_row_cmp);
+    for (uint32_t i = 0; i < rows.n; i++) fprintf(fp, " %uU,", rows.r[i].v);
+    rows.n = 0;
+    fprintf(fp, " 0 };\nstatic const int %s_optent[] = {\n", pre);
+    for (uint32_t i = 0; i < vm->optent_cap; i++) {
+        const struct korb_optent *const o = &vm->optent_tab[i];
+        if (o->body != NULL && koruby_emit_id_of(o->body) >= 0) koruby_ra_row_add(&rows, koruby_emit_id_of(o->body), i);
+    }
+    qsort(rows.r, rows.n, sizeof *rows.r, koruby_ra_row_cmp);
+    for (uint32_t j = 0; j < rows.n; j++) {
+        const struct korb_optent *const o = &vm->optent_tab[rows.r[j].v];
+        fprintf(fp, "  %d, %d, %d, %d, %d, %d,", koruby_pa_id(o->body, &missing), koruby_pa_id(o->blk, &missing),
+                koruby_pa_id(o->kw, &missing), koruby_pa_id(o->kwd, &missing), koruby_pa_id(o->dm, &missing), o->es ? (int)o->es_n : -1);
+        for (uint32_t k = 0; o->es && k < o->es_n; k++) fprintf(fp, " %d,", koruby_pa_id(o->es[k], &missing));
+        for (uint32_t k = 0; k < KORB_REST_ENTRIES; k++) fprintf(fp, " %d,", o->res ? koruby_pa_id(o->res[k], &missing) : -2);
+        fprintf(fp, "\n");
+    }
+    free(rows.r);
+    fprintf(fp, "  -1 };\nstatic const int %s_dms[] = {", pre);
+    for (uint32_t i = 0; i < e->dm_n; i++) fprintf(fp, " %d,", koruby_pa_id(e->dms[i], &missing));
+    fprintf(fp, " -1 };\nstatic const struct koruby_ra_sym %s_ub[] = {\n", pre);
+    for (uint32_t m = 0; m < vm->ub_mid_cap; m++)
+        if (vm->ub_mid_used[m] && !(m < s->ub_cap && s->ub[m])) koruby_ra_put_sym(fp, vm, m);
+    fprintf(fp, "  { 0, 0, 0 } };\nstatic const struct koruby_ra_sym %s_tl[] = {\n", pre);
+    for (uint32_t i = 0; i < koruby_toplevel_local_cnt; i++) koruby_ra_put_sym(fp, vm, koruby_toplevel_local_syms[i]);
+    bool any[2] = { false, false };
+    koruby_emit_ids_each(koruby_ra_flags, any);
+    fprintf(fp, "  { 0, 0, 0 } };\nconst struct koruby_ra_file %s = {\n  ", pre);
+    koruby_emit_cstr_len(fp, fname, (uint32_t)strlen(fname));
+    fprintf(fp, ", %zuULL, 0x%llxULL, 0x%llxULL, %s_build, %s_build_nodes, sizeof %s_build_nodes / sizeof %s_build_nodes[0], %uU, %d,\n",
+            len, (unsigned long long)koruby_ra_digest(src, len), (unsigned long long)root_hash, pre, pre, pre, pre,
+            koruby_toplevel_locals_cnt, koruby_pa_id(ast, &missing));
+    fprintf(fp, "  %s_syms, %s_files, %s_tl, %s_ub, %s_repo, %s_srclocs, %s_ranges, %s_traces, %s_leads, %s_lits, %s_optent, %s_dms,\n  ",
+            pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre);
+    koruby_emit_cstr_len(fp, vm->parse_warns ? vm->parse_warns + s->warn0 : "", (uint32_t)(vm->parse_warns_len - s->warn0));
+    fprintf(fp, ", %uU, %uU, %s, %s };\n", (uint32_t)(vm->parse_warns_len - s->warn0), koruby_toplevel_local_cnt,
+            any[0] ? "true" : "false", any[1] ? "true" : "false");
+    fclose(fp);
+    if (missing) {
+        fprintf(stderr, "koruby: req_ast: %s: %u noted nodes are not in the builder (not prebuilt)\n", fname, missing);
+        remove(path);
+        return;
+    }
+    e->n++;
+    koruby_ra_index(e);
+}
+struct koruby_ra_snap *
+koruby_ra_begin(CTX *const c)
+{
+    struct korb_vm *const vm = c->vm;
+    if (!vm->ra_tried) koruby_ra_open(vm);
+    if (vm->ra_emit == NULL) return NULL;
+    struct koruby_ra_snap *const s = calloc(1, sizeof *s);
+    if (!s) abort();
+    *s = (struct koruby_ra_snap){ vm->sym_cnt, code_repo_count(), vm->srcloc_cnt, vm->srcrange_cnt, vm->ub_mid_cap, vm->lit_hs_mask,
+                                  vm->parse_warns_len, NULL, NULL };
+    if (s->ub_cap && !(s->ub = malloc(s->ub_cap))) abort();
+    if (s->ub_cap) memcpy(s->ub, vm->ub_mid_used, s->ub_cap);
+    if (vm->lit_hs) {
+        const size_t sz = ((size_t)vm->lit_hs_mask + 1) * sizeof *vm->lit_hs;
+        if (!(s->lits = malloc(sz))) abort();
+        memcpy(s->lits, vm->lit_hs, sz);
+    }
+    vm->ra_emit->dm_n = 0;
+    return s;
+}
+void
+koruby_ra_end(CTX *const c, struct koruby_ra_snap *const s, NODE *const ast, const char *const fname, const char *const src, const size_t len)
+{
+    if (s == NULL) return;
+    if (ast != NULL) koruby_ra_emit_file(c, c->vm->ra_emit, s, ast, fname, src, len);
+    free(s->ub);
+    free(s->lits);
+    free(s);
+}
 #endif
 #if defined(__wasi__) && !defined(KORUBY_EMBED)
 /* no dlopen on WASI: the prelude is always parsed */
@@ -784,6 +1121,14 @@ static uint64_t koruby_pa_digest(const char *p, size_t n) { (void)p; (void)n; re
 static int koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest, uint32_t sym0, uint32_t repo0, uint32_t sl0)
 { (void)c; (void)path; (void)root; (void)locals; (void)digest; (void)sym0; (void)repo0; (void)sl0; fprintf(stderr, "koruby: --emit-prelude-ast needs dlopen (not on WASI)\n"); return 1; }
 static bool koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals) { (void)c; (void)src; (void)len; (void)ast; (void)locals; return false; }
+#endif
+#if defined(__wasi__) || defined(KORUBY_EMBED)
+/* no req_ast.so: a required file is always parsed */
+struct koruby_ra_snap *koruby_ra_begin(CTX *c) { (void)c; return NULL; }
+NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname) { (void)c; (void)src; (void)len; (void)fname; return NULL; }
+void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fname, const char *src, size_t len)
+{ (void)c; (void)s; (void)ast; (void)fname; (void)src; (void)len; }
+void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry) { (void)vm; (void)entry; }
 #endif
 #ifdef __wasi__
 uint64_t koruby_store_version(void) { return 0; }

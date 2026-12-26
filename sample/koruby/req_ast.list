@@ -1,0 +1,1 @@
+# features whose .rb files req_ast.so prebuilds, one per line (the startup reads rubygems anyway)

@@ -2229,6 +2229,10 @@ struct korb_vm {
     bool lambda_lit_any;               /* some block body is a lambda by a call (`lambda {}` / send(:lambda)): a
                                         * block's `return` checks for one on its way out (node_return_outer) */
     bool thread_body_any;              /* some block is a thread's body: node_block_break checks its frame */
+    /* req_ast.so (main.c koruby_ra_load): its files once opened (ra_tried), and the emit's state (KORUBY_REQ_AST_EMIT) */
+    const struct koruby_ra_file *const *ra_files;
+    bool ra_tried, ra_verbose;
+    struct koruby_ra_emit *ra_emit;
     uint64_t *ub_seen;                 /* unused-block warnings given: (method, class, call shape) keys, 0 = empty */
     uint32_t ub_n, ub_cap;
     uint8_t *ub_mid_used;              /* by mid: some def parsed after boot uses its block (no unused-block warning for the name) */

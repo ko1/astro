@@ -24376,8 +24376,11 @@ korb_eval_toplevel_wrap(CTX *c, korb_value *slots, const char *src, size_t len, 
 {
     const uint32_t repo_before = code_repo_count();               /* bodies this file adds: [repo_before, count) */
     code_repo_window(c->vm->node_arena, true);
-    NODE *ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
+    struct koruby_ra_snap *const ras = koruby_ra_begin(c);
+    NODE *ast = koruby_ra_load(c, src, len, fname);                /* req_ast.so's builder, else the parse */
+    if (ast == NULL) ast = koruby_parse_source(c, src, len, fname, false);   /* immortal AST; no GC */
     korb_lit_fill(c, slots);
+    koruby_ra_end(c, ras, ast, fname, src, len);
     CHECK(korb_flush_parse_warnings_r(c, slots));
     if (UNLIKELY(ast == NULL)) {
         return korb_raise_syntax_at(c, slots, "syntax error", fname);   /* prism's diagnostics, as CRuby; #path = the file */
