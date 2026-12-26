@@ -808,6 +808,7 @@ RESULT korb_blk_inl_tail(CTX *c, korb_value *slots, struct Node *block, korb_val
 RESULT korb_blk_inl_leave_cold(CTX *c, korb_value *slots, const struct korb_inlcache *ic, uint32_t argv_cnt,
                                const struct korb_blk_inl *st, RESULT r);
 uint8_t korb_cinl_kind(void (*fn)(void));   /* korb_runtime.c: enum korb_cinl of a C method's function, 0 = none */
+void korb_reflect_mid_init(struct korb_vm *vm);                                   /* after boot: mark the reflect owner table's names */
 void korb_sdi_init(CTX *c);                                                      /* after boot: fill vm->sdi_fn */
 bool korb_deopt_send_ic(CTX *c, korb_value *slots, uint32_t mid, uint32_t line, uint32_t argc,
                        struct korb_inlcache *ic, RESULT *out);   /* the same for any other non-class receiver / public method */
@@ -1438,7 +1439,6 @@ void koruby_emit_cstr_len(FILE *fp, const char *p, uint32_t len);
 #define KORB_SYMM_BREF_KNOWN  0x04u
 #define KORB_SYMM_BREF_SET    0x08u   /* kp_note_backref_call's setters */
 #define KORB_SYMM_BREF_LINE   0x10u   /* ... and it sets `$_` */
-#define KORB_SYMM_REFL_KNOWN  0x20u
 #define KORB_SYMM_REFL_MID    0x40u   /* some korb_reflect_owner_tab entry has this method name */
 #define KORB_SYMM_SDI_SHIFT   8       /* the first korb_sdi_tab index with this name */
 uint16_t *korb_sym_memo(struct korb_vm *vm, uint32_t mid);
