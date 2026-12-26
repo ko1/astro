@@ -20516,8 +20516,7 @@ korb_cmethod_slot(struct korb_vm *vm, enum korb_class cls, const char *name)
     const uint32_t mid = korb_intern(vm, name, strlen(name));
     const korb_value clsobj = korb_builtin_class_obj(vm, cls);
     KorbClass *const k = VAL2CLASS(clsobj);
-    for (uint32_t i = 0; i < k->method_cnt; i++)
-        if (k->methods[i]->mid == mid) return NULL;   /* earlier registration wins */
+    if (korb_mtab_slot(k, mid) >= 0) return NULL;   /* earlier registration wins (the table's index, not a scan) */
     struct korb_method *const m = korb_class_method_slot(vm, k, mid);
     m->owner = clsobj;
     return m;
@@ -20529,8 +20528,8 @@ korb_cmethod_private(struct korb_vm *vm, enum korb_class cls, const char *name)
 {
     const uint32_t mid = korb_intern(vm, name, strlen(name));
     const KorbClass *const k = VAL2CLASS(korb_builtin_class_obj(vm, cls));
-    for (uint32_t i = 0; i < k->method_cnt; i++)
-        if (k->methods[i]->mid == mid) { k->methods[i]->visibility = 1; return; }
+    const int32_t q = korb_mtab_slot(k, mid);
+    if (q >= 0) k->methods[q]->visibility = 1;
 }
 
 void
