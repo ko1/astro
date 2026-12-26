@@ -56,19 +56,17 @@ static struct {
     size_t used, prev_used, size;
     size_t cold_lo, prev_cold_lo;   // EXPERIMENT (ASTRO_LD_COLD_SPLIT): .text.unlikely grows down from the top
     bool failed;
-    bool anon;                   // EXPERIMENT (ASTRO_LD_THP): one private anonymous mapping, w == x
-    bool wx;                     // ... kept RX; the 2 MB blocks being written are RW (not X) until wx_close
+    bool wx;                     // EXPERIMENT (ASTRO_LD_THP=wx): one private anonymous map (w == x), RX but the blocks being written
     char *open_lo, *open_hi;     // the blocks now RW
     uint64_t wx_opens;
 } astro_ld_arena;
 
-// EXPERIMENT ASTRO_LD_THP (memfd is shmem: no THP here): 0 memfd views, "wx" anon map W^X per 2 MB block, else RWX anon.
-static int
-astro_ld_thp_mode(void)
+// EXPERIMENT ASTRO_LD_THP=wx: 2 MB pages for the arena (memfd is shmem, no THP where shmem_enabled=never), W^X per 2 MB block.
+static bool
+astro_ld_thp_wx(void)
 {
     const char *const e = getenv("ASTRO_LD_THP");
-    if (!e || !*e || strcmp(e, "0") == 0) return 0;
-    return strcmp(e, "wx") == 0 ? 2 : 1;
+    return e && strcmp(e, "wx") == 0;
 }
 
 #define ASTRO_LD_BLOCK ((uintptr_t)0x200000)
@@ -154,7 +152,7 @@ astro_ld_in_rel32(uintptr_t x, size_t size, struct astro_ld_text t)
 static void
 astro_ld_arena_after_fork(void)
 {
-    if (!astro_ld_arena.w || astro_ld_arena.anon) return;   // a private mapping is copied on write already
+    if (!astro_ld_arena.w || astro_ld_arena.wx) return;   // a private mapping is copied on write already
     const int fd = astro_ld_memfd("astro_sd", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, (off_t)astro_ld_arena.size) != 0) abort();
     for (size_t off = 0; off < astro_ld_arena.used; ) {
@@ -173,9 +171,9 @@ astro_ld_arena_after_fork(void)
     close(fd);
 }
 
-// EXPERIMENT (ASTRO_LD_THP): one private anonymous map, 2 MB aligned, MADV_HUGEPAGE; fork copies on write.
+// EXPERIMENT (ASTRO_LD_THP=wx): one private anonymous RX map, 2 MB aligned, MADV_HUGEPAGE; fork copies on write.
 static char *
-astro_ld_arena_map_thp(const size_t reserve, const int prot)
+astro_ld_arena_map_thp(const size_t reserve)
 {
     char *x = MAP_FAILED;
     if (astro_ld_arena_near()) {
@@ -186,21 +184,21 @@ astro_ld_arena_map_thp(const size_t reserve, const int prot)
                 if (!up && anchor < off) continue;
                 const uintptr_t hint = up ? (t.hi + off) & ~(ASTRO_LD_BLOCK - 1) : anchor - off;
                 if (!astro_ld_in_rel32(hint, reserve, t)) continue;
-                void *const p = mmap((void *)hint, reserve, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+                void *const p = mmap((void *)hint, reserve, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
                 if (p == MAP_FAILED) continue;
                 if ((uintptr_t)p != hint) { munmap(p, reserve); continue; }
                 x = p;
             }
     }
     if (x == MAP_FAILED) {   // anywhere, trimmed to a 2 MB boundary
-        char *const p = mmap(NULL, reserve + ASTRO_LD_BLOCK, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        char *const p = mmap(NULL, reserve + ASTRO_LD_BLOCK, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return NULL;
         x = (char *)(((uintptr_t)p + ASTRO_LD_BLOCK - 1) & ~(ASTRO_LD_BLOCK - 1));
         if (x > p) munmap(p, (size_t)(x - p));
         if (x + reserve < p + reserve + ASTRO_LD_BLOCK) munmap(x + reserve, (size_t)(p + reserve + ASTRO_LD_BLOCK - (x + reserve)));
     }
     if (madvise(x, reserve, MADV_HUGEPAGE) != 0) perror("astro_ld: madvise(MADV_HUGEPAGE)");
-    if (getenv("ASTRO_LD_TRACE")) fprintf(stderr, "astro_ld: THP arena %p prot %d\n", (void *)x, prot);
+    if (getenv("ASTRO_LD_TRACE")) fprintf(stderr, "astro_ld: THP arena %p\n", (void *)x);
     return x;
 }
 
@@ -212,14 +210,11 @@ astro_ld_arena_init(void)
     astro_ld_arena.failed = true;                 // cleared on success
 
     const size_t reserve = (size_t)256 << 20;
-    const int thp = astro_ld_thp_mode();
-    if (thp) {
-        const bool wx = thp == 2;
-        char *const a = astro_ld_arena_map_thp(reserve, wx ? PROT_READ | PROT_EXEC : PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (astro_ld_thp_wx()) {
+        char *const a = astro_ld_arena_map_thp(reserve);
         if (!a) return false;
         astro_ld_arena.w = astro_ld_arena.x = a;
-        astro_ld_arena.anon = true;
-        astro_ld_arena.wx = wx;
+        astro_ld_arena.wx = true;
         astro_ld_arena.size = reserve;
         astro_ld_arena.used = 0;
         astro_ld_arena.cold_lo = astro_ld_arena.prev_cold_lo = reserve;
