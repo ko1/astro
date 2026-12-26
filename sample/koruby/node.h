@@ -47,6 +47,7 @@ void korb_optent_restore(struct korb_vm *vm, const struct Node *body, struct Nod
  * the tree.  Node ids index `nodes`; every list ends with id -1 (or s NULL). */
 struct koruby_ra_sym { const char *s; uint32_t n; uint8_t enc; uint32_t h; };   /* h: korb_sym_name_hash at the bake (0: none) */
 struct koruby_ra_repo { const char *name; int id; unsigned char skip; };
+struct koruby_ra_enc { const char *name; uint32_t idx; };   /* an encoding the parse used beyond the fixed three: its bake index */
 struct koruby_ra_srcloc { int id; uint32_t file, line; };
 struct koruby_ra_range { int id; uint32_t start_col, end_line, end_col; };
 struct koruby_ra_trace { int id; uint32_t line, body_line, end_line; int32_t id_off; uint8_t kind; };
@@ -70,6 +71,7 @@ struct koruby_ra_file {
     uint32_t warns_len, n_tl;
     bool lambda_any, thread_any;
     const struct koruby_ra_sym *xsyms;           /* the builder's names from before this file (emb_ids after syms) */
+    const struct koruby_ra_enc *encs;            /* ends with name NULL; a run giving one another index parses */
 };
 struct korb_vm;
 struct koruby_ra_snap;
@@ -79,6 +81,7 @@ void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fnam
 void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry);
 void koruby_ra_note_lit(struct korb_vm *vm, uint32_t h);    /* emit only: a mark the file sets (req_ast.so replays them all) */
 void koruby_ra_note_ub(struct korb_vm *vm, uint32_t mid);
+void koruby_ra_note_enc(struct korb_vm *vm, uint32_t idx);
 void koruby_parse_replay_toplevel(CTX *c, const char *fname, const struct koruby_ra_sym *names, uint32_t n);
 void koruby_parse_replay_lead(struct korb_vm *vm, NODE *body, uint32_t frame_size);
 

@@ -675,6 +675,12 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     for (uint32_t i = repo0; i < repo1; i++) syn = ALLOC_node_seq(vm->node_arena, code_repo_body_at(i), syn);
     FILE *const fp = fopen(path, "w");
     if (!fp) { perror(path); return 1; }
+    for (uint32_t i = KORB_ENC_OTHER_MIN; i < KORB_STR_ENC_MAX; i++)
+        if (vm->str_enc_names[i] != 0) {   /* the builder would bake a run-order index */
+            fprintf(stderr, "koruby: --emit-prelude-ast: the prelude's parse registered encoding %s\n", korb_enc_name_of(vm, i));
+            fclose(fp);
+            return 1;
+        }
     koruby_emit_set_vm(vm);
     koruby_emit_symk_begin(sym0, sym1);
     astro_hash_memo_begin();   /* the emitter hashes every node: unmemoized it re-walks each subtree */
@@ -801,7 +807,7 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
  * A check: emit from a parsing run and from a building run, then diff the two dirs. */
 void koruby_emit_ids_reset(void);
 void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a);
-struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; uint32_t *lits, lit_n, lit_cap, *ubs, ub_n, ub_cap; };
+struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; uint32_t *lits, lit_n, lit_cap, *ubs, ub_n, ub_cap, *encs, enc_n, enc_cap; };
 struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0; size_t warn0; };
 
 static void
@@ -842,6 +848,12 @@ koruby_ra_note_ub(struct korb_vm *const vm, const uint32_t mid)
 {
     struct koruby_ra_emit *const e = vm->ra_emit;
     koruby_ra_note_u32(&e->ubs, &e->ub_n, &e->ub_cap, mid);
+}
+void
+koruby_ra_note_enc(struct korb_vm *const vm, const uint32_t idx)
+{
+    struct koruby_ra_emit *const e = vm->ra_emit;
+    koruby_ra_note_u32(&e->encs, &e->enc_n, &e->enc_cap, idx);
 }
 void
 koruby_ra_note_dm(struct korb_vm *const vm, NODE *const entry)
@@ -935,9 +947,17 @@ koruby_ra_load(CTX *const c, const char *const src, const size_t len, const char
     for (const struct koruby_ra_file *const *p = vm->ra_files; *p; p++) {
         const struct koruby_ra_file *const f = *p;
         if (f->size != len || strcmp(f->path, fname) != 0) continue;
-        const bool same = f->digest == koruby_pa_digest(src, len);
-        if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: %s %s\n", same ? "built" : "parsed (changed)", fname);
-        return same ? koruby_ra_run(c, f, fname, src, len) : NULL;
+        if (f->digest != koruby_pa_digest(src, len)) {
+            if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: parsed (changed) %s\n", fname);
+            return NULL;
+        }
+        for (const struct koruby_ra_enc *en = f->encs; en->name; en++)   /* registers it, as the parse would */
+            if (korb_enc_index_pub(vm, en->name) != en->idx) {
+                if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: parsed (encoding %s) %s\n", en->name, fname);
+                return NULL;
+            }
+        if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: built %s\n", fname);
+        return koruby_ra_run(c, f, fname, src, len);
     }
     if (vm->ra_verbose) fprintf(stderr, "koruby: req_ast: parsed (no builder of this path and size) %s\n", fname);
     return NULL;
@@ -1106,7 +1126,15 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     for (uint32_t i = 0; i < koruby_toplevel_local_cnt; i++) koruby_ra_put_sym(fp, vm, koruby_toplevel_local_syms[i]);
     bool any[2] = { false, false };
     koruby_emit_ids_each(koruby_ra_flags, any);
-    fprintf(fp, "  { 0, 0, 0 } };\nconst struct koruby_ra_file %s = {\n  ", pre);
+    fprintf(fp, "  { 0, 0, 0 } };\nstatic const struct koruby_ra_enc %s_encs[] = {\n", pre);
+    e->enc_n = koruby_ra_u32_uniq(e->encs, e->enc_n);
+    for (uint32_t i = 0; i < e->enc_n; i++) {
+        const char *const en = korb_enc_name_of(vm, e->encs[i]);
+        fprintf(fp, "  { ");
+        koruby_emit_cstr_len(fp, en, (uint32_t)strlen(en));
+        fprintf(fp, ", %uU },\n", e->encs[i]);
+    }
+    fprintf(fp, "  { 0, 0 } };\nconst struct koruby_ra_file %s = {\n  ", pre);
     koruby_emit_cstr_len(fp, fname, (uint32_t)strlen(fname));
     fprintf(fp, ", %zuULL, 0x%llxULL, 0x%llxULL, %s_build, %s_build_nodes, sizeof %s_build_nodes / sizeof %s_build_nodes[0], %uU, %d,\n",
             len, (unsigned long long)koruby_pa_digest(src, len), (unsigned long long)root_hash, pre, pre, pre, pre,
@@ -1114,8 +1142,8 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     fprintf(fp, "  %s_syms, %s_files, %s_tl, %s_ub, %s_repo, %s_srclocs, %s_ranges, %s_traces, %s_leads, %s_lits, %s_optent, %s_dms,\n  ",
             pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre);
     koruby_emit_cstr_len(fp, vm->parse_warns ? vm->parse_warns + s->warn0 : "", (uint32_t)(vm->parse_warns_len - s->warn0));
-    fprintf(fp, ", %uU, %uU, %s, %s, %s_xsyms };\n", (uint32_t)(vm->parse_warns_len - s->warn0), koruby_toplevel_local_cnt,
-            any[0] ? "true" : "false", any[1] ? "true" : "false", pre);
+    fprintf(fp, ", %uU, %uU, %s, %s, %s_xsyms, %s_encs };\n", (uint32_t)(vm->parse_warns_len - s->warn0), koruby_toplevel_local_cnt,
+            any[0] ? "true" : "false", any[1] ? "true" : "false", pre, pre);
     fclose(fp);
     if (missing) {
         fprintf(stderr, "koruby: req_ast: %s: %u noted nodes are not in the builder (not prebuilt)\n", fname, missing);
@@ -1137,6 +1165,7 @@ koruby_ra_begin(CTX *const c)
     vm->ra_emit->dm_n = 0;
     vm->ra_emit->lit_n = 0;
     vm->ra_emit->ub_n = 0;
+    vm->ra_emit->enc_n = 0;
     return s;
 }
 void
@@ -1163,6 +1192,7 @@ void koruby_ra_end(CTX *c, struct koruby_ra_snap *s, NODE *ast, const char *fnam
 void koruby_ra_note_dm(struct korb_vm *vm, NODE *entry) { (void)vm; (void)entry; }
 void koruby_ra_note_lit(struct korb_vm *vm, uint32_t h) { (void)vm; (void)h; }
 void koruby_ra_note_ub(struct korb_vm *vm, uint32_t mid) { (void)vm; (void)mid; }
+void koruby_ra_note_enc(struct korb_vm *vm, uint32_t idx) { (void)vm; (void)idx; }
 #endif
 #ifdef __wasi__
 uint64_t koruby_store_version(void) { return 0; }
