@@ -17245,6 +17245,12 @@ korb_bt_unwind_block(CTX *const c, KorbException *const e, const struct Node *co
     if (line != 0) e->line = line;
 }
 
+static bool
+korb_bt_no_dunder_p(const struct korb_vm *const vm, const struct korb_method *const m)
+{
+    return strstr(korb_sym_name(vm, m->mid), "__") == NULL && (m->orig_mid == 0 || strstr(korb_sym_name(vm, m->orig_mid), "__") == NULL);
+}
+
 /* a frame that keeps its own position in the passes below: the ones above it take it, none below changes it */
 static bool
 korb_frame_rec_settled(const struct korb_frame_rec *const r)
@@ -17305,7 +17311,8 @@ korb_frames_walk(CTX *c, const korb_value *const lo, const korb_value *const hi,
             /* a C frame has no source of its own; CRuby shows it at the call
              * site, whose file is the caller's (filled in below) */
             r->file = (r->kind == KORB_FID_METHOD) ? korb_bt_method_file(c, m) : NULL;
-            r->label = korb_bt_label(c, m->mid, m);
+            /* `first` reads no label: one built only to see "#__" / ".__", which needs "__" in the name (an intern per new constant) */
+            r->label = first && m->label_src == NULL && korb_bt_no_dunder_p(vm, m) ? korb_sym_name(vm, m->mid) : korb_bt_label(c, m->mid, m);
             r->mid = m->mid;
             if (!korb_bt_internal_frame_p(r->file, r->label)) n++;
             fbase = NULL; line0 = 0;
