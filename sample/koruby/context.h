@@ -2234,6 +2234,11 @@ struct korb_vm {
     const uint32_t *emb_ids;           /* a prebuilt builder's symbol ids while it runs (its korb_id operands index it) */
     bool ra_tried, ra_verbose;
     struct koruby_ra_emit *ra_emit;
+    /* the builders' node hashes (main.c koruby_ast_hash_apply): the prelude's wait until P is known, a file's until its lits */
+    void (*pa_hash_apply)(CTX *);
+    const struct koruby_ra_file *ra_built;
+    struct koruby_ahc *ahc;            /* KORUBY_AST_HASH_CHECK: the tables kept aside, compared at exit */
+    uint32_t ahc_n, ahc_cap;
     uint64_t *ub_seen;                 /* unused-block warnings given: (method, class, call shape) keys, 0 = empty */
     uint32_t ub_n, ub_cap;
     uint8_t *ub_mid_used;              /* by mid: some def parsed after boot uses its block (no unused-block warning for the name) */

@@ -72,8 +72,12 @@ struct koruby_ra_file {
     bool lambda_any, thread_any;
     const struct koruby_ra_sym *xsyms;           /* the builder's names from before this file (emb_ids after syms) */
     const struct koruby_ra_enc *encs;            /* ends with name NULL; a run giving one another index parses */
+    const uint64_t *hv;                          /* HASH of node i at the bake, where bit i of hok is set */
+    const uint32_t *hok;
 };
 struct korb_vm;
+/* the builder's hashes onto its nodes (not under P or a bake); KORUBY_AST_HASH_CHECK=1 compares them instead */
+void koruby_ast_hash_apply(struct korb_vm *vm, struct Node *const *nodes, uint32_t n, const uint64_t *hv, const uint32_t *hok, const char *name);
 struct koruby_ra_snap;
 struct koruby_ra_snap *koruby_ra_begin(CTX *c);   /* NULL unless emitting */
 NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname);   /* NULL: not prebuilt, parse it */

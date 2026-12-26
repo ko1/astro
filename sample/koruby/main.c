@@ -633,6 +633,77 @@ preload_stale(void)
  * ABI, and loading one SEGV'd (a railsbench/code_store left by an older binary). */
 uint64_t koruby_store_version(void) { return preload_version(); }
 #endif /* !__wasi__ */
+
+/* ------------------------------------------------------------------ builder node hashes
+ * prelude_ast.so / req_ast.so carry the bake's HASH of each node whose hash takes no equal hole; HASH of a parent reads
+ * them in place of walking (astro_node.c hash_node), as after the parse path's first bind (korb_hash_memo_done keeps). */
+struct koruby_ahc { const char *name; NODE *const *nodes; uint32_t n; const uint64_t *hv; const uint32_t *hok; };
+static bool koruby_ahc_bit(const uint32_t *const ok, const uint32_t i) { return (ok[i / 32] >> (i % 32)) & 1u; }
+/* KORUBY_AST_HASH_CHECK=1: no node gets one; each is compared with a fresh HASH now and, at exit, with what the run's bind
+ * memoized (korb_ahc_report) */
+static void
+koruby_ahc_keep(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
+                const uint32_t *const hok, const char *const name)
+{
+    uint32_t same = 0, diff = 0;
+    astro_hash_memo_begin();
+    for (uint32_t i = 0; i < n; i++) {
+        if (!koruby_ahc_bit(hok, i) || nodes[i] == NULL) continue;
+        const node_hash_t h = HASH(nodes[i]);
+        if (h == hv[i]) { same++; continue; }
+        if (diff++ < 8) fprintf(stderr, "koruby: ast hash check: %s node %u (%s): bake %llx, now %llx\n", name, i,
+                                nodes[i]->head.kind->default_dispatcher_name, (unsigned long long)hv[i], (unsigned long long)h);
+    }
+    astro_hash_memo_end();
+    fprintf(stderr, "koruby: ast hash check: %s: %u nodes, %u with a hash, at build %u same %u differ\n", name, n, same + diff, same, diff);
+    if (vm->ahc_n == vm->ahc_cap) {
+        vm->ahc_cap = vm->ahc_cap ? vm->ahc_cap * 2 : 64;
+        vm->ahc = realloc(vm->ahc, sizeof(*vm->ahc) * vm->ahc_cap);
+        if (!vm->ahc) abort();
+    }
+    vm->ahc[vm->ahc_n++] = (struct koruby_ahc){ name, nodes, n, hv, hok };
+}
+static void
+korb_ahc_report(const struct korb_vm *const vm)
+{
+    uint32_t bound = 0, diff = 0;
+    for (uint32_t k = 0; k < vm->ahc_n; k++) {
+        const struct koruby_ahc *const a = &vm->ahc[k];
+        for (uint32_t i = 0; i < a->n; i++) {
+            const NODE *const x = a->nodes[i];
+            if (!koruby_ahc_bit(a->hok, i) || x == NULL || !x->head.flags.has_hash_value) continue;
+            bound++;
+            if (x->head.hash_value != a->hv[i] && diff++ < 8)
+                fprintf(stderr, "koruby: ast hash check: %s node %u (%s): bake %llx, at its bind %llx\n", a->name, i,
+                        x->head.kind->default_dispatcher_name, (unsigned long long)a->hv[i], (unsigned long long)x->head.hash_value);
+        }
+    }
+    if (vm->ahc_n) fprintf(stderr, "koruby: ast hash check: %u files, at bind %u nodes compared, %u differ\n", vm->ahc_n, bound, diff);
+}
+void
+koruby_ast_hash_apply(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
+                      const uint32_t *const hok, const char *const name)
+{
+    if (OPTION.baking || vm->prof) return;   /* D (P, or a bake's marks) may change a node before its bind */
+    const char *const ck = getenv("KORUBY_AST_HASH_CHECK");
+    if (ck && strcmp(ck, "1") == 0) { koruby_ahc_keep(vm, nodes, n, hv, hok, name); return; }
+    for (uint32_t i = 0; i < n; i++)
+        if (koruby_ahc_bit(hok, i) && nodes[i] != NULL) {
+            nodes[i]->head.hash_value = hv[i];
+            nodes[i]->head.flags.has_hash_value = true;
+        }
+}
+#ifndef KORUBY_EMBED
+/* the prelude's, once P is known (koruby_pa_load leaves them) */
+static void
+koruby_pa_hash_now(CTX *const c)
+{
+    void (*const f)(CTX *) = c->vm->pa_hash_apply;
+    c->vm->pa_hash_apply = NULL;
+    if (f != NULL) f(c);
+}
+#endif
+
 #if !defined(__wasi__) && !defined(KORUBY_EMBED)
 #include <dlfcn.h>
 /* ------------------------------------------------------------------ prelude_ast.so
@@ -665,6 +736,44 @@ koruby_pa_id(const struct Node *n, uint32_t *missing)
     if (id < 0 && n != NULL) (*missing)++;
     return id;
 }
+void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a);
+struct koruby_hash_rows { uint64_t *hv; uint32_t *ok; uint32_t n; };
+static void
+koruby_hash_max(const struct Node *const n, const int id, void *const a)
+{
+    (void)n;
+    uint32_t *const m = a;
+    if (id >= 0 && (uint32_t)id >= *m) *m = (uint32_t)id + 1;
+}
+static void
+koruby_hash_row(const struct Node *const n, const int id, void *const a)
+{
+    struct koruby_hash_rows *const r = a;
+    const node_hash_t h = HASH((NODE *)(uintptr_t)n);
+    if (id < 0 || !n->head.flags.has_hash_value) return;   /* the memo skips a hash that took an equal hole */
+    r->hv[id] = h;
+    r->ok[id / 32] |= 1u << (id % 32);
+}
+/* <pre>_hv / <pre>_hok: the emitted builder's node hashes by id (koruby_ast_hash_apply) */
+static void
+koruby_emit_hashes(FILE *const fp, const char *const pre)
+{
+    struct koruby_hash_rows r = { NULL, NULL, 0 };
+    koruby_emit_ids_each(koruby_hash_max, &r.n);
+    r.hv = calloc((size_t)r.n + 1, sizeof *r.hv);
+    r.ok = calloc((size_t)r.n / 32 + 1, sizeof *r.ok);
+    if (!r.hv || !r.ok) abort();
+    astro_hash_memo_begin();
+    koruby_emit_ids_each(koruby_hash_row, &r);
+    astro_hash_memo_end();
+    fprintf(fp, "static const uint64_t %s_hv[] = {", pre);
+    for (uint32_t i = 0; i < r.n; i++) fprintf(fp, "%s0x%llxULL,", i % 8 ? " " : "\n  ", (unsigned long long)r.hv[i]);
+    fprintf(fp, " 0 };\nstatic const uint32_t %s_hok[] = {", pre);
+    for (uint32_t i = 0; i <= r.n / 32; i++) fprintf(fp, "%s0x%xU,", i % 8 ? " " : "\n  ", r.ok[i]);
+    fprintf(fp, " 0 };\n");
+    free(r.hv);
+    free(r.ok);
+}
 static int
 koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, uint64_t digest,
                         uint32_t sym0, uint32_t repo0, uint32_t sl0)
@@ -686,6 +795,8 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     astro_hash_memo_begin();   /* the emitter hashes every node: unmemoized it re-walks each subtree */
     astro_emit_ast_c_program_params(fp, syn, "koruby_pa_build", "node.h", "CTX *_ectx");
     astro_hash_memo_end();
+    koruby_emit_hashes(fp, "koruby_pa");
+    fprintf(fp, "void\nkoruby_pa_hashes(CTX *c)\n{\n    koruby_ast_hash_apply(c->vm, koruby_pa_build_nodes, sizeof koruby_pa_build_nodes / sizeof koruby_pa_build_nodes[0], koruby_pa_hv, koruby_pa_hok, \"<prelude>\");\n}\n");
     const uint32_t *xs;
     const uint32_t nx = koruby_emit_symk_end(&xs);
     uint32_t missing = 0;
@@ -782,7 +893,8 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
     void (*const replay)(CTX *) = (void (*)(CTX *))dlsym(h, "koruby_pa_replay");
     NODE *(*const build)(CTX *) = (NODE *(*)(CTX *))dlsym(h, "koruby_pa_build");
     NODE *(*const rootf)(void) = (NODE *(*)(void))dlsym(h, "koruby_pa_root");
-    if (!dg || !ex || !lc || !syms || !replay || !build || !rootf ||
+    void (*const hashes)(CTX *) = (void (*)(CTX *))dlsym(h, "koruby_pa_hashes");
+    if (!dg || !ex || !lc || !syms || !replay || !build || !rootf || !hashes ||
         *dg != koruby_pa_digest(src, len) || *ex != exe_mtime()) {
         dlclose(h);
         return false;
@@ -793,6 +905,7 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
     free((void *)c->vm->emb_ids);
     c->vm->emb_ids = NULL;
     replay(c);
+    c->vm->pa_hash_apply = hashes;                    /* once P is known (koruby_pa_hash_now) */
     c->parsed_unit = korb_node_unit_parsed(c->vm->node_arena);
     korb_node_unit_end(c->vm->node_arena, prev);
     *ast = rootf();
@@ -806,7 +919,6 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
  * file's builder in place of its parse when path, size, content and binary match.  KORUBY_REQ_AST=0: always parse.
  * A check: emit from a parsing run and from a building run, then diff the two dirs. */
 void koruby_emit_ids_reset(void);
-void koruby_emit_ids_each(void (*fn)(const struct Node *, int, void *), void *a);
 struct koruby_ra_emit { char *dir; uint32_t n; NODE **dms; uint32_t dm_n, dm_cap; uint32_t *lits, lit_n, lit_cap, *ubs, ub_n, ub_cap, *encs, enc_n, enc_cap; };
 struct koruby_ra_snap { uint32_t sym0, repo0, sl0, sr0; size_t warn0; };
 
@@ -930,6 +1042,7 @@ koruby_ra_run(CTX *const c, const struct koruby_ra_file *const f, const char *co
     c->parsed_unit = korb_node_unit_parsed(vm->node_arena);
     korb_node_unit_end(vm->node_arena, prev);
     koruby_toplevel_locals_cnt = f->locals;
+    vm->ra_built = f;                                 /* its hashes after korb_lit_fill (koruby_ra_end) */
     return n[f->root];
 }
 NODE *
@@ -1052,6 +1165,7 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     astro_emit_ast_c_program_params(fp, syn, fn, "node.h", "CTX *_ectx");
     const node_hash_t root_hash = HASH(ast);
     astro_hash_memo_end();
+    koruby_emit_hashes(fp, pre);
     const uint32_t *xs;
     const uint32_t nx = koruby_emit_symk_end(&xs);
     uint32_t missing = 0;
@@ -1142,8 +1256,8 @@ koruby_ra_emit_file(CTX *const c, struct koruby_ra_emit *const e, const struct k
     fprintf(fp, "  %s_syms, %s_files, %s_tl, %s_ub, %s_repo, %s_srclocs, %s_ranges, %s_traces, %s_leads, %s_lits, %s_optent, %s_dms,\n  ",
             pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre, pre);
     koruby_emit_cstr_len(fp, vm->parse_warns ? vm->parse_warns + s->warn0 : "", (uint32_t)(vm->parse_warns_len - s->warn0));
-    fprintf(fp, ", %uU, %uU, %s, %s, %s_xsyms, %s_encs };\n", (uint32_t)(vm->parse_warns_len - s->warn0), koruby_toplevel_local_cnt,
-            any[0] ? "true" : "false", any[1] ? "true" : "false", pre, pre);
+    fprintf(fp, ", %uU, %uU, %s, %s, %s_xsyms, %s_encs, %s_hv, %s_hok };\n", (uint32_t)(vm->parse_warns_len - s->warn0), koruby_toplevel_local_cnt,
+            any[0] ? "true" : "false", any[1] ? "true" : "false", pre, pre, pre, pre);
     fclose(fp);
     if (missing) {
         fprintf(stderr, "koruby: req_ast: %s: %u noted nodes are not in the builder (not prebuilt)\n", fname, missing);
@@ -1171,6 +1285,11 @@ koruby_ra_begin(CTX *const c)
 void
 koruby_ra_end(CTX *const c, struct koruby_ra_snap *const s, NODE *const ast, const char *const fname, const char *const src, const size_t len)
 {
+    const struct koruby_ra_file *const f = c->vm->ra_built;
+    if (f != NULL) {
+        c->vm->ra_built = NULL;
+        koruby_ast_hash_apply(c->vm, f->nodes, f->n_nodes, f->hv, f->hok, f->path);
+    }
     if (s == NULL) return;
     if (ast != NULL) koruby_ra_emit_file(c, c->vm->ra_emit, s, ast, fname, src, len);
     free(s);
@@ -2262,6 +2381,7 @@ korb_lazy_strict_failed(const struct korb_vm *vm)
 #ifdef KORUBY_CFN_CHECK
     if (getenv("KORUBY_CFN_CHECK_REPORT")) fprintf(stderr, "koruby: cfn check: %llu hits compared, no mismatch\n", (unsigned long long)vm->cfn_checked);
 #endif
+    korb_ahc_report(vm);
     const struct korb_lazy_bind *const lb = vm->lazy;
     if (!lb || OPTION.baking) return false;
     if (OPTION.verbose || getenv("KORUBY_PROFILE_VERBOSE"))
@@ -3308,6 +3428,7 @@ main(int argc, char *argv[])
     if (!OPTION.plain) {
         /* the app's P before the code store: a bake publishes P after its SDs, so this P's SDs are in any later store */
         if (!OPTION.baking && c->vm->prof_app) c->vm->prof = korb_prof_open(c->vm->prof_app, c->vm->prof_app_key, KORB_PROF_OPEN_APP);
+        koruby_pa_hash_now(c);
         ensure_preload();                        /* bake (if stale) + dlopen preload.so */
         INIT();                                  /* dlopen code_store/all.so if present */
         unsigned int swaps = swap_in_cached_sds(c, ast);
@@ -3333,6 +3454,7 @@ main(int argc, char *argv[])
          * identical either way — this only stops prelude helpers from
          * distorting user-code tree-walk measurements the other direction).
          * No INIT(): the program's code_store stays untouched. */
+        koruby_pa_hash_now(c);
         ensure_preload();
         if (prelude_ast) {
             astro_hash_memo_begin();
