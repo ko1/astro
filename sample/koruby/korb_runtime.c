@@ -24711,6 +24711,13 @@ korb_reg_abspath(struct korb_vm *vm, const char *path)
 {
     char real[4096];
     if (path == NULL || realpath(path, real) == NULL) return NULL;
+    return korb_reg_abspath_real(vm, path, real);
+}
+/* korb_reg_abspath with `real` = realpath(path) already taken (NULL: no such file) */
+const char *
+korb_reg_abspath_real(struct korb_vm *const vm, const char *const path, const char *const real)
+{
+    if (path == NULL || real == NULL) return NULL;
     const uint32_t fsym = korb_intern(vm, path, strlen(path));
     for (uint32_t i = 0; i < vm->abspath_cnt; i++)
         if (vm->abspaths[i].file_sym == fsym) return korb_sym_name(vm, vm->abspaths[i].abs_sym);
@@ -25121,7 +25128,7 @@ korb_load_abspath_wrap(CTX *c, korb_value *slots, const char *abspath, bool dedu
     const char *const saved_abs = vm->cur_load_abs;
     const char *const abscopy = korb_sym_name(vm, korb_intern(vm, abspath, (uint32_t)strlen(abspath)));   /* stable (fname baked into AST), one per path */
     vm->cur_load_file = abscopy;
-    vm->cur_load_abs = korb_reg_abspath(vm, abscopy);  /* resolve now: the file may be a symlink, or be deleted while it runs */
+    vm->cur_load_abs = korb_reg_abspath_real(vm, abscopy, realkey == realbuf ? realbuf : NULL);  /* realkey: resolved above, before the file runs */
     /* refinement activation is per file: a `using` at the top of the loaded file
      * neither leaks out nor inherits the requiring file's (docs/refinements.md). */
     korb_refine_push(c);

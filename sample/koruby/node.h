@@ -1303,6 +1303,7 @@ RESULT korb_blk_definee(CTX *c, korb_value *slots, korb_value block_id) __attrib
 bool korb_srcloc_find(const struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);
 /* Record what `path` resolves to now (Location#absolute_path); NULL if no such file. */
 const char *korb_reg_abspath(struct korb_vm *vm, const char *path);
+const char *korb_reg_abspath_real(struct korb_vm *vm, const char *path, const char *real);
 bool korb_get_srcloc(struct korb_vm *vm, const struct Node *node, uint32_t *file_sym, uint32_t *line);
 /* the line a def body was written at (0 = unknown): for a raise from the def statement itself */
 static inline uint32_t korb_body_line(struct korb_vm *const vm, const struct Node *const body) {
