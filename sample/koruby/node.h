@@ -78,6 +78,7 @@ struct koruby_ra_file {
 struct korb_vm;
 /* the builder's hashes onto its nodes (not under P or a bake); KORUBY_AST_HASH_CHECK=1 compares them instead */
 void koruby_ast_hash_apply(struct korb_vm *vm, struct Node *const *nodes, uint32_t n, const uint64_t *hv, const uint32_t *hok, const char *name);
+void koruby_pa_hash_apply_tbl(struct korb_vm *vm, struct Node *const *nodes, uint32_t n, const uint64_t *hv, const uint32_t *hok);
 struct koruby_ra_snap;
 struct koruby_ra_snap *koruby_ra_begin(CTX *c);   /* NULL unless emitting */
 NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname);   /* NULL: not prebuilt, parse it */

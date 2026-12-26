@@ -680,11 +680,10 @@ korb_ahc_report(const struct korb_vm *const vm)
     }
     if (vm->ahc_n) fprintf(stderr, "koruby: ast hash check: %u files, at bind %u nodes compared, %u differ\n", vm->ahc_n, bound, diff);
 }
-void
-koruby_ast_hash_apply(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
-                      const uint32_t *const hok, const char *const name)
+static void
+koruby_hash_tbl_set(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
+                    const uint32_t *const hok, const char *const name)
 {
-    if (OPTION.baking || vm->prof) return;   /* D (P, or a bake's marks) may change a node before its bind */
     const char *const ck = getenv("KORUBY_AST_HASH_CHECK");
     if (ck && strcmp(ck, "1") == 0) { koruby_ahc_keep(vm, nodes, n, hv, hok, name); return; }
     for (uint32_t i = 0; i < n; i++)
@@ -692,6 +691,21 @@ koruby_ast_hash_apply(struct korb_vm *const vm, NODE *const *const nodes, const 
             nodes[i]->head.hash_value = hv[i];
             nodes[i]->head.flags.has_hash_value = true;
         }
+}
+void
+koruby_ast_hash_apply(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
+                      const uint32_t *const hok, const char *const name)
+{
+    if (OPTION.baking || vm->prof) return;   /* D (P, or a bake's marks) may change a node before its bind */
+    koruby_hash_tbl_set(vm, nodes, n, hv, hok, name);
+}
+/* the prelude's: P puts no D on its bodies (korb_prof_body_ok), so a run with P takes the bake's hashes too */
+void
+koruby_pa_hash_apply_tbl(struct korb_vm *const vm, NODE *const *const nodes, const uint32_t n, const uint64_t *const hv,
+                         const uint32_t *const hok)
+{
+    if (OPTION.baking) return;
+    koruby_hash_tbl_set(vm, nodes, n, hv, hok, "<prelude>");
 }
 #ifndef KORUBY_EMBED
 /* the prelude's, once P is known (koruby_pa_load leaves them) */
@@ -702,7 +716,7 @@ koruby_pa_hash_now(CTX *const c)
     void (*const f)(CTX *) = c->vm->pa_hash_apply;
     c->vm->pa_hash_apply = NULL;
     const char *const ck = getenv("KORUBY_AST_HASH_CHECK");
-    const bool apply = !OPTION.baking && !c->vm->prof && !(ck && strcmp(ck, "1") == 0);   /* as koruby_ast_hash_apply */
+    const bool apply = !OPTION.baking && !(ck && strcmp(ck, "1") == 0);   /* as koruby_pa_hash_apply_tbl */
     if (!apply || (!OPTION.bind_lazy && !OPTION.plain)) korb_pa_build_all(c->vm);   /* a body built later would get no hash / no bind */
     if (f != NULL) f(c);
     c->vm->pa_hashed = apply;
@@ -1226,7 +1240,7 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     if (nb) koruby_pal_write_outer(fp, &pl);
     else fwrite(bt, 1, bl, fp);
     koruby_hash_rows_write(fp, "koruby_pa", &hr);
-    fprintf(fp, "void\nkoruby_pa_hashes(CTX *c)\n{\n    koruby_ast_hash_apply(c->vm, koruby_pa_build_nodes, sizeof koruby_pa_build_nodes / sizeof koruby_pa_build_nodes[0], koruby_pa_hv, koruby_pa_hok, \"<prelude>\");\n}\n");
+    fprintf(fp, "void\nkoruby_pa_hashes(CTX *c)\n{\n    koruby_pa_hash_apply_tbl(c->vm, koruby_pa_build_nodes, sizeof koruby_pa_build_nodes / sizeof koruby_pa_build_nodes[0], koruby_pa_hv, koruby_pa_hok);\n}\n");
     const uint32_t *xs;
     const uint32_t nx = koruby_emit_symk_end(&xs);
     fprintf(fp, "\nconst uint64_t koruby_pa_digest = 0x%llxULL;\n", (unsigned long long)digest);
@@ -1333,8 +1347,8 @@ koruby_pa_load(CTX *c, const char *src, size_t len, NODE **ast, uint32_t *locals
         vm->pa_ids = vm->emb_ids;
         vm->pa_in = rootf();
         const char *const lz = getenv("KORUBY_PRELUDE_LAZY");
-        if ((lz && strcmp(lz, "0") == 0) || OPTION.prof_run || OPTION.baking)
-            korb_pa_build_all(vm);                    /* P's nodes get room the placeholders lack; a bake reads them all */
+        if ((lz && strcmp(lz, "0") == 0) || (OPTION.prof_run && OPTION.plain) || OPTION.baking)
+            korb_pa_build_all(vm);                    /* a collecting run installs P over them; a bake reads them all */
     } else free((void *)vm->emb_ids);
     vm->emb_ids = NULL;
     c->vm->pa_hash_apply = hashes;                    /* once P is known (koruby_pa_hash_now) */
