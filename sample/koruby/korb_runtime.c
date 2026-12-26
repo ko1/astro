@@ -10998,6 +10998,7 @@ korb_attr_needs_call(CTX *c, korb_value cls, const void *descs, uint32_t count)
     }
     return false;
 }
+static RESULT korb_m_lit_nil(CTX *c, korb_value *slots, korb_ref self, korb_slice a);   /* fwd (integer.c): the default no-op hook */
 RESULT
 korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t mid)
 {
@@ -11022,9 +11023,14 @@ korb_fire_method_added(CTX *c, korb_value *slots, korb_value definee, uint32_t m
         recv = att;
         hook = korb_intern_lit(vm, "singleton_method_added", 22);
     }
-    /* Always dispatched: the no-op defaults live on Module / BasicObject, so an
-     * `undef_method :singleton_method_added` must surface as NoMethodError /
-     * #method_missing exactly as CRuby does. */
+    /* The default no-op is skipped; a missing hook (undef_method) still goes through korb_send so it raises / hits #method_missing like CRuby. */
+    {   const korb_value dc = korb_dispatch_class(c, recv);
+        const struct korb_method *const hm = KORB_CLASS_P(dc) ? korb_find_method_c(vm, dc, hook, NULL) : NULL;
+        if (hm != NULL && hm->kind == KORB_METHOD_CFUNC && korb_method_cfn(hm) == (void (*)(void))korb_m_lit_nil) {
+            c->carry_base = NULL;   /* the skipped send would have consumed the staged link */
+            return RESULT_OK(KORB_NIL);
+        }
+    }
     slots[0] = recv; slots[1] = ID2SYM(mid);
     return korb_send(c, slots + 2, hook, 0, 1);
 }
