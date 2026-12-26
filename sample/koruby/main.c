@@ -1871,6 +1871,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
  *   all       every body bound to a baked SD, run or not (upper bound)
  *   first     instantiate a body the first time it is dispatched, via a
  *             one-shot trampoline; bodies that never run cost nothing
+ *   boot      second while the boot runs (rubygems ...), first from the main script on (koruby_boot_weave_end)
  *   second    the same, but on the second dispatch: one bit in head.hash_opt
  *             says "seen once", so a body that runs exactly once (46% of the
  *             ones that run at all, on optcarrot) is never woven
@@ -1878,7 +1879,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
  *             dispatches (default 200000), then instantiate the bodies with at
  *             least KORUBY_HOT_RATIO (default 0.005) of them and drop the
  *             trampolines.  The count lives in head.hash_opt (unused in M0). */
-enum korb_inst_mode { KORB_INST_OFF, KORB_INST_ALL, KORB_INST_FIRST, KORB_INST_SECOND, KORB_INST_HOT };
+enum korb_inst_mode { KORB_INST_OFF, KORB_INST_ALL, KORB_INST_FIRST, KORB_INST_SECOND, KORB_INST_HOT, KORB_INST_BOOT };
 
 static enum korb_inst_mode
 korb_inst_mode(void)
@@ -1891,9 +1892,10 @@ korb_inst_mode(void)
     if (strncmp(m, "hot", 3) == 0)          return KORB_INST_HOT;
     if (strcmp(m, "first") == 0)            return KORB_INST_FIRST;
     if (strcmp(m, "second") == 0)           return KORB_INST_SECOND;
+    if (strcmp(m, "boot") == 0)             return KORB_INST_BOOT;
     return KORB_INST_ALL;
 }
-struct korb_hot_ent { NODE *n; node_dispatcher_func_t orig; };
+struct korb_hot_ent { NODE *n; node_dispatcher_func_t orig; bool seen; };
 static struct {
     struct korb_hot_ent *v; uint32_t n, capa;
     /* NODE* -> v の添字+1 (0 = 空).  ポインタを持つと korb_hot_add の realloc で
@@ -1992,6 +1994,18 @@ korb_second_dispatch(CTX *c, NODE *n, korb_value *slots)
     return (*n->head.dispatcher)(c, n, slots);     /* no serial bump, as in first */
 }
 
+// Boot: the first visit runs on the interpreter (a body the boot reaches once is never woven), the second weaves.
+// The mark is in the table row, not head.hash_opt (a PGSD's Hopt).
+static RESULT
+korb_boot_dispatch(CTX *c, NODE *n, korb_value *slots)
+{
+    if (UNLIKELY(n->head.dispatcher != korb_boot_dispatch)) return (*n->head.dispatcher)(c, n, slots);   /* see korb_first_dispatch */
+    struct korb_hot_ent *const e = korb_hot_find(n);
+    if (!e->seen) { e->seen = true; return (*e->orig)(c, n, slots); }
+    n->head.dispatcher = korb_first_dispatch;
+    return korb_first_dispatch(c, n, slots);
+}
+
 static void
 korb_hot_add(NODE *n)
 {
@@ -2002,6 +2016,7 @@ korb_hot_add(NODE *n)
     }
     g_hot.v[g_hot.n].n = n;
     g_hot.v[g_hot.n].orig = n->head.dispatcher;
+    g_hot.v[g_hot.n].seen = false;
     g_hot.n++;
     /* arm 済みの後に足されたノードも、トランポリンと表の両方に載せる。
      * (載せ忘れると korb_hot_find が NULL を返して first_dispatch で落ちる) */
@@ -2228,6 +2243,17 @@ korb_first_report(void)
             korb_inst_label, ni, g_hot.n, nb >> 10, nf);
 }
 
+/* The main script starts: what the boot left on korb_boot_dispatch weaves at its next dispatch, as first does.
+ * A site never binds to the armed trampoline (korb_hot_tramp), so every row moves to the new one. */
+static void
+koruby_boot_weave_end(CTX *const c)
+{
+    if (!g_hot.active || g_hot.tramp != korb_boot_dispatch) return;
+    for (uint32_t i = 0; i < g_hot.n; i++) if (g_hot.v[i].n->head.dispatcher == korb_boot_dispatch) g_hot.v[i].n->head.dispatcher = korb_first_dispatch;
+    g_hot.tramp = korb_first_dispatch;
+    korb_dispatchers_swapped(c->vm);              /* fat inline caches may hold korb_boot_dispatch */
+}
+
 /* Called once after the startup swaps: arm the hot trampolines / report. */
 static void
 koruby_instantiate_report(void)
@@ -2235,9 +2261,9 @@ koruby_instantiate_report(void)
     const enum korb_inst_mode mode = korb_inst_mode();
     if (mode == KORB_INST_OFF) return;
     if (mode == KORB_INST_HOT)   { korb_hot_arm(korb_hot_dispatch); return; }
-    if (mode == KORB_INST_FIRST || mode == KORB_INST_SECOND) {
-        korb_inst_label = mode == KORB_INST_FIRST ? "first" : "second";
-        korb_hot_arm(mode == KORB_INST_FIRST ? korb_first_dispatch : korb_second_dispatch);
+    if (mode == KORB_INST_FIRST || mode == KORB_INST_SECOND || mode == KORB_INST_BOOT) {
+        korb_inst_label = mode == KORB_INST_FIRST ? "first" : mode == KORB_INST_SECOND ? "second" : "boot";
+        korb_hot_arm(mode == KORB_INST_FIRST ? korb_first_dispatch : mode == KORB_INST_SECOND ? korb_second_dispatch : korb_boot_dispatch);
         if (OPTION.verbose) atexit(korb_first_report);   /* the count is only known at exit */
         return;
     }
@@ -3522,6 +3548,7 @@ main(int argc, char *argv[])
             }
         }
         c->vm->boot_repo_end = code_repo_count();
+        koruby_boot_weave_end(c);
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
 #if KORB_BONSAI_TRACE
