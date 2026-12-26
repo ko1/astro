@@ -17245,14 +17245,23 @@ korb_bt_unwind_block(CTX *const c, KorbException *const e, const struct Node *co
     if (line != 0) e->line = line;
 }
 
+/* a frame that keeps its own position in the passes below: the ones above it take it, none below changes it */
+static bool
+korb_frame_rec_settled(const struct korb_frame_rec *const r)
+{
+    return r->kind != KORB_FID_CFUNC && (r->file == NULL || !korb_bt_internal_file_p(r->file));
+}
+
+/* `first`: only as far as fscratch[0]'s file and line need (labels past it may differ) */
 static uint32_t
-korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *const hi,
-                        const korb_value *fbase, uint32_t line0, const korb_value *link_cell)
+korb_frames_walk(CTX *c, const korb_value *const lo, const korb_value *const hi,
+                 const korb_value *fbase, uint32_t line0, const korb_value *link_cell, const bool first)
 {
     struct korb_vm *const vm = c->vm;
     uint32_t n = 0;
     int fwd_hops = 0;                            /* FORWARD hops since the last frame: a cycle must not spin */
     while (n < KORB_FSTACK_MAX) {
+        if (first && n > 0 && korb_frame_rec_settled(&vm->fscratch[n - 1])) break;
         uint32_t line = line0;
         if (fbase == NULL) {                     /* resolve the next frame from the link one level in */
             if (link_cell == NULL || link_cell < lo || link_cell >= hi) break;
@@ -17368,6 +17377,13 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
     return n;
 }
 
+static uint32_t
+korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *const hi,
+                        const korb_value *fbase, uint32_t line0, const korb_value *link_cell)
+{
+    return korb_frames_walk(c, lo, hi, fbase, line0, link_cell, false);
+}
+
 /* The frames below a call: start from the link the call site left behind. */
 static uint32_t korb_frames_snapshot(CTX *c, const korb_value *link_cell)
 {
@@ -17463,7 +17479,7 @@ korb_define_method_scope_vis(CTX *c, const korb_value *const link, const uint8_t
 static bool
 korb_caller_pos(CTX *c, const korb_value *const link, uint32_t *const file_sym, uint32_t *const line)
 {
-    if (korb_frames_snapshot(c, link) == 0) return false;
+    if (korb_frames_walk(c, c->slots, c->slots_limit, NULL, 0, link, true) == 0) return false;
     const struct korb_frame_rec *const r = &c->vm->fscratch[0];
     const char *const f = r->file ? r->file : korb_bt_cur_file(c->vm);
     if (f == NULL || r->line == 0) return false;
