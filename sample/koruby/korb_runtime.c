@@ -10409,7 +10409,9 @@ static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
 static bool
 korb_dm_over_bref_p(const struct Node *const dm)
 {
-    return dm->u.node_dm_entry.block->u.node_entry.body->head.kind == &kind_node_bref_block;
+    NODE *const blk = dm->u.node_dm_entry.block;
+    if (UNLIKELY(korb_pa_unbuilt_p(blk))) korb_pa_ready(blk);   /* a prelude optent row's block may be a lazy body's */
+    return blk->u.node_entry.body->head.kind == &kind_node_bref_block;
 }
 /* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
  * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
