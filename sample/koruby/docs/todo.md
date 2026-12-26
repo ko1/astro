@@ -1200,7 +1200,9 @@
 
 - [P3][S] 2026-12-26 status 1226: rubyharness の garuby_enc_loop_1224 は koruby で毎回出力が変わる。時間の行（`d < 4 ? "ok" : "#{d} s"`）が koruby では 3.5〜4.7 s で閾値をまたぐ（CRuby 0.015 s）。出力の非決定ではなく遅さ。直すなら速さの調査（手元の 12/21 build で 3 回、master では未確認）。
 - [P3][S] 2026-12-26 W97: 手元（sp1）の `make test JOBS=2` で koruby 1 本がメモリを使い続ける。全体を MemoryMax=8G に入れると master（cca548757）の素の走行で koruby が anon-rss 8.2 GB で OOM（06:56Z）、STRESS 64 + PURGE では 16 GB（07:48Z）、scope ごと SIGTERM で走行が止まる。16G（素）・koruby 1 本ずつ 4 GB（STRESS）なら完走する。どの test かは突き止めていない（kernel の Killed process は koruby としか出ない）。記録 ~/ruby/src/trials/2026-12-20-koruby-railsbench-pgo/README.md §100。
-- [P3][S] 2026-12-26 status 1226: garuby_enc_binary3_1224 は koruby で MemoryMax=4G の下で 6〜7 s で落ちる（rc 143、出力 0 行、3 回同じ）。sp3 の gate（上限なし）では 60 s の TIMEOUT。メモリか遅さかは未確認（RSS を測る）。
+- [P3][S] 2026-12-26 status 1226: garuby_enc_binary3_1224 は koruby で MemoryMax=4G の下で 6〜7 s で落ちる（rc 143、出力 0 行、3 回同じ）。sp3 の gate（上限なし）では 60 s の TIMEOUT。メモリか遅さかは未確認（RSS を測る）。（2026-12-26 起動 team W4: 単独で両方の木〈cca548757 と su-sym〉とも 6 s で 4 GB に達する = メモリ）
+- [P3][S] 2026-12-26 起動 team W4: garuby_hash_rev_inf_1225 は STRESS 64 + PURGE で 4 GB に達して落ちる（f3c4ec012 と su-sym の両方、単独で再現）。STRESS なしでは通る。log: trials/2026-12-26-koruby-startup/logs/w4/。
+- [P4][S] 2026-12-26 起動 team W4: rubyspec の library/socket/tcp_server_sockets_spec が 1 回だけ E=1（流し直しは base・su-sym とも退行なし）。flake と見ているが原因は未確認。
 - [P3][S] 2026-12-26 status 1226: garuby_enc_misc_1224 も同じく 4G の下で 105 行目の後に落ちる（3 回同じ）。gate では TIMEOUT。原因は未確認。
 - [P3][S] 2026-12-26 status 1226: cov_stdh230_1130 は「毎回出力が変わる」と言われていたが、手元の 12/21 build の 3 回は同一（2194 行）で再現しなかった。CRuby との差（NoMethodError の行・`(keyword_init: true)` の文面）は毎回同じで KNOWN_FAIL 済み。gate で揺れが出たら再調査。
 ## カバレッジ（やることが無いときの常時の作業。手順と基準: trials/2026-11-27-koruby-coverage）
