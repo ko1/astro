@@ -1262,8 +1262,10 @@ koruby_emit_prelude_ast(CTX *c, const char *path, NODE *root, uint32_t locals, u
     const uint32_t *xs;
     const uint32_t nx = koruby_emit_symk_end(&xs);
     fprintf(fp, "\nconst uint64_t koruby_pa_digest = 0x%llxULL;\n", (unsigned long long)digest);
+    uint64_t sg = koruby_pa_stat_sig();   /* stat first, then the text again: an edit during the emit leaves 0 (never matches) */
+    { size_t l2 = 0; char *const s2 = load_prelude_source(&l2); if (!s2 || l2 != len || koruby_pa_digest(s2, l2) != digest) sg = 0; free(s2); }
     fprintf(fp, "const uint64_t koruby_pa_stat = 0x%llxULL, koruby_pa_len = %lluULL;\n",
-            (unsigned long long)koruby_pa_stat_sig(), (unsigned long long)len);
+            (unsigned long long)sg, (unsigned long long)len);
     fprintf(fp, "const uint64_t koruby_pa_exe = %lluULL;\n", (unsigned long long)exe_mtime());
     fprintf(fp, "const uint32_t koruby_pa_locals = %uU, koruby_pa_sym0 = %uU, koruby_pa_sym1 = %uU;\n", locals, sym0, sym1);
     fprintf(fp, "NODE *koruby_pa_root(void) { return koruby_pa_build_nodes[%d]; }\n", koruby_pa_id(root, &missing));
