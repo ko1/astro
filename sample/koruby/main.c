@@ -2514,7 +2514,7 @@ swap_in_cached_sds(CTX *c, NODE *ast)
  *   all       every body bound to a baked SD, run or not (upper bound)
  *   first     instantiate a body the first time it is dispatched, via a
  *             one-shot trampoline; bodies that never run cost nothing
- *   boot      second while the boot runs (rubygems ...), first from the main script on (koruby_boot_weave_end)
+ *   boot      no weaving while the boot runs (rubygems ...), first from the main script on (koruby_boot_weave_end)
  *   second    the same, but on the second dispatch: one bit in head.hash_opt
  *             says "seen once", so a body that runs exactly once (46% of the
  *             ones that run at all, on optcarrot) is never woven
@@ -2538,7 +2538,7 @@ korb_inst_mode(void)
     if (strcmp(m, "boot") == 0)             return KORB_INST_BOOT;
     return KORB_INST_ALL;
 }
-struct korb_hot_ent { NODE *n; node_dispatcher_func_t orig; bool seen; };
+struct korb_hot_ent { NODE *n; node_dispatcher_func_t orig; };
 static struct {
     struct korb_hot_ent *v; uint32_t n, capa;
     /* NODE* -> v の添字+1 (0 = 空).  ポインタを持つと korb_hot_add の realloc で
@@ -2637,16 +2637,12 @@ korb_second_dispatch(CTX *c, NODE *n, korb_value *slots)
     return (*n->head.dispatcher)(c, n, slots);     /* no serial bump, as in first */
 }
 
-// Boot: the first visit runs on the interpreter (a body the boot reaches once is never woven), the second weaves.
-// The mark is in the table row, not head.hash_opt (a PGSD's Hopt).
+// Boot: no weaving while the boot runs; koruby_boot_weave_end moves every row to korb_first_dispatch.
 static RESULT
 korb_boot_dispatch(CTX *c, NODE *n, korb_value *slots)
 {
     if (UNLIKELY(n->head.dispatcher != korb_boot_dispatch)) return (*n->head.dispatcher)(c, n, slots);   /* see korb_first_dispatch */
-    struct korb_hot_ent *const e = korb_hot_find(n);
-    if (!e->seen) { e->seen = true; return (*e->orig)(c, n, slots); }
-    n->head.dispatcher = korb_first_dispatch;
-    return korb_first_dispatch(c, n, slots);
+    return (*korb_hot_find(n)->orig)(c, n, slots);
 }
 
 static void
@@ -2659,7 +2655,6 @@ korb_hot_add(NODE *n)
     }
     g_hot.v[g_hot.n].n = n;
     g_hot.v[g_hot.n].orig = n->head.dispatcher;
-    g_hot.v[g_hot.n].seen = false;
     g_hot.n++;
     /* arm 済みの後に足されたノードも、トランポリンと表の両方に載せる。
      * (載せ忘れると korb_hot_find が NULL を返して first_dispatch で落ちる) */

@@ -1540,7 +1540,14 @@ railsbench で YJIT との差は、実行する命令の数ではなく、命令
 - 出典: trials/2026-12-20-koruby-railsbench-pgo README §100・logs/w97_report.txt、カタログ ld-thp-wx-w97、branch w97-thpwx
 
 #### `KORUBY_INSTANTIATE` の既定を boot に（2026-12-27、branch su-boot）
-未設定の既定を boot（起動の間は 2 回目の dispatch で織り込み、main script からは first と同じ）にした。以前の既定に戻す値は `KORUBY_INSTANTIATE=legacy`（織り込まない。loader だけの store では first）。`0` は W14 の前と同じく、どの store でも織り込みを切る。起動の窓の数・命令数は trials/2026-12-26-koruby-startup README の W14。
+未設定の既定を boot にした。boot は起動の間は織り込まず（W18 まで: 2 回目の dispatch で織り込んでいた）、main script が始まってから最初の dispatch で織り込む（first と同じ）。以前の既定に戻す値は `KORUBY_INSTANTIATE=legacy`（織り込まない。loader だけの store では first）。`0` は W14 の前と同じく、どの store でも織り込みを切る。起動の窓の数・命令数は trials/2026-12-26-koruby-startup README の W14・W18。
+
+| `KORUBY_INSTANTIATE` | 意味 |
+|---|---|
+| 未設定 / boot | 起動の間は織り込まない、main script が始まってから最初の dispatch で織り込む（first と同じ） |
+| 0 | 織り込まない（どの store でも） |
+| legacy | boot が既定になる前の既定（loader だけの store は first、それ以外は織り込まない） |
+| first / second / all / hot[:N] | 従来どおり |
 
 #### 渡すだけのメソッドの frame を作らない入口
 `def get_header(name) = @env[name]` のように、必須の仮引数を同じ順でそのまま次の呼び出しに渡すだけのメソッドがある。railsbench で 1 反復 899,628 回入る。案は 2 つある。A は呼び元の地点で委譲を飛ばして先の先を呼ぶ形（P が要る）、B は委譲メソッドに frame を作らない短い入口を置く形（parse で決まり AOT にも効く）。B を先にする。backtrace は frame の link の上位 16 bit に「委譲メソッドの番号」を書いて保つ。A は call 命令の書き換え（1 つの call 命令 = 1 つの cache が前提）と合わない。
