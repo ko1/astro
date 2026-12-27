@@ -416,7 +416,8 @@ astro_ld_unalloc(const char *w, size_t size)
 
 struct astro_ld_obj {
     char name[64];
-    uint8_t *data;
+    const uint8_t *data;       // the object: malloc'ed (own) or inside a mapped op.pack
+    uint8_t *own;              // free() it, or NULL for a pack
     size_t size;
     const Elf64_Ehdr *eh;
     const Elf64_Shdr *sh;
@@ -497,26 +498,10 @@ astro_ld_call_reset(const void *ret, uintptr_t host)
     return ok;
 }
 
+// o->data / o->size are set: check the ELF and index its sections and symbols.
 static bool
-astro_ld_read(struct astro_ld_obj *o, const char *path)
+astro_ld_parse(struct astro_ld_obj *o)
 {
-    // a weave per body reached at startup: plain read(2), no stdio buffer
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= (off_t)sizeof(Elf64_Ehdr)) { close(fd); return false; }
-    const size_t len = (size_t)st.st_size;
-    o->data = malloc(len);
-    size_t got = 0;
-    while (o->data && got < len) {
-        const ssize_t r = read(fd, o->data + got, len - got);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        got += (size_t)r;
-    }
-    close(fd);
-    if (!o->data || got != len) { free(o->data); o->data = NULL; return false; }
-    o->size = len;
     o->eh = (const Elf64_Ehdr *)o->data;
     const Elf64_Ehdr *const eh = o->eh;
     if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64
@@ -551,6 +536,111 @@ astro_ld_read(struct astro_ld_obj *o, const char *path)
     return o->sym != NULL;
 }
 
+static bool
+astro_ld_read(struct astro_ld_obj *o, const char *path)
+{
+    // a weave per body reached at startup: plain read(2), no stdio buffer
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= (off_t)sizeof(Elf64_Ehdr)) { close(fd); return false; }
+    const size_t len = (size_t)st.st_size;
+    o->own = malloc(len);
+    size_t got = 0;
+    while (o->own && got < len) {
+        const ssize_t r = read(fd, o->own + got, len - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (!o->own || got != len) { free(o->own); o->own = NULL; return false; }
+    o->data = o->own;
+    o->size = len;
+    return astro_ld_parse(o);
+}
+
+// op.pack of one store directory (written after a build, astro_cs_write_op_pack), mapped on the first weave.
+struct astro_ld_pack {
+    char dir[ASTRO_CS_DIR_MAX];
+    const uint8_t *map;
+    size_t size;
+    bool tried;
+};
+static struct astro_ld_pack astro_ld_packs[2];   // [0] store_dir, [1] preload dir
+
+static void
+astro_ld_pack_drop(struct astro_ld_pack *const pk)
+{
+    if (pk->map) munmap((void *)pk->map, pk->size);
+    memset(pk, 0, sizeof(*pk));
+}
+
+// The pack is used only when it is as long as it says and not older than op/; then it is complete: a name it lacks is not read from op/.
+static void
+astro_ld_pack_open(struct astro_ld_pack *const pk, const char *const dir)
+{
+    pk->tried = true;
+    snprintf(pk->dir, sizeof(pk->dir), "%s", dir);
+    char path[ASTRO_CS_PATH_MAX];
+    struct stat od, st;
+    astro_cs_path(path, sizeof(path), dir, "op");
+    if (stat(path, &od) != 0) return;
+    astro_cs_path(path, sizeof(path), dir, "op.pack");
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    void *m = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && (size_t)st.st_size >= sizeof(struct astro_op_pack_head)
+        && (st.st_mtim.tv_sec > od.st_mtim.tv_sec
+            || (st.st_mtim.tv_sec == od.st_mtim.tv_sec && st.st_mtim.tv_nsec >= od.st_mtim.tv_nsec)))
+        m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return;
+    const struct astro_op_pack_head *const h = m;
+    const size_t size = (size_t)st.st_size;
+    if (memcmp(h->magic, ASTRO_OP_PACK_MAGIC, sizeof(ASTRO_OP_PACK_MAGIC)) != 0 || h->total != size
+        || (size - sizeof(*h)) / sizeof(struct astro_op_pack_ent) < h->count) {
+        munmap(m, size);
+        return;
+    }
+    pk->map = m;
+    pk->size = size;
+}
+
+// Binary search by name; the entry's offsets are checked against the file size.
+static bool
+astro_ld_pack_find(struct astro_ld_pack *const pk, const char *const dir, const char *const name, const uint8_t **const data, size_t *const size)
+{
+    if (pk->tried && strcmp(pk->dir, dir) != 0) astro_ld_pack_drop(pk);
+    if (!pk->tried) astro_ld_pack_open(pk, dir);
+    if (!pk->map) return false;
+    const struct astro_op_pack_head *const h = (const void *)pk->map;
+    const struct astro_op_pack_ent *const ent = (const void *)(pk->map + sizeof(*h));
+    const char *const names = (const char *)(ent + h->count);
+    uint32_t lo = 0, hi = h->count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const struct astro_op_pack_ent *const e = &ent[mid];
+        if ((size_t)(names - (const char *)pk->map) + e->name_off >= pk->size) return false;
+        const int c = strcmp(name, names + e->name_off);
+        if (c == 0) {
+            if (e->obj_off > pk->size || e->obj_size > pk->size - e->obj_off || e->obj_size <= sizeof(Elf64_Ehdr)) return false;
+            *data = pk->map + e->obj_off;
+            *size = (size_t)e->obj_size;
+            return true;
+        }
+        if (c < 0) hi = mid; else lo = mid + 1;
+    }
+    return false;
+}
+
+static bool
+astro_ld_from_pack(struct astro_ld_obj *const o, struct astro_ld_pack *const pk, const char *const dir)
+{
+    if (!astro_ld_pack_find(pk, dir, o->name, &o->data, &o->size)) return false;
+    return astro_ld_parse(o);
+}
+
 // Read the object for one weave and drop it again.  It was cached once, but
 // the reuse is 1.1 instances per object (optcarrot): nodes rarely share a
 // shape, so the cache only kept a few MB resident for nothing.  The second
@@ -565,6 +655,7 @@ astro_ld_store_has_op(void)
         astro_cs_path(p, sizeof(p), astro_cs.store_dir, "op");
         astro_cs.store_op = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
         astro_cs.op_for = astro_cs.all_handle;
+        astro_ld_pack_drop(&astro_ld_packs[0]);   // a reload may have rebuilt the store
     }
     return astro_cs.store_op;
 }
@@ -578,20 +669,23 @@ astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
     char path[ASTRO_CS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/op/%s.o", astro_cs.store_dir, name);
     // without a program all.so the descriptor came from the preload store: its op/ is the only place
-    bool ok = (astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_store_has_op() && astro_ld_read(o, path);
+    bool ok = false;
+    if ((astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_store_has_op())
+        ok = astro_ld_from_pack(o, &astro_ld_packs[0], astro_cs.store_dir) || (!astro_ld_packs[0].map && astro_ld_read(o, path));
     if (!ok && astro_ld_preload_dir[0]) {
-        free(o->data); o->data = NULL; o->sym = NULL;
+        free(o->own); o->own = NULL; o->data = NULL; o->sym = NULL;
         snprintf(path, sizeof(path), "%s/op/%s.o", astro_ld_preload_dir, name);
-        ok = astro_ld_read(o, path);
+        ok = astro_ld_from_pack(o, &astro_ld_packs[1], astro_ld_preload_dir) || (!astro_ld_packs[1].map && astro_ld_read(o, path));
     }
-    if (!ok) { free(o->data); o->data = NULL; }
+    if (!ok) { free(o->own); o->own = NULL; o->data = NULL; }
     return ok;
 }
 
 static void
 astro_ld_obj_close(struct astro_ld_obj *const o)
 {
-    free(o->data);
+    free(o->own);
+    o->own = NULL;
     o->data = NULL;
 }
 

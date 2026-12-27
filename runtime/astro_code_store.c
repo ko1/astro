@@ -42,6 +42,12 @@
 #if ASTRO_LOADER_SUPPORTED
 #include <dirent.h>
 static char astro_ld_preload_dir[512];   // = ASTRO_CS_DIR_MAX (defined below)
+
+// <store>/op.pack: every op/<SD>.o in one file, so the loader mmaps one file instead of open+read per weave.
+// head, then n entries sorted by name, then the NUL-terminated names, then the objects (16-byte aligned).
+struct astro_op_pack_head { char magic[16]; uint64_t total; uint32_t count; uint32_t pad; };
+struct astro_op_pack_ent { uint32_t name_off; uint32_t name_len; uint64_t obj_off; uint64_t obj_size; };
+#define ASTRO_OP_PACK_MAGIC "ASTROPK1"
 #endif
 
 // ---------------------------------------------------------------------------
@@ -896,6 +902,8 @@ astro_cs_check_version(uint64_t current)
     remove(path);
     astro_cs_path(path, sizeof(path), astro_cs.store_dir, "loader_only");
     remove(path);
+    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "op.pack");
+    remove(path);
     
     // Save new version
     mkdir(astro_cs.store_dir, 0755);
@@ -1265,6 +1273,90 @@ astro_cs_compile_in(NODE *entry, const char *file)
 // astro_cs_build: compile all SD_*.c → all.so
 // ---------------------------------------------------------------------------
 
+#if ASTRO_LOADER_SUPPORTED
+static int
+astro_cs_pack_cmp(const void *const a, const void *const b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// After a successful build: gather op/*.o into op.pack (tmp + rename).  op/*.o stay: make and a stale pack need them.
+static void
+astro_cs_write_op_pack(void)
+{
+    char dir[ASTRO_CS_PATH_MAX], path[ASTRO_CS_PATH_MAX], tmp[ASTRO_CS_PATH_MAX];
+    astro_cs_path(dir, sizeof(dir), astro_cs.store_dir, "op");
+    astro_cs_path(path, sizeof(path), astro_cs.store_dir, "op.pack");
+    snprintf(tmp, sizeof(tmp), "%.*s.%d", (int)sizeof(tmp) - 16, path, (int)getpid());
+    DIR *const d = opendir(dir);
+    if (d == NULL) { remove(path); return; }
+    char **names = NULL;
+    size_t n = 0, cap = 0, names_bytes = 0;
+    bool ok = true;
+    const struct dirent *de;
+    while (ok && (de = readdir(d)) != NULL) {
+        const size_t l = strlen(de->d_name);
+        if (l < 3 || strcmp(de->d_name + l - 2, ".o") != 0) continue;
+        if (n == cap) {
+            char **const nn = realloc(names, (cap ? cap * 2 : 1024) * sizeof(*names));
+            if (nn == NULL) { ok = false; break; }
+            names = nn; cap = cap ? cap * 2 : 1024;
+        }
+        names[n] = strndup(de->d_name, l - 2);
+        if (names[n] == NULL) { ok = false; break; }
+        names_bytes += l - 1;
+        n++;
+    }
+    closedir(d);
+    FILE *const fp = ok ? fopen(tmp, "wb") : NULL;
+    struct astro_op_pack_ent *const ent = calloc(n ? n : 1, sizeof(*ent));
+    ok = ok && fp != NULL && ent != NULL;
+    if (ok) {
+        qsort(names, n, sizeof(*names), astro_cs_pack_cmp);
+        uint64_t off = sizeof(struct astro_op_pack_head) + n * sizeof(*ent) + names_bytes;
+        uint32_t noff = 0;
+        for (size_t i = 0; i < n; i++) {
+            struct stat st;
+            char op[ASTRO_CS_PATH_MAX];
+            snprintf(op, sizeof(op), "%s/%s.o", dir, names[i]);
+            if (stat(op, &st) != 0 || st.st_size <= 0) { ok = false; break; }
+            off = (off + 15) & ~(uint64_t)15;
+            ent[i].name_off = noff; ent[i].name_len = (uint32_t)strlen(names[i]);
+            ent[i].obj_off = off; ent[i].obj_size = (uint64_t)st.st_size;
+            noff += ent[i].name_len + 1;
+            off += (uint64_t)st.st_size;
+        }
+        const struct astro_op_pack_head h = { ASTRO_OP_PACK_MAGIC, off, (uint32_t)n, 0 };
+        ok = ok && fwrite(&h, sizeof(h), 1, fp) == 1 && (n == 0 || fwrite(ent, sizeof(*ent), n, fp) == n);
+        for (size_t i = 0; ok && i < n; i++) ok = fwrite(names[i], ent[i].name_len + 1, 1, fp) == 1;
+        uint64_t pos = sizeof(h) + n * sizeof(*ent) + names_bytes;
+        static const char zero[16];
+        for (size_t i = 0; ok && i < n; i++) {
+            char op[ASTRO_CS_PATH_MAX];
+            snprintf(op, sizeof(op), "%s/%s.o", dir, names[i]);
+            if (ent[i].obj_off != pos) ok = fwrite(zero, ent[i].obj_off - pos, 1, fp) == 1;
+            FILE *const in = ok ? fopen(op, "rb") : NULL;
+            if (in == NULL) { ok = false; break; }
+            char buf[1 << 16];
+            uint64_t left = ent[i].obj_size;
+            while (ok && left > 0) {
+                const size_t r = fread(buf, 1, left < sizeof(buf) ? (size_t)left : sizeof(buf), in);
+                if (r == 0 || fwrite(buf, 1, r, fp) != r) ok = false;
+                left -= r;
+            }
+            fclose(in);
+            pos = ent[i].obj_off + ent[i].obj_size;
+        }
+    }
+    if (fp != NULL && fclose(fp) != 0) ok = false;
+    if (ok) ok = rename(tmp, path) == 0;
+    if (!ok) { remove(tmp); remove(path); }
+    for (size_t i = 0; i < n; i++) free(names[i]);
+    free(names);
+    free(ent);
+}
+#endif
+
 static bool
 astro_cs_build_target(const char *extra_cflags, const char *target)
 {
@@ -1480,6 +1572,9 @@ astro_cs_build_target(const char *extra_cflags, const char *target)
     if (ret != 0) {
         fprintf(stderr, "astro_cs_build: make failed (exit %d)\n", ret);
     }
+#if ASTRO_LOADER_SUPPORTED
+    else if (strstr(target, "patch")) astro_cs_write_op_pack();
+#endif
     return ret == 0;
 #endif
 }
