@@ -45,7 +45,8 @@ static char astro_ld_preload_dir[512];   // = ASTRO_CS_DIR_MAX (defined below)
 
 // <store>/op.pack: every op/<SD>.o in one file, so the loader mmaps one file instead of open+read per weave.
 // head, then n entries sorted by name, then the NUL-terminated names, then the objects (16-byte aligned).
-struct astro_op_pack_head { char magic[16]; uint64_t total; uint32_t count; uint32_t pad; };
+// so_*: the store's all.so when the pack was written; the loader uses the pack only while all.so is still that one (a later bake changes it)
+struct astro_op_pack_head { char magic[16]; uint64_t total; uint64_t so_size; uint64_t so_sec; uint64_t so_nsec; uint32_t count; uint32_t pad; };
 struct astro_op_pack_ent { uint32_t name_off; uint32_t name_len; uint64_t obj_off; uint64_t obj_size; };
 #define ASTRO_OP_PACK_MAGIC "ASTROPK1"
 #endif
@@ -1329,7 +1330,11 @@ astro_cs_write_op_pack(void)
             noff += ent[i].name_len + 1;
             off += (uint64_t)st.st_size;
         }
-        const struct astro_op_pack_head h = { ASTRO_OP_PACK_MAGIC, off, (uint32_t)n, 0 };
+        struct stat so;
+        char sop[ASTRO_CS_PATH_MAX];
+        astro_cs_path(sop, sizeof(sop), astro_cs.store_dir, "all.so");
+        ok = ok && stat(sop, &so) == 0;
+        const struct astro_op_pack_head h = { ASTRO_OP_PACK_MAGIC, off, (uint64_t)so.st_size, (uint64_t)so.st_mtim.tv_sec, (uint64_t)so.st_mtim.tv_nsec, (uint32_t)n, 0 };
         ok = ok && fwrite(&h, sizeof(h), 1, fp) == 1 && (n == 0 || fwrite(ent, sizeof(*ent), n, fp) == n);
         for (size_t i = 0; ok && i < n; i++) ok = fwrite(names[i], ent[i].name_len + 1, 1, fp) == 1;
         uint64_t pos = sizeof(h) + n * sizeof(*ent) + names_bytes;

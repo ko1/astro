@@ -576,7 +576,8 @@ astro_ld_pack_drop(struct astro_ld_pack *const pk)
     memset(pk, 0, sizeof(*pk));
 }
 
-// The pack is used only when it is as long as it says and not older than op/; a name it lacks (a concurrent bake's object) or a bad object falls back to op/<SD>.o.
+// The pack is used only when it is as long as it says, not older than op/, and written for the all.so that is there now (the last bake's); then a name it lacks is a body that was not baked and op/ is not looked at.
+// A bad pack (any of these fails) is not used: every object comes from op/<SD>.o.
 static void
 astro_ld_pack_open(struct astro_ld_pack *const pk, const char *const dir)
 {
@@ -598,8 +599,12 @@ astro_ld_pack_open(struct astro_ld_pack *const pk, const char *const dir)
     if (m == MAP_FAILED) return;
     const struct astro_op_pack_head *const h = m;
     const size_t size = (size_t)st.st_size;
+    struct stat so;
+    astro_cs_path(path, sizeof(path), dir, "all.so");
     if (memcmp(h->magic, ASTRO_OP_PACK_MAGIC, sizeof(ASTRO_OP_PACK_MAGIC)) != 0 || h->total != size
-        || (size - sizeof(*h)) / sizeof(struct astro_op_pack_ent) < h->count) {
+        || (size - sizeof(*h)) / sizeof(struct astro_op_pack_ent) < h->count
+        || stat(path, &so) != 0 || h->so_size != (uint64_t)so.st_size
+        || h->so_sec != (uint64_t)so.st_mtim.tv_sec || h->so_nsec != (uint64_t)so.st_mtim.tv_nsec) {
         munmap(m, size);
         return;
     }
@@ -634,11 +639,12 @@ astro_ld_pack_find(struct astro_ld_pack *const pk, const char *const dir, const 
     return false;
 }
 
-static bool
+// 1 ok, 0 the entry fails the ELF check, -1 no entry (or no usable pack: pk->map is NULL)
+static int
 astro_ld_from_pack(struct astro_ld_obj *const o, struct astro_ld_pack *const pk, const char *const dir)
 {
-    if (!astro_ld_pack_find(pk, dir, o->name, &o->data, &o->size)) return false;
-    return astro_ld_parse(o);
+    if (!astro_ld_pack_find(pk, dir, o->name, &o->data, &o->size)) return -1;
+    return astro_ld_parse(o) ? 1 : 0;
 }
 
 // Read the object for one weave and drop it again.  It was cached once, but
@@ -671,11 +677,15 @@ astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
     // without a program all.so the descriptor came from the preload store: its op/ is the only place
     bool ok = false;
     if ((astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_store_has_op())
-        ok = astro_ld_from_pack(o, &astro_ld_packs[0], astro_cs.store_dir) || astro_ld_read(o, path);   // a name the pack lacks (or fails the ELF check): op/ once, a miss only
+    {
+        const int r = astro_ld_from_pack(o, &astro_ld_packs[0], astro_cs.store_dir);
+        ok = r > 0 || ((r == 0 || !astro_ld_packs[0].map) && astro_ld_read(o, path));   // op/ only without a usable pack or for a bad entry
+    }
     if (!ok && astro_ld_preload_dir[0]) {
         free(o->own); o->own = NULL; o->data = NULL; o->sym = NULL;
         snprintf(path, sizeof(path), "%s/op/%s.o", astro_ld_preload_dir, name);
-        ok = astro_ld_from_pack(o, &astro_ld_packs[1], astro_ld_preload_dir) || astro_ld_read(o, path);
+        const int r = astro_ld_from_pack(o, &astro_ld_packs[1], astro_ld_preload_dir);
+        ok = r > 0 || ((r == 0 || !astro_ld_packs[1].map) && astro_ld_read(o, path));
     }
     if (!ok) { free(o->own); o->own = NULL; o->data = NULL; }
     return ok;
