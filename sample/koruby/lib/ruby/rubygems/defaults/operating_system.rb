@@ -110,8 +110,21 @@ module Gem
       spec
     end
 
-    # gemspec number of a require name, or nil
+    # gemspec number of a require name, or nil.  The K lines become a Hash on the first call
+    # (not at boot: boot only needs scan_lookup for $LOADED_FEATURES entries under a load path).
     def self.lookup(path)
+      return unless (t = @t) && path.is_a?(String)
+      h = t[:index] ||= begin
+        blob = t[:blob]
+        k = blob.index("\nK\t")
+        h = {}
+        blob.byteslice(k + 1, blob.index("\nG\t", k) - k).each_line { |l| _, key, i = l.split("\t"); h[key] = i.to_i }
+        h
+      end
+      h[path]
+    end
+
+    def self.scan_lookup(path)
       return unless (t = @t) && path.is_a?(String) && !path.include?("\t") && !path.include?("\n")
       blob = t[:blob]
       s = blob.index("\nK\t#{path}\t") or return
@@ -139,7 +152,7 @@ module Gem
       $LOADED_FEATURES.each do |f|
         lps.each do |lp|
           next unless f.start_with?(lp) && f.getbyte(lp.bytesize) == 47
-          i = lookup(f.byteslice(lp.bytesize + 1, f.bytesize)) and act << i
+          i = scan_lookup(f.byteslice(lp.bytesize + 1, f.bytesize)) and act << i
         end
       end
       act.uniq.sort.each { |i| realize(i)&.activate }
