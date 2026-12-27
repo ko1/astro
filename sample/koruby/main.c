@@ -2528,9 +2528,10 @@ static enum korb_inst_mode
 korb_inst_mode(void)
 {
     const char *const m = getenv("KORUBY_INSTANTIATE");
-    // unset = boot.  The previous defaults: "0" (off), "first" (what a loader-only store used).
+    // unset = boot.  "0" = no weaving; "legacy" = the default before boot (off, first for a loader-only store, which has no dispatchers to fall back on).
     if (!m || !m[0]) return KORB_INST_BOOT;
-    if (strcmp(m, "0") == 0) return astro_cs_is_loader_only() ? KORB_INST_FIRST : KORB_INST_OFF;   // a loader-only store has no dispatchers to fall back on
+    if (strcmp(m, "0") == 0) return KORB_INST_OFF;
+    if (strcmp(m, "legacy") == 0) return astro_cs_is_loader_only() ? KORB_INST_FIRST : KORB_INST_OFF;
     if (strncmp(m, "hot", 3) == 0)          return KORB_INST_HOT;
     if (strcmp(m, "first") == 0)            return KORB_INST_FIRST;
     if (strcmp(m, "second") == 0)           return KORB_INST_SECOND;
