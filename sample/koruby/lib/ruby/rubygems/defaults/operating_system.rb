@@ -112,7 +112,7 @@ module Gem
 
     # gemspec number of a require name, or nil
     def self.lookup(path)
-      return unless (t = @t) && !path.include?("\t") && !path.include?("\n")
+      return unless (t = @t) && path.is_a?(String) && !path.include?("\t") && !path.include?("\n")
       blob = t[:blob]
       s = blob.index("\nK\t#{path}\t") or return
       s += path.bytesize + 4
