@@ -150,6 +150,8 @@ node_allocate(struct korb_node_arena *const na, const size_t size)
         NODE *const p = na->place;
         na->place = NULL;
         if (p->head.nholes != size) { fprintf(stderr, "[BUG] korb_pa_place: a %zu-byte node for a %u-byte placeholder\n", size, p->head.nholes); abort(); }
+        p->head.pool = NULL;   /* the placeholder's VM and size: not every ALLOC_ clears them, and the loader reads them as a hole pool */
+        p->head.nholes = 0;
         return p;
     }
     NODE *const n = node_unit_bytes(na, size);

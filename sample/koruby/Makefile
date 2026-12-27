@@ -260,6 +260,11 @@ test-build: koruby root req_ast.so
 	bash tools/build_test/run.sh
 .PHONY: test-build
 
+# every prelude body built from prelude_ast.so (lazy ones too) binds to the preload store and weaves, as the parse's
+test-prelude-bake: koruby prelude_ast.so
+	bash tools/prelude_bake/check.sh
+.PHONY: test-prelude-bake
+
 # a PGO SD that calls a baked C method: the call is direct and does not add pushes to the SD's entry
 # (tools/sd_entry/check.sh; it rebuilds the SD with the call expanded in place as the negative control)
 test-sd-entry: koruby prelude_ast.so
