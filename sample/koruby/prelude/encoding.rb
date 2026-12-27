@@ -323,7 +323,7 @@ class Encoding
     return @@__locale if n == 'locale'   # fixed at startup; default_external= must not move it
     return default_internal if n == 'internal'
     key = n.upcase
-    hit = (@@__find_memo ||= {})[key]   # scanning every alias and constant per call was hot (rspec)
+    hit = (@@__find_memo ||= __enc_name_table)[key]   # scanning every alias and constant per call was hot (rspec); seeded by name from C
     return @@__find_exact[n.frozen? ? n : n.dup.freeze] = hit if hit
     # Resolve an alias first, so find("BINARY") is Encoding::ASCII_8BIT itself
     # rather than a fresh Encoding that merely prints the same.

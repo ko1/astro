@@ -1283,6 +1283,31 @@ static RESULT korb_bi_locale_charmap(CTX *c, korb_value *slots, korb_slice a)
     return korb_str_new(c, slots, korb_locale_charmap(), (uint32_t)strlen(korb_locale_charmap()));
 }
 
+/* __enc_name_table → { "UTF-8" => Encoding::UTF_8, ... } keyed by the upcased #name; the first constant in table order wins
+ * (Encoding.find's scan order).  Seeds find's memo, so a name needs no walk over every Encoding constant. */
+static RESULT korb_bi_enc_name_table(CTX *c, korb_value *slots, korb_slice a)
+{
+    (void)a;
+    struct korb_vm *const vm = c->vm;
+    slots[0] = korb_const_get(vm, korb_intern_lit(vm, "Encoding", 8));
+    if (UNLIKELY(!KORB_CLASS_P(slots[0]))) return RESULT_OK(KORB_NIL);
+    slots[1] = UNWRAP(korb_hash_new(c, slots + 1, 256));
+    const korb_ref h = KORB_REF_AT(&slots[1]);
+    const korb_value iv = ID2SYM(korb_intern_lit(vm, "@name", 5));
+    for (uint32_t i = vm->const_cnt; i-- > 0; ) {   /* backwards, so that the first row's set is the last */
+        const korb_value v = vm->const_vals[i];
+        if (vm->const_names[i] == 0 || vm->const_owners[i] != slots[0] || !KORB_OBJECT_P(v) || VAL2OBJ(v)->klass != slots[0]) continue;
+        const korb_value nm = korb_ivar_get(c, v, iv);
+        char buf[64];
+        if (!KORB_STRING_P(nm) || VAL2STR(nm)->len >= sizeof buf) continue;
+        const uint32_t n = VAL2STR(nm)->len;
+        for (uint32_t j = 0; j < n; j++) { const char ch = korb_str_ptr(VAL2STR(nm))[j]; buf[j] = ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch; }
+        slots[2] = UNWRAP(korb_str_new(c, slots + 2, buf, n));
+        CHECK(korb_hash_set(c, slots + 3, h, KORB_REF_AT(&slots[2]), vm->const_vals[i]));
+    }
+    return RESULT_OK(KORB_REF_GET(h));
+}
+
 /* Encoding.__enc_sync__(locale, internal[, external]) — the prelude hands them
  * down whenever any can have changed.  nil internal means "no conversion". */
 static RESULT korb_bi_enc_sync(CTX *c, korb_value *slots, korb_slice a)
