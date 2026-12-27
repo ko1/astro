@@ -1205,6 +1205,8 @@
 - [P3][S] 2026-12-26 起動 team W4: garuby_hash_rev_inf_1225 は STRESS 64 + PURGE で 4 GB に達して落ちる（f3c4ec012 と su-sym の両方、単独で再現）。STRESS なしでは通る。log: trials/2026-12-26-koruby-startup/logs/w4/。
 - [P4][S] 2026-12-26 起動 team W4: rubyspec の library/socket/tcp_server_sockets_spec が 1 回だけ E=1（流し直しは base・su-sym とも退行なし）。flake と見ているが原因は未確認。
 - [P3][S] 2026-12-27 起動 team review2: TracePoint を有効にする時の optent の表の走査（tracepoint.c 135〜139）が、行を指したまま korb_dm_over_bref_p で遅延の本体を組み立てる。組み立てた本体が自分の optent の行を戻すと表が作り直され、走査の `oe` が free 済みを指す。今の prelude_ast.c では本体の中で行を戻す所が 0 件なので起きない（読みと gdb）。走査を番号で回すか、組み立てを走査の前に済ませる。trials/2026-12-26-koruby-startup/review2.md。
+- [x] 2026-12-27 起動 team（G2 の退行）: prelude_ast.so から作った本体のうち 13 本が weave に失敗し（6_hole_range）、`--compiled-only` で `Encoding.aliases` が compile-miss（rc 7、expected: true）。AOT 4 本・pgo 6 本の FAIL の原因だった。placeholder の head.pool（VM）と nholes（大きさ）が、それらを書かない ALLOC_（node_send など）の node に残っていた。1e594609a で直し、検査 `make test-prelude-bake` を足した（cde8db0ef、負の対照で FAIL になることを確かめた）。trials/2026-12-26-koruby-startup/README.md の「G2 の退行の修正」。
+- [ ] [P3][S] 2026-12-27 起動 team: `KORUBY_BIND=eager KORUBY_INSTANTIATE=all ASTRO_LD_STATS=1` の `astro_cs_load` の呼び出しが、prelude_ast.so では 7295、parse（`KORUBY_PRELUDE_AST=0`）では 6685 で、差が 610 ある（bound の差も同じ 610。焼いていない本体の数は両方 370）。code repo の行の数の差と見ているが、確かめていない。
 - [P3][S] 2026-12-26 status 1226: garuby_enc_misc_1224 も同じく 4G の下で 105 行目の後に落ちる（3 回同じ）。gate では TIMEOUT。原因は未確認。
 - [P3][S] 2026-12-26 status 1226: cov_stdh230_1130 は「毎回出力が変わる」と言われていたが、手元の 12/21 build の 3 回は同一（2194 行）で再現しなかった。CRuby との差（NoMethodError の行・`(keyword_init: true)` の文面）は毎回同じで KNOWN_FAIL 済み。gate で揺れが出たら再調査。
 ## カバレッジ（やることが無いときの常時の作業。手順と基準: trials/2026-11-27-koruby-coverage）
