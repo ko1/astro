@@ -105,6 +105,7 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
 - 12/25 の表の「koruby 0.017 s」は rubygems を読まない木（root/ が無い）で測った値の可能性が高い（命令数が一致）。garuby の 0.002 s は条件未確認。
 - 事前に用意しているもの: prelude の AST を組み立てる `prelude_ast.so`、prelude と起動で読むものの機械語 `preload_store/all.so`、
   app の code store、`--build` の全埋め込み。
+- 織り込みの時期の既定は boot（`KORUBY_INSTANTIATE` 未設定、2026-12-27）。以前に戻すには `KORUBY_INSTANTIATE=0`。
 - 起動のたびにしていること: rubygems・did_you_mean などの .rb の prism での parse と評価（前もっての組み立ては無い）、記号表と class / method の
   表の初期化、all.so の dlopen と記号の引き・SD の貼り付け、本体ごとの HASH。
 - 段ごと（手元の命令数、11/21 → 今回）: prelude 104 M → 組み立て 16〜21 M、rubygems 94 → 96 M（減っていない）、束縛 21.7 → 19〜34 M、

@@ -1539,6 +1539,9 @@ railsbench で YJIT との差は、実行する命令の数ではなく、命令
 - 状態: 既定にした（2026-12-26、branch su-thp。THP が使えない設定では 4 KB page で同じに動く）。起動の窓は空の script で 328 回（`--disable-gems -e ''`）・708 回（`-e ''`）・823 回（`require "json"`）、kernel 命令は +1.5〜2.7 M で wall は差が見えない（trials/2026-12-26-koruby-startup README W6）。fork の後に書くと 2 MB page が COW で割れる（khugepaged が 60 s 以内に戻した、手元）。aarch64 は未確認。
 - 出典: trials/2026-12-20-koruby-railsbench-pgo README §100・logs/w97_report.txt、カタログ ld-thp-wx-w97、branch w97-thpwx
 
+#### `KORUBY_INSTANTIATE` の既定を boot に（2026-12-27、branch su-boot）
+未設定の既定を boot（起動の間は 2 回目の dispatch で織り込み、main script からは first と同じ）にした。以前の既定に戻す値は `KORUBY_INSTANTIATE=0`（織り込まない。loader だけの store では first）。起動の窓の数・命令数は trials/2026-12-26-koruby-startup README の W14。
+
 #### 渡すだけのメソッドの frame を作らない入口
 `def get_header(name) = @env[name]` のように、必須の仮引数を同じ順でそのまま次の呼び出しに渡すだけのメソッドがある。railsbench で 1 反復 899,628 回入る。案は 2 つある。A は呼び元の地点で委譲を飛ばして先の先を呼ぶ形（P が要る）、B は委譲メソッドに frame を作らない短い入口を置く形（parse で決まり AOT にも効く）。B を先にする。backtrace は frame の link の上位 16 bit に「委譲メソッドの番号」を書いて保つ。A は call 命令の書き換え（1 つの call 命令 = 1 つの cache が前提）と合わない。
 
