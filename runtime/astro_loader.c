@@ -576,7 +576,7 @@ astro_ld_pack_drop(struct astro_ld_pack *const pk)
     memset(pk, 0, sizeof(*pk));
 }
 
-// The pack is used only when it is as long as it says and not older than op/; then it is complete: a name it lacks is not read from op/.
+// The pack is used only when it is as long as it says and not older than op/; a name it lacks (a concurrent bake's object) or a bad object falls back to op/<SD>.o.
 static void
 astro_ld_pack_open(struct astro_ld_pack *const pk, const char *const dir)
 {
@@ -671,11 +671,11 @@ astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
     // without a program all.so the descriptor came from the preload store: its op/ is the only place
     bool ok = false;
     if ((astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_store_has_op())
-        ok = astro_ld_from_pack(o, &astro_ld_packs[0], astro_cs.store_dir) || (!astro_ld_packs[0].map && astro_ld_read(o, path));
+        ok = astro_ld_from_pack(o, &astro_ld_packs[0], astro_cs.store_dir) || astro_ld_read(o, path);   // a name the pack lacks (or fails the ELF check): op/ once, a miss only
     if (!ok && astro_ld_preload_dir[0]) {
         free(o->own); o->own = NULL; o->data = NULL; o->sym = NULL;
         snprintf(path, sizeof(path), "%s/op/%s.o", astro_ld_preload_dir, name);
-        ok = astro_ld_from_pack(o, &astro_ld_packs[1], astro_ld_preload_dir) || (!astro_ld_packs[1].map && astro_ld_read(o, path));
+        ok = astro_ld_from_pack(o, &astro_ld_packs[1], astro_ld_preload_dir) || astro_ld_read(o, path);
     }
     if (!ok) { free(o->own); o->own = NULL; o->data = NULL; }
     return ok;
