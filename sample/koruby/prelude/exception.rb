@@ -650,19 +650,17 @@ module Errno
   # not EWOULDBLOCK); a name this platform lacks is NOERROR, as in CRuby
   BY_NUM__ = {}
   noerr = Class.new(SystemCallError)
-  noerr.const_set(:Errno, 0)
-  const_set(:NOERROR, noerr)
+  __errno_const_set("NOERROR", noerr, 0)   # Errno::NOERROR = noerr; noerr::Errno = 0 (a C helper: two Module#const_set cost 6 k each)
   BY_NUM__[0] = noerr
   __errno_table.each do |name, num|
     next if const_defined?(name, false)
     if num < 0
-      const_set(name, noerr)
-    elsif BY_NUM__[num]
-      const_set(name, BY_NUM__[num])
+      __errno_const_set(name, noerr, nil)
+    elsif (cls = BY_NUM__[num])
+      __errno_const_set(name, cls, nil)
     else
       cls = Class.new(SystemCallError)
-      cls.const_set(:Errno, num)
-      const_set(name, cls)
+      __errno_const_set(name, cls, num)
       BY_NUM__[num] = cls
     end
   end

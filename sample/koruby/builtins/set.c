@@ -2210,7 +2210,7 @@ static void korb_unname_nested(struct korb_vm *const vm, const korb_value mod, c
 static void korb_rename_nested(CTX *c, const korb_value mod, const uint32_t depth)
 {
     struct korb_vm *const vm = c->vm;
-    if (depth > 64) return;
+    if (depth > 64 || !VAL2CLASS(mod)->owns_consts) return;   /* a module that owns no constant has nothing to rename: skip the table scan */
     for (uint32_t i = 0; i < vm->const_cnt; i++) {
         const korb_value v = vm->const_vals[i];
         if (vm->const_owners[i] != mod || !KORB_CLASS_P(v) || v == mod) continue;

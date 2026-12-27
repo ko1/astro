@@ -70,6 +70,19 @@ static RESULT korb_m_errno_table(CTX *c, korb_value *slots, korb_ref self, korb_
     }
     return RESULT_OK(KORB_REF_GET(h));
 }
+/* __errno_const_set(name, cls, num) → cls.  self::<name> = cls, and cls::Errno = num when num is given.  The prelude's Errno loop
+ * (one pass per name) calls it in place of two Module#const_set, whose generic checks (name, frozen, const_added, caller position)
+ * cannot differ for these names and cost about 6 k instructions each. */
+static RESULT korb_m_errno_const_set(CTX *c, korb_value *slots, korb_ref self, korb_slice a) {
+    const korb_value nm = KORB_SLICE_GET(a, 0), num = KORB_SLICE_GET(a, 2);
+    if (UNLIKELY(!KORB_STRING_P(nm) || !KORB_CLASS_P(KORB_SLICE_GET(a, 1)) || !(num == KORB_NIL || FIXNUM_P(num))))
+        return korb_raise(c, slots, KORB_E_ARGUMENT, 0, "__errno_const_set(name, cls, num)");
+    struct korb_vm *const vm = c->vm;
+    const uint32_t id = korb_intern(vm, korb_str_ptr(VAL2STR(nm)), VAL2STR(nm)->len);
+    korb_const_define_owned(c, id, KORB_SLICE_GET(a, 1), KORB_REF_GET(self));   /* libc realloc only: nothing moves */
+    if (num != KORB_NIL) korb_const_define_owned(c, korb_intern_lit(vm, "Errno", 5), num, KORB_SLICE_GET(a, 1));
+    return RESULT_OK(KORB_SLICE_GET(a, 1));
+}
 /* raise Errno::<errno> with CRuby's "<strerror> @ <func> - <path>" message; falls
  * back to SystemCallError/RuntimeError if the Errno class is absent. */
 /* `func` NULL → CRuby's plain "message - path" shape (exec / kill / …); with a
@@ -3585,6 +3598,7 @@ void korb_init_file(CTX *c, korb_value *slots) {
     slots[0] = (korb_class_new(c, slots, korb_intern_lit(vm, "File", 4), KORB_NIL)).value;
     korb_const_define(c, korb_intern_lit(vm, "File", 4), slots[0]);
     korb_class_def_cfn(c, korb_builtin_class_obj(vm, KORB_C_OBJECT), "__errno_table", korb_m_errno_table, 0);
+    korb_class_def_cfn(c, korb_builtin_class_obj(vm, KORB_C_OBJECT), "__errno_const_set", korb_m_errno_const_set, 3);
     korb_class_def_cfn(c, korb_builtin_class_obj(vm, KORB_C_OBJECT), "__strerror",    korb_m_strerror,     1);
     slots[1] = korb_obj_singleton(c, slots + 1, slots[0]).value;   /* class methods on File's singleton */
     korb_class_def_cfn(c, slots[1], "expand_path", korb_m_file_expand_path, -1);
