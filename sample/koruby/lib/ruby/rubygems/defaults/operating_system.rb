@@ -73,7 +73,7 @@ module Gem
   # reads the gemspecs statically into a table; a table that does not match the files on disk is ignored
   # and Specification.load_defaults runs as upstream.  KORUBY_GEM_LAZY=0 turns this off.
   module KorubyLazyDefaults
-    @t = nil
+    @t = @started = nil
 
     def self.table
       blob = File.binread(File.join(Gem.default_dir, "koruby_default_spec_table"))
@@ -128,6 +128,8 @@ module Gem
     end
 
     def self.start
+      return stop && false if @started   # only the first call at boot is lazy
+      @started = true
       return unless (@t = table)
       # files that loading every gemspec pulls in: keep $LOADED_FEATURES and the autoload state as upstream's
       [Gem::Util, Gem::ContentAddress, Gem::Dependency]
@@ -147,6 +149,7 @@ module Gem
     def self.stop
       realize_all
       @t = nil
+      true
     end
 
     module Gem_
