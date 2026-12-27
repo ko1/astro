@@ -1287,7 +1287,7 @@ astro_cs_write_op_pack(void)
     char dir[ASTRO_CS_PATH_MAX], path[ASTRO_CS_PATH_MAX], tmp[ASTRO_CS_PATH_MAX];
     astro_cs_path(dir, sizeof(dir), astro_cs.store_dir, "op");
     astro_cs_path(path, sizeof(path), astro_cs.store_dir, "op.pack");
-    snprintf(tmp, sizeof(tmp), "%.*s.%d", (int)sizeof(tmp) - 16, path, (int)getpid());
+    snprintf(tmp, sizeof(tmp), "%.*s.XXXXXX", (int)sizeof(tmp) - 16, path);   // mkstemp: another process (pid namespace) may bake the same store
     DIR *const d = opendir(dir);
     if (d == NULL) { remove(path); return; }
     char **names = NULL;
@@ -1308,7 +1308,10 @@ astro_cs_write_op_pack(void)
         n++;
     }
     closedir(d);
-    FILE *const fp = ok ? fopen(tmp, "wb") : NULL;
+    const int tfd = ok ? mkstemp(tmp) : -1;
+    FILE *const fp = tfd >= 0 ? fdopen(tfd, "wb") : NULL;
+    if (tfd >= 0 && fp == NULL) { close(tfd); remove(tmp); }
+    if (fp != NULL) fchmod(tfd, 0644);
     struct astro_op_pack_ent *const ent = calloc(n ? n : 1, sizeof(*ent));
     ok = ok && fp != NULL && ent != NULL;
     if (ok) {
