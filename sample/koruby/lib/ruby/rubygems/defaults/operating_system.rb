@@ -84,7 +84,7 @@ module Gem
       return unless same?(dir, dsec, dnsec) && same?(RbConfig.ruby, bsec, bnsec, bsize)
       specs = head.drop(2).map { _1.split("\t") }
       return unless specs.all? { |_, name, size, sec, nsec| same?(File.join(dir, name), sec, nsec, size) }
-      { blob: blob, dir: dir, specs: specs, done: [] }
+      { blob: blob, dir: dir, specs: specs, done: [], busy: [] }
     rescue StandardError
       nil
     end
@@ -94,17 +94,24 @@ module Gem
       st.mtime.tv_sec == sec.to_i && st.mtime.tv_nsec == nsec.to_i && (size.nil? || st.size == size.to_i)
     end
 
-    # the spec for gemspec i, loaded and its keys registered (once)
+    # the spec for gemspec i, loaded and its keys registered.  done is set only after the load
+    # succeeds (an exception or Timeout retries later); busy stops one thread re-entering.  Another
+    # thread loading the same gem is harmless: Specification.load caches one object under its own mutex.
     def self.realize(i)
       t = @t or return
-      return if t[:done][i]
-      t[:done][i] = true
-      spec = Gem::Specification.load(File.join(t[:dir], t[:specs][i][1]))
-      if spec
-        map = Gem.instance_variable_get(:@path_to_default_spec_map)
-        blob = t[:blob]
-        s = blob.index("\nG\t#{i}\t") + 1
-        blob.byteslice(s, blob.index("\n", s) - s).split("\t").drop(2).each { map[_1] = spec }
+      return if t[:done][i] || t[:busy][i].equal?(Thread.current)
+      t[:busy][i] = Thread.current
+      begin
+        spec = Gem::Specification.load(File.join(t[:dir], t[:specs][i][1]))
+        if spec
+          map = Gem.instance_variable_get(:@path_to_default_spec_map)
+          blob = t[:blob]
+          s = blob.index("\nG\t#{i}\t") + 1
+          blob.byteslice(s, blob.index("\n", s) - s).split("\t").drop(2).each { map[_1] = spec }
+        end
+        t[:done][i] = true
+      ensure
+        t[:busy][i] = nil
       end
       @t = nil if t[:done].count(true) == t[:specs].size
       spec
