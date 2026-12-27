@@ -2234,6 +2234,18 @@ struct korb_vm {
     const uint32_t *emb_ids;           /* a prebuilt builder's symbol ids while it runs (its korb_id operands index it) */
     bool ra_tried, ra_verbose;
     struct koruby_ra_emit *ra_emit;
+    /* the builders' node hashes (main.c koruby_ast_hash_apply): the prelude's wait until P is known, a file's until its lits */
+    void (*pa_hash_apply)(CTX *);
+    /* prelude_ast.so's method bodies built at their first use (main.c korb_pa_build): its builder by body, the names they read */
+    void (*pa_body)(CTX *, uint32_t);
+    const uint32_t *pa_ids;
+    const void *pa_in;                 /* a node of the prelude's unit: its bodies are made there */
+    uint8_t *pa_built;
+    uint32_t pa_nbodies, pa_nbuilt;
+    bool pa_hashed, pa_plain;          /* a body built now gets the bake's hashes / its SDs (--plain) */
+    const struct koruby_ra_file *ra_built;
+    struct koruby_ahc *ahc;            /* KORUBY_AST_HASH_CHECK: the tables kept aside, compared at exit */
+    uint32_t ahc_n, ahc_cap;
     uint64_t *ub_seen;                 /* unused-block warnings given: (method, class, call shape) keys, 0 = empty */
     uint32_t ub_n, ub_cap;
     uint8_t *ub_mid_used;              /* by mid: some def parsed after boot uses its block (no unused-block warning for the name) */

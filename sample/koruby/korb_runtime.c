@@ -10409,7 +10409,9 @@ static bool korb_dm_simple_p(NODE *iseq, uint32_t argc);   /* fwd */
 static bool
 korb_dm_over_bref_p(const struct Node *const dm)
 {
-    return dm->u.node_dm_entry.block->u.node_entry.body->head.kind == &kind_node_bref_block;
+    NODE *const blk = dm->u.node_dm_entry.block;
+    if (UNLIKELY(korb_pa_unbuilt_p(blk))) korb_pa_ready(blk);   /* a prelude optent row's block may be a lazy body's */
+    return blk->u.node_entry.body->head.kind == &kind_node_bref_block;
 }
 /* EXPERIMENT DMSD: a block's define_method entry, one per block (methods of one block share it), in the code repo so a
  * store bakes it.  bind = false: the parser's, for a bake (the file's load binds it; the shape flag is the run's to set). */
@@ -10446,6 +10448,7 @@ extern const struct NodeKind kind_node_lit;   /* node_alloc.c */
 struct Node *
 korb_kwd_entry_build(struct korb_node_arena *const na, const struct korb_kw_info *kw, struct Node *body, uint32_t params_cnt, uint32_t locals_cnt, uint32_t flags)
 {
+    if (UNLIKELY(korb_pa_unbuilt_p(body))) korb_pa_ready(body);   /* an entry's SD reads the body */
     struct korb_node_unit *const pu = korb_node_unit_reopen(na, body);
     NODE *b = body;
     for (int lit = 0; lit < 2; lit++)
@@ -10488,6 +10491,7 @@ korb_optent_rest_put(struct korb_vm *vm, const struct Node *body, struct Node **
 struct Node *
 korb_rest_entry_build(struct korb_node_arena *const na, struct Node *body, uint32_t req_cnt, uint32_t argc, int32_t rest_slot, uint32_t locals_cnt, uint32_t flags)
 {
+    if (UNLIKELY(korb_pa_unbuilt_p(body))) korb_pa_ready(body);   /* an entry's SD reads the body */
     struct korb_node_unit *const pu = korb_node_unit_reopen(na, body);
     NODE *const b = ALLOC_node_seq(na, ALLOC_node_rest_pack(na, req_cnt, argc, rest_slot, locals_cnt), body);
     NODE *const e = ALLOC_node_simple_entry(na, b, argc, locals_cnt, flags);
@@ -10528,6 +10532,7 @@ korb_kw_entry_get(CTX *c, const struct korb_method *m)
         const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
         if (oe->body == m->body && oe->kw != NULL) return oe->kw;
     }
+    if (UNLIKELY(korb_pa_unbuilt_p(m->body))) korb_pa_ready(m->body);   /* an entry's SD reads the body */
     const struct korb_kw_info *const kw = (const struct korb_kw_info *)m->kw_info;
     struct korb_node_unit *const pu = korb_node_unit_reopen(c->vm->node_arena, m->body);
     NODE *const e = ALLOC_node_simple_entry(c->vm->node_arena, m->body, (uint32_t)m->params_cnt + kw->count, m->locals_cnt, m->uses_backref);
@@ -10551,6 +10556,7 @@ korb_blk_entry_get(CTX *c, const struct korb_method *m)
         const struct korb_optent *const oe = &c->vm->optent_tab[korb_optent_slot(c->vm, m->body)];
         if (oe->body == m->body && oe->blk != NULL) return oe->blk;
     }
+    if (UNLIKELY(korb_pa_unbuilt_p(m->body))) korb_pa_ready(m->body);   /* an entry's SD reads the body */
     struct korb_node_unit *const pu = korb_node_unit_reopen(c->vm->node_arena, m->body);
     NODE *const e = ALLOC_node_simple_entry(c->vm->node_arena, m->body, (uint32_t)m->params_cnt, m->locals_cnt, 4u);
     korb_node_unit_restore(c->vm->node_arena, pu);
@@ -10576,6 +10582,7 @@ korb_opt_entries_build(CTX *c, const struct korb_method *m, uint32_t uses_block)
         if (oe->body == m->body) { c->vm->optent_hits++; return oe->es; }
     }
     c->vm->optent_builds++;
+    if (UNLIKELY(korb_pa_unbuilt_p(m->body))) korb_pa_ready(m->body);   /* an entry's SD reads the body */
     struct korb_node_unit *const pu = korb_node_unit_reopen(c->vm->node_arena, m->body);
     struct Node **const es = korb_node_unit_alloc(c->vm->node_arena, (np - req + 1) * sizeof *es);   /* argc = req .. np (np: all given, no default to set) */
     for (uint32_t a = req; a <= np; a++) {
@@ -11818,7 +11825,7 @@ korb_entry_call(CTX *c, NODE *body, korb_value *slots, const struct korb_inlcach
     struct korb_vm *const vm = c->vm;
     vm->dc_calls++;
     if (UNLIKELY(vm->dc_check)) { korb_dc_check(vm, ret, body, ic); return (*d)(c, body, slots); }
-    if (!ic->poly && d != korb_hot_tramp() && d != korb_bind_first_dispatch) {
+    if (!ic->poly && d != korb_hot_tramp() && d != korb_bind_first_dispatch && d != korb_pa_lazy_dispatch) {
         struct korb_dc_ent *const e = korb_dc_slot(vm, ic);
         if (e->d != d) { korb_dc_unbind(e); e->d = d; }   /* the body's dispatcher was swapped without a refill */
         uint32_t k = 0;
@@ -17245,14 +17252,29 @@ korb_bt_unwind_block(CTX *const c, KorbException *const e, const struct Node *co
     if (line != 0) e->line = line;
 }
 
+static bool
+korb_bt_no_dunder_p(const struct korb_vm *const vm, const struct korb_method *const m)
+{
+    return strstr(korb_sym_name(vm, m->mid), "__") == NULL && (m->orig_mid == 0 || strstr(korb_sym_name(vm, m->orig_mid), "__") == NULL);
+}
+
+/* a frame that keeps its own position in the passes below: the ones above it take it, none below changes it */
+static bool
+korb_frame_rec_settled(const struct korb_frame_rec *const r)
+{
+    return r->kind != KORB_FID_CFUNC && (r->file == NULL || !korb_bt_internal_file_p(r->file));
+}
+
+/* `first`: only as far as fscratch[0]'s file and line need (labels past it may differ) */
 static uint32_t
-korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *const hi,
-                        const korb_value *fbase, uint32_t line0, const korb_value *link_cell)
+korb_frames_walk(CTX *c, const korb_value *const lo, const korb_value *const hi,
+                 const korb_value *fbase, uint32_t line0, const korb_value *link_cell, const bool first)
 {
     struct korb_vm *const vm = c->vm;
     uint32_t n = 0;
     int fwd_hops = 0;                            /* FORWARD hops since the last frame: a cycle must not spin */
     while (n < KORB_FSTACK_MAX) {
+        if (first && n > 0 && korb_frame_rec_settled(&vm->fscratch[n - 1])) break;
         uint32_t line = line0;
         if (fbase == NULL) {                     /* resolve the next frame from the link one level in */
             if (link_cell == NULL || link_cell < lo || link_cell >= hi) break;
@@ -17296,7 +17318,8 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
             /* a C frame has no source of its own; CRuby shows it at the call
              * site, whose file is the caller's (filled in below) */
             r->file = (r->kind == KORB_FID_METHOD) ? korb_bt_method_file(c, m) : NULL;
-            r->label = korb_bt_label(c, m->mid, m);
+            /* `first` reads no label: one built only to see "#__" / ".__", which needs "__" in the name (an intern per new constant) */
+            r->label = first && m->label_src == NULL && korb_bt_no_dunder_p(vm, m) ? korb_sym_name(vm, m->mid) : korb_bt_label(c, m->mid, m);
             r->mid = m->mid;
             if (!korb_bt_internal_frame_p(r->file, r->label)) n++;
             fbase = NULL; line0 = 0;
@@ -17366,6 +17389,13 @@ korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *co
                 if (vm->fscratch[j].kind != KORB_FID_CFUNC) { vm->fscratch[i].label = vm->fscratch[j].label; break; }
         }
     return n;
+}
+
+static uint32_t
+korb_frames_snapshot_at(CTX *c, const korb_value *const lo, const korb_value *const hi,
+                        const korb_value *fbase, uint32_t line0, const korb_value *link_cell)
+{
+    return korb_frames_walk(c, lo, hi, fbase, line0, link_cell, false);
 }
 
 /* The frames below a call: start from the link the call site left behind. */
@@ -17463,7 +17493,7 @@ korb_define_method_scope_vis(CTX *c, const korb_value *const link, const uint8_t
 static bool
 korb_caller_pos(CTX *c, const korb_value *const link, uint32_t *const file_sym, uint32_t *const line)
 {
-    if (korb_frames_snapshot(c, link) == 0) return false;
+    if (korb_frames_walk(c, c->slots, c->slots_limit, NULL, 0, link, true) == 0) return false;
     const struct korb_frame_rec *const r = &c->vm->fscratch[0];
     const char *const f = r->file ? r->file : korb_bt_cur_file(c->vm);
     if (f == NULL || r->line == 0) return false;
@@ -31340,7 +31370,7 @@ korb_ctx_free(CTX *c)
 static void *
 korb_embed_alloc(size_t size)
 {
-    void *p = malloc(size);
+    void *p = calloc(1, size);   /* a field the builder does not name (param_info r2k) reads 0, as the parser leaves it */
     if (!p) { fprintf(stderr, "koruby: out of memory (embed)\n"); abort(); }
     return p;
 }

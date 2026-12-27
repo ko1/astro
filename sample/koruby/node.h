@@ -72,8 +72,13 @@ struct koruby_ra_file {
     bool lambda_any, thread_any;
     const struct koruby_ra_sym *xsyms;           /* the builder's names from before this file (emb_ids after syms) */
     const struct koruby_ra_enc *encs;            /* ends with name NULL; a run giving one another index parses */
+    const uint64_t *hv;                          /* HASH of node i at the bake, where bit i of hok is set */
+    const uint32_t *hok;
 };
 struct korb_vm;
+/* the builder's hashes onto its nodes (not under P or a bake); KORUBY_AST_HASH_CHECK=1 compares them instead */
+void koruby_ast_hash_apply(struct korb_vm *vm, struct Node *const *nodes, uint32_t n, const uint64_t *hv, const uint32_t *hok, const char *name);
+void koruby_pa_hash_apply_tbl(struct korb_vm *vm, struct Node *const *nodes, uint32_t n, const uint64_t *hv, const uint32_t *hok);
 struct koruby_ra_snap;
 struct koruby_ra_snap *koruby_ra_begin(CTX *c);   /* NULL unless emitting */
 NODE *koruby_ra_load(CTX *c, const char *src, size_t len, const char *fname);   /* NULL: not prebuilt, parse it */
@@ -105,6 +110,7 @@ struct NodeHead {
         uint8_t sd_inl;             /* node_send: which AOT-only inline body its SD calls (enum korb_sdi, 0 = none) */
         bool ty_poly : 1;           /* @kind_profile: the interp's slot saw two values (ty_hint reads 0) */
         bool pg_room : 1;           /* @pg_variant: allocated at the variant's size (korb_pg_make) */
+        bool pa_above : 1;          /* prelude_ast.so: an SD of this node reaches a body not built yet (korb_pa_ready) */
         uint8_t ty_hint;            /* @kind_profile: the interp's slot value (0 = unvisited or poly); not the bake's ty_l / ty_r */
         uint8_t pg_hint;            /* D: the kind slot's value a profile put on this node (0 = generic); in H */
     } flags;
@@ -369,6 +375,7 @@ bool korb_pg_make(struct Node *n, struct Node *cond, struct Node *body);   /* no
 const struct NodeKind *korb_pg_base(const struct NodeKind *k);
 struct korb_inlcache *korb_pg_site_ic(struct Node *n, uint32_t *cnt);
 void korb_node_pg_room_on(struct korb_node_arena *na);   /* node.c: nodes made from here on can become their variant */
+bool korb_node_pg_room_p(const struct korb_node_arena *na);
 bool korb_pg_site_make(struct korb_vm *vm, struct Node *n, uint8_t kind);   /* node.c: turn a site into its variant for body `kind` */
 bool korb_cfn_entry_name(struct korb_vm *vm, const struct korb_method *m, uint32_t mid, char *out, size_t outsz, bool *blk);
 void korb_prof_ivg(struct korb_prof_walk *w, struct korb_ivgcache *ic, uint32_t name);
@@ -2197,6 +2204,16 @@ korb_dc_body_set(struct korb_vm *const vm, struct korb_inlcache *const ic)
 void korb_hot_purge_dead(struct korb_node_arena *na);   /* main.c */
 node_dispatcher_func_t korb_hot_tramp(void);   /* main.c: the weave trampoline a body may still be on */
 RESULT korb_bind_first_dispatch(CTX *c, NODE *n, korb_value *slots);   /* main.c: KORUBY_BIND=lazy, a body before its first run */
+/* main.c: prelude_ast.so's method bodies are built at their first use (koruby_pa_load) */
+extern const struct NodeKind korb_pa_lazy_kind;
+RESULT korb_pa_lazy_dispatch(CTX *c, NODE *n, korb_value *slots);
+NODE *korb_pa_hole(struct korb_vm *vm, size_t size, uint32_t body);
+void korb_pa_place(struct korb_node_arena *na, NODE *n);
+void korb_pa_ready(NODE *n);
+void korb_pa_filled(struct korb_vm *vm, NODE *n, node_dispatcher_func_t was);
+void korb_pa_hash_ids(const struct korb_vm *vm, NODE *const *nodes, const uint64_t *hv, const uint32_t *hok, const uint32_t *ids, uint32_t n);
+NODE *korb_node_alloc_raw(struct korb_node_arena *na, size_t size);
+static inline bool korb_pa_unbuilt_p(const NODE *const n) { return n->head.kind == &korb_pa_lazy_kind || n->head.flags.pa_above; }
 
 /* Cache-driven simple invoke.  The frame setup now lives in the callee's
  * node_simple_entry SD (where params_cnt / locals_cnt are constants), so all
