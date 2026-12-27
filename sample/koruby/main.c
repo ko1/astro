@@ -1384,6 +1384,7 @@ koruby_pa_load(CTX *c, char **const src, size_t *const len, NODE **ast, uint32_t
     korb_node_unit_end(c->vm->node_arena, prev);
     *ast = rootf();
     *locals = *lc;
+    if (e && strcmp(e, "v") == 0) fprintf(stderr, "koruby: prelude_ast.so: built, %u lazy bodies\n", vm->pa_nbodies);
     return true;                                      /* never closed: the code repo rows name its strings */
 }
 
