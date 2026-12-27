@@ -68,6 +68,104 @@ module Gem
     true
   end
 
+  # The default gems' specs (specifications/default, ~44 gemspecs) are loaded and registered on the
+  # first `require` / lookup that names one of their files, not at boot.  tools/make_gem_table.rb (make root)
+  # reads the gemspecs statically into a table; a table that does not match the files on disk is ignored
+  # and Specification.load_defaults runs as upstream.  KORUBY_GEM_LAZY=0 turns this off.
+  module KorubyLazyDefaults
+    @t = nil
+
+    def self.table
+      blob = File.binread(File.join(Gem.default_dir, "koruby_default_spec_table"))
+      kpos = blob.index("\nK\t") or return
+      head = blob.byteslice(0, kpos).split("\n")
+      hd, fmt, ver, dir, dsec, dnsec, bsize, bsec, bnsec, sfx = head[1].split("\t")
+      return unless hd == "H" && (fmt == "1" && ver == Gem::VERSION && sfx == Gem.suffixes.join(",") && dir == File.expand_path(Gem.default_specifications_dir))
+      return unless same?(dir, dsec, dnsec) && same?(RbConfig.ruby, bsec, bnsec, bsize)
+      specs = head.drop(2).map { _1.split("\t") }
+      return unless specs.all? { |_, name, size, sec, nsec| same?(File.join(dir, name), sec, nsec, size) }
+      { blob: blob, dir: dir, specs: specs, done: [] }
+    rescue StandardError
+      nil
+    end
+
+    def self.same?(path, sec, nsec, size = nil)
+      st = File.stat(path)
+      st.mtime.tv_sec == sec.to_i && st.mtime.tv_nsec == nsec.to_i && (size.nil? || st.size == size.to_i)
+    end
+
+    # the spec for gemspec i, loaded and its keys registered (once)
+    def self.realize(i)
+      t = @t or return
+      return if t[:done][i]
+      t[:done][i] = true
+      spec = Gem::Specification.load(File.join(t[:dir], t[:specs][i][1]))
+      if spec
+        map = Gem.instance_variable_get(:@path_to_default_spec_map)
+        blob = t[:blob]
+        s = blob.index("\nG\t#{i}\t") + 1
+        blob.byteslice(s, blob.index("\n", s) - s).split("\t").drop(2).each { map[_1] = spec }
+      end
+      @t = nil if t[:done].count(true) == t[:specs].size
+      spec
+    end
+
+    # gemspec number of a require name, or nil
+    def self.lookup(path)
+      return unless (t = @t) && !path.include?("\t") && !path.include?("\n")
+      blob = t[:blob]
+      s = blob.index("\nK\t#{path}\t") or return
+      s += path.bytesize + 4
+      blob.byteslice(s, blob.index("\n", s) - s).to_i
+    end
+
+    def self.realize_key(path)
+      i = lookup(path) and realize(i)
+    end
+
+    def self.realize_all
+      @t&.then { |t| t[:specs].size.times { realize(_1) } }
+    end
+
+    def self.start
+      return unless (@t = table)
+      # files that loading every gemspec pulls in: keep $LOADED_FEATURES and the autoload state as upstream's
+      [Gem::Util, Gem::ContentAddress, Gem::Dependency]
+      # register_default_spec activates a spec whose file is already in $LOADED_FEATURES
+      lps = Gem.send(:default_gem_load_paths)
+      act = []
+      $LOADED_FEATURES.each do |f|
+        lps.each do |lp|
+          next unless f.start_with?(lp) && f.getbyte(lp.bytesize) == 47
+          i = lookup(f.byteslice(lp.bytesize + 1, f.bytesize)) and act << i
+        end
+      end
+      act.uniq.sort.each { |i| realize(i)&.activate }
+      true
+    end
+
+    def self.stop
+      realize_all
+      @t = nil
+    end
+
+    module Gem_
+      def find_default_spec(path) = (KorubyLazyDefaults.realize_key(path); super)
+      def find_unresolved_default_spec(path) = (KorubyLazyDefaults.realize_key(path); super)
+      def register_default_spec(spec) = (KorubyLazyDefaults.stop; super)
+      def clear_default_specs = (KorubyLazyDefaults.stop; super)
+    end
+
+    module Specification_
+      def load_defaults = (KorubyLazyDefaults.start ? nil : super)
+    end
+  end
+
+  unless ENV["KORUBY_GEM_LAZY"] == "0"
+    Gem.singleton_class.prepend(KorubyLazyDefaults::Gem_)
+    Gem::Specification.singleton_class.prepend(KorubyLazyDefaults::Specification_)
+  end
+
   # CRuby's gem_prelude requires bundled_gems at boot; koruby loads it on first use
   # (cgi.rb: `warn ..., uplevel: Gem::BUNDLED_GEMS.uplevel if $VERBOSE`)
   autoload :BUNDLED_GEMS, "bundled_gems"

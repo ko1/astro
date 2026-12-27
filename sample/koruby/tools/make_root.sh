@@ -131,4 +131,7 @@ BUNDLED=$("$CRUBY" -e 'Gem::Specification.each { |s| puts s.cache_file if !s.def
 env -u GEM_HOME -u GEM_PATH -u RUBYLIB -u KORUBY_RUBYLIB -u KORUBY_PREFIX \
   "$K" "$ROOT/bin/gem" install --local --no-document --ignore-dependencies $BUNDLED
 echo "make_root: bundled gems=$(echo "$BUNDLED" | wc -l) -> $GEMS"
+# lazy default-gem specs (lib/ruby/rubygems/defaults/operating_system.rb): the table is built after every step that
+# changes specifications/default or the binary; without it (an unreadable gemspec) boot loads them all as upstream does
+"$K" "$HERE/tools/make_gem_table.rb" "$GEMS/koruby_default_spec_table" || { rm -f "$GEMS/koruby_default_spec_table"; echo "make_root: WARNING no gem table, default gems load eagerly" >&2; }
 touch "$ROOT/.complete"
