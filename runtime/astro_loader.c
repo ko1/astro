@@ -555,6 +555,20 @@ astro_ld_read(struct astro_ld_obj *o, const char *path)
 // the reuse is 1.1 instances per object (optcarrot): nodes rarely share a
 // shape, so the cache only kept a few MB resident for nothing.  The second
 // read of a repeated shape comes from the page cache.
+// A store baked for a script with no SD of its own has no op/: one stat per all.so, not an ENOENT per weave.
+static bool
+astro_ld_store_has_op(void)
+{
+    if (astro_cs.op_for != astro_cs.all_handle || astro_cs.op_for == NULL) {
+        char p[ASTRO_CS_PATH_MAX];
+        struct stat st;
+        astro_cs_path(p, sizeof(p), astro_cs.store_dir, "op");
+        astro_cs.store_op = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+        astro_cs.op_for = astro_cs.all_handle;
+    }
+    return astro_cs.store_op;
+}
+
 static bool
 astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
 {
@@ -564,7 +578,7 @@ astro_ld_obj_open(struct astro_ld_obj *const o, const char *const name)
     char path[ASTRO_CS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/op/%s.o", astro_cs.store_dir, name);
     // without a program all.so the descriptor came from the preload store: its op/ is the only place
-    bool ok = (astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_read(o, path);
+    bool ok = (astro_cs.all_handle || !astro_ld_preload_dir[0]) && astro_ld_store_has_op() && astro_ld_read(o, path);
     if (!ok && astro_ld_preload_dir[0]) {
         free(o->data); o->data = NULL; o->sym = NULL;
         snprintf(path, sizeof(path), "%s/op/%s.o", astro_ld_preload_dir, name);

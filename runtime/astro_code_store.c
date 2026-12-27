@@ -311,6 +311,8 @@ static struct astro_cs_state {
                                       // astro_cs_reload for the rationale.
     uint64_t pending_version;         // store dir not created yet: the version file to write
                                       // once something is stored (a plain run leaves no dir)
+    const void *op_for;               // the all_handle store_op was taken for (a reload rechecks)
+    bool store_op;                    // store_dir/op exists (the loader looks there first)
 } astro_cs;
 
 // Statically-linked SD table.  A build that cannot dlopen (wasm) — or one that
