@@ -1532,11 +1532,11 @@ railsbench で YJIT との差は、実行する命令の数ではなく、命令
 
 2026-12-24 朝の時点。どれも master には入っていない。
 
-#### 焼いた機械語の arena を W^X のまま 2 MB の page に（EXPERIMENT、env `ASTRO_LD_THP=wx` で有効）
+#### 焼いた機械語の arena を W^X のまま huge page（THP、2 MB）に（既定。`ASTRO_LD_THP=0` で memfd の 2 ビュー）
 ローダは焼いた SD を 256 MB の arena に貼る。今は memfd を RW と RX で 2 回 map して W^X を保つが、memfd は shmem なので、shmem_enabled=never の機械（手元・sp4）では 4 KB の page にしか載らない。railsbench PGO の熱い SD は約 800 page に散り、iTLB の外れが前段の待ちの一部になっている。wx の形は arena を無名の 1 枚（2 MB 境界、MADV_HUGEPAGE）にして普段は RX にし、書く間だけ（織り込み 1 回、call の書き換え 1 回）書く所の 2 MB の塊を RW（X なし）にして、終わったら RX に戻す。開いている間に走るのは loader の C だけで、Ruby・GC・割り込みは起きない（SD を走らせる OS の thread は 1 本）。
 
 - 期待: sp4 の railsbench PGO で ms 727.6 → 707.4 / 732.1 → 709.7（同じ P の 2 回の焼き、8 round とも速い）、iTLB の L2 外れ 4.77 → 1.01 M / 反復、fe_lat −101〜−126 M。W^X を捨てた試作（W93）と差は見えない。1 反復目は約 20 ms 遅い（mprotect の窓 約 2.26 万回、うち織り込み 1.8 万）。
-- 状態: 計測済み・既定にするかは user の判断待ち。fork の後に書くと 2 MB page が COW で割れる（khugepaged が 60 s 以内に戻した、手元）。aarch64 は未確認。
+- 状態: 既定にした（2026-12-26、branch su-thp。THP が使えない設定では 4 KB page で同じに動く）。起動の窓は空の script で 328 回（`--disable-gems -e ''`）・708 回（`-e ''`）・823 回（`require "json"`）、kernel 命令は +1.5〜2.7 M で wall は差が見えない（trials/2026-12-26-koruby-startup README W6）。fork の後に書くと 2 MB page が COW で割れる（khugepaged が 60 s 以内に戻した、手元）。aarch64 は未確認。
 - 出典: trials/2026-12-20-koruby-railsbench-pgo README §100・logs/w97_report.txt、カタログ ld-thp-wx-w97、branch w97-thpwx
 
 #### 渡すだけのメソッドの frame を作らない入口

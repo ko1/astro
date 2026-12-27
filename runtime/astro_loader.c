@@ -56,17 +56,17 @@ static struct {
     size_t used, prev_used, size;
     size_t cold_lo, prev_cold_lo;   // EXPERIMENT (ASTRO_LD_COLD_SPLIT): .text.unlikely grows down from the top
     bool failed;
-    bool wx;                     // EXPERIMENT (ASTRO_LD_THP=wx): one private anonymous map (w == x), RX but the blocks being written
+    bool wx;                     // default: one private anonymous map (w == x), RX but the blocks being written
     char *open_lo, *open_hi;     // the blocks now RW
     uint64_t wx_opens;
 } astro_ld_arena;
 
-// EXPERIMENT ASTRO_LD_THP=wx: 2 MB pages for the arena (memfd is shmem, no THP where shmem_enabled=never), W^X per 2 MB block.
+// 2 MB pages for the arena (memfd is shmem, no THP where shmem_enabled=never), W^X per 2 MB block; ASTRO_LD_THP=0 is the memfd 2 views.
 static bool
 astro_ld_thp_wx(void)
 {
     const char *const e = getenv("ASTRO_LD_THP");
-    return e && strcmp(e, "wx") == 0;
+    return !(e && strcmp(e, "0") == 0);
 }
 
 #define ASTRO_LD_BLOCK ((uintptr_t)0x200000)
@@ -171,7 +171,7 @@ astro_ld_arena_after_fork(void)
     close(fd);
 }
 
-// EXPERIMENT (ASTRO_LD_THP=wx): one private anonymous RX map, 2 MB aligned, MADV_HUGEPAGE; fork copies on write.
+// One private anonymous RX map, 2 MB aligned, MADV_HUGEPAGE; fork copies on write.
 static char *
 astro_ld_arena_map_thp(const size_t reserve)
 {
@@ -197,7 +197,7 @@ astro_ld_arena_map_thp(const size_t reserve)
         if (x > p) munmap(p, (size_t)(x - p));
         if (x + reserve < p + reserve + ASTRO_LD_BLOCK) munmap(x + reserve, (size_t)(p + reserve + ASTRO_LD_BLOCK - (x + reserve)));
     }
-    if (madvise(x, reserve, MADV_HUGEPAGE) != 0) perror("astro_ld: madvise(MADV_HUGEPAGE)");
+    if (madvise(x, reserve, MADV_HUGEPAGE) != 0 && getenv("ASTRO_LD_TRACE")) perror("astro_ld: madvise(MADV_HUGEPAGE)");   // no THP: still correct, 4 KB pages
     if (getenv("ASTRO_LD_TRACE")) fprintf(stderr, "astro_ld: THP arena %p\n", (void *)x);
     return x;
 }
@@ -212,14 +212,15 @@ astro_ld_arena_init(void)
     const size_t reserve = (size_t)256 << 20;
     if (astro_ld_thp_wx()) {
         char *const a = astro_ld_arena_map_thp(reserve);
-        if (!a) return false;
-        astro_ld_arena.w = astro_ld_arena.x = a;
-        astro_ld_arena.wx = true;
-        astro_ld_arena.size = reserve;
-        astro_ld_arena.used = 0;
-        astro_ld_arena.cold_lo = astro_ld_arena.prev_cold_lo = reserve;
-        astro_ld_arena.failed = false;
-        return true;
+        if (a) {
+            astro_ld_arena.w = astro_ld_arena.x = a;
+            astro_ld_arena.wx = true;
+            astro_ld_arena.size = reserve;
+            astro_ld_arena.used = 0;
+            astro_ld_arena.cold_lo = astro_ld_arena.prev_cold_lo = reserve;
+            astro_ld_arena.failed = false;
+            return true;
+        }
     }
     const int fd = astro_ld_memfd("astro_sd", MFD_CLOEXEC);
     if (fd < 0) return false;

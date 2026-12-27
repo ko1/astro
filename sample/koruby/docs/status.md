@@ -159,11 +159,11 @@ PGO は ZJIT より 4 round とも 37〜49 ms 遅く、目標（ZJIT を越え�
    - 事実: 効いたのは貼り先を 2 MB page にする試作（W93 −13.5〜−19.9 ms、W^X なし）だけ。W^X を保った形（W97）でも同じ大きさ。
      align・cold の貼り分け・通らない腕の cold 化は差なし。熱い順に固めて貼るのは +13.5〜15.1 ms で逆効果。
    - user の判断（2026-12-26）: W^X を保ったまま 2 MB page に貼る形を作ってよい。
-   - W97（2026-12-26、branch w97-thpwx、EXPERIMENT `ASTRO_LD_THP=wx`、既定は今のまま）: arena を無名の 1 枚にし普段は RX、書く間だけ
+   - W97（2026-12-26、branch w97-thpwx、huge page〈THP、2 MB〉の上の W^X。su-thp で既定にした、`ASTRO_LD_THP=0` で memfd の 2 ビュー）: arena を無名の 1 枚にし普段は RX、書く間だけ
      2 MB の塊を RW（X なし）にする。sp4 の railsbench PGO で ms 727.6 → 707.4（s1）、732.1 → 709.7（s2、同じ P の焼き直し）、
      同じ round の差 −18.7 / −20.3 で 8 round とも速い。W^X を捨てた形との差は見えない。iTLB の L2 外れ 4.77 → 1.01 M / 反復。
      代わりに 1 反復目が約 20 ms 遅い（mprotect 約 2.26 万回）。fork の後に書くと 2 MB page が割れ、khugepaged が 60 s 以内に戻した。
-     既定にするかは user の判断（docs/idea_code_store.md の「memfd の 2 ビュー」の説明が変わる）。
+     docs/idea_code_store.md の「memfd の 2 ビュー」の説明は今の形に直した。
 
 ### 起動
 
