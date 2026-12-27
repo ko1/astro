@@ -31363,7 +31363,7 @@ korb_ctx_free(CTX *c)
 static void *
 korb_embed_alloc(size_t size)
 {
-    void *p = malloc(size);
+    void *p = calloc(1, size);   /* a field the builder does not name (param_info r2k) reads 0, as the parser leaves it */
     if (!p) { fprintf(stderr, "koruby: out of memory (embed)\n"); abort(); }
     return p;
 }
