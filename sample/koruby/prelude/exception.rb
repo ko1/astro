@@ -665,6 +665,7 @@ module Errno
     end
   end
   private_constant :BY_NUM__
+  Kernel.send(:remove_method, :__errno_const_set)   # a loop helper, not for users: it can overwrite any constant
 end
 
 # Exception-detail constructors: NameError/NoMethodError carry #name/#receiver/#args;
