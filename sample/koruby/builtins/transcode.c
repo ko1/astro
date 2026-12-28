@@ -1296,7 +1296,7 @@ static RESULT korb_bi_enc_name_table(CTX *c, korb_value *slots, korb_slice a)
     const korb_value iv = ID2SYM(korb_intern_lit(vm, "@name", 5));
     for (uint32_t i = vm->const_cnt; i-- > 0; ) {   /* backwards, so that the first row's set is the last */
         const korb_value v = vm->const_vals[i];
-        if (vm->const_names[i] == 0 || vm->const_owners[i] != slots[0] || !KORB_OBJECT_P(v) || VAL2OBJ(v)->klass != slots[0]) continue;
+        if (vm->const_names[i] == 0 || vm->const_owners[i] != slots[0] || korb_const_private_p(vm, slots[0], vm->const_names[i]) || !KORB_OBJECT_P(v) || VAL2OBJ(v)->klass != slots[0]) continue;
         const korb_value nm = korb_ivar_get(c, v, iv);
         char buf[64];
         if (!KORB_STRING_P(nm) || VAL2STR(nm)->len >= sizeof buf) continue;
